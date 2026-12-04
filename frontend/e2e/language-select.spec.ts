@@ -8,8 +8,15 @@ import { test, expect, type Page, type Locator } from "@playwright/test";
 // so the very first expectation (a labelled <select>) fails on the old code.
 // All /api/v1/config traffic is mocked (PATCH bodies are asserted, nothing
 // writes to ~/.config/openkb/). Fixture values are fake (data-hygiene rule).
-const AUTONYMS = ["English", "中文", "Français", "Español", "العربية", "Русский"];
-const CODES = ["en", "zh", "fr", "es", "ar", "ru"];
+// Supported wiki-output languages (owner decision 2026-12-04): exactly English
+// and Russian. Adding a language is one catalog entry in src/lib/languages.ts
+// plus one entry in SUPPORTED — the list expectations below derive from it.
+const SUPPORTED = [
+  { code: "en", name: "English" },
+  { code: "ru", name: "Русский" },
+] as const;
+const AUTONYMS = SUPPORTED.map((l) => l.name);
+const CODES = SUPPORTED.map((l) => l.code);
 
 function globalConfig(overrides: Record<string, unknown> = {}) {
   return {
@@ -104,31 +111,40 @@ test("wiki language is a labelled <select> of language names (AC1, AC2, AC4)", a
   await expect(lang).toHaveAttribute("aria-describedby", "wiki-language-desc");
   const helper = page.locator("#wiki-language-desc");
   await expect(helper).toBeVisible();
-  expect(await helper.innerText()).not.toMatch(/\b(en|zh|fr|es|ar|ru|ja)\b/i);
-  expect(await helper.innerText()).not.toContain("日本語");
+  // The helper carries no raw codes (catalog codes or the legacy "ja") and
+  // never echoes a legacy free-text value ("Japanese").
+  const rawCodeRe = new RegExp(`\\b(${[...CODES, "ja"].join("|")})\\b`, "i");
+  expect(await helper.innerText()).not.toMatch(rawCodeRe);
+  expect(await helper.innerText()).not.toContain("Japanese");
 });
 
-test("save stores the ISO 639-1 code; reload shows the language name (AC3)", async ({
-  page,
-}) => {
-  const state = await mockGlobalConfig(page, globalConfig());
-  await openGeneral(page);
+// AC3 must hold for EVERY supported language: the pick is saved as the CODE
+// and, after a reload, the picker shows the NAME again.
+for (const { code, name } of SUPPORTED) {
+  test(`save stores the code "${code}"; reload shows "${name}" (AC3)`, async ({
+    page,
+  }) => {
+    // Start from the other supported language so picking this one is a change.
+    const other = code === "en" ? "ru" : "en";
+    const state = await mockGlobalConfig(page, globalConfig({ language: other }));
+    await openGeneral(page);
 
-  await page.getByLabel("Wiki output language", { exact: true }).selectOption("zh");
-  await page.getByRole("button", { name: "Save changes" }).click();
+    await page.getByLabel("Wiki output language", { exact: true }).selectOption(code);
+    await page.getByRole("button", { name: "Save changes" }).click();
 
-  // The PATCH body carries the CODE, and GET /api/v1/config now serves it.
-  expect(state.patches).toHaveLength(1);
-  expect(state.patches[0]).toMatchObject({ config: { language: "zh" } });
-  expect(state.config.language).toBe("zh");
+    // The PATCH body carries the CODE, and GET /api/v1/config now serves it.
+    expect(state.patches).toHaveLength(1);
+    expect(state.patches[0]).toMatchObject({ config: { language: code } });
+    expect(state.config.language).toBe(code);
 
-  // Reload: the selected language is shown by NAME and stays selected.
-  await page.reload();
-  await openGeneral(page);
-  const lang = page.getByLabel("Wiki output language", { exact: true });
-  await expect(lang).toHaveValue("zh");
-  await expect(lang.locator("option:checked")).toHaveText("中文");
-});
+    // Reload: the selected language is shown by NAME and stays selected.
+    await page.reload();
+    await openGeneral(page);
+    const lang = page.getByLabel("Wiki output language", { exact: true });
+    await expect(lang).toHaveValue(code);
+    await expect(lang.locator("option:checked")).toHaveText(name);
+  });
+}
 
 test('legacy stored name "English" normalises to code "en" on the next save (AC6)', async ({
   page,
