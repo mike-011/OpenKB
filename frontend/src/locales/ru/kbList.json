@@ -1,0 +1,22 @@
+{
+  "notCompiled": "Ещё не скомпилировано",
+  "updatedAt": "Обновлено {{date}}",
+  "title": "Базы знаний",
+  "subtitle": "Каждая база знаний — это вики с непрерывной компиляцией, к которой можно подключить несколько источников данных",
+  "docsLabel": "Документы",
+  "rawReady": "raw/ готов",
+  "rawMissing": "Нет raw/",
+  "create": {
+    "description": "Дайте новой базе знаний имя. Модель и учётные данные наследуются из глобальных настроек; их можно изменить позже в настройках базы.",
+    "nameLabel": "Имя",
+    "namePlaceholder": "например, my-kb",
+    "cancel": "Отмена",
+    "submit": "Создать",
+    "submitting": "Создание…",
+    "previewLabel": "Будет создана в {{path}}",
+    "advancedToggle": "Свой путь",
+    "customPathLabel": "Свой путь",
+    "customPathPlaceholder": "/absolute/path/to/kb",
+    "customPathHint": "Оставьте пустым, чтобы использовать корень по умолчанию"
+  }
+}

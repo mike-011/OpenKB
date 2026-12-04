@@ -1,0 +1,86 @@
+{
+  "loading": "Загрузка…",
+  "pageLoadError": "Не удалось загрузить страницу: {{error}}",
+  "noChanges": "Нет изменений для сохранения",
+  "saveError": "Не удалось сохранить: {{error}}",
+  "configLoadError": "Не удалось загрузить конфигурацию: {{error}}",
+  "actions": {
+    "newKb": "Новая база знаний",
+    "close": "Закрыть",
+    "refresh": "Обновить",
+    "cancel": "Отмена"
+  },
+  "fields": {
+    "model": "Модель",
+    "wikiLanguage": "Язык вывода вики",
+    "threshold": "Порог IndexPage (страниц)",
+    "entityTypes": "Типы сущностей"
+  },
+  "entityTypes": {
+    "placeholder": "Добавьте тип и нажмите Enter",
+    "removeAria": "Удалить тип {{type}}",
+    "always": "всегда включён"
+  },
+  "errors": {
+    "requestFailed": "Запрос не выполнен",
+    "uploadFailed": "Загрузка не удалась: {{detail}}"
+  },
+  "nav": {
+    "home": "Главная",
+    "kbs": "Базы знаний",
+    "settings": "Настройки"
+  },
+  "titlebar": {
+    "chat": "Чат",
+    "local": "Локально"
+  },
+  "theme": {
+    "light": "Светлая",
+    "dark": "Тёмная",
+    "system": "Системная",
+    "toggleTitle": "Тема: {{label}} (нажмите, чтобы переключить)",
+    "toggleAria": "Тема: {{label}}"
+  },
+  "language": {
+    "zh": "中文",
+    "en": "English",
+    "ru": "Русский",
+    "toggleTitle": "Язык: {{label}} (нажмите, чтобы переключить)",
+    "toggleAria": "Язык: {{label}}"
+  },
+  "auth": {
+    "title": "Требуется токен доступа",
+    "description": "На этом сервере настроен токен доступа (OPENKB_API_TOKEN). Введите токен, чтобы продолжить; он хранится только в этом браузере.",
+    "tokenLabel": "Токен доступа",
+    "baseLabel": "Адрес API (необязательно; оставьте пустым, чтобы использовать текущий источник)",
+    "connect": "Подключиться"
+  },
+  "connector": {
+    "tooltip": "Облачная синхронизация в разработке · проголосуйте на GitHub",
+    "vote": "Хотите такую? Голосуйте",
+    "connect": "Подключить",
+    "addAnother": "Добавить ещё",
+    "sync": "Синхронизировать",
+    "remove": "Удалить",
+    "name": "Имя",
+    "region": "Регион",
+    "bucket": "Корзина",
+    "prefix": "Префикс",
+    "prefixHint": "Пустой префикс — вся корзина",
+    "notSynced": "Не синхронизировано с момента изменения",
+    "synced": "Синхронизировано",
+    "save": "Сохранить привязку",
+    "saving": "Сохранение…",
+    "needKb": "Откройте базу знаний, чтобы подключить Amazon S3.",
+    "needKbDrive": "Откройте базу знаний, чтобы подключить Google Drive.",
+    "folder": "Папка",
+    "folderHint": "Ссылка или ID папки на вашем диске",
+    "gdriveTokenHint": "Войдите один раз через openkb source add gdrive, если у этой базы ещё нет токена обновления.",
+    "needKbOneDrive": "Откройте базу знаний, чтобы подключить OneDrive.",
+    "path": "Путь",
+    "pathHint": "Путь от корня вашего диска, например Documents/Papers",
+    "onedriveTokenHint": "Войдите один раз через openkb source add onedrive, если у этой базы ещё нет токена обновления.",
+    "missingExtra": "Установите расширение s3 на сервере: pip install \"openkb[s3]\"",
+    "formError": "Не удалось сохранить привязку: {{error}}"
+  }
+}

@@ -44,6 +44,7 @@
   "language": {
     "zh": "中文",
     "en": "English",
+    "ru": "Русский",
     "toggleTitle": "语言：{{label}}（点击切换）",
     "toggleAria": "语言：{{label}}"
   },
