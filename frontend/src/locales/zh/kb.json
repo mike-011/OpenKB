@@ -32,7 +32,6 @@
   "docs": {
     "heading": "已上传文档 · {{count}}",
     "empty": "暂无文档 · 上传后会自动编译进知识库",
-    "pages_one": "{{count}} 页",
     "pages_other": "{{count}} 页",
     "reader": {
       "open": "查看文档",
@@ -61,7 +60,6 @@
     "delete": "删除",
     "editorAria": "页面源码（Markdown）",
     "deletePrompt": "确认删除 {{title}}？",
-    "deleteImpact_one": "{{count}} 个页面链接到此页 — 删除后这些链接将变为纯文本",
     "deleteImpact_other": "{{count}} 个页面链接到此页 — 删除后这些链接将变为纯文本",
     "deleteNoBacklinks": "没有其他页面链接到此页",
     "deleteConfirm": "删除页面",
