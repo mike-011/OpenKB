@@ -7,7 +7,8 @@ import ConnectorCards from '@/components/ConnectorCards'
 import AboutTab from '@/components/AboutTab'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
 import { cn } from '@/lib/utils'
-import { UnLanguageDatalist, UN_LANG_LIST_ID } from '@/components/UnLanguageDatalist'
+import LanguageSelect from '@/components/LanguageSelect'
+import { languageCode } from '@/lib/languages'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -61,7 +62,12 @@ export default function Settings() {
   const applyConfig = useCallback((c: GlobalConfig) => {
     setConfig(c)
     setModel(c.model)
-    setLanguage(c.language)
+    // The draft stays a plain code string. Seeding it with the NORMALISED code
+    // is the legacy-value transition: a stored name ("English") becomes dirty
+    // against the baseline, so the very next save persists the ISO 639-1 code
+    // ("en"); an out-of-catalog value passes through unchanged (not dirty) and
+    // is preserved as-is until the user picks another language (see #95).
+    setLanguage(languageCode(c.language))
     setThreshold(String(c.pageindex_threshold))
     setEntityTypes(c.entity_types)
     setKbRoot(c.kb_root ?? '')
@@ -314,17 +320,16 @@ export default function Settings() {
           <div className="mt-5 space-y-4">
             <div className="anim-fade-up rounded-2xl border border-[hsl(var(--glass-border))] glass-2 p-5 space-y-5">
               <div>
-                <label className="text-[13px] font-semibold text-foreground">{t('common:fields.wikiLanguage')}</label>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings:general.langDesc')}</p>
-                <input
-                  list={UN_LANG_LIST_ID}
+                <label htmlFor="wiki-language" className="text-[13px] font-semibold text-foreground">{t('common:fields.wikiLanguage')}</label>
+                <p id="wiki-language-desc" className="mt-0.5 text-[12px] text-muted-foreground">{t('settings:general.langDesc')}</p>
+                <LanguageSelect
+                  id="wiki-language"
+                  describedBy="wiki-language-desc"
                   value={language}
                   disabled={loading || !config}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  placeholder="en"
-                  className={cn(inputCls, 'max-w-[240px]')}
+                  onChange={setLanguage}
+                  className="max-w-[240px]"
                 />
-                <UnLanguageDatalist />
               </div>
 
               <div>

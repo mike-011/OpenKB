@@ -20,7 +20,7 @@
     "undoClear": "Undo"
   },
   "general": {
-    "langDesc": "The output language written into the compile prompt, e.g. en / 中文 / 日本語",
+    "langDesc": "The language the compiler writes the wiki in, chosen from the list.",
     "entityTypesDesc": "The vocabulary used to classify entities extracted at compile time; each KB can inherit or override it in its own settings.",
     "entityTypesNote": "Changes apply to future recompiles only; existing entity pages keep their current type.",
     "kbRootLabel": "Knowledge base root",
