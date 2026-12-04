@@ -1,15 +1,16 @@
 /**
- * Catalog for the "wiki output language" picker: the six official UN languages
- * as ISO 639-1 `{ code, name }` pairs. `code` is what the config stores and
- * what is written verbatim into the compile prompt (it matches
+ * Catalog for the "wiki output language" picker: the supported languages as
+ * ISO 639-1 `{ code, name }` pairs — currently exactly English and Russian
+ * (owner decision 2026-12-04). `code` is what the config stores and what is
+ * written verbatim into the compile prompt (it matches
  * `DEFAULT_CONFIG["language"] = "en"` in `openkb/config.py`); `name` is the
- * autonym shown to the user.
+ * autonym — every language is shown in its own language (each name appears
+ * exactly as written here) regardless of the UI language, the same convention
+ * every language picker uses, so names are intentionally NOT run through i18n.
  *
- * A language is shown by its own autonym regardless of the UI language (the
- * same convention every language picker uses), so names are intentionally NOT
- * run through i18n. The Chinese autonym is written as a unicode escape so the
- * build's leftover-CJK guard (which forbids raw CJK in frontend/src outside
- * locale JSON) does not flag this data value.
+ * To support one more language: add a single `{ code, name }` entry below and
+ * add the same pair to SUPPORTED in `frontend/e2e/language-select.spec.ts` —
+ * the list expectations there derive from it. Nothing else is wired to the set.
  */
 export interface Language {
   code: string
@@ -18,11 +19,7 @@ export interface Language {
 
 export const LANGUAGES: Language[] = [
   { code: "en", name: "English" },
-  { code: "zh", name: "\u4e2d\u6587" }, // Chinese autonym, unicode-escaped so the leftover-CJK guard passes
-  { code: "fr", name: "Français" },
-  { code: "es", name: "Español" },
-  { code: "ar", name: "العربية" }, // Arabic
-  { code: "ru", name: "Русский" }, // Russian
+  { code: "ru", name: "Русский" },
 ]
 
 /**
