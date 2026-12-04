@@ -85,7 +85,34 @@ dev = [
 # The Knowledge Workbench Web UI is served by this FastAPI server. `web` is the
 # canonical extra; `api` is a backwards-compatible alias so an existing
 # `pip install "openkb[api]"` keeps working.
-web = ["fastapi", "uvicorn", "python-multipart"]
+#
+# Every entry is pinned exactly. The pip-based CI jobs (`container-smoke`,
+# `web-e2e`) install the built wheel with these extras and bypass uv.lock, so an
+# unpinned entry re-resolves on every run — that is how a fresh fastapi release
+# broke both boot jobs on 2026-12-04 (fastapi 0.165.1 calls
+# `opentelemetry._logs.get_logger()` positionally on every ASGI request;
+# opentelemetry-api 1.46.0 made those parameters keyword-only, so every request
+# raised TypeError inside site-packages). Vetting: docs/dependency-pins.md.
+#   fastapi==0.139.0        — the version uv.lock already resolves for `api`; its
+#                             `__call__` has no native-telemetry hook, so the otel
+#                             signature mismatch cannot recur on this line.
+#   starlette==1.0.0        — the version fastapi 0.139.0 is locked against; 1.10.0
+#                             deprecates `httpx` in TestClient and wants `httpx2`,
+#                             which the container boot smoke does not install.
+#   uvicorn==0.47.0,        — lock versions, unchanged; pinned so the boot jobs
+#   python-multipart==0.0.29  test what `check` tests.
+#   opentelemetry-api==1.45.2 — last release whose `get_logger()` still accepts the
+#                             positional call fastapi's telemetry makes; also what
+#                             google-api-core pulls into the all-extras install.
+#                             Pinning it keeps a future fastapi bump from
+#                             reintroducing the CI crash.
+web = [
+    "fastapi==0.139.0",
+    "starlette==1.0.0",
+    "uvicorn==0.47.0",
+    "python-multipart==0.0.29",
+    "opentelemetry-api==1.45.2",
+]
 api = ["openkb[web]"]
 # Cloud SDKs stay out of the core install. Tests mock the client and do not
 # import boto3, so CI's `uv sync --locked --extra dev --extra api` is unchanged.
