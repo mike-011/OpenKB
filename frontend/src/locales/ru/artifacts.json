@@ -5,10 +5,14 @@
   "graph": {
     "label": "Граф знаний",
     "empty": "Пока нет графа концепций для визуализации",
-    "subtitle_one": "{{count}} концепция · {{edges}} связей",
-    "subtitle_other": "{{count}} концепций · {{edges}} связей",
-    "subtitleWithTypes_one": "{{count}} концепция · {{edges}} связей · {{types}} типов",
-    "subtitleWithTypes_other": "{{count}} концепций · {{edges}} связей · {{types}} типов"
+    "subtitle_one": "{{count}} концепция · связи: {{edges}}",
+    "subtitle_few": "{{count}} концепции · связи: {{edges}}",
+    "subtitle_many": "{{count}} концепций · связи: {{edges}}",
+    "subtitle_other": "концепции: {{count}} · связи: {{edges}}",
+    "subtitleWithTypes_one": "{{count}} концепция · связи: {{edges}} · типы: {{types}}",
+    "subtitleWithTypes_few": "{{count}} концепции · связи: {{edges}} · типы: {{types}}",
+    "subtitleWithTypes_many": "{{count}} концепций · связи: {{edges}} · типы: {{types}}",
+    "subtitleWithTypes_other": "концепции: {{count}} · связи: {{edges}} · типы: {{types}}"
   },
   "skill": {
     "downloadError": "Не удалось скачать пакет навыка: {{error}}",
