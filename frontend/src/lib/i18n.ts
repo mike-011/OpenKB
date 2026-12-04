@@ -29,7 +29,7 @@ void i18n
   )
   .use(initReactI18next)
   .init({
-    fallbackLng: "zh",
+    fallbackLng: "en", // a skipped key shows English — never Chinese
     supportedLngs: [...SUPPORTED_LANGUAGES],
     ns: ["common"], // preload only the always-visible chrome; rest are lazy
     defaultNS: "common",
