@@ -394,8 +394,14 @@ function OverrideRow({
             value={draft}
             disabled={busy}
             onChange={(code) => {
+              // A pick is a deliberate choice and is persisted on EVERY pick.
+              // Do not gate it on `code !== effective`: `effective` is the
+              // server value, which is stale while another save is in flight,
+              // so the guard silently dropped picks made in that window and
+              // the in-flight save's response then snapped the picker back
+              // over them (#117).
               setDraft(code)
-              if (code !== effective) onSet(code)
+              onSet(code)
             }}
           />
         ) : (
