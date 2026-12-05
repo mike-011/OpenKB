@@ -37,7 +37,6 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #     Editor-Version: vscode/1.95.0
 #     Copilot-Integration-Id: vscode-chat
 
-<<<<<<< HEAD
 # Optional: Ollama-specific tuning for local models (issue #205).
 # Only applies when model is an ollama/... or ollama_chat/... model.
 # ollama:
