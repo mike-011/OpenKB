@@ -2,7 +2,7 @@ import i18n from "i18next"
 import { initReactI18next } from "react-i18next"
 import resourcesToBackend from "i18next-resources-to-backend"
 
-export const SUPPORTED_LANGUAGES = ["zh", "en"] as const
+export const SUPPORTED_LANGUAGES = ["en", "ru", "zh"] as const
 export type Language = (typeof SUPPORTED_LANGUAGES)[number]
 
 /** All namespaces. Only `common` is preloaded (see `ns` below); every other
@@ -29,7 +29,7 @@ void i18n
   )
   .use(initReactI18next)
   .init({
-    fallbackLng: "zh",
+    fallbackLng: "en", // a skipped key shows English — never Chinese
     supportedLngs: [...SUPPORTED_LANGUAGES],
     ns: ["common"], // preload only the always-visible chrome; rest are lazy
     defaultNS: "common",

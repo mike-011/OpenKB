@@ -1,0 +1,32 @@
+{
+  "card": { "done": "Создано", "open": "Открыть" },
+  "deck": { "subtitle": "HTML-презентация · {{name}}" },
+  "file": { "subtitle": "HTML-файл · {{name}}" },
+  "graph": {
+    "label": "Граф знаний",
+    "empty": "Пока нет графа концепций для визуализации",
+    "subtitle_one": "{{count}} концепция · связи: {{edges}}",
+    "subtitle_few": "{{count}} концепции · связи: {{edges}}",
+    "subtitle_many": "{{count}} концепций · связи: {{edges}}",
+    "subtitle_other": "концепции: {{count}} · связи: {{edges}}",
+    "subtitleWithTypes_one": "{{count}} концепция · связи: {{edges}} · типы: {{types}}",
+    "subtitleWithTypes_few": "{{count}} концепции · связи: {{edges}} · типы: {{types}}",
+    "subtitleWithTypes_many": "{{count}} концепций · связи: {{edges}} · типы: {{types}}",
+    "subtitleWithTypes_other": "концепции: {{count}} · связи: {{edges}} · типы: {{types}}"
+  },
+  "skill": {
+    "downloadError": "Не удалось скачать пакет навыка: {{error}}",
+    "body": "Навык создан в виде устанавливаемого каталога. Скачайте <0>.zip</0>, распакуйте его в папку skills вашего агента (Claude Code / Codex / Gemini CLI) — и навык готов к работе.",
+    "download": "Скачать пакет навыка (.zip)"
+  },
+  "unknown": "Неизвестный артефакт",
+  "previewUnsupported": "Предпросмотр для этого типа артефактов недоступен",
+  "loadError": "Не удалось загрузить артефакт: {{error}}",
+  "openError": "Не удалось открыть: {{error}}",
+  "downloadError": "Скачивание не удалось: {{error}}",
+  "panel": {
+    "resize": "Перетащите, чтобы изменить ширину",
+    "openTab": "Открыть в новой вкладке",
+    "download": "Скачать"
+  }
+}

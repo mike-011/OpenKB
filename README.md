@@ -129,6 +129,8 @@ openkb-web                       # serves the API + Workbench at http://127.0.0.
 
 Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
 
+The Workbench UI speaks English, Russian and Chinese — switch languages with the globe button in the top-right chrome (the cycle order is en → ru → zh). A label missing from a translation falls back to English, never Chinese. UI strings live in `frontend/src/locales/{en,ru,zh}/`, and `npm run i18n:check` (part of `npm run build`) keeps the bundles in sync: base keys are identical across the three locales, and every plural group carries exactly the forms its language needs (en `one/other`, ru `one/few/many/other`, zh `other`), so a count never falls back to English.
+
 > Working on the UI itself? Run the Vite dev server with `cd frontend && npm install && npm run dev` (it proxies `/api` to a running `openkb-web`), or `npm run build` to regenerate the bundled `openkb/web/`.
 
 ### Amazon S3

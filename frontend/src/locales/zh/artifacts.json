@@ -5,9 +5,7 @@
   "graph": {
     "label": "知识图谱",
     "empty": "暂无可视化的概念图谱",
-    "subtitle_one": "{{count}} 概念 · {{edges}} 关联",
     "subtitle_other": "{{count}} 概念 · {{edges}} 关联",
-    "subtitleWithTypes_one": "{{count}} 概念 · {{edges}} 关联 · {{types}} 类型",
     "subtitleWithTypes_other": "{{count}} 概念 · {{edges}} 关联 · {{types}} 类型"
   },
   "skill": {
