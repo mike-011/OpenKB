@@ -15,7 +15,8 @@ import {
 import type { SseEvent } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
-import { UnLanguageDatalist, UN_LANG_LIST_ID } from '@/components/UnLanguageDatalist'
+import LanguageSelect from '@/components/LanguageSelect'
+import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -254,7 +255,10 @@ function KbConfigSection({ kb }: { kb: string }) {
         effective={config.language}
         globalValue={config.global_values.language}
         busy={busy}
-        onSet={(v) => setOverride('language', v.trim() === '' ? null : v.trim())}
+        // Language values are normalised to ISO 639-1 codes on the way in (the
+        // picker only emits codes; a legacy seed like "English" is recognised
+        // and stored as "en" — see #95/AC6).
+        onSet={(v) => setOverride('language', v.trim() === '' ? null : languageCode(v.trim()))}
         onRevert={() => setOverride('language', null)}
       />
       <OverrideRow
@@ -351,16 +355,25 @@ function OverrideRow({
   const [draft, setDraft] = useState(effective)
   useEffect(() => setDraft(effective), [effective])
 
+  // The language row shows names, never raw codes (helpers show names — design
+  // contract): both the inherited badge and the override picker map the stored
+  // value through languageName/LanguageSelect.
+  const shown = (v: string) => (field === 'language' ? languageName(v) : v)
+
   const inheritedBadge =
     source === 'global'
-      ? t('kbSettings:inheritGlobal', { value: globalValue ?? effective })
-      : t('kbSettings:inheritDefault', { value: effective })
+      ? t('kbSettings:inheritGlobal', { value: shown(globalValue ?? effective) })
+      : t('kbSettings:inheritDefault', { value: shown(effective) })
 
   return (
     <div>
-      {field === 'language' && <UnLanguageDatalist />}
       <div className="flex items-center justify-between">
-        <label className="text-[12px] font-medium text-muted-foreground">{label}</label>
+        <label
+          htmlFor={field === 'language' ? 'kb-language' : undefined}
+          className="text-[12px] font-medium text-muted-foreground"
+        >
+          {label}
+        </label>
         <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
           {t('kbSettings:override')}
           <Switch
@@ -372,9 +385,22 @@ function OverrideRow({
         </span>
       </div>
       {overridden ? (
+        field === 'language' ? (
+          // Same closed picker as Settings → General: names as labels, ISO
+          // 639-1 codes as values, persisted on every pick (a select change is
+          // a deliberate choice — there is no blur commit to defer to).
+          <LanguageSelect
+            id="kb-language"
+            value={draft}
+            disabled={busy}
+            onChange={(code) => {
+              setDraft(code)
+              if (code !== effective) onSet(code)
+            }}
+          />
+        ) : (
         <input
           type={numeric ? 'number' : 'text'}
-          list={field === 'language' ? UN_LANG_LIST_ID : undefined}
           value={draft}
           disabled={busy}
           onChange={(e) => setDraft(e.target.value)}
@@ -397,6 +423,7 @@ function OverrideRow({
           }}
           className="mt-1.5 w-full h-9 rounded-md border border-input bg-transparent px-3 text-[13px] font-mono2 outline-none focus-visible:ring-2 focus-visible:ring-ring focus:border-accent-brand"
         />
+        )
       ) : (
         <div
           data-field={field}

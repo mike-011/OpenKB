@@ -303,7 +303,7 @@ OpenKB settings are initialized by `openkb init` and stored in `.openkb/config.y
 
 ```yaml
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
-language: en                     # Wiki output language
+language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 ```
 

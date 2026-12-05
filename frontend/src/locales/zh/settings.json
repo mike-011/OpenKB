@@ -20,7 +20,7 @@
     "undoClear": "撤销"
   },
   "general": {
-    "langDesc": "写入编译 prompt 的输出语言，例如 en / 中文 / 日本語",
+    "langDesc": "编译器撰写 wiki 所用的语言，从列表中选择。",
     "entityTypesDesc": "编译时为抽取出的实体分类所用的类型词表；各知识库可在其设置中继承或覆盖。",
     "entityTypesNote": "改动仅影响之后的重新编译；已有实体页会保留其当前类型。",
     "kbRootLabel": "知识库根目录",
