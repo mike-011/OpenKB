@@ -212,13 +212,20 @@ const KB_CONFIG = {
 
 const FIXTURE_KB = "alpha_kb_00000000000000000001";
 
-async function mockKbDialog(page: Page): Promise<Array<Record<string, unknown>>> {
+async function mockKbDialog(
+  page: Page,
+  /** Hold every PATCH response this long (uniform and order-preserving — a
+   *  slow server, not a reordering one) so a test can act while a save is
+   *  still in flight. */
+  patchHoldMs = 0,
+): Promise<Array<Record<string, unknown>>> {
   const patches: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/kb/config*", async (route) => {
     const req = route.request();
     if (req.method() === "PATCH") {
       const body = req.postDataJSON();
       patches.push(body);
+      if (patchHoldMs) await new Promise((r) => setTimeout(r, patchHoldMs));
       await route.fulfill({
         json: {
           ...KB_CONFIG,
@@ -290,4 +297,49 @@ test("KB override language: same picker, badge shows the language name (AC5)", a
   expect(patches[patches.length - 1]).toMatchObject({
     config: { language: "ru" },
   });
+});
+
+// Regression spring (#117): a pick made while another save is in flight must
+// be APPLIED (persisted after the in-flight save) or VISIBLY IGNORED (the
+// control disabled) — never silently swallowed. Before the fix the onChange
+// guard `code !== effective` dropped such a pick: `effective` is the pre-save
+// server value while a save is in flight, so the pick looked like a no-op and
+// the in-flight save's response then snapped the picker back over it.
+test("KB override language: a pick during an in-flight save is applied, never swallowed (#117)", async ({
+  page,
+}) => {
+  // Uniform 250 ms hold per PATCH: a wide, order-preserving in-flight window.
+  const patches = await mockKbDialog(page, 250);
+  await page.goto(`/#/kb/${FIXTURE_KB}`);
+  await page.getByRole("button", { name: "Knowledge base settings" }).click();
+
+  // Save #1 seeds the override with the inherited value ("en").
+  await page
+    .getByRole("switch", { name: "Override Wiki output language for this KB" })
+    .click();
+  const lang = page.getByLabel("Wiki output language", { exact: true });
+  await expect(lang).toHaveValue("en");
+
+  // Save #2: pick "ru" — it goes in flight immediately…
+  await lang.selectOption("ru");
+  // …and while it runs the picker VISIBLY ignores input (disabled = the
+  // "visibly ignored" half of the contract).
+  await expect(lang).toBeDisabled();
+
+  // But a change event already on its way when the save started (the
+  // pre-disable render window) must never be SILENTLY swallowed: deliver one
+  // straight to the control, exactly as a slipped event would arrive.
+  await lang.evaluate((el) => {
+    const sel = el as HTMLSelectElement;
+    sel.value = "en";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  // The slipped pick is APPLIED: saves land in pick order and the picker
+  // settles on the LAST pick. (`patches` fills via the network round-trip —
+  // poll it, never sample synchronously.)
+  await expect
+    .poll(() => patches.map((p) => (p.config as { language?: string }).language))
+    .toEqual(["en", "ru", "en"]);
+  await expect(lang).toHaveValue("en");
 });
