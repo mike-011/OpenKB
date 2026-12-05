@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// i18n guard — fails the build on any of four regressions:
+// i18n guard — fails the build on any of five regressions:
 //   (1) a Chinese (CJK) literal in `src/**/*.{ts,tsx}` that is NOT a comment
 //       and NOT a locale JSON — i.e. a hardcoded UI string that skipped t().
 //   (2) key drift between `src/locales/en/<ns>.json` and ANY other locale
@@ -19,6 +19,11 @@
 //   (4) English leaking into the ru UI at any plural count: a runtime i18next
 //       probe renders every plural group at counts 1/2/5 (one/few/many) in ru
 //       and en and fails when ru ever equals the en string.
+//   (5) the transposed brand `IndexPage` in any locale value (every leaf
+//       string in `src/locales/*/*.json`, all locales, en included) — the
+//       product is PageIndex; the transposed form appeared in
+//       `ru/common.json:16` (PR #111) and must never ship again. Pinned to
+//       this one literal — no wording pins.
 //
 // Comment-aware: strips `//`, `/* */`, JSDoc `* ` (inside a block), and JSX
 // `{/* */}` (the `/* */` inside the braces) before scanning, while KEEPING
@@ -290,6 +295,30 @@ if (pluralGroups.length && existsSync(join(LOCALES, "ru"))) {
   }
 }
 
+// ---- Check 5: brand spelling — PageIndex, never the transposition ----------
+// The product is PageIndex; the transposed form `IndexPage` appeared in
+// ru/common.json:16 (PR #111) and must never ship again. Every leaf string
+// value in every locale (en included) is checked against this one literal.
+const brandErrors = []
+const localeDirs = readdirSync(LOCALES).filter((d) =>
+  statSync(join(LOCALES, d), { throwIfNoEntry: false })?.isDirectory(),
+)
+for (const lng of localeDirs) {
+  for (const f of readdirSync(join(LOCALES, lng)).filter((f) => f.endsWith(".json"))) {
+    const ns = f.slice(0, -5)
+    const scanBrand = (v, path) => {
+      if (typeof v === "string") {
+        if (v.includes("IndexPage")) brandErrors.push(`${lng}/${f}: ${ns}.${path}`)
+      } else if (Array.isArray(v)) {
+        v.forEach((item, i) => scanBrand(item, `${path}[${i}]`))
+      } else if (v && typeof v === "object") {
+        for (const [k, child] of Object.entries(v)) scanBrand(child, path ? `${path}.${k}` : k)
+      }
+    }
+    scanBrand(JSON.parse(readFileSync(join(LOCALES, lng, f), "utf8")), "")
+  }
+}
+
 // ---- Report ----------------------------------------------------------------
 let failed = false
 if (leftovers.length) {
@@ -324,8 +353,16 @@ if (pluralProbeErrors.length) {
   console.error("")
 }
 
+if (brandErrors.length) {
+  failed = true
+  console.error('i18n guard: transposed brand "IndexPage" in locale value(s) — the product is PageIndex.\n')
+  for (const e of brandErrors) console.error("  " + e)
+  console.error("")
+}
+
 if (failed) process.exit(1)
 console.log(
   `i18n guard: OK (no leftover UI CJK; base keys identical to en for ${otherLocales.join(", ")}; ` +
-    "plural groups carry exactly the categories each locale needs; ru plurals ≠ en at counts 1/2/5; fallback = en).",
+    "plural groups carry exactly the categories each locale needs; ru plurals ≠ en at counts 1/2/5; " +
+    "no transposed brand (PageIndex) in any locale value; fallback = en).",
 )
