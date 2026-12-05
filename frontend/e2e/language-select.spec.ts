@@ -294,9 +294,13 @@ test("KB override language: same picker, badge shows the language name (AC5)", a
   expect(await lang.locator("option").allTextContents()).toEqual(AUTONYMS);
 
   await lang.selectOption("ru");
-  expect(patches[patches.length - 1]).toMatchObject({
-    config: { language: "ru" },
-  });
+  // The save is a network round-trip: wait for it to land instead of sampling
+  // `patches` synchronously right after selectOption — that sampling race is
+  // what red-ed main (CI run 47451447742: under 2-worker load the assertion ran
+  // before the "ru" PATCH was recorded and saw the previous, "en" patch).
+  await expect
+    .poll(() => patches[patches.length - 1])
+    .toMatchObject({ config: { language: "ru" } });
 });
 
 // Regression spring (#117): a pick made while another save is in flight must
