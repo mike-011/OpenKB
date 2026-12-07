@@ -40,8 +40,8 @@ openkb init
   `gemini/gemini-3-flash-preview`).
 - **LLM API key** — hidden input; if you provide one it's written to `.env` with
   `0600` permissions. Press Enter to skip and set it later.
-- **Language** — the output language for your wiki. Any language works; e.g.
-  `en` (English), `ru` (Russian), `es` (Spanish), `fr` (French), `ar` (Arabic).
+- **Language** — the output language for your wiki, chosen from the list:
+  `en` (English), `ru` (Russian).
 
 Skip the prompts entirely with flags — handy in scripts:
 
