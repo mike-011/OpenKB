@@ -42,7 +42,6 @@
     "toggleAria": "Тема: {{label}}"
   },
   "language": {
-    "zh": "中文",
     "en": "English",
     "ru": "Русский",
     "toggleTitle": "Язык: {{label}} (нажмите, чтобы переключить)",

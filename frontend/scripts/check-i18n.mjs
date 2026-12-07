@@ -3,12 +3,12 @@
 //   (1) a Chinese (CJK) literal in `src/**/*.{ts,tsx}` that is NOT a comment
 //       and NOT a locale JSON — i.e. a hardcoded UI string that skipped t().
 //   (2) key drift between `src/locales/en/<ns>.json` and ANY other locale
-//       (e.g. zh, ru) — a missing key silently falls back, so every direction
+//       (e.g. ru) — a missing key silently falls back, so every direction
 //       matters. Plural-aware: plain keys must match byte-for-byte, while a
 //       plural group (`docs.pages_one` & friends) compares its BASE key across
 //       locales and must carry EXACTLY the suffix categories the language
 //       needs (`Intl.PluralRules`; i18next v26 selects the same suffixes):
-//       en one/other, ru one/few/many/other, zh other. A missing form silently
+//       en one/other, ru one/few/many/other. A missing form silently
 //       falls back to English (the `2 pages` defect); an extra form is dead
 //       weight that only byte-identical key sets used to justify.
 //   (3) broken supported-locale wiring in `src/lib/i18n.ts`: every
@@ -228,7 +228,6 @@ if (fbLng !== "en") {
 if (fbLng && existsSync(join(LOCALES, "ru", "common.json"))) {
   const { createInstance } = await import("i18next")
   const enCommon = JSON.parse(readFileSync(join(LOCALES, "en", "common.json"), "utf8"))
-  const zhCommon = JSON.parse(readFileSync(join(LOCALES, "zh", "common.json"), "utf8"))
   const ruCommon = JSON.parse(readFileSync(join(LOCALES, "ru", "common.json"), "utf8"))
   if (ruCommon.nav && typeof ruCommon.nav === "object") {
     delete ruCommon.nav.kbs // simulate a key skipped in the active locale
@@ -237,10 +236,10 @@ if (fbLng && existsSync(join(LOCALES, "ru", "common.json"))) {
   await probe.init({
     lng: "ru",
     fallbackLng: fbLng,
-    supportedLngs: ["en", "ru", "zh"],
+    supportedLngs: ["en", "ru"],
     ns: ["common"],
     defaultNS: "common",
-    resources: { en: { common: enCommon }, ru: { common: ruCommon }, zh: { common: zhCommon } },
+    resources: { en: { common: enCommon }, ru: { common: ruCommon } },
     interpolation: { escapeValue: false },
   })
   const got = probe.t("nav.kbs")
@@ -275,7 +274,7 @@ if (pluralGroups.length && existsSync(join(LOCALES, "ru"))) {
   await probe.init({
     lng: "ru",
     fallbackLng: "en",
-    supportedLngs: ["en", "ru", "zh"],
+    supportedLngs: ["en", "ru"],
     ns: nss,
     defaultNS: nss[0],
     resources,
