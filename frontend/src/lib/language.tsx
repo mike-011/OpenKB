@@ -10,7 +10,9 @@ const LanguageCtx = createContext<{
   setLanguage: (l: Language) => void
 } | null>(null)
 
-/** Initial language: a stored choice wins; else browser/OS (anything starting
+/** Initial language: a stored choice wins — but only when it is one of
+ * SUPPORTED_LANGUAGES; an unsupported stored value (e.g. left behind by a
+ * removed locale) falls through to browser/OS detection (anything starting
  * "ru" → ru, else en — `en` is the fallback language of the app).
  * Detection only picks the INITIAL value. */
 function detectInitial(): Language {
