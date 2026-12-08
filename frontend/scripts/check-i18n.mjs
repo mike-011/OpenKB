@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 // i18n guard — fails the build on any of five regressions:
-//   (1) a Chinese (CJK) literal in `src/**/*.{ts,tsx}` that is NOT a comment
+//   (1) a CJK literal in `src/**/*.{ts,tsx}` that is NOT a comment
 //       and NOT a locale JSON — i.e. a hardcoded UI string that skipped t().
 //   (2) key drift between `src/locales/en/<ns>.json` and ANY other locale
-//       (e.g. zh, ru) — a missing key silently falls back, so every direction
+//       (e.g. ru) — a missing key silently falls back, so every direction
 //       matters. Plural-aware: plain keys must match byte-for-byte, while a
 //       plural group (`docs.pages_one` & friends) compares its BASE key across
 //       locales and must carry EXACTLY the suffix categories the language
 //       needs (`Intl.PluralRules`; i18next v26 selects the same suffixes):
-//       en one/other, ru one/few/many/other, zh other. A missing form silently
+//       en one/other, ru one/few/many/other. A missing form silently
 //       falls back to English (the `2 pages` defect); an extra form is dead
 //       weight that only byte-identical key sets used to justify.
 //   (3) broken supported-locale wiring in `src/lib/i18n.ts`: every
-//       SUPPORTED_LANGUAGES code must ship a locale dir, and `fallbackLng`
-//       must stay `"en"` — a skipped key then shows English, never Chinese.
+//       SUPPORTED_LANGUAGES code must ship a locale dir, every locale dir
+//       must be a SUPPORTED_LANGUAGES code (a stray dir fails the build), and
+//       `fallbackLng` must stay `"en"` — a skipped key then shows English.
 //       A runtime probe re-resolves a deliberately removed ru key through the
 //       real i18next + real locale JSONs to prove the fallback at run time.
 //   (4) English leaking into the ru UI at any plural count: a runtime i18next
@@ -27,8 +28,8 @@
 //
 // Comment-aware: strips `//`, `/* */`, JSDoc `* ` (inside a block), and JSX
 // `{/* */}` (the `/* */` inside the braces) before scanning, while KEEPING
-// string-literal and JSX-text content — so a Chinese string literal or a raw
-// Chinese JSX text node is still caught. ESM; run from `frontend/`; the only
+// string-literal and JSX-text content — so a CJK string literal or a raw
+// CJK JSX text node is still caught. ESM; run from `frontend/`; the only
 // extra import is `i18next` itself (already a runtime dependency).
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
@@ -202,10 +203,12 @@ for (const f of readdirSync(enDir).filter((f) => f.endsWith(".json"))) {
 
 // ---- Check 3: supported UI locales + English fallback (pin + probe) ---------
 // The switcher's languages live in `SUPPORTED_LANGUAGES` (src/lib/i18n.ts) and
-// each must ship a full locale dir. `fallbackLng` must stay "en": a skipped key
-// then shows English, never Chinese (the old zh fallback leaked hieroglyphs
-// into non-Chinese UIs). The probe proves it at run time through the real
-// i18next resolver with the real locale JSONs.
+// each must ship a full locale dir; the reverse must hold too — every dir
+// under `src/locales/` must be a supported language, so a removed locale's
+// leftovers can never sneak back into the build. `fallbackLng` must stay
+// "en": a skipped key then shows English (the fallback contract). The probe
+// proves it at run time through the real i18next resolver with the real
+// locale JSONs.
 const wiringErrors = []
 const i18nSrc = readFileSync(join(SRC, "lib", "i18n.ts"), "utf8")
 const sup = i18nSrc.match(/SUPPORTED_LANGUAGES = \[([^\]]*)\]/)
@@ -216,19 +219,27 @@ for (const c of codes) {
     wiringErrors.push(`src/locales/${c}: locale dir missing for supported language "${c}"`)
   }
 }
+for (const d of readdirSync(LOCALES)) {
+  if (!statSync(join(LOCALES, d), { throwIfNoEntry: false })?.isDirectory()) continue
+  if (!codes.includes(d)) {
+    wiringErrors.push(
+      `src/locales/${d}: stray locale dir — not in SUPPORTED_LANGUAGES [${codes.join(", ")}]; ` +
+        "every locale dir must be a supported language (remove it or wire it up)",
+    )
+  }
+}
 const fb = i18nSrc.match(/fallbackLng:\s*"([a-z-]+)"/)
 const fbLng = fb ? fb[1] : null
 if (fbLng !== "en") {
   wiringErrors.push(
-    `src/lib/i18n.ts: fallbackLng must be "en" (got ${fbLng ? `"${fbLng}"` : "none"}) — a skipped key must fall back to English, never Chinese`,
+    `src/lib/i18n.ts: fallbackLng must be "en" (got ${fbLng ? `"${fbLng}"` : "none"}) — a skipped key must fall back to English`,
   )
 }
 // Runtime probe: remove a key from the ACTIVE locale and re-resolve it — the
-// answer must be the English value (fallback = en), never the Chinese one.
+// answer must be the English value (fallback = en), never a raw key.
 if (fbLng && existsSync(join(LOCALES, "ru", "common.json"))) {
   const { createInstance } = await import("i18next")
   const enCommon = JSON.parse(readFileSync(join(LOCALES, "en", "common.json"), "utf8"))
-  const zhCommon = JSON.parse(readFileSync(join(LOCALES, "zh", "common.json"), "utf8"))
   const ruCommon = JSON.parse(readFileSync(join(LOCALES, "ru", "common.json"), "utf8"))
   if (ruCommon.nav && typeof ruCommon.nav === "object") {
     delete ruCommon.nav.kbs // simulate a key skipped in the active locale
@@ -237,10 +248,10 @@ if (fbLng && existsSync(join(LOCALES, "ru", "common.json"))) {
   await probe.init({
     lng: "ru",
     fallbackLng: fbLng,
-    supportedLngs: ["en", "ru", "zh"],
+    supportedLngs: ["en", "ru"],
     ns: ["common"],
     defaultNS: "common",
-    resources: { en: { common: enCommon }, ru: { common: ruCommon }, zh: { common: zhCommon } },
+    resources: { en: { common: enCommon }, ru: { common: ruCommon } },
     interpolation: { escapeValue: false },
   })
   const got = probe.t("nav.kbs")
@@ -250,7 +261,7 @@ if (fbLng && existsSync(join(LOCALES, "ru", "common.json"))) {
     )
   }
   if (CJK.test(got)) {
-    wiringErrors.push(`fallback probe: Chinese text leaked into a non-Chinese UI: ${JSON.stringify(got)}`)
+    wiringErrors.push(`fallback probe: CJK text leaked into the UI: ${JSON.stringify(got)}`)
   }
 }
 
@@ -275,7 +286,7 @@ if (pluralGroups.length && existsSync(join(LOCALES, "ru"))) {
   await probe.init({
     lng: "ru",
     fallbackLng: "en",
-    supportedLngs: ["en", "ru", "zh"],
+    supportedLngs: ["en", "ru"],
     ns: nss,
     defaultNS: nss[0],
     resources,
@@ -323,8 +334,8 @@ for (const lng of localeDirs) {
 let failed = false
 if (leftovers.length) {
   failed = true
-  console.error("i18n guard: hardcoded Chinese UI literal(s) found outside locale files.")
-  console.error("Move the string into src/locales/{zh,en}/<ns>.json and wrap it with t().\n")
+  console.error("i18n guard: hardcoded CJK UI literal(s) found outside locale files.")
+  console.error("Move the string into src/locales/{en,ru}/<ns>.json and wrap it with t().\n")
   for (const l of leftovers) console.error("  " + l)
   console.error("")
 }
@@ -362,7 +373,8 @@ if (brandErrors.length) {
 
 if (failed) process.exit(1)
 console.log(
-  `i18n guard: OK (no leftover UI CJK; base keys identical to en for ${otherLocales.join(", ")}; ` +
+  `i18n guard: OK (locales: ${codes.join(", ")} — no stray locale dir outside SUPPORTED_LANGUAGES; ` +
+    `no leftover UI CJK; base keys identical to en for ${otherLocales.join(", ")}; ` +
     "plural groups carry exactly the categories each locale needs; ru plurals ≠ en at counts 1/2/5; " +
     "no transposed brand (PageIndex) in any locale value; fallback = en).",
 )

@@ -10,8 +10,10 @@ const LanguageCtx = createContext<{
   setLanguage: (l: Language) => void
 } | null>(null)
 
-/** Initial language: a stored choice wins; else browser/OS (anything starting
- * "zh" → zh, "ru" → ru, else en — `en` is the fallback language of the app).
+/** Initial language: a stored choice wins — but only when it is one of
+ * SUPPORTED_LANGUAGES; an unsupported stored value (e.g. left behind by a
+ * removed locale) falls through to browser/OS detection (anything starting
+ * "ru" → ru, else en — `en` is the fallback language of the app).
  * Detection only picks the INITIAL value. */
 function detectInitial(): Language {
   const stored = localStorage.getItem(KEY)
@@ -19,7 +21,6 @@ function detectInitial(): Language {
     return stored as Language
   }
   const nav = (navigator.languages?.[0] ?? navigator.language ?? "").toLowerCase()
-  if (nav.startsWith("zh")) return "zh"
   if (nav.startsWith("ru")) return "ru"
   return "en"
 }
@@ -46,7 +47,7 @@ export function useLanguage() {
   return ctx
 }
 
-/** Language toggle icon button (cycles en → ru → zh — the order the locales
+/** Language toggle icon button (cycles en → ru — the order the locales
  * are listed in SUPPORTED_LANGUAGES). Same `h-8 w-8` shape as ThemeToggle;
  * slots into App.tsx's top-right chrome pill next to it. */
 export function LanguageToggle({ className }: { className?: string }) {
