@@ -1,17 +1,6 @@
 <div align="center">
 
-<a href="https://openkb.ai">
-  <img src="https://docs.pageindex.ai/images/openkb.png" alt="OpenKB (by PageIndex)" />
-</a>
-
-<br />
-<br />
-
-<p align="center">
-<a href="https://trendshift.io/repositories/26145" target="_blank"><img src="https://trendshift.io/api/badge/repositories/26145" alt="VectifyAI%2FOpenKB | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-</p>
-
-# OpenKB: Open LLM Knowledge Base
+# Fork: OpenKB CE by sysadmins | <a href="https://trendshift.io/repositories/26145" target="_blank" alt="VectifyAI%2FOpenKB | Trendshift"> OpenKB: Open LLM Knowledge Base </a>
 
 <p align="center"><i>Scale to long documents  •  Reasoning-based retrieval  •  Native multi-modality  •  No Vector DB</i></p>
 
