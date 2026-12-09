@@ -88,8 +88,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_DEV_URL: ${{ secrets.TELEGRAM_DEV_URL }}
           TELEGRAM_PROD_URL: ${{ secrets.TELEGRAM_PROD_URL }}
-          TELEGRAM_CHAT_ID: "-1003577324021"
-          TELEGRAM_THREAD_ID: "2681"
+          TELEGRAM_CHAT_ID: "-1005935743852"
+          TELEGRAM_THREAD_ID: "3"
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           # Release gate for the PROD label: the triggering build's branch /

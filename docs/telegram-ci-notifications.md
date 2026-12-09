@@ -1,7 +1,9 @@
 # Telegram CI notifications (#101)
 
-Every completed GitHub Actions run posts one message to the owner's Telegram
-group + topic — **for any conclusion**, never silently. Implemented by
+Every completed GitHub Actions run posts one message to the owner's dedicated
+Telegram **alerts group + topic** (moved there from the work topic on the
+owner's request — issue #120) — **for any conclusion**, never silently.
+Implemented by
 [`.github/workflows/telegram-notify.yml`](../.github/workflows/telegram-notify.yml)
 + [`../.github/scripts/telegram_notify.py`](../.github/scripts/telegram_notify.py);
 behaviour is pinned down by `tests/test_telegram_notify.py` (40 tests).
