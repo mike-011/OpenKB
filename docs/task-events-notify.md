@@ -2,8 +2,9 @@
 
 LLM-free Telegram notifications for task events in this repository — **fully
 deterministic** (no model calls, no tokens), plain text, delivered to the
-owner's dedicated **alerts group + topic** (same destination as the CI alerts,
-see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)). Two
+owner's dedicated **alerts group + TASKS topic** (thread 23 — split from the
+CI alerts topic (thread 3) per owner decision 2026-12-10, see
+[`telegram-ci-notifications.md`](telegram-ci-notifications.md)). Two
 paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
 pinned down by `tests/test_task_events.py` (40 tests).
 
