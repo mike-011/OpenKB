@@ -16,10 +16,13 @@ name: Publish to PyPI
 # fails after PyPI publish succeeded, manually create the missing GitHub
 # Release with `gh release create vX.Y.Z`.
 
+# Manual only: this fork cannot publish under the upstream `openkb` name on
+# PyPI (@see VectifyAI/OpenKB owns it). Re-enable tag-based publishing once the
+# package is renamed (e.g. openkb-ce) and a PyPI trusted publisher for this
+# repository exists. Until then the workflow stays here as a reference and runs
+# on explicit dispatch only.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
 
 jobs:
   publish:
