@@ -16,4 +16,5 @@
 !local-llm/**/*.json
 !i18n-review-checklist.md
 !telegram-ci-notifications.md
+!task-events-notify.md
 !dependency-pins.md

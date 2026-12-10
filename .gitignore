@@ -31,6 +31,9 @@ examples/docs/
 /openkb/web/
 web/
 
+# task-event watcher state (#122) — CI cache state, local runs scratch
+board-state/
+
 # build versioning artifacts (#81) — build-host state / baked stamp
 .build-counter
 openkb/_build_stamp
