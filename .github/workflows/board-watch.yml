@@ -75,7 +75,7 @@ jobs:
           OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: "-1005935743852"
-          TELEGRAM_THREAD_ID: "3"
+          TELEGRAM_THREAD_ID: "23"
           STATE_PATH: board-state/state.json
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
