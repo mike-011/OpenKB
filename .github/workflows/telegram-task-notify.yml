@@ -1,0 +1,53 @@
+name: Telegram task notify
+
+# Notifies the owner's Telegram alerts group/topic the moment ANY issue is
+# opened -- regardless of assignee (owner spec, #122). Fully deterministic,
+# zero LLM. Message (plain text, letter-exact):
+#
+#   🆕 New issue
+#   #<N> <title>
+#   <html_url>
+#
+# The format lives in scripts/task_events.py (unit-tested by
+# tests/test_task_events.py); setup and details: docs/task-events-notify.md.
+#
+# This workflow is NOT a source of the "Telegram notify" workflow_run trigger
+# (that one only watches CI / Publish to PyPI), so no notification loop exists.
+
+on:
+  issues:
+    types: [opened]
+
+# Least-privilege: the job only checks out the repo (for the script) and calls
+# the Telegram Bot API -- it writes nothing.
+permissions:
+  contents: read
+
+# One run per issue; never cancelled by a later event (a dropped notification
+# is worse than a slightly late one).
+concurrency:
+  group: telegram-task-notify-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        with:
+          persist-credentials: false
+
+      # TELEGRAM_BOT_TOKEN is referenced ONLY through the secrets context --
+      # never echoed, never written anywhere. chat/thread target the alerts
+      # group/topic (same as the CI alerts after PR #121).
+      - name: Send new-issue notification
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: "-1005935743852"
+          TELEGRAM_THREAD_ID: "3"
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          set -euo pipefail
+          python3 scripts/task_events.py new-issue

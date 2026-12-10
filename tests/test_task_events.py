@@ -1,0 +1,417 @@
+"""Tests for the deterministic task-event notification script (#122).
+
+Loaded straight from ``scripts/task_events.py`` (it is tooling, not package
+code) so the exact file the workflows run is what gets tested. Pure unit
+tests: no network, no Telegram, no GitHub.
+
+Message shapes (letter-exact, plain text):
+
+    🆕 New issue                🔀 Status change
+    #<N> <title>                #<N> <title>
+    <html_url>                  <old column> -> <new column>
+                                <html_url>
+
+    ⚠️ Repo idle 45+ days
+    Scheduled workflows auto-disable at 60 days of inactivity!
+    Notifications will stop on <date>
+
+Diff rules pinned here: move detected / no-move silent / baseline silent /
+add-remove silent / unset<->column silent / title-only change silent.
+Inactivity rules pinned here: 45-day threshold, stop date = today + 15 days
+(the owner's "idle_day + 15 days from today"), daily (24h) dedupe.
+
+Fixture values come from the approved fake pools (docs/golden-principles.md:
+Harry Potter + footballer names, ``example-org/example-repo``-style repos,
+fictional domains, LAN 192.168.0.x) -- never this repo's real infrastructure.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "task_events.py"
+_spec = importlib.util.spec_from_file_location("task_events", _SCRIPT)
+assert _spec is not None and _spec.loader is not None
+te = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(te)
+
+# Approved fake-pool fixtures (never real infra).
+TITLE_ONE = "Hermione: fix Polyjuice retry backoff"
+TITLE_TWO = "Ronaldo: offside-trap regression in sync"
+TITLE_RENAMED = "Dumbledore: Polyjuice retry backoff review"
+URL_ONE = "https://github.com/example-org/example-repo/issues/7"
+URL_TWO = "https://github.com/example-org/example-repo/issues/8"
+KEY_ONE = "PVTI_FAKE_1"
+KEY_TWO = "PVTI_FAKE_2"
+
+NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+TODAY = NOW.date()
+
+BOARD = "Backlog"
+READY = "Ready"
+IN_PROGRESS = "In progress"
+
+
+def _item(number=7, title=TITLE_ONE, url=URL_ONE, status=BOARD):
+    return {"number": number, "title": title, "url": url, "status": status}
+
+
+def _response(nodes):
+    return {
+        "data": {
+            "user": {
+                "projectV2": {
+                    "items": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": nodes,
+                    }
+                }
+            }
+        }
+    }
+
+
+def _node(key, number=7, title=TITLE_ONE, url=URL_ONE, status=BOARD, other_field=None):
+    values = []
+    if status is not None:
+        values.append({"name": status, "field": {"name": "Status"}})
+    if other_field is not None:
+        values.append({"name": other_field, "field": {"name": "Priority"}})
+    return {
+        "id": key,
+        "content": {"number": number, "title": title, "url": url},
+        "fieldValues": {"nodes": values},
+    }
+
+
+# --- message formats (letter-exact) -----------------------------------------
+
+
+def test_new_issue_message_is_letter_exact():
+    text = te.format_new_issue(7, TITLE_ONE, URL_ONE)
+    assert text == "\U0001f195 New issue\n#7 Hermione: fix Polyjuice retry backoff\n" + URL_ONE
+
+
+def test_new_issue_message_keeps_title_verbatim():
+    messy = 'Messi & <Sons>: 100% "quoted" fix'
+    assert te.format_new_issue(9, messy, URL_TWO) == f"\U0001f195 New issue\n#9 {messy}\n{URL_TWO}"
+
+
+def test_status_change_message_is_letter_exact():
+    text = te.format_status_change(7, TITLE_ONE, BOARD, IN_PROGRESS, URL_ONE)
+    assert text == (
+        "\U0001f500 Status change\n"
+        "#7 Hermione: fix Polyjuice retry backoff\n"
+        "Backlog -> In progress\n" + URL_ONE
+    )
+
+
+def test_status_change_arrow_is_plain_ascii_arrow():
+    text = te.format_status_change(8, TITLE_TWO, READY, BOARD, URL_TWO)
+    assert text.split("\n")[2] == "Ready -> Backlog"
+
+
+def test_idle_warning_message_is_letter_exact():
+    text = te.format_idle_warning(date(2026, 12, 10))
+    assert text == (
+        "\u26a0\ufe0f Repo idle 45+ days\n"
+        "Scheduled workflows auto-disable at 60 days of inactivity!\n"
+        "Notifications will stop on 2026-12-25"
+    )
+
+
+def test_idle_warning_stop_date_is_fifteen_days_from_today():
+    assert te.warning_stop_date(date(2026, 12, 10)) == date(2026, 12, 25)
+    assert te.warning_stop_date(date(2027, 1, 31)) == date(2027, 2, 15)
+
+
+def test_warning_stop_offset_matches_the_owner_formula():
+    # "idle_day + 15 days from today": trigger at idle day 45 + 15 = the
+    # 60-day auto-disable limit -- the offset must stay 15.
+    assert te.IDLE_THRESHOLD_DAYS + te.IDLE_STOP_OFFSET_DAYS == 60
+
+
+def test_message_first_lines_are_locked_codepoints():
+    assert te.NEW_ISSUE_LINE == "\U0001f195 New issue"
+    assert te.STATUS_CHANGE_LINE == "\U0001f500 Status change"
+    assert te.IDLE_WARNING_LINE == "\u26a0\ufe0f Repo idle 45+ days"
+
+
+def test_payload_is_plain_text_without_parse_mode():
+    payload = te.build_payload("-1001234567890", "111", "hello")
+    assert payload == {"chat_id": "-1001234567890", "text": "hello", "message_thread_id": 111}
+    assert "parse_mode" not in payload
+
+
+def test_payload_omits_thread_when_not_given():
+    payload = te.build_payload("-1001234567890", "", "hello")
+    assert "message_thread_id" not in payload
+
+
+# --- diff logic -------------------------------------------------------------
+
+
+def test_move_detected_produces_exactly_one_message():
+    messages, state = te.plan_run(
+        {"items": {KEY_ONE: _item(status=BOARD)}, "idle_warning_at": None},
+        {KEY_ONE: _item(status=IN_PROGRESS)},
+        idle_days=0,
+        now=NOW,
+    )
+    assert messages == [
+        "\U0001f500 Status change\n"
+        "#7 Hermione: fix Polyjuice retry backoff\n"
+        "Backlog -> In progress\n" + URL_ONE
+    ]
+    assert state["items"][KEY_ONE]["status"] == IN_PROGRESS
+
+
+def test_move_message_uses_title_read_fresh_from_new_snapshot():
+    old = {KEY_ONE: _item(title=TITLE_ONE, status=BOARD)}
+    new = {KEY_ONE: _item(title=TITLE_RENAMED, status=READY)}
+    messages, _ = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == [
+        "\U0001f500 Status change\n"
+        "#7 Dumbledore: Polyjuice retry backoff review\n"
+        "Backlog -> Ready\n" + URL_ONE
+    ]
+
+
+def test_no_move_is_silent():
+    items = {KEY_ONE: _item(status=BOARD)}
+    messages, state = te.plan_run({"items": items, "idle_warning_at": None}, items, 0, NOW)
+    assert messages == []
+    assert state["items"] == items
+
+
+def test_baseline_run_is_silent_even_with_moves_and_idle():
+    messages, state = te.plan_run(None, {KEY_ONE: _item(status=READY)}, idle_days=99, now=NOW)
+    assert messages == []
+    assert state["items"][KEY_ONE]["status"] == READY
+    assert state["idle_warning_at"] is None
+
+
+def test_added_item_is_silent_but_recorded():
+    old = {KEY_ONE: _item(status=BOARD)}
+    new = {KEY_ONE: _item(status=BOARD), KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO)}
+    messages, state = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == []
+    assert state["items"][KEY_TWO]["number"] == 8
+
+
+def test_removed_item_is_silent_and_dropped():
+    old = {KEY_ONE: _item(status=BOARD), KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO)}
+    new = {KEY_ONE: _item(status=BOARD)}
+    messages, state = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == []
+    assert KEY_TWO not in state["items"]
+
+
+def test_title_change_only_is_silent():
+    old = {KEY_ONE: _item(title=TITLE_ONE, status=BOARD)}
+    new = {KEY_ONE: _item(title=TITLE_RENAMED, status=BOARD)}
+    messages, state = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == []
+    assert state["items"][KEY_ONE]["title"] == TITLE_RENAMED
+
+
+def test_non_status_field_change_is_silent():
+    # Priority/Size edits never move the diff: only the Status column counts.
+    old = {KEY_ONE: _item(status=BOARD)}
+    new = {KEY_ONE: _item(status=BOARD)}
+    moves = te.diff_status_moves(old, new)
+    assert moves == []
+
+
+def test_unset_to_column_transition_is_silent():
+    old = {KEY_ONE: _item(status="")}
+    new = {KEY_ONE: _item(status=BOARD)}
+    messages, _ = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == []
+
+
+def test_column_to_unset_transition_is_silent():
+    old = {KEY_ONE: _item(status=BOARD)}
+    new = {KEY_ONE: _item(status="")}
+    messages, _ = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == []
+
+
+def test_multiple_moves_come_out_in_deterministic_order():
+    old = {
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=BOARD),
+        KEY_ONE: _item(status=READY),
+    }
+    new = {
+        KEY_ONE: _item(status=BOARD),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=IN_PROGRESS),
+    }
+    messages, _ = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == [
+        "\U0001f500 Status change\n"
+        "#7 Hermione: fix Polyjuice retry backoff\n"
+        "Ready -> Backlog\n" + URL_ONE,
+        "\U0001f500 Status change\n"
+        "#8 Ronaldo: offside-trap regression in sync\n"
+        "Backlog -> In progress\n" + URL_TWO,
+    ]
+
+
+def test_board_draft_move_is_silent_but_tracked():
+    old = {KEY_ONE: _item(number=None, title="", url="", status=BOARD)}
+    new = {KEY_ONE: _item(number=None, title="", url="", status=READY)}
+    messages, state = te.plan_run({"items": old, "idle_warning_at": None}, new, 0, NOW)
+    assert messages == []
+    assert state["items"][KEY_ONE]["status"] == READY
+
+
+def test_diff_requires_both_snapshots_to_have_the_key():
+    assert te.diff_status_moves({}, {KEY_ONE: _item(status=READY)}) == []
+    assert te.diff_status_moves({KEY_ONE: _item(status=BOARD)}, {}) == []
+
+
+# --- inactivity guard -------------------------------------------------------
+
+
+def test_idle_days_between_counts_whole_days():
+    assert te.idle_days_between(date(2026, 10, 26), date(2026, 12, 10)) == 45
+    assert te.idle_days_between(date(2026, 12, 10), date(2026, 12, 10)) == 0
+    assert te.idle_days_between(date(2026, 12, 11), date(2026, 12, 10)) == 0
+
+
+def test_idle_below_threshold_stays_silent():
+    assert te.idle_warning_due(44, None, NOW) is False
+    assert te.idle_warning_due(0, None, NOW) is False
+
+
+def test_idle_at_threshold_warns_once():
+    assert te.idle_warning_due(45, None, NOW) is True
+    assert te.idle_warning_due(60, None, NOW) is True
+
+
+def test_warning_dedupe_under_24h_is_silent():
+    last = NOW - timedelta(hours=23, minutes=59)
+    assert te.idle_warning_due(45, last, NOW) is False
+
+
+def test_warning_dedupe_at_24h_warns_again():
+    last = NOW - timedelta(hours=24)
+    assert te.idle_warning_due(45, last, NOW) is True
+
+
+def test_warning_timestamps_do_not_fire_below_threshold():
+    last = NOW - timedelta(hours=48)
+    assert te.idle_warning_due(44, last, NOW) is False
+
+
+def test_plan_run_appends_idle_warning_after_move_messages():
+    old = {KEY_ONE: _item(status=BOARD)}
+    new = {KEY_ONE: _item(status=READY)}
+    messages, state = te.plan_run({"items": old, "idle_warning_at": None}, new, 45, NOW)
+    assert len(messages) == 2
+    assert messages[0].startswith("\U0001f500 Status change")
+    assert messages[1] == (
+        "\u26a0\ufe0f Repo idle 45+ days\n"
+        "Scheduled workflows auto-disable at 60 days of inactivity!\n"
+        "Notifications will stop on 2026-12-25"
+    )
+    assert state["idle_warning_at"] == NOW.isoformat()
+
+
+def test_plan_run_keeps_last_warning_timestamp_when_not_due():
+    last = NOW - timedelta(hours=2)
+    state_in = {"items": {}, "idle_warning_at": last.isoformat()}
+    messages, state = te.plan_run(state_in, {}, 50, NOW)
+    assert messages == []
+    assert state["idle_warning_at"] == last.isoformat()
+
+
+# --- GraphQL snapshot parsing ----------------------------------------------
+
+
+def test_parse_board_snapshot_maps_status_column():
+    data = _response([_node(KEY_ONE), _node(KEY_TWO, number=8, title=TITLE_TWO, url=URL_TWO)])
+    items = te.parse_board_snapshot(data)
+    assert items[KEY_ONE] == {
+        "number": 7,
+        "title": TITLE_ONE,
+        "url": URL_ONE,
+        "status": BOARD,
+    }
+    assert items[KEY_TWO]["status"] == BOARD
+
+
+def test_parse_board_snapshot_ignores_other_fields():
+    data = _response([_node(KEY_ONE, status=READY, other_field="P1")])
+    items = te.parse_board_snapshot(data)
+    assert items[KEY_ONE]["status"] == READY
+
+
+def test_parse_board_snapshot_unset_status_is_empty_string():
+    data = _response([_node(KEY_ONE, status=None)])
+    items = te.parse_board_snapshot(data)
+    assert items[KEY_ONE]["status"] == ""
+
+
+def test_parse_board_snapshot_keeps_drafts_without_content():
+    data = _response(
+        [
+            {
+                "id": KEY_ONE,
+                "content": {},
+                "fieldValues": {
+                    "nodes": [
+                        {"name": BOARD, "field": {"name": "Status"}},
+                    ]
+                },
+            }
+        ]
+    )
+    items = te.parse_board_snapshot(data)
+    assert items[KEY_ONE] == {"number": None, "title": "", "url": "", "status": BOARD}
+
+
+def test_parse_board_snapshot_without_project_raises():
+    try:
+        te.parse_board_snapshot({"data": {"user": {"projectV2": None}}})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("missing projectV2 must raise, never guess")
+
+
+def test_parse_activity_takes_the_more_recent_of_push_and_update():
+    data = {
+        "data": {
+            "repository": {
+                "pushedAt": "2026-11-25T08:00:00Z",
+                "updatedAt": "2026-12-01T22:30:00Z",
+            }
+        }
+    }
+    assert te.parse_activity(data) == date(2026, 12, 1)
+    data["data"]["repository"] = {
+        "pushedAt": "2026-12-05T08:00:00Z",
+        "updatedAt": "2026-12-01T00:00:00Z",
+    }
+    assert te.parse_activity(data) == date(2026, 12, 5)
+
+
+def test_parse_activity_empty_is_none():
+    assert te.parse_activity({"data": {"repository": {}}}) is None
+
+
+# --- state file -------------------------------------------------------------
+
+
+def test_state_roundtrip(tmp_path):
+    path = tmp_path / "board-state" / "state.json"
+    state = {"version": 1, "items": {KEY_ONE: _item()}, "idle_warning_at": NOW.isoformat()}
+    te.save_state(path, state)
+    assert te.load_state(path) == state
+
+
+def test_load_state_missing_file_is_baseline(tmp_path):
+    assert te.load_state(tmp_path / "absent.json") is None

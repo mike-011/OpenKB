@@ -8,6 +8,8 @@ Implemented by
 + [`../.github/scripts/telegram_notify.py`](../.github/scripts/telegram_notify.py);
 behaviour is pinned down by `tests/test_telegram_notify.py` (40 tests).
 
+Task events (new issues, board column moves) travel a separate, LLM-free path — see [`task-events-notify.md`](task-events-notify.md) (#122).
+
 ## Message format
 
 `parse_mode=HTML` (user-controlled text is escaped — commit titles can contain

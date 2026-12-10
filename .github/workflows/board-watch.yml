@@ -1,0 +1,94 @@
+name: Board watch
+
+# Deterministic watcher for the owner's Projects v2 board (user mike-011,
+# project #6) -- zero LLM (owner spec, #122). Every 15 minutes (owner
+# decision) plus manual workflow_dispatch runs it takes a GraphQL snapshot of
+# the board, diffs it against the previous snapshot and posts ONE plain-text
+# message per moved item (the Status single-select only):
+#
+#   🔀 Status change
+#   #<N> <title>
+#   <old column> -> <new column>
+#   <html_url>
+#
+# Inactivity guard (same job): repo idle >= 45 days -> at most one warning
+# per 24h (auto-disable of scheduled workflows happens at 60 idle days):
+#
+#   ⚠️ Repo idle 45+ days
+#   Scheduled workflows auto-disable at 60 days of inactivity!
+#   Notifications will stop on <today + 15 days>
+#
+# State lives in actions/cache (see the two cache steps below): the first run
+# without state is a SILENT baseline, items added/removed between snapshots
+# update state silently. All logic is scripts/task_events.py (unit-tested by
+# tests/test_task_events.py); details: docs/task-events-notify.md.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the messages instead of sending"
+        type: boolean
+        default: false
+
+# Least-privilege: checkout is the only repo access; the board queries
+# authenticate with secrets.OPENKB_COMMON_PAT instead of github.token.
+permissions:
+  contents: read
+
+# No overlapping runs and no queue pile-up (owner request): the single group
+# serializes every tick, and GitHub keeps at most one pending run per group
+# (a newer pending tick replaces the older pending one). Never cancel an
+# in-progress watcher -- a cancelled run would skip a diff window and every
+# move inside it.
+concurrency:
+  group: board-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        with:
+          persist-credentials: false
+
+      # State storage: restore the MOST RECENT snapshot entry via the
+      # restore-keys prefix (the exact key never matches an older run -- it
+      # carries this run's id+attempt), then save a fresh entry under that
+      # unique key. Cold cache = baseline run = silent state initialization.
+      - name: Restore board state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: board-state
+          key: board-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            board-state-
+
+      # OPENKB_COMMON_PAT (classic PAT: repo + project scopes) authenticates
+      # GitHub GraphQL/REST in THIS job only -- never printed, never used
+      # elsewhere (owner rule). It expires 2027-12-09; rotate before that.
+      - name: Snapshot, diff and notify
+        env:
+          OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: "-1005935743852"
+          TELEGRAM_THREAD_ID: "3"
+          STATE_PATH: board-state/state.json
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 scripts/task_events.py watch
+
+      # Save only on success and never on dry runs: a half-done run must not
+      # overwrite the state its messages were computed from, so a failed run
+      # re-delivers its batch on the next tick (at-least-once) instead of
+      # silently dropping moves. Dry runs leave state untouched by design.
+      - name: Save board state
+        if: ${{ success() && !inputs.dry_run }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: board-state
+          key: board-state-${{ github.run_id }}-${{ github.run_attempt }}
