@@ -1,9 +1,13 @@
 version: 2
 
 # Weekly, grouped: one pull request per ecosystem instead of one per package.
+# target-branch is `dev`, not the default branch: work lands on `dev` and only a
+# release pull request promotes it to `main`. Security updates deliberately ignore
+# both grouping and open-pull-requests-limit — they arrive one per package, fast.
 updates:
   - package-ecosystem: "uv"
     directory: "/"
+    target-branch: "dev"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
@@ -13,6 +17,7 @@ updates:
 
   - package-ecosystem: "npm"
     directory: "/frontend"
+    target-branch: "dev"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
@@ -22,6 +27,7 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "dev"
     schedule:
       interval: "weekly"
     groups:
