@@ -2,11 +2,10 @@ name: Telegram task notify
 
 # Notifies the owner's Telegram alerts group/topic the moment ANY issue is
 # opened -- regardless of assignee (owner spec, #122). Fully deterministic,
-# zero LLM. Message (plain text, letter-exact):
+# zero LLM. Message (Telegram HTML, letter-exact):
 #
-#   🆕 New issue
-#   #<N> <title>
-#   <html_url>
+#   🆕 New issue:
+#   <a href="<html_url>">#<N> <title></a>
 #
 # The format lives in scripts/task_events.py (unit-tested by
 # tests/test_task_events.py); setup and details: docs/task-events-notify.md.

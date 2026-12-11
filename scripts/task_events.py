@@ -1,24 +1,33 @@
 """Deterministic Telegram task-event notifications (#122) -- zero LLM.
 
-Two notification paths, both plain text to the owner's alerts group/topic:
+Two notification paths, both delivered as Telegram HTML
+(``parse_mode=HTML``) to the owner's alerts group/topic:
 
 1. ``new-issue`` -- called by ``.github/workflows/telegram-task-notify.yml``
    on the native ``issues: [opened]`` trigger (ANY issue, regardless of
-   assignee). Message (letter-exact, 3 lines):
+   assignee). Message (letter-exact, 2 lines):
 
-       \U0001f195 New issue
-       #<N> <title>
-       <html_url>
+       \U0001f195 New issue:
+       <a href="<html_url>">#<N> <title></a>
 
 2. ``watch`` -- called by ``.github/workflows/board-watch.yml`` on a 15-minute
    schedule (plus ``workflow_dispatch``): GraphQL snapshot of the owner's
    Projects v2 board (user mike-011, project #6), diffed against the previous
-   snapshot; ONE message per moved item (letter-exact, 4 lines):
+   snapshot; ONE message per moved item (letter-exact, 4 lines, one empty
+   line before the status line):
 
-       \U0001f500 Status change
-       #<N> <title>
-       <old column> -> <new column>
-       <html_url>
+       \U0001f500 Status change:
+       <a href="<html_url>">#<N> <title></a>
+
+       <old emoji> <old column> -> <new emoji> <new column>
+
+   The title IS the hyperlink (no bare URL line anywhere); user-controlled
+   titles are HTML-escaped (&, <, >) before landing inside the anchor. Each
+   column gets one owner-approved circle emoji keyed on the Status option
+   ``color`` READ from the board at runtime (never hardcoded):
+   GREEN \U0001f7e2, BLUE \U0001f535, YELLOW \U0001f7e1, PURPLE \U0001f7e3,
+   ORANGE \U0001f7e0, RED \U0001f534, GRAY \u26aa, PINK \U0001fa77,
+   BROWN \U0001f7e4, anything else \u26aa.
 
    plus the inactivity guard (letter-exact, 3 lines):
 
@@ -88,9 +97,25 @@ DEFAULT_REPOSITORY = "mike-011/OpenKB"
 # The ONE watched field (column) of the board.
 STATUS_FIELD = "Status"
 
-# Message first lines -- letter-exact, locked by tests.
-NEW_ISSUE_LINE = "\U0001f195 New issue"
-STATUS_CHANGE_LINE = "\U0001f500 Status change"
+# Message first lines -- letter-exact (colon included), locked by tests.
+NEW_ISSUE_LINE = "\U0001f195 New issue:"
+STATUS_CHANGE_LINE = "\U0001f500 Status change:"
+
+# Status option color -> circle emoji (owner-approved map). The KEY is the
+# Projects v2 single-select option ``color`` as GraphQL reports it -- the
+# board's palette itself is READ at runtime, never hardcoded.
+COLOR_EMOJI = {
+    "GREEN": "\U0001f7e2",
+    "BLUE": "\U0001f535",
+    "YELLOW": "\U0001f7e1",
+    "PURPLE": "\U0001f7e3",
+    "ORANGE": "\U0001f7e0",
+    "RED": "\U0001f534",
+    "GRAY": "\u26aa",
+    "PINK": "\U0001fa77",
+    "BROWN": "\U0001f7e4",
+}
+DEFAULT_COLOR_EMOJI = "\u26aa"
 IDLE_WARNING_LINE = "\u26a0\ufe0f Repo idle 45+ days"
 IDLE_WARNING_AUTO_DISABLE = "Scheduled workflows auto-disable at 60 days of inactivity!"
 IDLE_WARNING_STOP_PREFIX = "Notifications will stop on "
@@ -120,7 +145,7 @@ query($owner: String!, $number: Int!, $cursor: String) {
             nodes {
               ... on ProjectV2ItemFieldSingleSelectValue {
                 name
-                field { ... on ProjectV2SingleSelectField { name } }
+                field { ... on ProjectV2SingleSelectField { name options { name color } } }
               }
             }
           }
@@ -138,19 +163,47 @@ query($owner: String!, $name: String!) {
 """
 
 
-# --- message formats (letter-exact) -----------------------------------------
+# --- message formats (letter-exact, Telegram HTML) --------------------------
+
+
+def escape_html(text: str) -> str:
+    """HTML-escape a user-controlled title (&, <, >) for Telegram HTML mode.
+
+    & goes first so the later escapes are not re-escaped; the title lands in
+    anchor content (never in an attribute), so exactly those three suffice.
+    """
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def color_emoji(color: str) -> str:
+    """Owner-approved circle for a Status option ``color``; anything else gray."""
+    return COLOR_EMOJI.get(str(color).strip().upper(), DEFAULT_COLOR_EMOJI)
 
 
 def format_new_issue(number: int, title: str, url: str) -> str:
-    """Letter-exact new-issue message: header / ``#N title`` / url (3 lines)."""
-    return f"{NEW_ISSUE_LINE}\n#{number} {title}\n{url}"
+    """Letter-exact new-issue message: ``header:`` / title-as-hyperlink (2 lines)."""
+    return f'{NEW_ISSUE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>'
 
 
 def format_status_change(
-    number: int, title: str, old_status: str, new_status: str, url: str
+    number: int,
+    title: str,
+    old_status: str,
+    old_color: str,
+    new_status: str,
+    new_color: str,
+    url: str,
 ) -> str:
-    """Letter-exact move message: header / ``#N title`` / ``old -> new`` / url."""
-    return f"{STATUS_CHANGE_LINE}\n#{number} {title}\n{old_status} -> {new_status}\n{url}"
+    """Letter-exact move message (4 lines, ONE empty line before the status line):
+
+    ``header:`` / title-as-hyperlink / empty /
+    ``<old emoji> <old column> -> <new emoji> <new column>``.
+    """
+    return (
+        f'{STATUS_CHANGE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>\n'
+        f"\n"
+        f"{color_emoji(old_color)} {old_status} -> {color_emoji(new_color)} {new_status}"
+    )
 
 
 def warning_stop_date(today: date) -> date:
@@ -170,8 +223,12 @@ def format_idle_warning(today: date) -> str:
 
 
 def build_payload(chat_id: str, thread_id: str, text: str) -> dict:
-    """Plain-text sendMessage payload: NO ``parse_mode`` (letter-exact spec)."""
-    payload: dict = {"chat_id": chat_id, "text": text}
+    """Telegram HTML sendMessage payload (``parse_mode=HTML``, owner spec).
+
+    Every message rides HTML mode; the idle-warning text carries no markup,
+    so its delivered rendering is unchanged.
+    """
+    payload: dict = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
     if thread_id:
         payload["message_thread_id"] = int(thread_id)
     return payload
@@ -230,6 +287,7 @@ def plan_run(
     new_items: Mapping,
     idle_days: int,
     now: datetime,
+    status_colors: Mapping[str, str] | None = None,
 ) -> tuple[list[str], dict]:
     """Pure decision core: ``(messages to send, new state to persist)``.
 
@@ -237,10 +295,14 @@ def plan_run(
     which is silent by definition: it only initializes the state, no
     notifications of any kind. Messages = one per formattable move (board
     drafts skipped), then at most one idle warning.
+
+    ``status_colors`` maps Status option name -> option color (read from the
+    board snapshot); unknown/missing colors render the gray circle.
     """
     baseline = state is None
     old_state = state or {}
     old_items = old_state.get("items") or {}
+    colors = dict(status_colors or {})
     last_warning_at = parse_datetime(old_state.get("idle_warning_at"))
     messages: list[str] = []
     next_warning_at = last_warning_at
@@ -251,7 +313,13 @@ def plan_run(
                 continue  # board draft: tracked silently, no message shape fits
             messages.append(
                 format_status_change(
-                    number, move["title"], move["old_status"], move["new_status"], move["url"]
+                    number,
+                    move["title"],
+                    move["old_status"],
+                    str(colors.get(move["old_status"]) or ""),
+                    move["new_status"],
+                    str(colors.get(move["new_status"]) or ""),
+                    move["url"],
                 )
             )
         if idle_warning_due(idle_days, last_warning_at, now):
@@ -310,6 +378,35 @@ def _parse_board_item(node: object) -> tuple[str, dict] | None:
         "url": str(content.get("url") or ""),
         "status": status,
     }
+
+
+def parse_status_colors(data: Mapping) -> dict[str, str]:
+    """``{Status option name: color}`` from the field definition on the page.
+
+    The option list rides along every Status field value node (identical on
+    each item/page, merged idempotently). Empty map when no Status value or
+    no options are present -- the caller then renders gray circles.
+    """
+    project = ((data.get("data") or {}).get("user") or {}).get("projectV2")
+    if not isinstance(project, Mapping):
+        return {}
+    colors: dict[str, str] = {}
+    for node in (project.get("items") or {}).get("nodes") or []:
+        if not isinstance(node, Mapping):
+            continue
+        for value in (node.get("fieldValues") or {}).get("nodes") or []:
+            if not isinstance(value, Mapping):
+                continue
+            field = value.get("field") or {}
+            if not isinstance(field, Mapping) or str(field.get("name") or "") != STATUS_FIELD:
+                continue
+            for option in field.get("options") or []:
+                if not isinstance(option, Mapping):
+                    continue
+                name = str(option.get("name") or "")
+                if name:
+                    colors[name] = str(option.get("color") or "")
+    return colors
 
 
 def parse_activity(data: Mapping) -> date | None:
@@ -437,18 +534,24 @@ def graphql(token: str, query: str, variables: Mapping | None = None) -> dict:
     return body
 
 
-def fetch_board_items(token: str, owner: str, project_number: int) -> dict[str, dict]:
-    """All board items (every page) as ``{node id: {number,title,url,status}}``."""
+def fetch_board_items(
+    token: str, owner: str, project_number: int
+) -> tuple[dict[str, dict], dict[str, str]]:
+    """All board items (every page) as ``{node id: {number,title,url,status}}``,
+    plus the ``{Status option name: color}`` palette read from the board.
+    """
     items: dict[str, dict] = {}
+    colors: dict[str, str] = {}
     cursor: str | None = None
     while True:
         variables = {"owner": owner, "number": project_number, "cursor": cursor}
         data = graphql(token, BOARD_ITEMS_QUERY, variables)
         items.update(parse_board_snapshot(data))
+        colors.update(parse_status_colors(data))
         page = ((data.get("data") or {}).get("user") or {}).get("projectV2", {}).get("items", {})
         info = page.get("pageInfo") or {}
         if not info.get("hasNextPage"):
-            return items
+            return items, colors
         cursor = info.get("endCursor")
 
 
@@ -510,10 +613,10 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.now(timezone.utc)
 
     state = load_state(state_path)
-    new_items = fetch_board_items(pat, owner, project_number)
+    new_items, status_colors = fetch_board_items(pat, owner, project_number)
     last_activity = fetch_repo_activity(pat, repository)
     idle_days = idle_days_between(last_activity, now.date()) if last_activity else 0
-    messages, new_state = plan_run(state, new_items, idle_days, now)
+    messages, new_state = plan_run(state, new_items, idle_days, now, status_colors)
 
     prev = "baseline" if state is None else str(len(state.get("items") or {}))
     print(
