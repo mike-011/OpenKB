@@ -24,6 +24,8 @@ And the main rule: **only the repository owner merges**. Green checks are not pe
 
 Every change starts with a ticket. No ticket, no change. This is not bureaucracy but a way of not losing the reason something was done: the issue body carries the problem, the scope, the acceptance criteria and — always — how to verify it.
 
+Tickets live on the project board — [OpenKB CE by sysadmins](https://github.com/users/mike-011/projects/6/views/1). That board is where the state of the work is visible at a glance: a ticket moves from **Backlog** to **Ready**, then **In progress**, **In review** and **Done**, and steps aside into **On hold** when it is deliberately parked. If you want to know what is happening in the project right now, read the board, not the chat.
+
 The body records the current state and every decision settled in the comments. It gets rewritten as work progresses, so that a person opening the issue a month later sees the whole picture — instead of digging through a list of comments. Discussion, questions and intermediate findings live in the comments: they are chronological and nobody edits them after the fact.
 
 Every change brings evidence. Not "done" but "done, here is the proof": which tests were added and how they failed before the fix, what the linter said, which commit had green CI. When tests are impossible, say so explicitly and explain why.
