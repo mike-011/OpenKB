@@ -1,41 +1,43 @@
 # Task-event notifications (#122)
 
 LLM-free Telegram notifications for task events in this repository — **fully
-deterministic** (no model calls, no tokens), plain text, delivered to the
-owner's dedicated **alerts group + TASKS topic** (thread 23 — split from the
-CI alerts topic (thread 3) per owner decision 2026-12-10, see
-[`telegram-ci-notifications.md`](telegram-ci-notifications.md)). Two
-paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
-pinned down by `tests/test_task_events.py` (40 tests).
+deterministic** (no model calls, no tokens), delivered as Telegram **HTML**
+(`parse_mode=HTML`) to the owner's dedicated **alerts group + TASKS topic**
+(thread 23 — split from the CI alerts topic (thread 3) per owner decision
+2026-12-10, see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)).
+Two paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
+pinned down by `tests/test_task_events.py` (53 tests).
 
 ## What fires
 
 | Event | Trigger | Latency | Message |
 | --- | --- | --- | --- |
-| New issue (any assignee) | `.github/workflows/telegram-task-notify.yml`, native `issues: [opened]` | near-instant | `🆕 New issue` |
-| Board column move | `.github/workflows/board-watch.yml`, schedule `*/15 * * * *` + `workflow_dispatch` | ~15 min, best effort (see below) | `🔀 Status change` |
+| New issue (any assignee) | `.github/workflows/telegram-task-notify.yml`, native `issues: [opened]` | near-instant | `🆕 New issue:` |
+|| Board column move | `.github/workflows/board-watch.yml`, schedule `*/15 * * * *` + `workflow_dispatch` | ~15 min, best effort (see below) | `🔀 Status change:` |
 | Repo idle 45+ days | same watcher job | daily (max 1 per 24 h) | `⚠️ Repo idle 45+ days` |
 
-## Message formats (letter-exact, plain text — no `parse_mode`)
+## Message formats (letter-exact, Telegram HTML — `parse_mode=HTML`)
 
-New issue:
-
-```text
-🆕 New issue
-#<N> <title>
-<html_url>
-```
-
-Board column move (one message per moved item):
+New issue (2 lines):
 
 ```text
-🔀 Status change
-#<N> <title>
-<old column> -> <new column>
-<html_url>
+🆕 New issue:
+<a href="<html_url>">#<N> <title></a>
 ```
 
-Inactivity guard:
+Board column move (one message per moved item; 4 lines — line 1 ends with a
+colon and has **no** empty line after it, then exactly **one** empty line
+before the status line):
+
+```text
+🔀 Status change:
+<a href="<html_url>">#<N> <title></a>
+
+<old emoji> <old column> -> <new emoji> <new column>
+```
+
+Inactivity guard (letter-exact, unchanged; the text carries no markup, so it
+rides the same HTML mode harmlessly):
 
 ```text
 ⚠️ Repo idle 45+ days
@@ -43,19 +45,34 @@ Scheduled workflows auto-disable at 60 days of inactivity!
 Notifications will stop on <date>
 ```
 
+HTML rules (owner-final):
+
+- the **title is the hyperlink itself** — the URL appears only inside
+  `<a href="…">`, never in parens or on a line of its own;
+- the title is **user-controlled** and gets HTML-escaped (`&` first, then
+  `<` and `>`) before landing inside the `<a>` element;
+- all messages are sent with Telegram `parse_mode=HTML`.
+
+Status line emoji: one owner-approved circle per column, keyed on the Status
+option **`color` read from the board at runtime** (the GraphQL snapshot
+fetches each option's color — the palette is never hardcoded): GREEN 🟢,
+BLUE 🔵, YELLOW 🟡, PURPLE 🟣, ORANGE 🟠, RED 🔴, GRAY ⚪, PINK 🩷,
+BROWN 🟤, anything else ⚪.
+
 Real shape with example values (`example-org/example-repo` and the names are
-NOT this repo — approved fake pools only, see `docs/golden-principles.md`):
+NOT this repo — approved fake pools only, see `docs/golden-principles.md`;
+emoji show whatever colors the board reports at runtime):
 
 ```text
-🔀 Status change
-#7 Hermione: fix Polyjuice retry backoff
-Backlog -> In progress
-https://github.com/example-org/example-repo/issues/7
+🔀 Status change:
+<a href="https://github.com/example-org/example-repo/issues/7">#7 Hermione: fix Polyjuice retry backoff</a>
+
+🟢 Backlog -> 🟡 In progress
 ```
 
 The `#<N> <title>` line is read **fresh** from the current board snapshot at
 message time — title edits never trigger a message but always show up in the
-next one.
+next one (HTML-escaped).
 
 ## Cadence and delay
 

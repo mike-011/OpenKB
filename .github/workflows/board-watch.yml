@@ -3,13 +3,14 @@ name: Board watch
 # Deterministic watcher for the owner's Projects v2 board (user mike-011,
 # project #6) -- zero LLM (owner spec, #122). Every 15 minutes (owner
 # decision) plus manual workflow_dispatch runs it takes a GraphQL snapshot of
-# the board, diffs it against the previous snapshot and posts ONE plain-text
-# message per moved item (the Status single-select only):
+# the board, diffs it against the previous snapshot and posts ONE Telegram
+# HTML message per moved item (the Status single-select only; title = the
+# hyperlink, one color emoji per column read from the board):
 #
-#   🔀 Status change
-#   #<N> <title>
-#   <old column> -> <new column>
-#   <html_url>
+#   🔀 Status change:
+#   <a href="<html_url>">#<N> <title></a>
+#
+#   <old emoji> <old column> -> <new emoji> <new column>
 #
 # Inactivity guard (same job): repo idle >= 45 days -> at most one warning
 # per 24h (auto-disable of scheduled workflows happens at 60 idle days):
