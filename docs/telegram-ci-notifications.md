@@ -42,7 +42,7 @@ ci: Telegram notifications for every CI run (https://github.com/example-org/exam
 PR #101
 PR #105
 
-DEV: http://192.168.0.77:7566
+DEV: http://ip.ad.dr.es:port
 PROD : https://example.com
 ```
 
