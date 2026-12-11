@@ -7,6 +7,8 @@ name: Telegram task notify
 #   🆕 New issue:
 #   <a href="<html_url>">#<N> <title></a>
 #
+#   <emoji> <board column>        (or "⚪ no status")
+#
 # The format lives in scripts/task_events.py (unit-tested by
 # tests/test_task_events.py); setup and details: docs/task-events-notify.md.
 #
@@ -47,6 +49,9 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_URL: ${{ github.event.issue.html_url }}
+          # Read-only board lookup for the single status line (owner request):
+          # the message shows the item's column at send time or "no status".
+          OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
         run: |
           set -euo pipefail
           python3 scripts/task_events.py new-issue
