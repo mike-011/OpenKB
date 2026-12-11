@@ -1,9 +1,19 @@
 version: 2
 
 # Weekly, grouped: one pull request per ecosystem instead of one per package.
+#
 # target-branch is `dev`, not the default branch: work lands on `dev` and only a
-# release pull request promotes it to `main`. Security updates deliberately ignore
-# both grouping and open-pull-requests-limit — they arrive one per package, fast.
+# release pull request promotes it to `main`.
+#
+# Groups carry minor and patch updates only. Major versions are deliberately left
+# outside the groups — those are the ones that break behaviour, and each deserves
+# its own pull request and its own decision.
+#
+# Security updates bypass both grouping and open-pull-requests-limit by design:
+# each vulnerable package gets its own fast pull request carrying its own advisory.
+#
+# The handling rules for all of this live in CONTRIBUTING.md, section
+# "Dependency updates". If you change a group here, change that section too.
 updates:
   - package-ecosystem: "uv"
     directory: "/"
@@ -14,6 +24,7 @@ updates:
     groups:
       python:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"
     directory: "/frontend"
@@ -22,8 +33,15 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 3
     groups:
-      frontend:
-        patterns: ["*"]
+      # Runtime libraries end up in the bundle; tooling only ever runs on a
+      # developer machine. Keeping them apart means a TypeScript bump cannot hide
+      # inside the same pull request as a UI library bump.
+      frontend-production:
+        dependency-type: "production"
+        update-types: ["minor", "patch"]
+      frontend-development:
+        dependency-type: "development"
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -33,3 +51,4 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+        update-types: ["minor", "patch"]

@@ -50,6 +50,22 @@ Before every push, three things: `ruff check .` and `ruff format --check .` for 
 
 The browser end-to-end tests live in `frontend` and run through Playwright. They are the slowest, so locally they are run on purpose, and the full set is left to CI.
 
+# Dependency updates
+
+Upstream stopped moving in July 2026, so dependency fixes no longer arrive on their own. Dependabot fills that gap. Everything it opens targets `dev`, never `main`: work lands on `dev`, and only a release pull request promotes it.
+
+The configuration is `.github/dependabot.yml` and it is commented line by line — each block says why it looks the way it does. If you change a group there, change this section too, otherwise the two drift apart.
+
+Three kinds of pull request arrive, and they are handled differently.
+
+**A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, and the GitHub Actions the workflows use. It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
+
+**A major version** — deliberately not grouped, because this is where breaking changes live. Read the changelog for the parts we actually use, decide, and it is entirely acceptable to close it with a comment explaining why it waits.
+
+**A security update** — one per vulnerable package, opened immediately, bypassing both the groups and the open pull request limit. Each carries its advisory identifier in the body. These are worth taking quickly, but "quickly" still means starting the application before merging, and writing in the ticket why if something blocks them.
+
+One rule overrides the rest: never during a freeze before a release. A dependency surprise at that moment cannot be untangled from the release itself, and the release stops being a known quantity.
+
 # Review
 
 Review is not a syntax check — CI does that. Review answers the question CI cannot ask: does this solve the right problem, and will it create problems later.
