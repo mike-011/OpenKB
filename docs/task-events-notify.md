@@ -173,3 +173,18 @@ gh workflow run "Board watch" --ref main
 A real run logs the message text and `message_id=… chat=… thread=…` per
 delivery — `message_id` is the arrival evidence. Live verification evidence
 (new issue + one real column move) is recorded on #122.
+
+## Tick reliability: the self-perpetuating chain (Plan A)
+
+GitHub's `schedule` trigger chronically drops ticks (documented: "some queued
+jobs may be dropped" at high-load windows; community threads 213757/211258).
+Mitigation (owner-approved): every board-watch run ends with a `chain` job
+that waits 14 minutes and then dispatches the NEXT run via `workflow_dispatch`
+(the documented GITHUB_TOKEN exception that still creates runs) — one manual
+kick (`gh workflow run board-watch.yml`) and the chain rolls forever, cadence
+~15 minutes. `scripts/chain_next.py` (unit-tested) skips the dispatch when
+another board-watch run is already queued/running — no doubling when the
+backup `schedule` also fires. A missed tick still costs only DELAY: the diff
+runs against the last snapshot, so moves are delivered on the first tick that
+runs. If the chain ever dies, any lucky `schedule` tick revives it; the manual
+re-kick is `gh workflow run board-watch.yml -R mike-011/OpenKB --ref main`.

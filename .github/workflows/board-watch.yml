@@ -93,3 +93,35 @@ jobs:
         with:
           path: board-state
           key: board-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Self-perpetuating tick chain (owner-approved Plan A, #122): GitHub's
+  # `schedule` trigger chronically drops ticks ("some queued jobs may be
+  # dropped"), so every run dispatches its successor ITSELF via
+  # workflow_dispatch (the GITHUB_TOKEN exception that still creates runs).
+  # scripts/chain_next.py skips the dispatch when another chain is already
+  # rolling (no doubling). `schedule` above stays as the best-effort backup
+  # igniter: if the chain ever dies, a dropped-but-lucky tick revives it.
+  chain:
+    name: Chain next tick
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4 (pinned)
+      - name: Wait for the next tick slot
+        run: sleep 840
+      - name: Dispatch the successor run unless another chain is rolling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          set -o pipefail
+          gh run list -R "$GITHUB_REPOSITORY" --workflow board-watch.yml --limit 10 --json databaseId,status > /tmp/chain-runs.json
+          if python3 scripts/chain_next.py < /tmp/chain-runs.json; then
+            gh workflow run board-watch.yml -R "$GITHUB_REPOSITORY" --ref main
+            echo "successor dispatched"
+          else
+            echo "another board-watch run is active — skipping dispatch (no doubling)"
+          fi
