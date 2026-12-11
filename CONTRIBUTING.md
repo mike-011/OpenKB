@@ -64,6 +64,8 @@ Three kinds of pull request arrive, and they are handled differently.
 
 **A security update** — one per vulnerable package, opened immediately, bypassing both the groups and the open pull request limit. Each carries its advisory identifier in the body. These are worth taking quickly, but "quickly" still means starting the application before merging, and writing in the ticket why if something blocks them.
 
+**Tickets.** Dependency pull requests are the one exception to the ticket rule from Change discipline: the pull request itself is the record. Its body carries the advisory identifiers, the changelog and the diff, and a ticket would only duplicate them — thirteen bot pull requests in one run would become thirteen tickets that live and die with them. A ticket appears when there is a decision to make rather than a merge to perform: postponing an update, reverting one, or untangling a breakage. At that point there is something to discuss and somewhere to discuss it.
+
 One rule overrides the rest: never during a freeze before a release. A dependency surprise at that moment cannot be untangled from the release itself, and the release stops being a known quantity.
 
 # Review
