@@ -186,5 +186,12 @@ kick (`gh workflow run board-watch.yml`) and the chain rolls forever, cadence
 another board-watch run is already queued/running — no doubling when the
 backup `schedule` also fires. A missed tick still costs only DELAY: the diff
 runs against the last snapshot, so moves are delivered on the first tick that
-runs. If the chain ever dies, any lucky `schedule` tick revives it; the manual
-re-kick is `gh workflow run board-watch.yml -R mike-011/OpenKB --ref main`.
+runs. If the chain ever dies, any lucky `schedule` tick revives it; the manual re-kick is `gh workflow run board-watch.yml -R mike-011/OpenKB --ref main`.
+
+## New-issue message: the single status line (owner request)
+
+The New issue message carries ONE status line (never a transition): the item's
+board column at send time with its color circle, or `⚪ no status` when the
+issue is not on the board yet or has no column yet (the owner: useful info
+too). The lookup is read-only (OPENKB_COMMON_PAT) and never blocks the
+notification: any lookup failure falls back to `⚪ no status`.

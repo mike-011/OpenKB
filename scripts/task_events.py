@@ -5,7 +5,9 @@ Two notification paths, both delivered as Telegram HTML
 
 1. ``new-issue`` -- called by ``.github/workflows/telegram-task-notify.yml``
    on the native ``issues: [opened]`` trigger (ANY issue, regardless of
-   assignee). Message (letter-exact, 2 lines):
+   assignee). Message (letter-exact, 4 lines: the title anchor, one empty
+   line, then ONE status line -- no transition; the board column at send
+   time, or ``\u26aa no status`` when unset/absent):
 
        \U0001f195 New issue:
        <a href="<html_url>">#<N> <title></a>
@@ -175,14 +177,42 @@ def escape_html(text: str) -> str:
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def color_emoji(color: str) -> str:
+def color_emoji(color: str | None) -> str:
     """Owner-approved circle for a Status option ``color``; anything else gray."""
     return COLOR_EMOJI.get(str(color).strip().upper(), DEFAULT_COLOR_EMOJI)
 
 
-def format_new_issue(number: int, title: str, url: str) -> str:
-    """Letter-exact new-issue message: ``header:`` / title-as-hyperlink (2 lines)."""
-    return f'{NEW_ISSUE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>'
+def format_new_issue(
+    number: int,
+    title: str,
+    url: str,
+    status: str | None = None,
+    status_color: str | None = None,
+) -> str:
+    """Letter-exact new-issue message (4 lines): ``header:`` / title-as-hyperlink /
+    empty / ONE status line (owner: "no transition, just one status"):
+
+    ``{emoji} {status}`` when the item already has a column on the board,
+    ``\u26aa no status`` otherwise (unset/absent -- the owner: useful info too).
+    """
+    status_line = f"{color_emoji(status_color or '')} {status}" if status else "\u26aa no status"
+    return f'{NEW_ISSUE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>\n\n{status_line}'
+
+
+def pick_issue_status(
+    items: dict[str, dict], colors: dict[str, str], number: int
+) -> tuple[str | None, str | None]:
+    """The board Status of issue ``number`` as ``(name, option color)``.
+
+    ``(None, None)`` when the issue is not on the board yet or has no column
+    yet -- the new-issue message then honestly shows ``\u26aa no status``.
+    """
+    for item in items.values():
+        content = item.get("content") or {}
+        if content.get("number") == number and item.get("status"):
+            status = item["status"]
+            return status, colors.get(status, "")
+    return None, None
 
 
 def format_status_change(
@@ -598,7 +628,19 @@ def main(argv: list[str] | None = None) -> int:
         url = env.get("ISSUE_URL", "").strip()
         if not number.isdigit() or not url:
             raise SystemExit("ISSUE_NUMBER / ISSUE_URL missing from the event payload")
-        text = format_new_issue(int(number), title, url)
+        status, status_color = None, None
+        pat = env.get("OPENKB_COMMON_PAT", "").strip()
+        if pat:
+            try:
+                items, colors = fetch_board_items(
+                    pat,
+                    env.get("PROJECT_OWNER", "").strip() or DEFAULT_PROJECT_OWNER,
+                    int(env.get("PROJECT_NUMBER", "").strip() or DEFAULT_PROJECT_NUMBER),
+                )
+                status, status_color = pick_issue_status(items, colors, int(number))
+            except Exception as exc:  # lookup must never block the notification
+                print(f"board status lookup skipped: {type(exc).__name__}")
+        text = format_new_issue(int(number), title, url, status=status, status_color=status_color)
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
         _report(text, body, chat_id, thread_id)
         return 0

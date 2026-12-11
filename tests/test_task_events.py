@@ -113,20 +113,40 @@ def _node(key, number=7, title=TITLE_ONE, url=URL_ONE, status=BOARD, other_field
 
 
 def test_new_issue_message_is_letter_exact():
+    text = te.format_new_issue(7, TITLE_ONE, URL_ONE, status=BOARD, status_color="GREEN")
+    assert text == f"\U0001f195 New issue:\n{ANCHOR_ONE}\n\n\U0001f7e2 Backlog"
+
+
+def test_new_issue_without_status_shows_gray_no_status():
     text = te.format_new_issue(7, TITLE_ONE, URL_ONE)
-    assert text == f"\U0001f195 New issue:\n{ANCHOR_ONE}"
+    assert text == f"\U0001f195 New issue:\n{ANCHOR_ONE}\n\n\u26aa no status"
+
+
+def test_new_issue_status_line_is_a_single_status_not_a_transition():
+    text = te.format_new_issue(7, TITLE_ONE, URL_ONE, status="Done", status_color="ORANGE")
+    assert text.endswith("\U0001f7e0 Done")
+    assert "->" not in text.splitlines()[-1]
+
+
+def test_new_issue_status_without_known_color_falls_back_to_gray_circle():
+    text = te.format_new_issue(7, TITLE_ONE, URL_ONE, status=BOARD, status_color="CHARTREUSE")
+    assert text.endswith("\u26aa Backlog")
+
+
+def test_pick_issue_status_returns_none_when_absent():
+    assert te.pick_issue_status({}, {}, 7) == (None, None)
 
 
 def test_new_issue_message_keeps_clean_title_verbatim():
-    text = te.format_new_issue(7, TITLE_ONE, URL_ONE)
-    assert text.endswith(f"#{7} {TITLE_ONE}</a>")
+    text = te.format_new_issue(7, TITLE_ONE, URL_ONE, status=BOARD, status_color="GREEN")
+    assert f"#{7} {TITLE_ONE}</a>" in text
     assert TITLE_ONE in text
 
 
 def test_new_issue_escapes_html_in_title():
-    text = te.format_new_issue(9, TITLE_MARKUP, URL_TWO)
+    text = te.format_new_issue(9, TITLE_MARKUP, URL_TWO, status=None, status_color=None)
     assert text == (
-        f'\U0001f195 New issue:\n<a href="{URL_TWO}">#9 &lt;b&gt;x&lt;/b&gt; &amp; Sons</a>'
+        f'🆕 New issue:\n<a href="{URL_TWO}">#9 &lt;b&gt;x&lt;/b&gt; &amp; Sons</a>\n\n⚪ no status'
     )
     assert "<b>" not in text
 
