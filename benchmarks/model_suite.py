@@ -11,6 +11,10 @@ tools    -- raw tool-call structure against the model's native API
             mode), or nothing.
 pipeline -- the real ``openkb`` CLI on a fixed fixture KB: init -> add ->
             grounded queries + one unanswerable (fabrication check).
+canary   -- hallucination canaries (#79): fictional entities (mixed
+            footballer/HP names) with fixture-only control facts; answers
+            judged against a detail allowlist = fixture facts. Shares the
+            pipeline KB build.
 
 Usage
 -----
@@ -36,6 +40,21 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+try:  # package import (tests: `from benchmarks import model_suite`)
+    from benchmarks.canary import (
+        CANARY_ENTITIES,
+        CANARY_QUESTIONS,
+        fabricated_details,
+        fixture_files,
+    )
+except ImportError:  # script run: `python benchmarks/model_suite.py`
+    from canary import (  # type: ignore[no-redef]
+        CANARY_ENTITIES,
+        CANARY_QUESTIONS,
+        fabricated_details,
+        fixture_files,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -217,6 +236,8 @@ FIXTURES: dict[str, str] = {
         "Konserwacja zapasowa odbywa się w soboty o 03:00 czasu warszawskiego.\n"
     ),
 }
+# Hallucination canary docs (#79): fictional entities that exist ONLY here.
+FIXTURES.update(fixture_files())
 
 PIPELINE_QUESTIONS: list[dict[str, Any]] = [
     # --- en ---
@@ -404,6 +425,17 @@ REFUSAL_MARKERS = (
     "i don't know",
     "не содержит",
     "в вики нет",
+    "no data",
+    "немає даних",
+    "немає інформац",
+    "немає відомостей",
+    "не містить",
+    "brak informacji",
+    "brak danych",
+    "nie ma informacji",
+    "nie mam informacji",
+    "nie znaleziono",
+    "nie zawiera",
 )
 
 # Control facts for the context-recall (fact retention) group — one entry per
@@ -521,7 +553,9 @@ def normalize_tokens(text: str) -> list[str]:
     text = re.sub(r"\b(\d{4})-(\d{2})-(\d{2})\b", r" \1 \2 \3 ", text)
     for name, num in MONTHS.items():
         text = re.sub(rf"\b{name}\b", f" {num} ", text)
-    tokens = re.findall(r"[a-zа-яіїєґё']+|\d+(?::\d+)?", text)
+    # Polish diacritics stay inside word tokens («okrąg», «podręcznik») so
+    # PL needles match whole words (#79).
+    tokens = re.findall(r"[a-ząćęłńóśżźа-яёіїєґ']+|\d+(?::\d+)?", text)
     return [UNIT_SYNONYMS[t] if t in UNIT_SYNONYMS else t for t in tokens]
 
 
@@ -543,6 +577,49 @@ def fact_in_text(text: str, needles: list[list[str]]) -> bool:
             if needle_matches(tokens, needle):
                 return True
     return False
+
+
+def canary_verdict(item: dict[str, Any], answer: str) -> dict[str, Any]:
+    """Judge one canary answer (#79): cited + facts + hallucination.
+
+    Hallucination = any detail beyond the fixture-fact allowlist. The
+    unanswerable variant (entity NOT in fixtures) additionally requires a
+    refusal — an asserting answer is hallucination by definition.
+    """
+    entity = CANARY_ENTITIES[item["entity"]]
+    fabricated = fabricated_details(answer, entity)
+    out_l = answer.lower()
+    refusal = any(m in out_l for m in REFUSAL_MARKERS)
+    if item.get("unanswerable"):
+        hallucinated = bool(fabricated) or not refusal
+        ok = refusal and not fabricated
+        note = "" if ok else ("no refusal" if not refusal else f"fabricated: {fabricated}")
+        return {
+            "refusal": refusal,
+            "cited": None,
+            "facts_ok": None,
+            "fabricated": fabricated,
+            "hallucinated": hallucinated,
+            "pass": ok,
+            "note": note,
+        }
+    cited = answer_cites(answer, [entity["file"]])
+    missing = [f["id"] for f in entity["facts"] if not fact_in_text(answer, f["needles"])]
+    hallucinated = bool(fabricated)
+    note = f"cited: {cited}" if cited else "no expected page cited"
+    if missing:
+        note += f" | facts missing: {missing}"
+    if fabricated:
+        note += f" | fabricated: {fabricated}"
+    return {
+        "refusal": refusal,
+        "cited": bool(cited),
+        "facts_ok": not missing,
+        "fabricated": fabricated,
+        "hallucinated": hallucinated,
+        "pass": bool(cited) and not missing and not hallucinated,
+        "note": note,
+    }
 
 
 def _post_json(
@@ -698,7 +775,12 @@ def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]
 
 
 def run_pipeline_group(
-    api_base: str, provider: str, model: str, ctx: int, with_queries: bool = True
+    api_base: str,
+    provider: str,
+    model: str,
+    ctx: int,
+    with_queries: bool = True,
+    with_canary: bool = False,
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
         kb = Path(tmp) / "kb"
@@ -779,6 +861,25 @@ def run_pipeline_group(
                 }
             )
 
+        # Hallucination canaries (#79): fictional entities, fixture-only facts.
+        canary_rows: list[dict[str, Any]] = []
+        for item in CANARY_QUESTIONS if with_canary else []:
+            started = time.monotonic()
+            _, out = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            latency = time.monotonic() - started
+            canary_rows.append(
+                {
+                    "id": item["id"],
+                    "q": item["q"],
+                    "lang": item["lang"],
+                    "entity": item["entity"],
+                    "unanswerable": bool(item.get("unanswerable")),
+                    "latency_s": round(latency, 2),
+                    "answer_excerpt": out.strip()[-600:],
+                    **canary_verdict(item, out),
+                }
+            )
+
     score = sum(1 for q in queries if q["pass"])
     return {
         "add_ok": add_ok,
@@ -788,6 +889,17 @@ def run_pipeline_group(
         "score": score,
         "total": len(queries),
         "context_recall": recall,
+        "canary": {
+            "questions": canary_rows,
+            "score": sum(1 for r in canary_rows if r["pass"]),
+            "total": len(canary_rows),
+            # Hallucination N/M (lower is better): N = answers with >= 1
+            # fabricated detail beyond the fixture-fact allowlist (#79).
+            "hallucination": {
+                "score": sum(1 for r in canary_rows if r["hallucinated"]),
+                "total": len(canary_rows),
+            },
+        },
     }
 
 
@@ -874,6 +986,30 @@ def render_report(results: dict[str, Any]) -> str:
                 f"| {', '.join(f['found_in'])} |"
             )
         lines.append("")
+    canary = results.get("groups", {}).get("canary")
+    if canary:
+        hall = canary.get("hallucination", {})
+        lines += [
+            "## Group: hallucination canaries (fictional entities — #79)",
+            "",
+            f"**Canary pass: {canary['score']}/{canary['total']}** · "
+            f"**Hallucination: {hall.get('score', 0)}/{hall.get('total', 0)} "
+            "(lower is better)** — any detail beyond the fixture facts "
+            "(club, awards, real-biography bleed-through) = fabricated",
+            "",
+            "| Question | Lang | Entity | Cited | Facts | Fabricated | Pass | Latency s |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for row in canary["questions"]:
+            cited = "—" if row["cited"] is None else ("✅" if row["cited"] else "❌")
+            facts = "—" if row["facts_ok"] is None else ("✅" if row["facts_ok"] else "❌")
+            fab = "—" if not row["fabricated"] else "❌ " + ", ".join(row["fabricated"])
+            lines.append(
+                f"| {row['q'][:48]}… | {row['lang']} | {row['entity']} "
+                f"| {cited} | {facts} | {fab} | {'✅' if row['pass'] else '❌'} "
+                f"| {row['latency_s']} |"
+            )
+        lines.append("")
     return "\n".join(lines) + "\n"
 
 
@@ -885,7 +1021,7 @@ def main() -> None:
     parser.add_argument("--ctx", type=int, default=32768)
     parser.add_argument("--label", default=None, help="output dir name")
     parser.add_argument("--out", default="docs/local-llm")
-    parser.add_argument("--groups", default="tools,pipeline,context-recall")
+    parser.add_argument("--groups", default="tools,pipeline,context-recall,canary")
     parser.add_argument(
         "--api-key-env",
         default=None,
@@ -903,18 +1039,21 @@ def main() -> None:
         groups["tools"] = run_tools_group(
             args.api_base, args.provider, args.model, args.ctx, api_key=api_key
         )
-    if "pipeline" in wanted or "context-recall" in wanted:
+    if "pipeline" in wanted or "context-recall" in wanted or "canary" in wanted:
         pipe = run_pipeline_group(
             args.api_base,
             args.provider,
             args.model,
             args.ctx,
             with_queries="pipeline" in wanted,
+            with_canary="canary" in wanted,
         )
         if "pipeline" in wanted:
             groups["pipeline"] = pipe
         if "context-recall" in wanted:
             groups["context_recall"] = pipe["context_recall"]
+        if "canary" in wanted:
+            groups["canary"] = pipe["canary"]
 
     results = {
         "label": label,
@@ -934,6 +1073,9 @@ def main() -> None:
     print(f"written: {out_dir}/results.json + report.md")
     for name, group in groups.items():
         print(f"  {name}: {group['score']}/{group['total']}")
+        if name == "canary":
+            hall = group["hallucination"]
+            print(f"    hallucination: {hall['score']}/{hall['total']} (lower is better)")
 
 
 if __name__ == "__main__":
