@@ -96,4 +96,6 @@ A hotfix is the single exception to "nothing reaches `main` except through `dev`
 
 Everything in this repository is in English: tickets, pull requests, commits, documentation. That way any contributor and any agent can read it, whatever their native language.
 
+The rule dates from the contribution flow itself — written down in #142 (`7c09aef`) and shipped in v0.5.1 (`f17f5e9`, #143), December 2026 — and governs what comes next, not what came before. The commit subjects of 24 November 2026 (`d9733f1`, `b039f6b`, `a797106`, `3ccacf9`) are in Russian and predate the rule; `85bc6b8` from the same series was flagged as partly affected. It is all recorded as accepted in #167: rewriting history to translate four subjects would break every hash after them, and the rule was never meant to reach backwards.
+
 And about pace. There are no deadlines here. This is not a job but a contribution: you do it when you have the time and the connection. If you missed a date, then there was no date.
