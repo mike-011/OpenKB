@@ -88,18 +88,23 @@ ollama:
   tool_call_retries: 3      # max retries (hallucination + no-tools), default 3
 ```
 
+The block is read from the KB's effective config (`.openkb/config.yaml`)
+and threaded into the wrappers by `run_query()` /
+`iter_agent_response_events()` (issue #173); the retry budget above is the
+`tool_call_retries` value from that config.
+
 ## Files
 
 | File | Description |
 |---|---|
 | `openkb/agent/ollama_adapter.py` | Added `_has_tool_calls()`, `_build_nudge_message()`, `_append_nudge()`, and no-tools retry loop in `arun_with_retry()` / `run_with_retry()` |
-| `tests/test_ollama_adapter.py` | 93 unit tests (nudge retry, sanitize, streaming retry, config) |
+| `tests/test_ollama_adapter.py` | 97 unit tests (nudge retry, sanitize, streaming retry, config) |
 
 ## Testing
 
 ```bash
-python -m pytest tests/test_ollama_adapter.py -v  # 93 passed
-python -m pytest tests/ -q                          # 1438 passed
+python -m pytest tests/test_ollama_adapter.py -v  # 97 passed
+python -m pytest tests/ -q                          # 1643 passed, 1 skipped
 ```
 
 ## Sanitization of Ungrounded Output
@@ -149,3 +154,6 @@ See also `docs/ollama_tool_call_adapter.md` for full model requirements.
   (`run_with_retry()` / `arun_with_retry()`). `run_streamed_with_retry()`
   retries `ModelBehaviorError` only — a streamed run that answers without
   tools is returned as-is.
+- The interactive `openkb chat` REPL runs its turns through a bare
+  `Runner.run_streamed()` and gets neither nudge nor retry (see
+  `docs/ollama_tool_call_adapter.md` Limitations).
