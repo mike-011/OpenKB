@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""PR-title / commit-message lint for commit discipline (#164).
+
+Two rules, straight from CONTRIBUTING.md ("Change discipline") and
+docs/golden-principles.md#change-discipline:
+
+1. every subject is conventional — ``type(scope)?: description`` with the
+   type drawn from ``ALLOWED_TYPES`` (the documented types plus the ones
+   already proven in this history: ``bench``, ``sec``, ``release``);
+2. every commit message references its ticket — ``Refs #N`` or
+   ``Fixes #N``.
+
+Motivation (review #162, GitHub #164): commits 463ca1e ("Fork: OpenKB CE
+by sysadmins") and 8f74bdf ("Reorder title and link format in README")
+landed with non-conventional subjects and no ticket reference anywhere —
+README edits bypassed the ticket + PR flow. This gate makes both rules
+mechanical for every future PR, whatever the touched files are.
+
+Usage:
+    python scripts/commit_lint.py [--range BASE..HEAD] [--pr-title TITLE]
+
+``--range`` walks ``git log --no-merges`` over the range (merge commits are
+skipped: their subjects are git-generated). ``--pr-title`` lints the PR
+title; it falls back to the ``PR_TITLE`` environment variable, which is how
+CI passes it without shell-interpolating untrusted text. The two checks are
+independent; omit one to skip it. Exit codes: 0 clean, 1 violations,
+2 usage/git error. Stdlib only — no install needed to run the gate.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from typing import NamedTuple
+
+# Conventional Commits types + repo-proven extras (bench, sec, release).
+ALLOWED_TYPES = frozenset(
+    {
+        "bench",
+        "build",
+        "chore",
+        "ci",
+        "docs",
+        "feat",
+        "fix",
+        "perf",
+        "refactor",
+        "release",
+        "revert",
+        "sec",
+        "style",
+        "test",
+    }
+)
+
+# type(scope)!: description — scope optional (bare `docs:` is established
+# style here), `!` marks a breaking change, description starts non-blank.
+SUBJECT_RE = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()\s]+)\))?!?: (?P<desc>\S.*)$")
+
+# The documented ticket-reference forms (Refs #N / Fixes #N). A bare "(#N)"
+# parenthetical is a PR/issue reference, not this.
+TICKET_RE = re.compile(r"\b(?:fixes|refs)\s+#\d+\b", re.IGNORECASE)
+
+_REMEDIATION = (
+    'How to fix (CONTRIBUTING.md "Change discipline"):\n'
+    "  - subject: `type(scope)?: description`, type one of: "
+    + ", ".join(sorted(ALLOWED_TYPES))
+    + "\n"
+    "  - ticket: reference the ticket in the message body — `Refs #N` "
+    "(stays open) or `Fixes #N` (closes it)"
+)
+
+
+class Commit(NamedTuple):
+    sha: str
+    subject: str
+    message: str  # full raw message (%B), subject paragraph included
+
+
+def lint_subject(subject: str) -> list[str]:
+    """Return rule violations for a commit/PR subject line (empty = clean)."""
+    text = subject.strip()
+    match = SUBJECT_RE.match(text)
+    if not match:
+        return [f"{subject!r} is not a conventional subject — expected `type(scope)?: description`"]
+    commit_type = match.group("type")
+    if commit_type not in ALLOWED_TYPES:
+        return [
+            f"unknown commit type {commit_type!r} — expected one of: "
+            + ", ".join(sorted(ALLOWED_TYPES))
+        ]
+    return []
+
+
+def lint_commit(subject: str, message: str) -> list[str]:
+    """Return rule violations for a full commit message (empty = clean)."""
+    problems = lint_subject(subject)
+    if not TICKET_RE.search(f"{subject}\n{message}"):
+        problems.append(
+            "no ticket reference — add `Refs #N` or `Fixes #N` naming the "
+            "ticket this change belongs to (it must survive the squash)"
+        )
+    return problems
+
+
+def parse_log(raw: str) -> list[Commit]:
+    """Parse ``git log`` output produced using the field/record separators."""
+    commits: list[Commit] = []
+    for record in raw.split("\x1e"):
+        record = record.lstrip("\n")
+        if not record.strip():
+            continue
+        sha, subject, message = record.split("\x1f", 2)
+        commits.append(Commit(sha, subject, message))
+    return commits
+
+
+def git_log(range_spec: str) -> list[Commit]:
+    """Walk ``range_spec`` and return its non-merge commits, oldest first."""
+    proc = subprocess.run(
+        ["git", "log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", range_spec],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        print(
+            f"commit_lint: git log failed for range {range_spec!r}:\n{proc.stderr.strip()}",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return parse_log(proc.stdout)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Lint PR title and commit messages for commit discipline."
+    )
+    parser.add_argument(
+        "--range",
+        dest="range_spec",
+        metavar="BASE..HEAD",
+        help="git range whose commits to lint (merge commits skipped)",
+    )
+    parser.add_argument(
+        "--pr-title",
+        help="PR title to lint (default: the PR_TITLE environment variable)",
+    )
+    args = parser.parse_args(argv)
+
+    title = args.pr_title if args.pr_title is not None else os.environ.get("PR_TITLE")
+    if title is None and not args.range_spec:
+        parser.error("nothing to lint: pass --range BASE..HEAD and/or --pr-title (or set PR_TITLE)")
+
+    violations: list[str] = []
+    if title is not None:
+        violations.extend(f"PR title: {p}" for p in lint_subject(title))
+    if args.range_spec:
+        for commit in git_log(args.range_spec):
+            violations.extend(
+                f"commit {commit.sha[:7]}: {p}" for p in lint_commit(commit.subject, commit.message)
+            )
+
+    if violations:
+        for violation in violations:
+            print(f"- {violation}")
+        print(_REMEDIATION)
+        return 1
+    print("commit_lint: OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
