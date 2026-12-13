@@ -163,9 +163,11 @@ otherwise each notification would trigger the next one forever.
      `<ENV URL masked …>`; the unit test
      `test_printed_output_masks_env_url_while_payload_carries_it` pins the
      split (payload carries it, stdout masks it).
-- Target `chat_id` / `message_thread_id` are set in the workflow's `env` block
-  (values taken from the owner's topic link; example placeholders elsewhere in
-  this doc: `-1001234567890`, thread `111`).
+- Target `chat_id` / `message_thread_id` come from repository secrets
+  (`TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_ALERTS` — the alerts group/topic)
+  wired into the workflow's `env` block; the IDs live only in those secrets
+  and are never committed (example placeholders elsewhere in this doc:
+  `-1001234567890`, thread `111`).
 - The job runs with `permissions: contents: read, actions: read` — it only
   checks out the repo and reads run metadata.
 
