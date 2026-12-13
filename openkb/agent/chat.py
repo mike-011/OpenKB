@@ -886,6 +886,7 @@ async def iter_chat_turn_events(
     user_input: str,
     *,
     run_config: Any = None,
+    config: dict | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield non-TTY events for one chat turn and persist the final turn.
 
@@ -908,7 +909,7 @@ async def iter_chat_turn_events(
     trace: list[dict[str, Any]] = []
 
     async for event in iter_agent_response_events(
-        agent, new_input, max_turns=MAX_TURNS, run_config=run_config
+        agent, new_input, max_turns=MAX_TURNS, run_config=run_config, config=config
     ):
         kind = event["event"]
         if kind == "delta":
