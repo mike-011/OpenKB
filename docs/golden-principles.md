@@ -38,7 +38,9 @@ only in board fields or internal chat.
 ## I/O and state
 - **All wiki file writes go through `openkb/locks.py` / `openkb/mutation.py`**
   (atomic, crash-safe). No ad-hoc writes to the wiki tree.
-- **Log through `openkb/log.py`**, not bare `print`, for anything diagnostic.
+- **Record wiki operations through `openkb/log.py`** — `append_log` appends to
+  the wiki operations log (`log.md`); it is not a diagnostics facility. For
+  diagnostics use the stdlib `logging` module, not bare `print`.
 
 ## Size and shape
 <a id="file-size"></a>
