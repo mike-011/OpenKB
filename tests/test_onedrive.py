@@ -59,6 +59,17 @@ def test_redirect_uri_uses_localhost_while_the_listener_stays_loopback():
     assert LOOPBACK_PORT == 7567
 
 
+def test_readme_documents_the_client_model_the_code_uses():
+    """The README registration steps must describe the model the code implements (#174)."""
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    section = readme.read_text(encoding="utf-8").split("### OneDrive", 1)[1]
+    # The code sends a client secret (msal.ConfidentialClientApplication), so
+    # the registration cannot be the secret-less "Mobile and desktop" platform.
+    assert "Mobile and desktop" not in section
+    assert "client secret" in section.lower()
+    assert ONEDRIVE_REDIRECT_URI in section
+
+
 def test_path_rejects_root_and_parent_segments():
     assert parse_onedrive_path("Documents/Papers") == "Documents/Papers"
     for bad in ("", "/Documents", "Documents/../Papers", "Documents\\Papers", "Documents//Papers"):
