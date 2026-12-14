@@ -46,8 +46,9 @@ class TestFtsExpr:
         assert terms == ["川普", "政府"]
 
     def test_latin_gets_prefix_star(self):
+        # Terms are quoted so keyword tokens stay literal words (#200).
         and_expr, _, _ = _fts_expr("transformer")
-        assert and_expr == "transformer*"
+        assert and_expr == '"transformer"*'
 
     def test_mixed_token_is_adjacency_phrase(self):
         and_expr, _, _ = _fts_expr("ETA公司")
@@ -56,6 +57,19 @@ class TestFtsExpr:
     def test_special_chars_stripped(self):
         and_expr, _, _ = _fts_expr('"豁免"(2025)')
         assert and_expr == '"豁免 2025"'
+
+    def test_operator_keywords_become_quoted_terms(self):
+        # "cats AND dogs" must search literal words, not break the FTS5
+        # MATCH expression with bare AND*/OR*/NOT* (#200).
+        and_expr, or_expr, _ = _fts_expr("cats AND dogs")
+        assert and_expr == '"cats"* AND "AND"* AND "dogs"*'
+        assert or_expr == '"cats"* OR "AND"* OR "dogs"*'
+
+    def test_punctuated_token_becomes_adjacency_phrase(self):
+        # "gpt-4" must not collapse into unmatchable "gpt4" (#200).
+        and_expr, _, terms = _fts_expr("gpt-4")
+        assert and_expr == '"gpt 4"'
+        assert terms == ["gpt", "4"]
 
 
 class TestIndexAndSearch:
@@ -123,6 +137,47 @@ class TestIndexAndSearch:
         rebuild_index(kb_dir)
         out = format_hits(search(kb_dir, "zqxwv 火星鲱鱼"))
         assert "No full-text hits" in out
+
+    def test_operator_keywords_are_searchable(self, tmp_path):
+        """Queries containing AND/OR/NOT are literal word searches
+        (regression #200: they used to raise sqlite3.OperationalError)."""
+        kb_dir = _make_kb(tmp_path)
+        (kb_dir / "wiki" / "entities" / "boolean.md").write_text(
+            "# Boolean\nThe flag AND gate OR NOT gate.\n", encoding="utf-8"
+        )
+        rebuild_index(kb_dir)
+        for kw in ("AND", "OR", "NOT"):
+            hits = search(kb_dir, kw)
+            assert any(h["path"] == "entities/boolean.md" for h in hits), kw
+        hits = search(kb_dir, "flag AND gate")
+        assert any(h["path"] == "entities/boolean.md" for h in hits)
+
+    def test_punctuated_terms_match(self, tmp_path):
+        """gpt-4 / v0.5.1 / foo.py must hit their page (regression #200:
+        punctuation was deleted from terms, so they matched nothing)."""
+        kb_dir = _make_kb(tmp_path)
+        (kb_dir / "wiki" / "entities" / "versions.md").write_text(
+            "# Versions\nWe upgraded gpt-4, tagged v0.5.1 and patched foo.py.\n",
+            encoding="utf-8",
+        )
+        rebuild_index(kb_dir)
+        for q in ("gpt-4", "v0.5.1", "foo.py"):
+            hits = search(kb_dir, q)
+            assert any(h["path"] == "entities/versions.md" for h in hits), q
+            assert any(q in h["snippet"] for h in hits), q
+
+    def test_text_beyond_30k_chars_is_indexed(self, tmp_path):
+        """The tail of a long page must be searchable and snippable
+        (regression #200: only the first 30,000 chars were indexed)."""
+        kb_dir = _make_kb(tmp_path)
+        filler = "lorem ipsum " * 3000  # 36,000 chars before the marker
+        (kb_dir / "wiki" / "entities" / "big.md").write_text(
+            "# Big\n" + filler + "\ntail marker zqxwvneedle.\n", encoding="utf-8"
+        )
+        rebuild_index(kb_dir)
+        hits = search(kb_dir, "zqxwvneedle")
+        assert any(h["path"] == "entities/big.md" for h in hits)
+        assert any("zqxwvneedle" in h["snippet"] for h in hits)
 
     def test_incremental_update_picks_up_new_file(self, tmp_path):
         kb_dir = _make_kb(tmp_path)
