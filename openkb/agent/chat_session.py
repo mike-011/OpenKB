@@ -45,15 +45,17 @@ def _session_file(kb_dir: Path, session_id: str) -> Path:
     Session ids are generated tokens (see ``_gen_id``); anything else may be a
     crafted traversal payload. Two layers guard the join: the id must match
     ``_SESSION_ID_RE``, and the resolved path must stay inside the chats
-    directory (which also catches symlink escapes).
+    directory. The containment check is spelled with ``os.path.realpath``
+    (follows symlinks) and an anchored prefix (``os.path.join(root, "")``
+    appends the separator, so a sibling like ``<chats>-evil`` cannot match).
     """
     if not _SESSION_ID_RE.fullmatch(session_id):
         raise ValueError(f"Invalid session id: {session_id!r}")
-    base = chats_dir(kb_dir)
-    path = base / f"{session_id}.json"
-    if not path.resolve().is_relative_to(base.resolve()):
+    root = os.path.realpath(chats_dir(kb_dir))
+    resolved = os.path.realpath(chats_dir(kb_dir) / f"{session_id}.json")
+    if not resolved.startswith(os.path.join(root, "")):
         raise ValueError(f"Invalid session id: {session_id!r}")
-    return path
+    return Path(resolved)
 
 
 def _title_from(msg: str, limit: int = 60) -> str:
