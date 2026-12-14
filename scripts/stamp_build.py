@@ -15,8 +15,8 @@ Usage:
 
 Counter semantics: NNN = which build of the day on this build host, 000 =
 first. The counter file stores ``<date> <count>`` and resets when the date
-changes. Channel defaults to ``dev`` (Mike: all our builds are dev builds);
-``stable`` is stamped only for explicit release builds.
+changes. Channel defaults to ``dev``; ``stable`` is stamped only for
+explicit release builds.
 """
 
 from __future__ import annotations
