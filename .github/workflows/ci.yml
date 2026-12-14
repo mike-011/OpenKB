@@ -96,6 +96,12 @@ jobs:
           version: "0.10.2"
           enable-cache: true
 
+      # Stamp the wheel before building (#202): the smoke below asserts the
+      # installed wheel carries a real stamp, not the `dev` fallback. CI
+      # builds are dev builds, so the default channel applies.
+      - name: Stamp build
+        run: python3 scripts/stamp_build.py
+
       - name: Build wheel
         run: uv build --wheel
 
@@ -127,6 +133,11 @@ jobs:
         with:
           version: "0.10.2"
           enable-cache: true
+
+      # Stamp the wheel before building (#202) — CI builds are dev builds,
+      # so the default channel applies.
+      - name: Stamp build
+        run: python3 scripts/stamp_build.py
 
       - name: Build SPA and wheel, install app
         run: |

@@ -465,7 +465,11 @@ Surfaces:
 - **TUI** (chat REPL header, `openkb` diagnostics): same train line.
 
 Build stamp resolution: `OPENKB_BUILD_STAMP` env → baked `openkb/_build_stamp`
-file → `dev` fallback. Stamp a build at image build time:
+file → `dev` fallback. CI and release builds stamp automatically — the
+workflows run `scripts/stamp_build.py` before every distribution build
+(release builds with `--channel stable`) and hatch `artifacts` ships the
+baked files inside the sdist/wheel, so an installed wheel reports its real
+build identity. To stamp a local build by hand:
 
 ```bash
 python scripts/stamp_build.py   # writes openkb/_build_stamp, prints the stamp
