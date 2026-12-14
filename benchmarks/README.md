@@ -32,8 +32,9 @@ Judge rules (deterministic): NFKC + lowercase; unit synonyms (15 GiB = 15 ГБ
 = 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026), times
 (02:00 = 2:00); a fact matches when its tokens sit inside ONE sentence;
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
-tokens like «щопʼятниці»). Sabotage-proven: inverting the matcher fails the
-judge tests.
+tokens like «щопʼятниці»); dotted-quad addresses stay ONE token and match
+exactly, like numbers (192.168.0.137 ≠ 192.168.0.1). Sabotage-proven:
+inverting the matcher fails the judge tests.
 
 ## Usage
 
@@ -53,4 +54,6 @@ Output: `docs/local-llm/<provider>/<label>/results.json` + `report.md`
 within one harness version). Reports live per model under `docs/local-llm/`;
 the leaderboard table is `docs/local-llm/README.md`.
 
-Harness self-tests: `tests/test_model_suite.py` (mocked transport).
+Harness self-tests: `tests/test_model_suite.py` (mocked transport) — including
+one fixture self-check per control fact: a fact that cannot match its own
+source fixture can never be retained (#217).
