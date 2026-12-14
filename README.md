@@ -294,6 +294,7 @@ OpenKB settings are initialized by `openkb init` and stored in `.openkb/config.y
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
 language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
+auto_delete_added_files: false   # Raw/ inbox hygiene: delete consumed files under raw/ after a fully successful add (real YAML bool only)
 ```
 
 The full settings reference — `entity_types`, OAuth providers (`chatgpt/*`, `github_copilot/*`), and LiteLLM tuning (timeouts for slow local runtimes like Ollama / LM Studio, `drop_params`, GitHub Copilot headers, install notes) — is in **[`examples/configuration/`](examples/configuration/)**.

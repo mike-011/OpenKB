@@ -215,6 +215,16 @@ def resolve_parallel_tool_calls(config: dict) -> tuple[bool | None, bool]:
     return None, True
 
 
+def resolve_auto_delete_added_files(config: dict) -> bool:
+    """Strict-bool gate for ``auto_delete_added_files`` (#192): only a real bool
+    enables deletion; any other value warns and degrades to False (fail-safe)."""
+    value = config.get("auto_delete_added_files", False)
+    if isinstance(value, bool):
+        return value
+    logger.warning("config: 'auto_delete_added_files' must be true or false, got %r.", value)
+    return False
+
+
 def resolve_timeout(config: dict) -> float | None:
     """Resolve the optional ``timeout:`` key to a finite positive number of seconds.
 

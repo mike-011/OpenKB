@@ -57,3 +57,12 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # only the normal status lines and WARNING+ messages. Handy for unattended
 # batch `add` runs where you only want to dig into the log after a failure.
 # debug: true
+
+# Optional: raw/ inbox hygiene for `openkb add` (issue #192). When true, a
+# file under raw/ is deleted after a FULLY successful add ("added") — never
+# on a skip/duplicate, a partial compile or a failure; never outside raw/;
+# and never the registered raw artifact the registry's raw_path points at.
+# Empty directories are pruned under raw/ only (hidden ones are spared).
+# Must be a real YAML bool — the string 'false' is rejected as invalid and
+# treated as false (nothing is deleted).
+# auto_delete_added_files: true
