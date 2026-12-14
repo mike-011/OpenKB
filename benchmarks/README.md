@@ -37,8 +37,10 @@ word needles match by substring (covers RU/UK/PL/EN word forms and compound
 tokens like «щопʼятниці»); a page citation matches the file stem as a whole
 page name (wikilink, path or bare mention) — a stem inside a longer name
 (`backup-rotation-policy`) is not a citation; scoring reads the CLI's stdout
-only — log noise on stderr never flips a verdict. Sabotage-proven: inverting
-the matcher fails the judge tests.
+only — log noise on stderr never flips a verdict; the add step is judged by
+its `Summary:` line (exit 0, `Failed: 0`, Added + Skipped = all fixtures) —
+the word "added" never decides. Sabotage-proven: inverting the matcher
+fails the judge tests.
 
 ## Usage
 

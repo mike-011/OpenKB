@@ -728,6 +728,35 @@ def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str,
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
+_ADD_SUMMARY_RE = re.compile(r"Summary: Added: (\d+), Skipped: (\d+), Failed: (\d+)")
+
+
+def parse_add_summary(text: str) -> dict[str, int] | None:
+    """Parse ``openkb add``'s Summary line into added/skipped/failed counts."""
+    match = _ADD_SUMMARY_RE.search(text)
+    if match is None:
+        return None
+    added, skipped, failed = (int(g) for g in match.groups())
+    return {"added": added, "skipped": skipped, "failed": failed}
+
+
+def add_succeeded(code: int, stdout: str, expected: int) -> bool:
+    """Judge ``openkb add`` by its summary on stdout, not the word "added" (#220).
+
+    The summary prints ``Added: N, Skipped: N, Failed: N`` — the text always
+    contains "added", so the old substring check called even "Failed: 1" ok
+    (the qwen3-14b report case). Ok means: exit code 0, zero failures and
+    every expected file accounted for (added, or skipped as a duplicate).
+    """
+    summary = parse_add_summary(stdout)
+    return (
+        code == 0
+        and summary is not None
+        and summary["failed"] == 0
+        and summary["added"] + summary["skipped"] == expected
+    )
+
+
 def run_pipeline_group(
     api_base: str, provider: str, model: str, ctx: int, with_queries: bool = True
 ) -> dict[str, Any]:
@@ -753,7 +782,7 @@ def run_pipeline_group(
         started = time.monotonic()
         add_code, add_out, _add_err = _run_cli(["openkb", "add", "raw"], kb, env)
         add_latency = time.monotonic() - started
-        add_ok = add_code == 0 and "added" in add_out.lower()
+        add_ok = add_succeeded(add_code, add_out, expected=len(FIXTURES))
 
         # Context recall (fact retention): every control fact must survive wiki
         # generation and live on a real page (not just the index).
