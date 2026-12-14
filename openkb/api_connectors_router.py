@@ -60,7 +60,6 @@ class ConnectorRemoveRequest(BaseModel):
 class ConnectorSyncRequest(BaseModel):
     kb: str = Field(..., min_length=1)
     name: str | None = None
-    non_interactive: bool = True
 
 
 class BindingSyncView(BaseModel):
@@ -171,7 +170,7 @@ async def sync_connectors_endpoint(
         return sync_bindings(
             kb_dir,
             name=request.name,
-            non_interactive=request.non_interactive,
+            non_interactive=True,
         )
 
     try:
