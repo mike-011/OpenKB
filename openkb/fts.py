@@ -20,6 +20,8 @@ Design notes:
 - Long docs (``sources/*.json`` page arrays) are indexed one row per page,
   so a hit tells the agent exactly which ``pages=`` to pass to
   ``get_page_content``.
+- Full text: each row carries the whole page — no truncation — so matching
+  and snippets work at any depth into a page.
 - Freshness: incremental update keyed on (mtime, size) per file, checked on
   every search; a missing db triggers a full build. ``openkb fts rebuild``
   forces a rebuild.
@@ -47,7 +49,6 @@ _KIND = {
     "explorations": "exploration",
 }
 _FRONTMATTER_RE = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
-_RAW_CAP = 30000  # chars of original text kept per row for snippets
 
 
 def fts_db_path(kb_dir: Path) -> Path:
@@ -112,8 +113,7 @@ def _iter_targets(wiki_root: Path):
 
 
 def _row_for(rel: str, kind: str, page, text: str):
-    raw = text[:_RAW_CAP]
-    return (_bigramize(raw), raw, kind, rel, page)
+    return (_bigramize(text), text, kind, rel, page)
 
 
 def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
