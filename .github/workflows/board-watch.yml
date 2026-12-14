@@ -19,10 +19,14 @@ name: Board watch
 #   Scheduled workflows auto-disable at 60 days of inactivity!
 #   Notifications will stop on <today + 15 days>
 #
-# State lives in actions/cache (see the two cache steps below): the first run
-# without state is a SILENT baseline, items added/removed between snapshots
-# update state silently. All logic is scripts/task_events.py (unit-tested by
-# tests/test_task_events.py); details: docs/task-events-notify.md.
+# State lives in the PRIVATE state repository (see the two state steps
+# below; scripts/state_repo.py) -- never actions/cache: a cache on `main` is
+# restorable by PR workflows and the snapshot carries board titles (review
+# #162, part 2). The first run without state is a SILENT baseline, items
+# added/removed between snapshots update state silently. All logic is
+# scripts/task_events.py (unit-tested by tests/test_task_events.py), the
+# state transport is scripts/state_repo.py (unit-tested by
+# tests/test_state_repo.py); details: docs/task-events-notify.md.
 
 on:
   schedule:
@@ -56,17 +60,17 @@ jobs:
         with:
           persist-credentials: false
 
-      # State storage: restore the MOST RECENT snapshot entry via the
-      # restore-keys prefix (the exact key never matches an older run -- it
-      # carries this run's id+attempt), then save a fresh entry under that
-      # unique key. Cold cache = baseline run = silent state initialization.
+      # State storage: restore the previous snapshot from the PRIVATE state
+      # repository (same relative path on its default branch) -- never
+      # actions/cache, whose entries on `main` are restorable by PR workflows
+      # (review #162, part 2, finding #250). No file there = baseline run =
+      # silent state initialization.
       - name: Restore board state
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
-        with:
-          path: board-state
-          key: board-state-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            board-state-
+        env:
+          OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
+        run: |
+          set -euo pipefail
+          python3 scripts/state_repo.py restore
 
       # OPENKB_COMMON_PAT (classic PAT: repo + project scopes) authenticates
       # GitHub GraphQL/REST in THIS job only -- never printed, never used
@@ -89,10 +93,11 @@ jobs:
       # silently dropping moves. Dry runs leave state untouched by design.
       - name: Save board state
         if: ${{ success() && !inputs.dry_run }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
-        with:
-          path: board-state
-          key: board-state-${{ github.run_id }}-${{ github.run_attempt }}
+        env:
+          OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
+        run: |
+          set -euo pipefail
+          python3 scripts/state_repo.py save
 
   # Self-perpetuating tick chain (owner-approved Plan A, #122): GitHub's
   # `schedule` trigger chronically drops ticks ("some queued jobs may be
