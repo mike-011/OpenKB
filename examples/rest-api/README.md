@@ -280,7 +280,10 @@ Authorization: Bearer test-token
 Request (`KbRequest`): `kb`.
 
 Response (`ListResponse`, `200`): `documents`
-(`[{hash, name, type, display_type, pages}]`), `document_count`, `summaries`,
+(`[{hash, name, type, display_type, pages, status, missing_concepts,
+missing_entities}]` — `status` is `complete` or `partial`, the registered
+compile state of the document; a `partial` document carries the slugs of the
+concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
 
 #### Status
@@ -383,7 +386,9 @@ Request (`RecompileRequest`):
 | `stream`         | bool   | no       | `false` | SSE vs single JSON                |
 
 Response (`RecompileResponse`, `200`): `status` (`done`), `total`, `recompiled`,
-`skipped`, `docs` (each `{name, doc_name, type, status, elapsed, message}`),
+`partial` (documents left with concept/entity updates still missing),
+`skipped`, `docs` (each `{name, doc_name, type, status, elapsed, message}`;
+`status` is `ok`, `partial`, `error` or `skipped`),
 `targets`/`candidates` (present for plans/ambiguity). Errors: `404` no match,
 `409` ambiguous (with `candidates`), `500` otherwise. Stream events: `start`,
 `plan` (`{targets}`), `doc` (per-document result), `final`, `error`, `done`.
