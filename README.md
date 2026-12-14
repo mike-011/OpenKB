@@ -168,7 +168,7 @@ openkb source add onedrive --name papers --path "Documents/Papers"
 openkb source sync papers
 ```
 
-`openkb source add onedrive --non-interactive` saves the binding only when a refresh token is already stored. SharePoint sites are not available.
+`openkb source add onedrive --non-interactive` saves the binding only when a refresh token is already stored. SharePoint sites are not available. Downloads are streamed to disk in 64 KiB chunks and capped at 512 MiB per file (`MAX_DOWNLOAD_BYTES` in `openkb/connectors/onedrive.py`); a file over the cap fails that object's sync with an error and leaves no partial file behind.
 
 # 🧩 How OpenKB Works
 
