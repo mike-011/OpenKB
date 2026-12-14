@@ -118,13 +118,31 @@ def lint_commit(subject: str, message: str, *, require_ticket: bool = True) -> l
 
 
 def parse_log(raw: str) -> list[Commit]:
-    """Parse ``git log`` output produced using the field/record separators."""
+    """Parse ``git log`` output produced using the field/record separators.
+
+    Fail closed on framing corruption (review round 1, finding 3): git
+    accepts the ``\\x1f``/``\\x1e`` control bytes in commit messages, and one
+    inside a message breaks the record framing. Every record must carry
+    exactly the two ``\\x1f`` separators of the ``%H%x1f%s%x1f%B`` format —
+    fewer used to escape as an uncaught ValueError (traceback, exit 1) and
+    more silently truncated the subject that gets linted. Any other shape is
+    refused with the documented exit code 2 and a clear message.
+    """
     commits: list[Commit] = []
     for record in raw.split("\x1e"):
         record = record.lstrip("\n")
         if not record.strip():
             continue
-        sha, subject, message = record.split("\x1f", 2)
+        fields = record.split("\x1f")
+        if len(fields) != 3:
+            print(
+                "commit_lint: unparseable git log record — a commit message "
+                "contains the \\x1f/\\x1e control bytes used as separators; "
+                "refusing to lint it",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        sha, subject, message = fields
         commits.append(Commit(sha, subject, message))
     return commits
 
