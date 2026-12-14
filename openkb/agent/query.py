@@ -26,6 +26,13 @@ from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
 
+# Cap for wiki files pre-loaded into the system prompt (the catalog). The
+# prompt rides on EVERY request, so an index.md of a large KB must not balloon
+# it (observed: 5.6 MB index.md → 5.2 M chars in the prompt, #199). The cap is
+# applied on a line boundary with a truncation notice; the full file remains
+# reachable through the read_file tool.
+MAX_CATALOG_CHARS = 20_000
+
 _QUERY_INSTRUCTIONS_TEMPLATE = """\
 You are OpenKB, a knowledge-base Q&A agent.
 
@@ -65,15 +72,13 @@ not contain enough information, say exactly: \
 
 ## Wiki catalog (pre-loaded)
 
-The following index and tag index show everything currently in the wiki.
-Use them to identify which pages are relevant, then call read_files to \
-read their full content.
+The following index shows everything currently in the wiki. It may be \
+truncated to keep the prompt small (a truncation notice says so) — the \
+full index.md is always reachable with read_file. Use it to identify \
+which pages are relevant, then call read_files to read their full content.
 
 ### index.md
 {index_md}
-
-### tags.md
-{tags_md}
 
 ## How to answer
 
@@ -81,7 +86,7 @@ You MUST call at least one tool before writing your answer. \
 Do not answer from the catalog above alone — always read the full page first.
 
 ### Step 1 — Identify relevant pages
-Scan index.md and tags.md above. Pick every entry that may be relevant to \
+Scan the index.md catalog above. Pick every entry that may be relevant to \
 the question.
 
 ### Step 2 — Load all relevant pages at once
@@ -136,11 +141,28 @@ content above.
 
 
 def _read_wiki_section(wiki_root: str, filename: str) -> str:
-    """Read a wiki file for pre-loading into the system prompt."""
+    """Read a wiki file for pre-loading into the system prompt.
+
+    The content is capped at ``MAX_CATALOG_CHARS`` characters, cut on a line
+    boundary, with a truncation notice appended. The system prompt is sent on
+    every request, so an oversized index.md must not balloon it (#199); the
+    full file stays reachable via the ``read_file`` tool.
+    """
     path = Path(wiki_root) / filename
-    if path.exists():
-        return path.read_text(encoding="utf-8")
-    return f"({filename} not found)"
+    if not path.exists():
+        return f"({filename} not found)"
+    text = path.read_text(encoding="utf-8")
+    if len(text) <= MAX_CATALOG_CHARS:
+        return text
+    head = text[:MAX_CATALOG_CHARS]
+    cut = head.rfind("\n")
+    if cut > 0:
+        head = head[:cut]
+    return (
+        head
+        + f"\n({filename} truncated: showing the first {len(head)} of "
+        + f"{len(text)} characters — read_file('{filename}') returns the rest)"
+    )
 
 
 def build_query_agent(
@@ -153,11 +175,9 @@ def build_query_agent(
     """Build and return the Q&A agent."""
     schema_md = get_agents_md(Path(wiki_root))
     index_md = _read_wiki_section(wiki_root, "index.md")
-    tags_md = _read_wiki_section(wiki_root, "tags.md")
     instructions = _QUERY_INSTRUCTIONS_TEMPLATE.format(
         schema_md=schema_md,
         index_md=index_md,
-        tags_md=tags_md,
     )
     instructions += f"\n\nIMPORTANT: Answer in {language} language."
 

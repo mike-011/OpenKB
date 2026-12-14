@@ -65,7 +65,7 @@ Inside the REPL, lines starting with `/` are commands rather than questions. Run
 | `/status` | Show KB status without leaving chat |
 | `/list` | List documents in the KB |
 | `/lint` | Run the integrity + knowledge lint |
-| `/add <path>` | Ingest a file or directory (Tab-completes paths) |
+| `/add <path>` | Ingest a file or directory (Tab-completes paths); the agent's catalog is refreshed right away |
 | `/skill new <name> "<intent>"` | Compile a skill from the wiki — see [`skills/`](../skills/) |
 | `/deck new [--critique] [--skill <name>] <name> "<intent>"` | Generate an HTML deck — see [`slides/`](../slides/) |
 | `/critique <path>` | Run the HTML critic over an existing deck/page |
@@ -76,7 +76,9 @@ Ctrl-C aborts the running command without ending the session.
 ### Why slash commands matter
 
 They turn chat into a workbench: ask a question, realize you're missing a source,
-`/add` it, and keep going — all in one session. Because the chat agent can write
+`/add` it, and keep going — all in one session. The agent re-reads the wiki
+catalog immediately after an `/add`, so follow-up questions see the new document
+without a restart. Because the chat agent can write
 to `wiki/explorations/**` and `output/**`, asking it to "write that up as a note"
 or "turn this into a skill" produces real files you keep.
 
