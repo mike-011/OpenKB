@@ -6,7 +6,7 @@ deterministic** (no model calls, no tokens), delivered as Telegram **HTML**
 (thread 23 — split from the CI alerts topic (thread 3) per owner decision
 2026-12-10, see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)).
 Two paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
-pinned down by `tests/test_task_events.py` (53 tests).
+pinned down by `tests/test_task_events.py` (59 tests).
 
 ## What fires
 
@@ -170,9 +170,12 @@ gh workflow run "Board watch" --ref main -f dry_run=true
 gh workflow run "Board watch" --ref main
 ```
 
-A real run logs the message text and `message_id=… chat=… thread=…` per
-delivery — `message_id` is the arrival evidence. Live verification evidence
-(new issue + one real column move) is recorded on #122.
+A real run never logs message text — it logs `message_id=… chat=… thread=…`
+per delivery, and `message_id` is the arrival evidence. Bodies reach Telegram
+only: the Actions log is public and the board is private planning tooling
+(review #162, part 2, #250). Dry runs keep printing their preview on purpose
+(see State storage). Live verification evidence (new issue + one real column
+move) is recorded on #122.
 
 ## Tick reliability: the self-perpetuating chain (Plan A)
 
