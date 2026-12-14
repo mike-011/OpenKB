@@ -95,18 +95,21 @@ logger = logging.getLogger(__name__)
 DEBUG_LOGS_DIRNAME = "logs"
 
 
-def _configure_console_logging() -> None:
-    """Set up root logging so the console only ever shows WARNING+ messages.
+def _configure_console_logging(console_level: int = logging.WARNING) -> None:
+    """Set up root logging with the console handler pinned to ``console_level``.
 
-    Historically ``-v``/``--verbose`` raised the ``openkb`` logger to DEBUG
-    *and* let that flow straight to the console via the root handler
+    The default (WARNING) means the console only ever shows WARNING+
+    messages. Historically ``-v``/``--verbose`` raised the ``openkb`` logger
+    to DEBUG *and* let that flow straight to the console via the root handler
     ``logging.basicConfig`` installs, which is unusable for a batch ``add``
     over many files (the request/response dump for every LLM call would
-    scroll past). DEBUG detail is instead captured per file by
-    ``_per_file_debug_log`` into ``logs/<file>.log`` — this function just
-    pins the console handler's own level to WARNING so it can never emit
-    DEBUG/INFO records regardless of what level a logger further up allows
-    through (``-v`` still controls whether those records are created at all).
+    scroll past). DEBUG detail for ``add`` is instead captured per file by
+    ``_per_file_debug_log`` into ``logs/<file>.log`` — and the ``add`` command
+    keeps the console at the WARNING default even under ``-v``. Every other
+    command passes ``console_level=logging.DEBUG`` under ``-v`` so verbose
+    logging is actually visible on the console. The root logger itself always
+    stays at WARNING, so third-party DEBUG/INFO noise (LiteLLM & co.) is
+    filtered before it reaches any handler regardless of ``console_level``.
     """
     root_logger = logging.getLogger()
     if not root_logger.handlers:
@@ -114,7 +117,7 @@ def _configure_console_logging() -> None:
         handler.setFormatter(logging.Formatter("%(name)s %(levelname)s: %(message)s"))
         root_logger.addHandler(handler)
     for existing_handler in root_logger.handlers:
-        existing_handler.setLevel(logging.WARNING)
+        existing_handler.setLevel(console_level)
     root_logger.setLevel(logging.WARNING)
 
 
@@ -1079,7 +1082,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
 @click.pass_context
 def cli(ctx, verbose, kb_dir_override):
     """OpenKB — Karpathy's LLM Knowledge Base workflow, powered by PageIndex."""
-    _configure_console_logging()
+    _configure_console_logging(logging.DEBUG if verbose else logging.WARNING)
     if verbose:
         logging.getLogger("openkb").setLevel(logging.DEBUG)
     ctx.ensure_object(dict)
@@ -1340,6 +1343,10 @@ def add(ctx, path, from_pageindex_cloud):
     failed or was left ``added_partial`` (both count under "Failed:" in the
     batch summary) — and when a URL could not be fetched.
     """
+    # Keep the batch console quiet even under `-v`: DEBUG detail goes to the
+    # per-file `logs/<file>.log` instead (see `_per_file_debug_log`), and the
+    # LLM request/response dump per file would drown the status lines.
+    _configure_console_logging()
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")

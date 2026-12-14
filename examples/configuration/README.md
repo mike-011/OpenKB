@@ -126,11 +126,15 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
 ### Debug logging
 
-`openkb -v <command>` and `debug: true` in `config.yaml` do the same thing: they
-turn on OpenKB's DEBUG logging (full LLM request/response text, stage
-tracebacks). The two differ only in scope and destination:
+`openkb -v <command>` and `debug: true` in `config.yaml` both turn on
+OpenKB's DEBUG logging (full LLM request/response text, stage tracebacks).
+They differ in scope and destination:
 
-- `-v` is a one-off, process-wide flag for any command.
+- `-v` is a one-off, process-wide flag for any command: DEBUG records from
+  `openkb.*` loggers are printed on the console. The one exception is
+  `openkb add`, which keeps the console at WARNING+ and routes the DEBUG
+  detail to per-file logs instead (see the next bullet) — a batch add's
+  LLM request/response dump would drown the status lines.
 - `debug: true` in `.openkb/config.yaml` is sticky per-KB, and only affects
   `openkb add` (including a directory/batch add and the REST API's `/add`).
   For each file being added, OpenKB writes a fresh `logs/<file-name>.<ext>.log`
