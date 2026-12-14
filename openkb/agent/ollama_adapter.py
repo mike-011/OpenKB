@@ -33,7 +33,6 @@ the original bare-Runner behaviour unchanged.
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 from agents import Runner
@@ -41,24 +40,6 @@ from agents.exceptions import ModelBehaviorError
 from agents.items import ToolCallItem
 
 logger = logging.getLogger(__name__)
-
-# Propagate OPENAI_API_BASE → OLLAMA_API_BASE at import time so the
-# ``ollama_chat`` LiteLLM provider picks up the correct endpoint even
-# for code paths that don't go through the adapter (e.g. ``openkb add``).
-# LiteLLM's ollama_chat provider reads OLLAMA_API_BASE, not OPENAI_API_BASE.
-_openai_base = os.environ.get("OPENAI_API_BASE")
-if _openai_base:
-    if not os.environ.get("OLLAMA_API_BASE"):
-        os.environ["OLLAMA_API_BASE"] = _openai_base
-    # Also set litellm module-level api_base so calls without explicit
-    # api_base= parameter (e.g. openkb add) reach the Ollama endpoint.
-    try:
-        import litellm as _litellm
-
-        if not getattr(_litellm, "api_base", None):
-            _litellm.api_base = _openai_base
-    except ImportError:
-        pass
 
 # Maximum retry attempts for tool-call hallucination errors.
 DEFAULT_MAX_RETRIES = 3
@@ -324,12 +305,12 @@ def _ensure_ollama_settings(
     - Set ``litellm.drop_params = True`` process-wide so LiteLLM drops
       unsupported params (e.g. ``parallel_tool_calls`` for ``ollama_chat``)
       instead of raising ``UnsupportedParamsError``.
-    - Propagate ``OPENAI_API_BASE`` to ``OLLAMA_API_BASE`` so the
-      ``ollama_chat`` LiteLLM provider picks up the correct endpoint
-      (it reads ``OLLAMA_API_BASE``, not ``OPENAI_API_BASE``).
-    """
-    import os
 
+    The endpoint is NOT decided here (#222): it comes from the one pure
+    resolver ``openkb.llm_endpoint.resolve_llm_endpoint`` — applied by
+    ``cli._setup_llm_key`` (CLI) or threaded through the credential bundle
+    (REST) — so this adapter never mutates ``os.environ``.
+    """
     # drop_params is critical for ollama_chat — it rejects parallel_tool_calls
     try:
         import litellm
@@ -337,12 +318,6 @@ def _ensure_ollama_settings(
         litellm.drop_params = True
     except ImportError:
         pass
-
-    # ollama_chat reads OLLAMA_API_BASE, not OPENAI_API_BASE.
-    # If OPENAI_API_BASE is set but OLLAMA_API_BASE is not, propagate it.
-    openai_base = os.environ.get("OPENAI_API_BASE")
-    if openai_base and not os.environ.get("OLLAMA_API_BASE"):
-        os.environ["OLLAMA_API_BASE"] = openai_base
 
     if timeout is None:
         return
