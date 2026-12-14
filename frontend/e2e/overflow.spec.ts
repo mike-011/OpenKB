@@ -36,6 +36,22 @@ const FIXTURE_KBS = {
   ],
 };
 
+// HashRouter (#210): routes live in the URL fragment (main.tsx), so path URLs
+// like "/kb" all render Home and measure the wrong page. Each entry pins the
+// page identity (a wrong route fails the heading check loudly) and lists the
+// data-driven cards that must be RENDERED before the scan: on a hash
+// navigation the shell heading paints before the fetched KB cards do, and a
+// scan of the half-rendered page silently passes.
+const PAGES: { url: string; heading: string; cards: string[] }[] = [
+  { url: "/#/", heading: "What would you like to ask?", cards: [] },
+  {
+    url: "/#/kb",
+    heading: "Knowledge bases",
+    cards: FIXTURE_KBS.knowledge_bases.map((k) => k.name),
+  },
+  { url: "/#/settings", heading: "Settings", cards: [] },
+];
+
 async function mockData(page: Page): Promise<void> {
   await page.route("**/api/v1/kbs*", (route) => route.fulfill({ json: FIXTURE_KBS }));
   await page.route("**/api/v1/chat/sessions*", (route) =>
@@ -84,12 +100,24 @@ async function cardSpills(page: Page): Promise<string[]> {
 
 test("no card text crosses its card at any width", async ({ page }) => {
   await mockData(page);
-  for (const url of ["/", "/kb", "/settings"]) {
+  for (const { url, heading, cards } of PAGES) {
     for (const w of WIDTHS) {
       await page.setViewportSize({ width: w, height: 900 });
       await mockData(page);
       await page.goto(url);
       await page.waitForLoadState("networkidle");
+      await expect(
+        page.locator("main h1"),
+        `${url} @ ${w}px did not render "${heading}"`,
+      ).toHaveText(heading);
+      for (const name of cards) {
+        await expect(
+          page.locator("main button.rounded-2xl").filter({ hasText: name }),
+          `${url} @ ${w}px did not render card "${name}"`,
+        ).toBeVisible();
+      }
+      // Text metrics change when web fonts swap in — measure after they settle.
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const bad = await cardSpills(page);
       expect(bad, `${url} @ ${w}px spills: ${JSON.stringify(bad)}`).toEqual([]);
     }
