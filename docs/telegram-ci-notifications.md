@@ -61,7 +61,8 @@ both come from the same run payload.)
     removed **repeatedly until none remain** (`fix(test): something (#107)`
     → `fix(test): something`; `foo (#107) (#108)` → `foo`). This is a named
     pattern, not a character count: no other prefix, substring or interior
-    token is ever touched (`strip_pr_suffix()`);
+    token is ever touched (`strip_pr_suffix()`). The only other, length-based
+    cut is the 4096-char delivery limit below (#253);
   - the number is the run number **of the very run the URL points to**:
     `html_url` and `run_number` are always read from ONE payload
     (`workflow_run` event fields for trigger runs, the dispatch run's own
@@ -105,6 +106,12 @@ both come from the same run payload.)
   1. `context` input on `workflow_dispatch`;
   2. a `CI-Context:` trailer in the head commit message, e.g.
      `CI-Context: PROD : https://example.com`.
+- **Delivery limit (#253)**: Telegram rejects messages over 4096 characters,
+  so an over-long composed message is shortened to fit — the optional context
+  line yields first, then the title, and every cut is marked with `…`
+  (`fit_escaped()` cuts the raw text, never an HTML entity in half). The
+  status line, run link, run number, PR block and env line always survive
+  intact; a message that fits is never touched (`TELEGRAM_MESSAGE_LIMIT`).
 
 ## Status mapping (all GitHub Actions conclusions)
 
