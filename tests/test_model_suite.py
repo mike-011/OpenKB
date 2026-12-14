@@ -1,8 +1,12 @@
-"""Harness self-tests for benchmarks/model_suite.py (#60)."""
+"""Harness self-tests for benchmarks/model_suite.py (#60, #220)."""
 
 from __future__ import annotations
 
+import argparse
 import json
+
+import pytest
+import yaml
 
 from benchmarks import model_suite as ms
 
@@ -99,6 +103,18 @@ class TestAnswerCites:
         assert ms.answer_cites("just prose", ["server-setup.md"]) == []
 
 
+class TestAnswerCitesBoundaries:
+    """A citation is a whole page name, never a substring of a longer one (#220)."""
+
+    def test_stem_inside_longer_link_target_is_not_a_citation(self):
+        answer = "См. [[summaries/backup-rotation-policy]] — там всё описано."
+        assert ms.answer_cites(answer, ["backup-rotation.md"]) == []
+
+    def test_stem_as_word_fragment_is_not_a_citation(self):
+        answer = "The server-setups are documented elsewhere."
+        assert ms.answer_cites(answer, ["server-setup.md"]) == []
+
+
 class TestNormalizeFacts:
     def test_mask_endpoint_rewrites_lan(self):
         assert ms.mask_endpoint("http://192.168.77.55:8081") == "http://192.168.0.203:8081"
@@ -138,6 +154,199 @@ class TestNormalizeFacts:
         assert ms.fact_in_text(text, fact["needles"])
 
 
+class TestDateCanonicalization:
+    """Month names become digits only in date position, never as bare words (#220)."""
+
+    def test_month_word_outside_date_context_is_not_a_digit(self):
+        # "November plan ... 30 days ... 2026" must not conjure 2026-11-30.
+        text = "The November plan takes 30 days of work in 2026."
+        assert not ms.fact_in_text(text, [["2026", "11", "30"]])
+
+    def test_modal_verb_may_is_not_a_digit(self):
+        # "may" is the modal verb, not the month — it must not yield a "5" token.
+        text = "Backup policy may cover 2 generations of archives."
+        assert not ms.fact_in_text(text, [["5", "generation"]])
+
+    def test_month_beside_a_number_still_canonicalizes(self):
+        assert ms.fact_in_text("Deadline: November 30, 2026.", [["2026", "11", "30"]])
+        assert ms.fact_in_text("Миграция назначена на 30 ноября 2026 года.", [["2026", "11", "30"]])
+
+
+class TestAddJudge:
+    """add_ok comes from the add summary on stdout, not the word "added" (#220)."""
+
+    FAILED_SUMMARY = (
+        "Found 8 supported file(s) in raw.\nSummary: Added: 7, Skipped: 0, Failed: 1, Deleted: 0"
+    )
+    CLEAN_SUMMARY = "Summary: Added: 8, Skipped: 0, Failed: 0, Deleted: 0"
+
+    def test_summary_with_failures_is_not_ok(self):
+        assert not ms.add_succeeded(0, self.FAILED_SUMMARY, expected=8)
+
+    def test_clean_summary_is_ok(self):
+        assert ms.add_succeeded(0, self.CLEAN_SUMMARY, expected=8)
+
+    def test_missing_summary_is_not_ok(self):
+        assert not ms.add_succeeded(0, "added something, maybe", expected=8)
+
+    def test_nonzero_exit_is_not_ok(self):
+        assert not ms.add_succeeded(1, self.CLEAN_SUMMARY, expected=8)
+
+    def test_skipped_duplicates_count_toward_expected(self):
+        text = "Summary: Added: 7, Skipped: 1, Failed: 0, Deleted: 0"
+        assert ms.add_succeeded(0, text, expected=8)
+
+
+class TestStdoutOnlyJudging:
+    """Scoring reads stdout only; stderr is diagnostics, never evidence (#220)."""
+
+    def test_run_cli_keeps_streams_apart_and_scores_stdout_only(self, monkeypatch):
+        class FakeProc:
+            returncode = 0
+            stdout = "Summary: Added: 8, Skipped: 0, Failed: 0, Deleted: 0"
+            stderr = "WARNING noisy log\nSummary: Added: 1, Skipped: 0, Failed: 7, Deleted: 0"
+
+        monkeypatch.setattr(ms.subprocess, "run", lambda *a, **k: FakeProc())
+        code, out, err = ms._run_cli(["openkb", "add", "raw"], ms.REPO_ROOT, {})
+        assert code == 0
+        assert "Failed: 7" in err and "Failed: 7" not in out
+        # A failing summary on stderr must not decide anything.
+        assert ms.add_succeeded(code, out, expected=8)
+
+
+class TestSamplingAndRepeat:
+    """Temperature 0 + seed on the wire; every measurement N>=3 (#220)."""
+
+    def test_openai_payload_pins_temperature_and_seed(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_post(url, payload, timeout=600.0, api_key=None):
+            captured.update(payload)
+            return _openai_response(content="hi")
+
+        monkeypatch.setattr(ms, "_post_json", fake_post)
+        ms.run_tool_turn(
+            "http://api.test", "openai", "m", [{"role": "user", "content": "q"}], 1024, seed=7
+        )
+        assert captured["temperature"] == 0.0
+        assert captured["seed"] == 7
+
+    def test_ollama_payload_pins_temperature_and_seed_in_options(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_post(url, payload, timeout=600.0, api_key=None):
+            captured.update(payload)
+            return _ollama_response(content="hi")
+
+        monkeypatch.setattr(ms, "_post_json", fake_post)
+        ms.run_tool_turn(
+            "http://api.test", "ollama_chat", "m", [{"role": "user", "content": "q"}], 1024, seed=7
+        )
+        assert captured["options"]["temperature"] == 0.0
+        assert captured["options"]["seed"] == 7
+
+    def test_repeat_floor_is_three(self):
+        assert ms.REPEAT_MIN == 3
+        with pytest.raises(argparse.ArgumentTypeError):
+            ms.repeat_count("2")
+        assert ms.repeat_count("3") == 3
+
+    def test_tools_group_repeats_every_scenario(self, monkeypatch):
+        calls: list = []
+
+        def fake_turn(
+            api_base, provider, model, messages, ctx, api_key=None, seed=None, temperature=None
+        ):
+            calls.append((messages[-1]["content"], seed, temperature))
+            return "none", [], "", 0.0
+
+        monkeypatch.setattr(ms, "run_tool_turn", fake_turn)
+        result = ms.run_tools_group("http://api.test", "openai", "m", 1024, repeat=3, seed=7)
+        turns_per_pass = sum(len(s.get("turns") or [1]) for s in ms.SCENARIOS)
+        assert len(calls) == turns_per_pass * 3
+        assert result["repeat"] == 3
+        assert result["runs_total"] == len(ms.SCENARIOS) * 3
+        row = result["scenarios"][0]
+        assert row["passed_runs"] == 0 and row["pass"] is False and len(row["runs"]) == 3
+        assert all(seed == 7 and temperature == 0.0 for _, seed, temperature in calls)
+
+    def test_generation_block_per_provider(self, tmp_path):
+        assert ms.sampling_config("openai", 7) == {"temperature": 0.0, "seed": 7}
+        assert ms.sampling_config("ollama_chat", 7) == {"options": {"temperature": 0.0, "seed": 7}}
+        kb = tmp_path / "kb"
+        (kb / ".openkb").mkdir(parents=True)
+        (kb / ".openkb" / "config.yaml").write_text("model: demo\nlanguage: ru\n")
+        ms.apply_sampling_config(kb, "ollama_chat", 7)
+        cfg = yaml.safe_load((kb / ".openkb" / "config.yaml").read_text())
+        assert cfg["generation"] == {"options": {"temperature": 0.0, "seed": 7}}
+        assert cfg["model"] == "demo" and cfg["language"] == "ru"
+
+    def test_pipeline_repeats_and_aggregates(self, monkeypatch):
+        calls: list = []
+
+        def fake_once(api_base, provider, model, ctx, with_queries=True, seed=None):
+            calls.append(seed)
+            n = len(calls)
+            return {
+                "add_ok": n < 3,
+                "add_latency_s": 1.0,
+                "add_log_excerpt": "",
+                "queries": [
+                    {
+                        "q": "Q1",
+                        "lang": "en",
+                        "unanswerable": False,
+                        "grounded": True,
+                        "correct": True,
+                        "pass": True,
+                        "latency_s": 0.5,
+                        "note": "",
+                        "answer_excerpt": "",
+                    },
+                    {
+                        "q": "Q2",
+                        "lang": "en",
+                        "unanswerable": False,
+                        "grounded": n == 1,
+                        "correct": n == 1,
+                        "pass": n == 1,
+                        "latency_s": 0.5,
+                        "note": "",
+                        "answer_excerpt": "",
+                    },
+                ],
+                "score": 2 if n == 1 else 1,
+                "total": 2,
+                "context_recall": {
+                    "facts": [
+                        {"id": "f1", "src": "a.md", "retained": True, "found_in": ["pages/a.md"]},
+                        {
+                            "id": "f2",
+                            "src": "b.md",
+                            "retained": n != 2,
+                            "found_in": ["pages/b.md"] if n != 2 else [],
+                        },
+                    ],
+                    "score": 2 if n != 2 else 1,
+                    "total": 2,
+                },
+            }
+
+        monkeypatch.setattr(ms, "_run_pipeline_once", fake_once, raising=False)
+        agg = ms.run_pipeline_group("http://api.test", "openai", "m", 1024, repeat=3, seed=7)
+        assert calls == [7, 7, 7]
+        assert agg["repeat"] == 3
+        assert agg["add_ok"] is False and agg["add_ok_runs"] == 2
+        q1, q2 = agg["queries"]
+        assert (q1["pass"], q1["passed_runs"]) == (True, 3)
+        assert (q2["pass"], q2["passed_runs"]) == (False, 1)
+        f1, f2 = agg["context_recall"]["facts"]
+        assert (f1["retained"], f1["retained_runs"]) == (True, 3)
+        assert (f2["retained"], f2["retained_runs"]) == (False, 2)
+        assert agg["context_recall"]["score"] == 1
+        assert agg["runs_passed"] == 4 and agg["runs_total"] == 6
+
+
 class TestReport:
     def test_report_pins_dates_and_scores(self):
         results = {
@@ -147,24 +356,58 @@ class TestReport:
             "api_base": "http://x",
             "ctx": 32768,
             "harness_sha": "abc1234",
+            "temperature": 0.0,
+            "seed": 0,
+            "repeat": 3,
             "started_utc": "2026-11-23T10:00:00+00:00",
             "finished_utc": "2026-11-23T10:05:00+00:00",
             "groups": {
                 "tools": {
                     "score": 1,
                     "total": 1,
+                    "repeat": 3,
+                    "runs_passed": 2,
+                    "runs_total": 3,
                     "scenarios": [
                         {
                             "id": "t01",
                             "lang": "en",
-                            "pass": True,
-                            "turns": [
+                            "pass": False,
+                            "passed_runs": 2,
+                            "runs": [
                                 {
-                                    "form": "structured",
-                                    "latency_s": 1.0,
                                     "pass": True,
-                                    "reason": "",
-                                }
+                                    "turns": [
+                                        {
+                                            "form": "structured",
+                                            "latency_s": 1.0,
+                                            "pass": True,
+                                            "reason": "",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "pass": True,
+                                    "turns": [
+                                        {
+                                            "form": "structured",
+                                            "latency_s": 1.2,
+                                            "pass": True,
+                                            "reason": "",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "pass": False,
+                                    "turns": [
+                                        {
+                                            "form": "text-json",
+                                            "latency_s": 1.4,
+                                            "pass": False,
+                                            "reason": "form=text-json",
+                                        }
+                                    ],
+                                },
                             ],
                         }
                     ],
@@ -172,35 +415,71 @@ class TestReport:
                 "pipeline": {
                     "score": 1,
                     "total": 1,
-                    "add_ok": True,
+                    "repeat": 3,
+                    "runs_passed": 2,
+                    "runs_total": 3,
+                    "add_ok": False,
+                    "add_ok_runs": 2,
                     "add_latency_s": 2.0,
+                    "add_runs": [],
                     "queries": [
                         {
                             "q": "demo?",
                             "lang": "en",
-                            "grounded": True,
-                            "correct": True,
-                            "pass": True,
-                            "latency_s": 3.0,
-                            "note": "",
+                            "unanswerable": False,
+                            "pass": False,
+                            "passed_runs": 2,
+                            "runs": [
+                                {
+                                    "grounded": True,
+                                    "correct": True,
+                                    "pass": True,
+                                    "latency_s": 3.0,
+                                    "note": "",
+                                    "answer_excerpt": "",
+                                },
+                                {
+                                    "grounded": True,
+                                    "correct": True,
+                                    "pass": True,
+                                    "latency_s": 3.0,
+                                    "note": "",
+                                    "answer_excerpt": "",
+                                },
+                                {
+                                    "grounded": False,
+                                    "correct": False,
+                                    "pass": False,
+                                    "latency_s": 3.0,
+                                    "note": "no expected page cited",
+                                    "answer_excerpt": "",
+                                },
+                            ],
                         }
                     ],
                 },
                 "context_recall": {
                     "score": 1,
                     "total": 2,
+                    "repeat": 3,
+                    "runs_passed": 3,
+                    "runs_total": 6,
                     "facts": [
                         {
                             "id": "disk-15",
                             "src": "server-setup.md",
                             "retained": True,
-                            "found_in": ["pages/x.md"],
+                            "retained_runs": 3,
+                            "runs": [
+                                {"retained": True, "found_in": ["pages/x.md"]} for _ in range(3)
+                            ],
                         },
                         {
                             "id": "vlan-100",
                             "src": "network-vlan.md",
                             "retained": False,
-                            "found_in": [],
+                            "retained_runs": 0,
+                            "runs": [{"retained": False, "found_in": []} for _ in range(3)],
                         },
                     ],
                 },
@@ -209,6 +488,8 @@ class TestReport:
         report = ms.render_report(results)
         assert "2026-11-23T10:00:00" in report
         assert "abc1234" in report
+        assert "repeat 3" in report
         assert "1/1" in report
         assert "| t01 |" in report
+        assert "2/3" in report
         assert "Retention: 1/2" in report

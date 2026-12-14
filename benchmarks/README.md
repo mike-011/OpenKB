@@ -29,11 +29,18 @@ no LLM judge (privacy by design).
    a real wiki page (not just the index). Shares the pipeline's KB build.
 
 Judge rules (deterministic): NFKC + lowercase; unit synonyms (15 GiB = 15 ГБ
-= 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026), times
+= 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026 — a month
+name counts only in date position, directly beside a number; the modal "may"
+never becomes a 5), times
 (02:00 = 2:00); a fact matches when its tokens sit inside ONE sentence;
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
-tokens like «щопʼятниці»). Sabotage-proven: inverting the matcher fails the
-judge tests.
+tokens like «щопʼятниці»); a page citation matches the file stem as a whole
+page name (wikilink, path or bare mention) — a stem inside a longer name
+(`backup-rotation-policy`) is not a citation; scoring reads the CLI's stdout
+only — log noise on stderr never flips a verdict; the add step is judged by
+its `Summary:` line (exit 0, `Failed: 0`, Added + Skipped = all fixtures) —
+the word "added" never decides. Sabotage-proven: inverting the matcher
+fails the judge tests.
 
 ## Usage
 
@@ -47,6 +54,15 @@ python benchmarks/model_suite.py \
 - `--provider ollama_chat` → `/api/chat` (model tag as-is)
 - `--provider openai` → `<api-base>/v1/chat/completions` (llama.cpp llama-server,
   llama-swap facade, any OpenAI-compatible server)
+
+Sampling protocol (#220): temperature 0 and a fixed `--seed` (default 0) on
+every request the suite controls — the direct tools payloads and the fixture
+KB's `generation:` config passthrough on the query path. `--repeat` scores
+every measured item N times (min 3 — `--repeat <3` is rejected) and the
+report shows per-item `passed/runs` cells next to the stable-pass score.
+The `openkb add` compile step exposes no sampling params (the CLI has no
+passthrough there), so wiki generation runs at the provider default;
+`--repeat` is what quantifies that variance.
 
 Output: `docs/local-llm/<provider>/<label>/results.json` + `report.md`
 (UTC date/time and the OpenKB git SHA pinned — results are only comparable
