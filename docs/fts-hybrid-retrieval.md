@@ -1,6 +1,7 @@
 # FTS5 hybrid retrieval (keyword pre-filter)
 
 Ported from runmanfm-bit/OpenKB (`feat/fts-hybrid-retrieval`, upstream PR #273).
+Behavior is pinned down by `tests/test_fts.py` (20 tests).
 
 ## What it does
 
@@ -11,6 +12,15 @@ DB level in milliseconds (BM25 ranking, CJK-aware bigram query building in
 `openkb/fts.py`), which lowers latency and token spend — notably for
 flash-tier cloud models. The agent's tool set is now
 `search, read_file, get_page_content, get_image`.
+
+## Query semantics
+
+- Query terms are split on punctuation and quoted into FTS5 phrases before
+  `MATCH`: `AND`/`OR`/`NOT` are literal words (never operators — pasted text
+  cannot break the expression), and punctuated terms (`gpt-4`, `v0.5.1`,
+  `foo.py`) match as adjacency phrases.
+- Every page is indexed in full — no truncation — so matching and snippets
+  work at any depth into a page.
 
 ## CLI
 
