@@ -32,6 +32,7 @@ the original bare-Runner behaviour unchanged.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any
@@ -228,6 +229,26 @@ def _append_nudge(
     return input_data
 
 
+def _looks_like_tool_call_json(text: str) -> bool:
+    """Return True if *text* parses as raw tool-call JSON (#197).
+
+    The LiteLLM prompt-injection fallback leaks tool calls into the
+    ``content`` field as a JSON object (``{"name": ..., "arguments": ...}``)
+    or a JSON array of tool-call objects.  Prose that merely *starts* with
+    ``[`` or ``{`` — a ``[[wikilink]]``, a ``[1]`` citation, brace-wrapped
+    text — must not be treated as a tool call.
+    """
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return False
+    if isinstance(parsed, dict):
+        return True
+    if isinstance(parsed, list):
+        return bool(parsed) and all(isinstance(item, dict) for item in parsed)
+    return False
+
+
 def _sanitize_ungrounded_output(result: Any) -> Any:
     """When retries are exhausted and the model never called tools, wrap
     its raw output in a clear message so the user sees an explanation
@@ -242,9 +263,10 @@ def _sanitize_ungrounded_output(result: Any) -> Any:
 
     text = str(raw).strip() if raw is not None else ""
 
-    # If output looks like raw tool-call JSON (starts with { or [),
-    # or is empty, replace with a clear message.
-    if not text or text.startswith("{") or text.startswith("["):
+    # If output is empty or parses as raw tool-call JSON, replace with a
+    # clear message.  Text that merely starts with { or [ (a [[wikilink]],
+    # a [1] citation) is a real answer and must be kept as-is (#197).
+    if not text or _looks_like_tool_call_json(text):
         logger.warning(
             "Ollama no-tools-called: sanitizing ungrounded output (raw=%r, len=%d)",
             text[:80],

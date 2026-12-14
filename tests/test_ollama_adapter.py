@@ -1142,3 +1142,53 @@ class TestSanitizeEdgeCases:
         frozen = _Frozen()
         returned = _sanitize_ungrounded_output(frozen)
         assert returned is frozen
+
+
+class TestSanitizePreservesBracketProse:
+    """Regression tests for #197: an answer that merely *starts* with ``[``
+    or ``{`` must not be treated as raw tool-call JSON.  Only output that
+    parses as tool-call JSON (a JSON object, or a JSON array of objects)
+    is replaced."""
+
+    @staticmethod
+    def _result(final_output: Any) -> Any:
+        from unittest.mock import MagicMock
+
+        result = MagicMock()
+        result.final_output = final_output
+        return result
+
+    def test_preserves_answer_starting_with_wikilink(self) -> None:
+        """An answer starting with a [[wikilink]] is real text (#197)."""
+        answer = "[[Infrastructure]] covers networking and storage."
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_preserves_answer_starting_with_citation_marker(self) -> None:
+        """An answer starting with a [1] citation is real text (#197)."""
+        answer = "[1] The study shows improved throughput."
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_preserves_bare_citation_marker(self) -> None:
+        """A bare [1] is a citation, not a tool-call JSON array (#197)."""
+        sanitized = _sanitize_ungrounded_output(self._result("[1]"))
+        assert sanitized.final_output == "[1]"
+
+    def test_preserves_json_array_of_scalars(self) -> None:
+        """[1, 2, 3] parses as JSON but is not tool-call JSON (#197)."""
+        answer = "[1, 2, 3]"
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_preserves_brace_prose_that_is_not_json(self) -> None:
+        """Prose wrapped in braces that does not parse as JSON is kept."""
+        answer = "{see below} The timeout is 300 seconds."
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_replaces_list_of_tool_call_objects(self) -> None:
+        """A JSON array of tool-call objects is still replaced (#197)."""
+        answer = '[{"name": "read_file", "arguments": {}}]'
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert "could not find" in str(sanitized.final_output).lower()
