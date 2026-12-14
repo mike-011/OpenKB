@@ -260,6 +260,28 @@ Return ONLY the Markdown content (no frontmatter, no code fences).
 # LLM helpers
 # ---------------------------------------------------------------------------
 
+# Exception classes captured at IMPORT TIME (same pattern as
+# _NON_RETRYABLE_LLM_ERRORS below): tests replace this module's ``litellm``
+# wholesale with a mock (patch("openkb.agent.compiler.litellm")), and
+# attribute lookups on a MagicMock then raise TypeError inside isinstance().
+# Captured class objects cannot be mocked away.
+_RETRYABLE_TRANSIENT_ERRORS: tuple[type[Exception], ...] = (
+    litellm.Timeout,
+    litellm.APIConnectionError,
+    litellm.InternalServerError,
+    litellm.BadGatewayError,
+    litellm.ServiceUnavailableError,
+    litellm.RateLimitError,
+    ConnectionError,
+    TimeoutError,
+)
+_PERMANENT_API_ERRORS: tuple[type[Exception], ...] = (
+    litellm.AuthenticationError,
+    litellm.PermissionDeniedError,
+    litellm.BadRequestError,
+)
+_LLM_API_ERROR: type[Exception] = litellm.APIError
+
 
 def _should_retry_exception(exc: Exception) -> bool:
     """Determine whether an exception is retryable (transient error).
@@ -295,29 +317,17 @@ def _should_retry_exception(exc: Exception) -> bool:
         return False
 
     # Authentication / permission / bad-parameters failures (4xx classes)
-    if isinstance(
-        exc, litellm.AuthenticationError | litellm.PermissionDeniedError | litellm.BadRequestError
-    ):
+    if isinstance(exc, _PERMANENT_API_ERRORS):
         return False
 
     # ===== RETRYABLE (transient errors) =====
 
     # Timeouts, connection drops, 5xx subclasses and 429 rate limiting
-    if isinstance(
-        exc,
-        litellm.Timeout
-        | litellm.APIConnectionError
-        | litellm.InternalServerError
-        | litellm.BadGatewayError
-        | litellm.ServiceUnavailableError
-        | litellm.RateLimitError
-        | ConnectionError
-        | TimeoutError,
-    ):
+    if isinstance(exc, _RETRYABLE_TRANSIENT_ERRORS):
         return True
 
     # Generic litellm.APIError: decided by its HTTP status_code (5xx only)
-    if isinstance(exc, litellm.APIError):
+    if isinstance(exc, _LLM_API_ERROR):
         status_code = getattr(exc, "status_code", None)
         return isinstance(status_code, int) and status_code >= 500
 
