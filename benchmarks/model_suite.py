@@ -26,12 +26,14 @@ UTC date/time and the harness git SHA pinned in both.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -791,10 +793,88 @@ def run_pipeline_group(
     }
 
 
-def mask_endpoint(url: str) -> str:
-    """Mask personal infra endpoints — repo rule (#77): any LAN address in
-    output is rewritten to the approved placeholder pool value."""
-    return re.sub(r"192\.168\.\d+\.\d+", "192.168.0.203", url)
+PLACEHOLDER_HOST = "192.168.0.203"  # approved placeholder pool value (rule #77)
+
+_URL_RE = re.compile(r"""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+""")
+_IPV4_RE = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
+_IPV6_RE = re.compile(
+    r"(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])"
+)
+_TRAILING_PUNCT = ".,;:!?)]}"
+_MATCHING_PAIR = {")": "(", "]": "[", "}": "{"}
+
+
+def _trim_url_candidate(text: str) -> str:
+    """Drop prose punctuation that wraps a URL but is not part of it."""
+    while text and text[-1] in _TRAILING_PUNCT:
+        closer = text[-1]
+        opener = _MATCHING_PAIR.get(closer)
+        if opener is not None and text.count(closer) <= text.count(opener):
+            break
+        text = text[:-1]
+    return text
+
+
+def _mask_url(text: str) -> str:
+    """Mask one URL: drop credentials, placeholder the host (rule #77)."""
+    try:
+        parts = urllib.parse.urlsplit(text)
+        netloc_present = bool(parts.netloc)
+        port = parts.port
+    except ValueError:
+        # Malformed authority (bad port, broken IPv6 brackets): mask the
+        # whole authority instead of parsing around the garbage.
+        scheme, _, rest = text.partition("://")
+        path = ("/" + rest.split("/", 1)[1]) if "/" in rest else ""
+        return f"{scheme}://{PLACEHOLDER_HOST}{path}"
+    if not netloc_present:
+        return text
+    masked_netloc = PLACEHOLDER_HOST if port is None else f"{PLACEHOLDER_HOST}:{port}"
+    return urllib.parse.urlunsplit(
+        (parts.scheme, masked_netloc, parts.path, parts.query, parts.fragment)
+    )
+
+
+def _is_ip_literal(candidate: str) -> bool:
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return True
+
+
+def mask_endpoint(text: str) -> str:
+    """Scrub infrastructure identifiers out of a string (rule #77).
+
+    Every URL is parsed with ``urllib.parse``: URL credentials are dropped and
+    the host — RFC1918 or other IPv4, any IPv6 literal, any hostname — is
+    rewritten to the approved placeholder pool value ``192.168.0.203``. Bare
+    IP literals outside URLs are rewritten the same way; prose, wiki stems and
+    fixture values that are not addresses pass through untouched. Idempotent.
+    """
+    scrubbed = _URL_RE.sub(lambda m: _mask_url(_trim_url_candidate(m.group(0))), text)
+    scrubbed = _IPV4_RE.sub(
+        lambda m: PLACEHOLDER_HOST if _is_ip_literal(m.group(0)) else m.group(0),
+        scrubbed,
+    )
+    scrubbed = _IPV6_RE.sub(
+        lambda m: PLACEHOLDER_HOST if _is_ip_literal(m.group(0)) else m.group(0),
+        scrubbed,
+    )
+    return scrubbed
+
+
+def mask_stored(value: Any) -> Any:
+    """Recursively scrub every stored string before it is written (rule #77)."""
+    if isinstance(value, str):
+        return mask_endpoint(value)
+    if isinstance(value, dict):
+        return {key: mask_stored(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask_stored(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(mask_stored(item) for item in value)
+    return value
 
 
 def harness_sha() -> str:
@@ -927,6 +1007,7 @@ def main() -> None:
         "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "groups": groups,
     }
+    results = mask_stored(results)
     out_dir = Path(args.out) / label
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2))
