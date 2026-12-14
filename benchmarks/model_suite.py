@@ -498,6 +498,27 @@ MONTHS: dict[str, str] = {
     "may": "5",
 }
 
+_MONTH_ALT = "|".join(re.escape(name) for name in sorted(MONTHS, key=len, reverse=True))
+
+# A month name canonicalizes to its month number only in date position —
+# directly beside a number ("30 ноября 2026", "November 30, 2026"). A month
+# word used as a word ("may" as a modal verb, "November plan") must not
+# inject a digit into the token stream and conjure facts never stated (#220).
+# The trailing \b on the number side keeps ordinals and suffixed numbers
+# ("3rd", "2x") out of date position.
+_MONTH_DATE_RE = re.compile(
+    rf"\b(?P<pre>\d+)\s+(?P<before>{_MONTH_ALT})\b"
+    rf"|\b(?P<after>{_MONTH_ALT})\s+(?P<post>\d+)\b"
+)
+
+
+def _month_to_number(match: re.Match[str]) -> str:
+    """Rewrite a date-position month name to its number, keeping the day/year."""
+    if match.group("before") is not None:
+        return f"{match.group('pre')} {MONTHS[match.group('before')]}"
+    return f"{MONTHS[match.group('after')]} {match.group('post')}"
+
+
 UNIT_SYNONYMS: dict[str, str] = {
     "gb": "gib",
     "гб": "gib",
@@ -519,8 +540,7 @@ def normalize_tokens(text: str) -> list[str]:
     text = text.replace("’", "'").replace("`", "'").replace("ʼ", "'")
     text = re.sub(r"\b(\d{1,2}):(\d{2})\b", lambda m: f" {int(m.group(1))}:{m.group(2)} ", text)
     text = re.sub(r"\b(\d{4})-(\d{2})-(\d{2})\b", r" \1 \2 \3 ", text)
-    for name, num in MONTHS.items():
-        text = re.sub(rf"\b{name}\b", f" {num} ", text)
+    text = _MONTH_DATE_RE.sub(_month_to_number, text)
     tokens = re.findall(r"[a-zа-яіїєґё']+|\d+(?::\d+)?", text)
     return [UNIT_SYNONYMS[t] if t in UNIT_SYNONYMS else t for t in tokens]
 

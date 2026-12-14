@@ -29,7 +29,9 @@ no LLM judge (privacy by design).
    a real wiki page (not just the index). Shares the pipeline's KB build.
 
 Judge rules (deterministic): NFKC + lowercase; unit synonyms (15 GiB = 15 ГБ
-= 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026), times
+= 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026 — a month
+name counts only in date position, directly beside a number; the modal "may"
+never becomes a 5), times
 (02:00 = 2:00); a fact matches when its tokens sit inside ONE sentence;
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
 tokens like «щопʼятниці»). Sabotage-proven: inverting the matcher fails the
