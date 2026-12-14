@@ -6,7 +6,7 @@ deterministic** (no model calls, no tokens), delivered as Telegram **HTML**
 (thread 23 — split from the CI alerts topic (thread 3) per owner decision
 2026-12-10, see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)).
 Two paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
-pinned down by `tests/test_task_events.py` (53 tests).
+pinned down by `tests/test_task_events.py` (74 tests).
 
 ## What fires
 
