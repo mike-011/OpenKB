@@ -137,6 +137,29 @@ def test_parse_log_empty_input():
     assert cl.parse_log("") == []
 
 
+def test_parse_log_unparseable_record_is_a_usage_error(capsys):
+    # Review round 1, finding 3: git accepts control bytes in commit
+    # messages, and a \x1e inside one splits the record into fragments that
+    # lack the two \x1f field separators. That used to escape as an uncaught
+    # ValueError (traceback, exit 1) instead of the documented
+    # "2 = usage/git error" — and must carry a clear message.
+    with pytest.raises(SystemExit) as excinfo:
+        cl.parse_log("abc1234\x1ffix(x): y\x1fFixes #1\x1egarbled fragment\n")
+    assert excinfo.value.code == 2
+    assert "unparseable" in capsys.readouterr().err
+
+
+def test_parse_log_embedded_separator_fails_closed_instead_of_truncating():
+    # A \x1f inside a subject must not truncate the subject that gets
+    # linted: the record below would lint as the clean "fix(x): good" while
+    # the real subject continues after the embedded separator. Refuse the
+    # record (exit 2) instead of linting a fabricated clean subject.
+    raw = "abc1234\x1ffix(x): good\x1fFork: evil\x1fRefs #1\n\x1e"
+    with pytest.raises(SystemExit) as excinfo:
+        cl.parse_log(raw)
+    assert excinfo.value.code == 2
+
+
 # --------------------------------------------------------------- git range
 
 
