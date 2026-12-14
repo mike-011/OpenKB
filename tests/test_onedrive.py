@@ -124,6 +124,99 @@ def test_download_strips_authorization_on_a_cross_host_redirect(tmp_path: Path):
     assert dest.read_bytes() == b"pdf-bytes"
 
 
+class _FakeResponse:
+    """Stand-in for an urllib response that refuses an unbounded ``read()``."""
+
+    def __init__(self, body: bytes, *, declared_length: str | None, allow_unbounded: bool) -> None:
+        self._body = body
+        self._allow_unbounded = allow_unbounded
+        self._offset = 0
+        self.read_sizes: list[int] = []
+        self.headers = {"Content-Length": declared_length}
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            if not self._allow_unbounded:
+                raise AssertionError("whole-body read: the download must stream in bounded chunks")
+            size = len(self._body) - self._offset
+        self.read_sizes.append(size)
+        chunk = self._body[self._offset : self._offset + size]
+        self._offset += len(chunk)
+        return chunk
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class _FakeOpener:
+    def __init__(self, response: _FakeResponse) -> None:
+        self._response = response
+
+    def open(self, request: object, timeout: float | None = None) -> _FakeResponse:
+        return self._response
+
+
+def _fake_download(monkeypatch, response: _FakeResponse) -> None:
+    opener = _FakeOpener(response)
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_handlers: opener)
+
+
+def test_download_streams_in_bounded_chunks(tmp_path: Path, monkeypatch):
+    body = b"x" * 200_000
+    response = _FakeResponse(body, declared_length=str(len(body)), allow_unbounded=False)
+    _fake_download(monkeypatch, response)
+    dest = tmp_path / "a.pdf"
+    download_graph_file("http://noname099.xyz/content", "token", dest)
+    assert dest.read_bytes() == body
+    assert len(response.read_sizes) >= 2
+    # Bounded reads only: one chunk is DOWNLOAD_CHUNK_BYTES (64 KiB), never a
+    # whole-body read into RAM.
+    assert all(0 < size <= 64 * 1024 for size in response.read_sizes)
+
+
+def test_download_refuses_a_declared_length_over_the_cap_without_reading(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr("openkb.connectors.onedrive.MAX_DOWNLOAD_BYTES", 1024, raising=False)
+    response = _FakeResponse(b"y" * 2048, declared_length="2048", allow_unbounded=True)
+    _fake_download(monkeypatch, response)
+    dest = tmp_path / "a.pdf"
+    with pytest.raises(ProviderError, match="download cap"):
+        download_graph_file("http://noname099.xyz/content", "token", dest)
+    assert response.read_sizes == []
+    assert not dest.exists()
+
+
+def test_download_rejects_an_oversize_body_without_a_content_length(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("openkb.connectors.onedrive.MAX_DOWNLOAD_BYTES", 1024, raising=False)
+    body = b"z" * 4096
+
+    class _Stream(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Stream)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    dest = tmp_path / "a.pdf"
+    try:
+        with pytest.raises(ProviderError, match="download cap"):
+            download_graph_file(f"http://127.0.0.1:{port}/file", "token", dest)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not dest.exists()
+
+
 def test_non_interactive_add_does_not_save(tmp_path, monkeypatch):
     _isolate(monkeypatch, tmp_path)
     kb = _kb(tmp_path)
