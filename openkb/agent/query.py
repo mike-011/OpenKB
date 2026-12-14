@@ -26,6 +26,13 @@ from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
 
+# Cap for wiki files pre-loaded into the system prompt (the catalog). The
+# prompt rides on EVERY request, so an index.md of a large KB must not balloon
+# it (observed: 5.6 MB index.md → 5.2 M chars in the prompt, #199). The cap is
+# applied on a line boundary with a truncation notice; the full file remains
+# reachable through the read_file tool.
+MAX_CATALOG_CHARS = 20_000
+
 _QUERY_INSTRUCTIONS_TEMPLATE = """\
 You are OpenKB, a knowledge-base Q&A agent.
 
@@ -136,11 +143,28 @@ content above.
 
 
 def _read_wiki_section(wiki_root: str, filename: str) -> str:
-    """Read a wiki file for pre-loading into the system prompt."""
+    """Read a wiki file for pre-loading into the system prompt.
+
+    The content is capped at ``MAX_CATALOG_CHARS`` characters, cut on a line
+    boundary, with a truncation notice appended. The system prompt is sent on
+    every request, so an oversized index.md must not balloon it (#199); the
+    full file stays reachable via the ``read_file`` tool.
+    """
     path = Path(wiki_root) / filename
-    if path.exists():
-        return path.read_text(encoding="utf-8")
-    return f"({filename} not found)"
+    if not path.exists():
+        return f"({filename} not found)"
+    text = path.read_text(encoding="utf-8")
+    if len(text) <= MAX_CATALOG_CHARS:
+        return text
+    head = text[:MAX_CATALOG_CHARS]
+    cut = head.rfind("\n")
+    if cut > 0:
+        head = head[:cut]
+    return (
+        head
+        + f"\n({filename} truncated: showing the first {len(head)} of "
+        + f"{len(text)} characters — read_file('{filename}') returns the rest)"
+    )
 
 
 def build_query_agent(
