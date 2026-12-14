@@ -2084,7 +2084,11 @@ async def _compile_concepts(
             if rewrite_summary:
                 _write_v1_summary_stripped()
             _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
-            return
+            # Unlike a malformed plan below, this request is deterministically
+            # over-window (the concept/entity index plus the summary already
+            # overflow it), so no retry can ever succeed — the doc is fully
+            # handled as a summary-only page: True, never None.
+            return True
 
     try:
         parsed = _parse_json(plan_raw)
@@ -2735,7 +2739,9 @@ async def compile_short_doc(
     Steps 2-4: Delegated to ``_compile_concepts``.
 
     Returns ``True`` iff every planned concept/entity update was written
-    (see ``_compile_concepts``); ``False`` signals a partial compile.
+    (see ``_compile_concepts``); ``False`` signals a partial compile. A doc
+    skipped as permanently unprocessable (a stub/reference page is written)
+    returns ``True``: nothing is planned and no retry could do better.
     """
     from openkb.config import resolve_effective_config
 
@@ -2788,7 +2794,10 @@ async def compile_short_doc(
                 doc_name,
                 f"{prompt_tokens} tokens > {model}'s {max_input_tokens}-token context window",
             )
-            return
+            # Terminal skip: the doc stays in the KB as a plain reference and a
+            # retry would fail the same way — nothing was planned, so this is a
+            # clean compile (True), not a partial one.
+            return True
 
     # --- Step 1: Generate summary (v1, held in memory) ---
     # The summary is NOT written to disk yet — it's used as cache context
@@ -2809,7 +2818,9 @@ async def compile_short_doc(
         # is the safety net for when it still slips through.
         logger.warning("Skipping LLM ingestion for %s: %s", doc_name, exc)
         _write_unprocessable_stub(wiki_dir, doc_name, str(exc))
-        return
+        # Same terminal skip as the preflight above: kept as a plain reference,
+        # nothing left a retry could improve — True, not a partial.
+        return True
     try:
         summary_parsed = _parse_json(summary_raw)
         doc_brief = summary_parsed.get("description", "")
