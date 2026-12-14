@@ -2,6 +2,10 @@
 
 Ported feature (pes-innovation-lab/SLM-Wiki e3a1195) shipped with only a
 tool-count/name assertion; these pin the actual behavior.
+
+Regression coverage for #199: the pre-loaded catalog must be capped so a huge
+index.md cannot balloon the system prompt, and the never-generated tags.md
+must not be injected at all.
 """
 
 from __future__ import annotations
@@ -49,7 +53,7 @@ class TestReadWikiSection:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
 
-        assert "(tags.md not found)" == _read_wiki_section(str(wiki), "tags.md")
+        assert "(missing.md not found)" == _read_wiki_section(str(wiki), "missing.md")
 
 
 class TestCatalogCap:
@@ -109,9 +113,20 @@ class TestCatalogPreload:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "index.md").write_text("paper-one: short doc", encoding="utf-8")
-        (wiki / "tags.md").write_text("#tag/infra", encoding="utf-8")
 
         agent = build_query_agent(str(wiki), "gpt-4o-mini")
 
         assert "paper-one: short doc" in agent.instructions
-        assert "#tag/infra" in agent.instructions
+
+    def test_tags_md_is_not_injected(self, tmp_path):
+        """#199: tags.md is referenced but produced nowhere — even when a file
+        with that name exists it must not leak into the system prompt."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "index.md").write_text("paper-one: short doc", encoding="utf-8")
+        (wiki / "tags.md").write_text("#tag/infra", encoding="utf-8")
+
+        agent = build_query_agent(str(wiki), "gpt-4o-mini")
+
+        assert "#tag/infra" not in agent.instructions
+        assert "tags.md" not in agent.instructions

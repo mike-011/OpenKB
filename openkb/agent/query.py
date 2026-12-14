@@ -72,15 +72,13 @@ not contain enough information, say exactly: \
 
 ## Wiki catalog (pre-loaded)
 
-The following index and tag index show everything currently in the wiki.
-Use them to identify which pages are relevant, then call read_files to \
-read their full content.
+The following index shows everything currently in the wiki. It may be \
+truncated to keep the prompt small (a truncation notice says so) — the \
+full index.md is always reachable with read_file. Use it to identify \
+which pages are relevant, then call read_files to read their full content.
 
 ### index.md
 {index_md}
-
-### tags.md
-{tags_md}
 
 ## How to answer
 
@@ -88,7 +86,7 @@ You MUST call at least one tool before writing your answer. \
 Do not answer from the catalog above alone — always read the full page first.
 
 ### Step 1 — Identify relevant pages
-Scan index.md and tags.md above. Pick every entry that may be relevant to \
+Scan the index.md catalog above. Pick every entry that may be relevant to \
 the question.
 
 ### Step 2 — Load all relevant pages at once
@@ -177,11 +175,9 @@ def build_query_agent(
     """Build and return the Q&A agent."""
     schema_md = get_agents_md(Path(wiki_root))
     index_md = _read_wiki_section(wiki_root, "index.md")
-    tags_md = _read_wiki_section(wiki_root, "tags.md")
     instructions = _QUERY_INSTRUCTIONS_TEMPLATE.format(
         schema_md=schema_md,
         index_md=index_md,
-        tags_md=tags_md,
     )
     instructions += f"\n\nIMPORTANT: Answer in {language} language."
 
