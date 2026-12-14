@@ -36,13 +36,19 @@ jobs:
       # Stdlib-only, so it runs before the dependency install and fails
       # fast. PR-only: push/dispatch runs have no PR head/title to check.
       # The title arrives via env so untrusted text is never interpolated
-      # into the shell script.
+      # into the shell script. The ticket rule is skipped for dependency
+      # pull requests — the one documented exception (CONTRIBUTING.md
+      # "Dependency updates": the pull request itself is the record); the
+      # subject rule applies to them like to everyone else. Only the
+      # computed enum reaches the shell, never the actor login.
       - name: Commit lint (PR title + commits)
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
+          TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
         run: |
           python3 scripts/commit_lint.py \
+            --tickets "$TICKETS" \
             --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
 
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0

@@ -8,7 +8,10 @@ docs/golden-principles.md#change-discipline:
    type drawn from ``ALLOWED_TYPES`` (the documented types plus the ones
    already proven in this history: ``bench``, ``sec``, ``release``);
 2. every commit message references its ticket — ``Refs #N`` or
-   ``Fixes #N``.
+   ``Fixes #N``. The one documented exception (CONTRIBUTING.md "Dependency
+   updates"): dependency pull requests carry no ticket — the pull request
+   itself is the record — so CI runs this gate with ``--tickets optional``
+   for them. Rule 1 applies there too.
 
 Motivation (review #162, GitHub #164): commits 463ca1e ("Fork: OpenKB CE
 by sysadmins") and 8f74bdf ("Reorder title and link format in README")
@@ -18,13 +21,16 @@ mechanical for every future PR, whatever the touched files are.
 
 Usage:
     python scripts/commit_lint.py [--range BASE..HEAD] [--pr-title TITLE]
+        [--tickets {required,optional}]
 
 ``--range`` walks ``git log --no-merges`` over the range (merge commits are
 skipped: their subjects are git-generated). ``--pr-title`` lints the PR
 title; it falls back to the ``PR_TITLE`` environment variable, which is how
-CI passes it without shell-interpolating untrusted text. The two checks are
-independent; omit one to skip it. Exit codes: 0 clean, 1 violations,
-2 usage/git error. Stdlib only — no install needed to run the gate.
+CI passes it without shell-interpolating untrusted text. ``--tickets
+optional`` skips rule 2 for the range (the dependency-PR exception above);
+it defaults to ``required``. The checks are independent; omit one to skip
+it. Exit codes: 0 clean, 1 violations, 2 usage/git error. Stdlib only — no
+install needed to run the gate.
 """
 
 from __future__ import annotations
@@ -95,10 +101,15 @@ def lint_subject(subject: str) -> list[str]:
     return []
 
 
-def lint_commit(subject: str, message: str) -> list[str]:
-    """Return rule violations for a full commit message (empty = clean)."""
+def lint_commit(subject: str, message: str, *, require_ticket: bool = True) -> list[str]:
+    """Return rule violations for a full commit message (empty = clean).
+
+    ``require_ticket=False`` skips rule 2 (the dependency-pull-request
+    exception, CONTRIBUTING.md "Dependency updates"); rule 1 (conventional
+    subject) always applies.
+    """
     problems = lint_subject(subject)
-    if not TICKET_RE.search(f"{subject}\n{message}"):
+    if require_ticket and not TICKET_RE.search(f"{subject}\n{message}"):
         problems.append(
             "no ticket reference — add `Refs #N` or `Fixes #N` naming the "
             "ticket this change belongs to (it must survive the squash)"
@@ -148,6 +159,14 @@ def main(argv: list[str] | None = None) -> int:
         "--pr-title",
         help="PR title to lint (default: the PR_TITLE environment variable)",
     )
+    parser.add_argument(
+        "--tickets",
+        choices=("required", "optional"),
+        default="required",
+        help="'optional' skips the ticket rule for --range commits (the "
+        "dependency-PR exception, CONTRIBUTING.md 'Dependency updates'); "
+        "the subject rule always applies (default: required)",
+    )
     args = parser.parse_args(argv)
 
     title = args.pr_title if args.pr_title is not None else os.environ.get("PR_TITLE")
@@ -160,7 +179,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.range_spec:
         for commit in git_log(args.range_spec):
             violations.extend(
-                f"commit {commit.sha[:7]}: {p}" for p in lint_commit(commit.subject, commit.message)
+                f"commit {commit.sha[:7]}: {p}"
+                for p in lint_commit(
+                    commit.subject,
+                    commit.message,
+                    require_ticket=args.tickets == "required",
+                )
             )
 
     if violations:
