@@ -162,6 +162,17 @@ class TestShouldRetryException:
         }
         assert fakes == set()
 
+    def test_classifier_survives_a_patched_litellm_module(self):
+        """A caller may replace this module's ``litellm`` wholesale with a
+        mock (tests/test_compiler.py does); the classifier must still decide
+        instead of raising TypeError inside isinstance()."""
+        import openkb.agent.compiler as compiler_module
+
+        with patch.object(compiler_module, "litellm", MagicMock()):
+            assert _should_retry_exception(_api_error(500)) is True
+            assert _should_retry_exception(_api_error(400)) is False
+            assert _should_retry_exception(RuntimeError("stream exploded")) is False
+
 
 def _fake_response():
     choice = MagicMock()
