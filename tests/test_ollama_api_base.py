@@ -1,10 +1,13 @@
-"""Tests for Ollama api_base propagation (commit 9f1e1013).
+"""Tests for Ollama api_base propagation (commit 9f1e1013, re-scoped by #243).
 
 The ``ollama_chat`` LiteLLM provider does not read ``OPENAI_API_BASE``, so
-``compiler._llm_call`` / ``_llm_call_async`` must pass ``api_base`` explicitly
-from the environment when no credential bundle is set, and importing
-``openkb.agent.ollama_adapter`` must propagate ``OPENAI_API_BASE`` to
-``OLLAMA_API_BASE`` + ``litellm.api_base`` as a module-level side effect.
+``compiler._llm_call`` / ``_llm_call_async`` pass ``api_base`` explicitly
+from the environment when no credential bundle is set — but only for Ollama
+models (``is_ollama_backend``): every other provider must keep its own
+endpoint resolution even when ``OPENAI_API_BASE`` / ``OLLAMA_API_BASE`` are
+exported.  Importing ``openkb.agent.ollama_adapter`` still propagates
+``OPENAI_API_BASE`` to ``OLLAMA_API_BASE`` as a module-level side effect, but
+must never set the process-global ``litellm.api_base``.
 """
 
 from __future__ import annotations
@@ -130,12 +133,70 @@ class TestLlmCallApiBase:
         assert "api_base" not in kwargs
 
 
+class TestNonOllamaModelsKeepOwnRouting:
+    """The env api_base fallback is an Ollama-only workaround (#243).
+
+    With ``OPENAI_API_BASE`` / ``OLLAMA_API_BASE`` exported, non-Ollama
+    models must NOT have ``api_base`` forced onto their requests — that
+    misroutes compile traffic to the wrong host.  The providers resolve
+    their own endpoints from their own env vars."""
+
+    def test_anthropic_model_gets_no_env_api_base(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from openkb.agent.compiler import _llm_call
+
+        monkeypatch.setenv("OPENAI_API_BASE", "http://ollama-env:11434")
+        monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(return_value=[_fake_response()])
+            _llm_call("anthropic/claude-sonnet-4-5", MESSAGES, "summary")
+
+        assert "api_base" not in mock_litellm.completion.call_args.kwargs
+
+    def test_openai_model_not_rerouted_by_ollama_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from openkb.agent.compiler import _llm_call
+
+        monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+        monkeypatch.setenv("OLLAMA_API_BASE", "http://ollama-only:11434")
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(return_value=[_fake_response()])
+            _llm_call("openai/gpt-4o", MESSAGES, "summary")
+
+        assert "api_base" not in mock_litellm.completion.call_args.kwargs
+
+    def test_gemini_model_gets_no_env_api_base(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from openkb.agent.compiler import _llm_call
+
+        monkeypatch.setenv("OPENAI_API_BASE", "http://ollama-env:11434")
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(return_value=[_fake_response()])
+            _llm_call("gemini/gemini-2.5-pro", MESSAGES, "summary")
+
+        assert "api_base" not in mock_litellm.completion.call_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_async_non_ollama_model_gets_no_env_api_base(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openkb.agent.compiler import _llm_call_async
+
+        monkeypatch.setenv("OPENAI_API_BASE", "http://ollama-env:11434")
+        monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock(return_value=[_fake_response()])
+            await _llm_call_async("anthropic/claude-sonnet-4-5", MESSAGES, "summary")
+
+        assert "api_base" not in mock_litellm.acompletion.call_args.kwargs
+
+
 class TestModuleImportSideEffect:
     """Importing the adapter propagates OPENAI_API_BASE -> OLLAMA_API_BASE
-    and litellm.api_base (the add path relies on this). Verified in a clean
-    subprocess so module-level state can't leak between tests."""
+    (the add path relies on this) but must NOT set the process-global
+    ``litellm.api_base``, which would reroute every provider's requests
+    (#243).  Verified in a clean subprocess so module-level state can't
+    leak between tests."""
 
-    def test_import_propagates_openai_api_base(self) -> None:
+    @staticmethod
+    def _import_probe() -> dict:
         repo_root = Path(__file__).resolve().parents[1]
         code = (
             "import json, litellm, os; "
@@ -155,6 +216,12 @@ class TestModuleImportSideEffect:
             env=env,
         )
         assert proc.returncode == 0, proc.stderr
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_import_propagates_openai_api_base_to_env(self) -> None:
+        data = self._import_probe()
         assert data["ollama"] == "http://import-test:11434"
-        assert data["litellm"] == "http://import-test:11434"
+
+    def test_import_does_not_set_litellm_global(self) -> None:
+        data = self._import_probe()
+        assert not data["litellm"]
