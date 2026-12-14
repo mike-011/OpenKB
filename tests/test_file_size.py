@@ -22,7 +22,6 @@ _REPO_ROOT = _PKG.parent
 # root; add a brief reason comment with every new entry.
 _GRANDFATHERED = {
     "openkb/cli.py",  # monolithic Click entry point; split into command groups
-    "openkb/agent/compiler.py",  # LLM wiki compiler; split into focused units
     "openkb/agent/chat.py",  # chat loop; extract cohesive concerns
 }
 
