@@ -6,7 +6,7 @@ owner's request — issue #120) — **for any conclusion**, never silently.
 Implemented by
 [`.github/workflows/telegram-notify.yml`](../.github/workflows/telegram-notify.yml)
 + [`../.github/scripts/telegram_notify.py`](../.github/scripts/telegram_notify.py);
-behaviour is pinned down by `tests/test_telegram_notify.py` (40 tests).
+behaviour is pinned down by `tests/test_telegram_notify.py` (46 tests).
 
 Task events (new issues, board column moves) travel a separate, LLM-free path — see [`task-events-notify.md`](task-events-notify.md) (#122).
 
