@@ -93,13 +93,13 @@ ollama:
 | File | Description |
 |---|---|
 | `openkb/agent/ollama_adapter.py` | Added `_has_tool_calls()`, `_build_nudge_message()`, `_append_nudge()`, and no-tools retry loop in `arun_with_retry()` / `run_with_retry()` |
-| `tests/test_ollama_adapter.py` | 93 unit tests (nudge retry, sanitize, streaming retry, config) |
+| `tests/test_ollama_adapter.py` | 95 unit tests (nudge retry, sanitize, streaming retry, config) |
 
 ## Testing
 
 ```bash
-python -m pytest tests/test_ollama_adapter.py -v  # 93 passed
-python -m pytest tests/ -q                          # 1438 passed
+python -m pytest tests/test_ollama_adapter.py -v  # 95 passed
+python -m pytest tests/ -q                          # 1639 passed, 1 skipped
 ```
 
 ## Sanitization of Ungrounded Output

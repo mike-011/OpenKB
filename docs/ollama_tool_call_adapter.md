@@ -138,7 +138,14 @@ The adapter automatically propagates `OPENAI_API_BASE` → `OLLAMA_API_BASE`.
 
 `_RetryableStreamResult` wraps `RunResult.stream_events()`. If a
 `ModelBehaviorError` occurs mid-stream, the wrapper re-creates the stream
-with a corrective message and continues yielding events seamlessly.
+with a corrective message and keeps yielding events. Two rules keep a
+retried stream coherent (issue #194):
+
+- the wrapper re-points at the fresh run on every retry, so `final_output`
+  and `to_input_list()` always report the attempt that actually finished;
+- each retry first yields an `AttemptResetEvent(attempt=N)` marker — the
+  events before it belong to the failed attempt, and consumers accumulating
+  text must discard that text when the marker arrives.
 
 ## Files
 
@@ -149,7 +156,7 @@ with a corrective message and continues yielding events seamlessly.
 | `openkb/agent/compiler.py` | Passes `api_base` from env for CLI path |
 | `openkb/cli.py` | `rewrite_ollama_model` on all model resolutions |
 | `openkb/add_coordinator.py` | Imports adapter for side effects |
-| `tests/test_ollama_adapter.py` | 93 unit tests (rewrite, retry, sanitize, streaming) |
+| `tests/test_ollama_adapter.py` | 95 unit tests (rewrite, retry, sanitize, streaming) |
 | `tests/test_ollama_api_base.py` | api_base propagation tests (compiler + import side effect) |
 | `tests/test_ollama_wiring.py` | query routing / model rewrite tests |
 | `docs/ollama_tool_call_adapter.md` | This documentation |
@@ -158,10 +165,10 @@ with a corrective message and continues yielding events seamlessly.
 
 ```bash
 # Run adapter tests
-python -m pytest tests/test_ollama_adapter.py -v  # 93 passed
+python -m pytest tests/test_ollama_adapter.py -v  # 95 passed
 
 # Run full test suite (non-Ollama path unchanged)
-python -m pytest tests/ -q  # 1438 passed
+python -m pytest tests/ -q  # 1639 passed, 1 skipped
 ```
 
 ## Minimum Model Requirements
