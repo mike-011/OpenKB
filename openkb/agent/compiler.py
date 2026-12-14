@@ -2811,10 +2811,18 @@ async def compile_short_doc(
         _write_unprocessable_stub(wiki_dir, doc_name, str(exc))
         return
     try:
-        summary_parsed = _parse_json(summary_raw)
+        # `_parse_page_json` unwraps the single-element `[{...}]` array some
+        # models wrap the object in, and returns None for valid JSON of any
+        # other shape (e.g. a top-level array — #209), so a malformed shape
+        # degrades to the raw-text fallback below instead of crashing on
+        # `.get()`.
+        summary_parsed = _parse_page_json(summary_raw)
+    except (json.JSONDecodeError, ValueError):
+        summary_parsed = None
+    if summary_parsed is not None:
         doc_brief = summary_parsed.get("description", "")
         summary = summary_parsed.get("content", summary_raw)
-    except (json.JSONDecodeError, ValueError):
+    else:
         doc_brief = ""
         summary = summary_raw
 
