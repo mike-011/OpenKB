@@ -53,4 +53,8 @@ Output: `docs/local-llm/<provider>/<label>/results.json` + `report.md`
 within one harness version). Reports live per model under `docs/local-llm/`;
 the leaderboard table is `docs/local-llm/README.md`.
 
+Output hygiene (rule #77): every stored string is scrubbed before writing —
+URL credentials are dropped and hosts/IP literals are rewritten to the
+approved placeholder `192.168.0.203` (`benchmarks.model_suite.mask_endpoint`).
+
 Harness self-tests: `tests/test_model_suite.py` (mocked transport).
