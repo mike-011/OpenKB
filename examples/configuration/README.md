@@ -55,7 +55,9 @@ openkb init -m gpt-5.4 -l ru
 > `printf 'gpt-5.4\n\nen\n' | openkb init` works in a script.
 
 `init` creates: `raw/`, `wiki/{summaries,concepts,entities,sources/images}`,
-`wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, and `.openkb/config.yaml`.
+`wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, `.openkb/config.yaml`, and a
+`.gitignore` that keeps `.env` — where API keys and refresh tokens land — out
+of version control.
 
 ---
 
@@ -250,6 +252,10 @@ LLM_API_KEY=your-key-here
 1. your shell environment
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
+
+OpenKB merges rotated tokens into `<kb>/.env` in place — comment lines in that
+file survive the merge — and refuses values containing line breaks, because
+the file is line-oriented.
 
 ---
 
