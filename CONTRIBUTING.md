@@ -48,6 +48,8 @@ Everything installs with one command: `uv sync --extra dev`. A plain `uv sync` w
 
 Before every push, three things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests. If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
 
+The frontend pins every npm dependency to an exact version in `frontend/package.json` — the same supply-chain rule as the Python side, enforced by `tests/test_dependency_policy.py` (a range specifier like `^` or `~` fails the test). Bump a pin only for a vetted reason, run `npm install` in `frontend` to refresh `package-lock.json`, and keep `npm run audit:prod` at zero production advisories — CI enforces the same command. One `overrides` entry keeps mermaid's nested katex on the app's vetted version, because mermaid 11.x declares a katex range whose line is itself vulnerable.
+
 The browser end-to-end tests live in `frontend` and run through Playwright. They are the slowest, so locally they are run on purpose, and the full set is left to CI.
 
 # Review
