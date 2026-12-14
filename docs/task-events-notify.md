@@ -49,8 +49,9 @@ HTML rules (owner-final):
 
 - the **title is the hyperlink itself** — the URL appears only inside
   `<a href="…">`, never in parens or on a line of its own;
-- the title is **user-controlled** and gets HTML-escaped (`&` first, then
-  `<` and `>`) before landing inside the `<a>` element;
+- the title **and the board column names** are user-controlled and get
+  HTML-escaped (`&` first, then `<` and `>`) before landing in the message
+  (#253: a column name like `R&D <b>x</b>` must never break or inject HTML);
 - all messages are sent with Telegram `parse_mode=HTML`.
 
 Status line emoji: one owner-approved circle per column, keyed on the Status
