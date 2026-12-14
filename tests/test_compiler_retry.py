@@ -1,4 +1,4 @@
-"""Tests for LLM retry logic in compiler.py."""
+"""Tests for LLM retry logic in openkb/agent/llm_call.py."""
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -156,7 +156,7 @@ class TestRetryKwargForwarding:
 
     def test_llm_call_forwards_num_retries_not_retries(self):
         with patch(
-            "openkb.agent.compiler.litellm.completion", return_value=[_fake_response()]
+            "openkb.agent.llm_call.litellm.completion", return_value=[_fake_response()]
         ) as completion:
             _llm_call("gpt-4o", [{"role": "user", "content": "hi"}], "step")
         assert completion.call_args.kwargs["num_retries"] == 2
@@ -164,14 +164,14 @@ class TestRetryKwargForwarding:
 
     def test_llm_call_does_not_override_explicit_num_retries(self):
         with patch(
-            "openkb.agent.compiler.litellm.completion", return_value=[_fake_response()]
+            "openkb.agent.llm_call.litellm.completion", return_value=[_fake_response()]
         ) as completion:
             _llm_call("gpt-4o", [{"role": "user", "content": "hi"}], "step", num_retries=5)
         assert completion.call_args.kwargs["num_retries"] == 5
 
     def test_llm_call_async_forwards_num_retries_not_retries(self):
         with patch(
-            "openkb.agent.compiler.litellm.acompletion",
+            "openkb.agent.llm_call.litellm.acompletion",
             new_callable=AsyncMock,
             return_value=[_fake_response()],
         ) as acompletion:
