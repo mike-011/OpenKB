@@ -143,7 +143,9 @@ tracebacks). The two differ only in scope and destination:
   successful compile) or `"skipped"` (a dedup hit that never ran the
   pipeline) — both have nothing left to debug. It is kept only on `"failed"`,
   the whole point of turning this on, so you can inspect it after the batch
-  finishes.
+  finishes. The file is created owner-only (`0600`), and credential values
+  (API keys, `Authorization` headers) are redacted to `***` before anything
+  is written — a kept failure log never persists secrets (#242).
 
 ### The `litellm:` block
 
