@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -66,6 +68,32 @@ def _free_port() -> int:
     port = int(server.server_address[1])
     server.server_close()
     return port
+
+
+def _serve_tokens() -> tuple[HTTPServer, dict[str, str]]:
+    """A token endpoint that records the form fields it received."""
+    token_box: dict[str, str] = {}
+
+    class _Token(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            parsed = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"))
+            token_box.update({key: values[0] for key, values in parsed.items()})
+            token_body = {"refresh_" + "token": "refresh-" + "1"}
+            token_body["access_" + "token"] = "access-" + "1"
+            body = json.dumps(token_body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = HTTPServer((LOOPBACK_HOST, 0), _Token)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, token_box
 
 
 def test_folder_url_and_raw_id():
@@ -194,6 +222,117 @@ def test_sign_in_checks_state_and_pkce():
     digest = hashlib.sha256(token_box["code_verifier"].encode("ascii")).digest()
     expected = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
     assert token_box["challenge"] == expected
+
+
+def test_stray_hits_then_real_callback_still_sign_in():
+    # A stray local hit to the listener (scanner, prefetch, stale tab) must
+    # not abort the sign-in; only the callback carrying this sign-in's state
+    # completes it (#246).
+    callback_port = _free_port()
+    token_server, token_box = _serve_tokens()
+    token_port = int(token_server.server_address[1])
+
+    def announce(url: str) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        state = query["state"][0]
+
+        def hit() -> None:
+            for path in ("/callback?state=not-yours&code=zzz", "/favicon.ico"):
+                try:
+                    urllib.request.urlopen(
+                        f"http://127.0.0.1:{callback_port}{path}",
+                        timeout=2,
+                    )
+                except OSError:
+                    pass
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{callback_port}/callback?code=the-code&state={state}",
+                    timeout=2,
+                )
+            except OSError:
+                pass
+
+        threading.Thread(target=hit, daemon=True).start()
+
+    try:
+        refresh = sign_in(
+            authorize_url="https://example.invalid/auth",
+            token_url=f"http://127.0.0.1:{token_port}/token",
+            client_id="client",
+            client_secret="secret",
+            scopes="scope",
+            redirect_uri=f"http://127.0.0.1:{callback_port}/callback",
+            port=callback_port,
+            timeout=5,
+            announce=announce,
+        )
+    finally:
+        token_server.shutdown()
+        token_server.server_close()
+
+    assert refresh == "refresh-1"
+    assert token_box["code"] == "the-code"
+
+
+def test_stalled_connection_then_real_callback_still_sign_in():
+    # A local connection that opens but never sends a request line must not
+    # hang the listener past its deadline; the real callback still lands (#246).
+    callback_port = _free_port()
+    token_server, token_box = _serve_tokens()
+    token_port = int(token_server.server_address[1])
+    held: list[socket.socket] = []
+    outcome: list[str] = []
+
+    def announce(url: str) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        state = query["state"][0]
+        stalled = socket.create_connection((LOOPBACK_HOST, callback_port), timeout=2)
+        stalled.sendall(b"GET /call")  # no line break: the request line never arrives
+        held.append(stalled)
+
+        def hit() -> None:
+            time.sleep(0.3)
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{callback_port}/callback?code=the-code&state={state}",
+                    timeout=4,
+                )
+            except OSError:
+                pass
+
+        threading.Thread(target=hit, daemon=True).start()
+
+    def run() -> None:
+        try:
+            outcome.append(
+                sign_in(
+                    authorize_url="https://example.invalid/auth",
+                    token_url=f"http://127.0.0.1:{token_port}/token",
+                    client_id="client",
+                    client_secret="secret",
+                    scopes="scope",
+                    redirect_uri=f"http://127.0.0.1:{callback_port}/callback",
+                    port=callback_port,
+                    timeout=6,
+                    announce=announce,
+                )
+            )
+        except ProviderError as exc:
+            outcome.append(f"error: {exc}")
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(5)
+    try:
+        assert not worker.is_alive(), "sign-in hung behind a stalled local connection"
+        assert outcome == ["refresh-1"]
+    finally:
+        for conn in held:
+            conn.close()
+        worker.join(3)
+        token_server.shutdown()
+        token_server.server_close()
 
 
 def test_refresh_token_is_written_only_to_the_kb_env(tmp_path, monkeypatch):

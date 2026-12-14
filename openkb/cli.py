@@ -1198,6 +1198,19 @@ def _stdin_is_tty() -> bool:
     return sys.stdin.isatty()
 
 
+def _gitignore_env(kb_dir: Path) -> None:
+    """Keep ``<kb>/.env`` out of version control: credentials land there."""
+    path = kb_dir / ".gitignore"
+    if path.exists():
+        current = path.read_text(encoding="utf-8")
+        if any(line.strip() == ".env" for line in current.splitlines()):
+            return
+        separator = "" if not current or current.endswith("\n") else "\n"
+        atomic_write_text(path, f"{current}{separator}.env\n")
+    else:
+        atomic_write_text(path, ".env\n")
+
+
 @cli.command()
 @click.option(
     "--model",
@@ -1283,6 +1296,9 @@ def init(model, language):
     }
     save_config(openkb_dir / "config.yaml", config)
     atomic_write_json(openkb_dir / "hashes.json", {})
+
+    # Keep .env out of git: API keys and refresh tokens land there
+    _gitignore_env(Path.cwd())
 
     # Write API key to KB-local .env (0600) if the user provided one
     if api_key:
@@ -3926,6 +3942,9 @@ def initialize_kb(
                 encoding="utf-8",
             )
         os.chmod(env_path, 0o600)
+
+    # Keep .env out of git: API keys and refresh tokens land there
+    _gitignore_env(kb_dir)
 
     register_kb(kb_dir)
     return {

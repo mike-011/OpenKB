@@ -160,7 +160,8 @@ Request (`InitRequest`):
 | `openai_api_base` | string | no       | `null`  | OpenAI-compatible gateway URL |
 
 `api_key` and `openai_api_base` are written to the KB-local `.env` when the KB
-is created; secret values are not echoed back in the response.
+is created; secret values are not echoed back in the response. The KB gets a
+`.gitignore` keeping `.env` out of version control.
 
 When `model`, `api_key`, and `openai_api_base` are all omitted (the Workbench's
 default), the new KB inherits the operator's project-root `config.yaml` and LLM
