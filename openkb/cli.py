@@ -78,6 +78,7 @@ from openkb.indexer import (
 )
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
+from openkb.log_redaction import SecretRedactingFilter
 from openkb.mutation import publish_staged_tree
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 
@@ -128,7 +129,11 @@ def _per_file_debug_log(kb_dir: Path, file_path: Path, *, enabled: bool):
     indexing, LLM compilation) is additionally written to
     ``kb_dir/logs/<file_path.name>.log``, overwriting any log from a previous
     run of the same file. The console is untouched: ``_configure_console_logging``
-    already caps its handler at WARNING, so this is purely additive. A no-op
+    already caps its handler at WARNING, so this is purely additive. Records
+    are redacted (API keys, Authorization headers) by a
+    :class:`~openkb.log_redaction.SecretRedactingFilter` on the handler, and
+    the file is created ``0600`` — the log is kept on failure and must never
+    persist credentials or be readable by other users (#242). A no-op
     (yields ``None`` immediately) when ``enabled`` is falsy, so callers can use
     this unconditionally without branching.
 
@@ -149,9 +154,22 @@ def _per_file_debug_log(kb_dir: Path, file_path: Path, *, enabled: bool):
     previous_level = openkb_logger.level
     openkb_logger.setLevel(logging.DEBUG)
 
+    # The log is kept on failure and can carry request context, so it must
+    # never be group/world-readable: create it owner-only (0600) before the
+    # handler opens it, and force the mode even if an earlier run left a
+    # laxer-mode file behind (#242). FileHandler alone would create it with
+    # the process umask (0664 in the reviewer's repro).
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.close(fd)
+    os.chmod(log_path, 0o600)
+
     file_handler = logging.FileHandler(log_path, mode="w", encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s: %(message)s"))
+    # One redaction filter at the handler covers every call site — e.g. the
+    # `LLM kwargs` DEBUG dump would otherwise persist credentials (#242).
+    # Handler filters also see child-logger records, logger filters do not.
+    file_handler.addFilter(SecretRedactingFilter())
     openkb_logger.addHandler(file_handler)
     try:
         yield log_path

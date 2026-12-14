@@ -56,4 +56,6 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # full LLM request/response dump and tracebacks; the console keeps showing
 # only the normal status lines and WARNING+ messages. Handy for unattended
 # batch `add` runs where you only want to dig into the log after a failure.
+# Credential values (API keys, Authorization headers) are redacted and the
+# file is created 0600, so a kept failure log never persists secrets.
 # debug: true
