@@ -41,12 +41,20 @@ judge tests.
 python benchmarks/model_suite.py \
     --model mimo-v2.6:9b --provider ollama_chat \
     --api-base http://192.168.0.203:11434 --ctx 32768 \
-    --label mimo-v2.6-9b-ctx32768 --out docs/local-llm/ollama
+    --label mimo-v2.6-9b-reqctx32768 --out docs/local-llm/ollama
 ```
 
 - `--provider ollama_chat` → `/api/chat` (model tag as-is)
 - `--provider openai` → `<api-base>/v1/chat/completions` (llama.cpp llama-server,
   llama-swap facade, any OpenAI-compatible server)
+
+`--ctx N` is the **requested** context (directory suffix `-reqctx{N}`): it is
+applied only to the tools group's Ollama `/api/chat` calls (`options.num_ctx`).
+The pipeline group runs the real `openkb` CLI, whose LLM calls cannot receive
+request options, and OpenAI-compatible requests carry no ctx knob — so every
+group the flag did not reach says **"not applied"** in the report (per-group
+`ctx:` line, and the header value is marked `(requested)`). Contexts of runs
+published before this fix are clarified in their `report.md` headers (#219).
 
 Output: `docs/local-llm/<provider>/<label>/results.json` + `report.md`
 (UTC date/time and the OpenKB git SHA pinned — results are only comparable

@@ -2,7 +2,7 @@
 
 - Date/time (UTC): 2026-11-23T18:17:02+00:00 → 2026-11-23T20:15:20+00:00
 - Model: `qwen3:14b` via `ollama_chat` at `http://192.168.0.203:11434`
-- Bench ctx: 32768 · harness (OpenKB): `a79a414`
+- Bench ctx: 32768 (requested) — applied to the tools group's Ollama `/api/chat` calls only (num_ctx=32768); pipeline group: not applied (provider/server defaults) · harness (OpenKB): `a79a414` · scope clarified per #219
 
 ## Group: tool-call structure
 

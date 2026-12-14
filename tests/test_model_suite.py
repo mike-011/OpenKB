@@ -212,3 +212,115 @@ class TestReport:
         assert "1/1" in report
         assert "| t01 |" in report
         assert "Retention: 1/2" in report
+
+
+class TestCtxApplication:
+    """--ctx application scope (#219).
+
+    The flag reaches only the tools group's Ollama ``/api/chat`` requests
+    (``options.num_ctx``). The pipeline group runs the real ``openkb`` CLI and
+    cannot receive request options, so everything else must say "not applied"
+    instead of claiming a run-wide ``ctx32768``.
+    """
+
+    def test_pipeline_group_does_not_accept_ctx(self):
+        import inspect
+
+        params = inspect.signature(ms.run_pipeline_group).parameters
+        assert "ctx" not in params  # was accepted and silently ignored
+
+    def test_pipeline_group_result_says_ctx_not_applied(self, monkeypatch):
+        monkeypatch.setattr(ms, "_run_cli", lambda args, cwd, env: (0, "added"))
+        result = ms.run_pipeline_group("http://x", "ollama_chat", "demo:1b", with_queries=False)
+        assert result["ctx_applied"] is False
+        assert result["context_recall"]["ctx_applied"] is False
+
+    def test_tools_group_ctx_applied_for_ollama_only(self, monkeypatch):
+        payloads: list = []
+
+        def fake_post(url, payload, api_key=None):
+            payloads.append(payload)
+            if url.endswith("/api/chat"):
+                return {"message": {"content": "", "tool_calls": []}}
+            return {"choices": [{"message": {"content": "", "tool_calls": []}}]}
+
+        monkeypatch.setattr(ms, "_post_json", fake_post)
+        ollama = ms.run_tools_group("http://x", "ollama_chat", "demo:1b", 8192)
+        assert ollama["ctx_applied"] is True
+        assert all(p["options"]["num_ctx"] == 8192 for p in payloads)
+        ollama_calls = len(payloads)
+        openai = ms.run_tools_group("http://x", "openai", "demo:1b", 8192)
+        assert openai["ctx_applied"] is False
+        assert all("options" not in p for p in payloads[ollama_calls:])
+
+    def test_default_label_marks_ctx_requested(self):
+        assert ms.default_label("mimo-v2.6:9b", 32768) == "mimo-v2.6-9b-reqctx32768"
+
+    def test_report_says_requested_and_scopes_application(self):
+        results = {
+            "label": "demo-reqctx32768",
+            "model": "demo:1b",
+            "provider": "ollama_chat",
+            "api_base": "http://x",
+            "ctx": 32768,
+            "harness_sha": "abc1234",
+            "started_utc": "2026-12-14T10:00:00+00:00",
+            "finished_utc": "2026-12-14T10:05:00+00:00",
+            "groups": {
+                "tools": {
+                    "score": 1,
+                    "total": 1,
+                    "ctx_applied": True,
+                    "scenarios": [
+                        {
+                            "id": "t01",
+                            "lang": "en",
+                            "pass": True,
+                            "turns": [
+                                {
+                                    "form": "structured",
+                                    "latency_s": 1.0,
+                                    "pass": True,
+                                    "reason": "",
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "pipeline": {
+                    "score": 1,
+                    "total": 1,
+                    "ctx_applied": False,
+                    "add_ok": True,
+                    "add_latency_s": 2.0,
+                    "queries": [
+                        {
+                            "q": "demo?",
+                            "lang": "en",
+                            "grounded": True,
+                            "correct": True,
+                            "pass": True,
+                            "latency_s": 3.0,
+                            "note": "",
+                        }
+                    ],
+                },
+                "context_recall": {
+                    "score": 1,
+                    "total": 1,
+                    "ctx_applied": False,
+                    "facts": [
+                        {
+                            "id": "disk-15",
+                            "src": "server-setup.md",
+                            "retained": True,
+                            "found_in": ["wiki/pages/x.md"],
+                        }
+                    ],
+                },
+            },
+        }
+        report = ms.render_report(results)
+        assert "32768 (requested)" in report
+        assert "ctx: applied (num_ctx=32768)" in report
+        assert report.count("ctx: not applied") == 2

@@ -2,7 +2,7 @@
 
 - Date/time (UTC): 2026-11-23T17:00:50+00:00 → 2026-11-23T18:17:00+00:00
 - Model: `gemma4:12b` via `ollama_chat` at `http://192.168.0.203:11434`
-- Bench ctx: 32768 · harness (OpenKB): `02a4eb0`
+- Bench ctx: 32768 (requested) — applied to the tools group's Ollama `/api/chat` calls only (num_ctx=32768); pipeline group: not applied (provider/server defaults) · harness (OpenKB): `02a4eb0` · scope clarified per #219
 
 ## Group: tool-call structure
 
