@@ -28,6 +28,10 @@ jobs:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
           persist-credentials: false
+          # tests/test_message_lint.py lints the PR's own commits
+          # (git log <base>..<head>), which needs the full history - the
+          # default shallow clone would make the commit lint vacuous.
+          fetch-depth: 0
 
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
         with:
@@ -59,6 +63,12 @@ jobs:
 
       - name: Pytest
         run: uv run --no-sync pytest
+        env:
+          # tests/test_message_lint.py: on pull_request events lint the PR
+          # title and the PR's own commits. Both are empty outside PR events -
+          # the lint has already run at PR time, before anything can merge.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          COMMIT_RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
 
   # Build the Workbench SPA so a broken frontend (vite/config error, stale
   # package-lock, JS error) is caught here at PR time rather than only in
