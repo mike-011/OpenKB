@@ -1,5 +1,14 @@
 """Enforce a per-module line limit so files stay legible to agents.
 
+Scope is declared, not incidental (Refs #214): the gate covers product and
+tooling code — openkb/ (the shipped package), benchmarks/ (benchmark
+harness driving the CLI) and scripts/ (repo tooling). tests/ and .github/
+are excluded on purpose (test catalogs grow with coverage; CI workflow
+glue is sized by the workflows), and every top-level directory holding
+*.py must be declared in or out of scope — self-tests pin the
+classification, so the scan cannot silently re-narrow the way it did
+before #214 (it looked at openkb/ only).
+
 Failure messages carry remediation (rule + why + how to fix) so the guidance
 lands directly in agent context. Existing over-limit files are grandfathered
 below, each with a reason; maintainers additionally track them in
@@ -58,6 +67,10 @@ _GRANDFATHERED = {
     "openkb/cli.py",  # monolithic Click entry point; split into command groups
     "openkb/agent/compiler.py",  # LLM wiki compiler; split into focused units
     "openkb/agent/chat.py",  # chat loop; extract cohesive concerns
+    # benchmark harness driving the real CLI end-to-end (openkb init/add/
+    # query, 940 lines); split into per-scenario modules. Also logged in
+    # docs/internal/tech-debt.md (maintainer-local, not in git).
+    "benchmarks/model_suite.py",
 }
 
 
@@ -86,14 +99,16 @@ def _files_over_limit(
 
 
 def _gate_scan() -> list[tuple[str, int]]:
-    """Run the gate's scan — the single entry point shared by the gate test
-    and the scope self-tests below.
+    """Run the gate's scan over every declared directory — the single entry
+    point shared by the gate test and the scope self-tests below.
 
-    This still resolves to the openkb package only (the pre-#214 behavior);
-    the fix for #214 widens it to _SCAN_DIRS. Until then the scope self-tests
-    are red for benchmarks/ and scripts/ — which is the defect being fixed.
+    The self-tests call this too, so a change that re-narrows the scan (the
+    pre-#214 gate looked at the openkb package only) turns them red.
     """
-    return _files_over_limit(_REPO_ROOT, _PKG, LIMIT, _GRANDFATHERED)
+    over: list[tuple[str, int]] = []
+    for name in _SCAN_DIRS:
+        over += _files_over_limit(_REPO_ROOT, _REPO_ROOT / name, LIMIT, _GRANDFATHERED)
+    return over
 
 
 def test_detector_flags_oversize(tmp_path):
@@ -122,13 +137,16 @@ def test_grandfathered_files_are_exempt(tmp_path):
 
 
 def test_no_module_exceeds_limit():
-    files = _py_files(_PKG)
-    assert files, f"no Python files found under {_PKG} — the scan would be vacuous"
+    files = [p for name in _SCAN_DIRS for p in _py_files(_REPO_ROOT / name)]
+    assert files, f"no Python files under {sorted(_SCAN_DIRS)} — the scan would be vacuous"
     over = _gate_scan()
     if over:
         lines = "\n".join(f"  - {rel}: {n} lines" for rel, n in over)
+        scope = ", ".join(f"{name}/" for name in _SCAN_DIRS)
+        excluded = ", ".join(f"{name}/" for name in sorted(_OUT_OF_SCOPE_DIRS))
         raise AssertionError(
-            f"These modules reach or exceed the {LIMIT}-line limit:\n{lines}\n\n"
+            f"These modules reach or exceed the {LIMIT}-line limit "
+            f"(scanned: {scope}; excluded on purpose: {excluded}):\n{lines}\n\n"
             "How to fix: split cohesive groups into focused modules by "
             "responsibility (see docs/golden-principles.md#file-size). To "
             "grandfather an existing file instead, add its repo-relative path "
