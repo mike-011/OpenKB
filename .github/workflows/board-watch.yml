@@ -17,7 +17,7 @@ name: Board watch
 #
 #   ⚠️ Repo idle 45+ days
 #   Scheduled workflows auto-disable at 60 days of inactivity!
-#   Notifications will stop on <today + 15 days>
+#   Notifications will stop on <last activity + 60 days>
 #
 # State lives in actions/cache (see the two cache steps below): the first run
 # without state is a SILENT baseline, items added/removed between snapshots
