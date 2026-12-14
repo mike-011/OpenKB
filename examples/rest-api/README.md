@@ -34,6 +34,12 @@ Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it
 
 A right-pane **Inspector** timeline shows the vectorless retrieval & reasoning steps for every streamed operation. Creating a new KB from the Workbench inherits the project-root `config.yaml` and LLM credentials (`.env`) so it runs queries out of the box. The UI is responsive — on narrow screens the three panes collapse to a single column with a hamburger nav.
 
+SPA routing: an unknown path without a file extension (deep link, browser
+refresh) serves the app shell so client-side routes survive a reload, while a
+missing asset URL (a final path segment with a file extension) returns `404`
+and `/api` paths never resolve to the shell — a broken build or a missing
+endpoint surfaces as an error, not an HTML 200.
+
 
 ## REST API
 
