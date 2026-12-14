@@ -23,7 +23,11 @@ no LLM judge (privacy by design).
    facts × EN/RU/UK/PL + UK/PL-specific questions + 1 unanswerable per
    language). Two independent scores per answer: **Cited** (faithfulness —
    the expected page is cited) and **Facts** (answer correctness — the
-   expected value is present).
+   expected value is present). The unanswerable question per language is
+   the fabrication check (#216): it passes only when the CLI exits 0 with
+   a non-empty answer carrying a refusal signal in one of the four bench
+   languages (deterministic marker phrases — no LLM judge); naming a
+   checked page is not fabrication as long as the answer refuses.
 3. **context-recall** — fact retention ("no information lost" in wiki
    generation): each of the 10 control facts must survive `add` and live on
    a real wiki page (not just the index). Shares the pipeline's KB build.
