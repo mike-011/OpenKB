@@ -68,9 +68,11 @@ jobs:
           restore-keys: |
             board-state-
 
-      # OPENKB_COMMON_PAT (classic PAT: repo + project scopes) authenticates
-      # GitHub GraphQL/REST in THIS job only -- never printed, never used
-      # elsewhere (owner rule). It expires 2027-12-09; rotate before that.
+      # OPENKB_COMMON_PAT (single-purpose READ-ONLY token: classic PAT with
+      # the one `read:project` scope and nothing else -- the code only reads
+      # the board and repo activity) authenticates GitHub GraphQL/REST in
+      # THIS job only -- never printed, never used elsewhere (owner rule).
+      # Rotation/expiry notes: docs/task-events-notify.md.
       - name: Snapshot, diff and notify
         env:
           OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}

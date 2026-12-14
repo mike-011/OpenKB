@@ -146,12 +146,17 @@ more recent of `pushedAt` / `updatedAt`):
 - Bot: same `@sysadminodua_bot` as the CI alerts. `TELEGRAM_BOT_TOKEN` is
   referenced only through the `secrets` context — never committed, printed
   or logged.
-- Board auth: `OPENKB_COMMON_PAT` — classic PAT (scopes `repo`, `project`,
-  `write:packages`, `delete:packages`), used **only** as the Authorization
-  header for GitHub GraphQL/REST inside the watcher job. It is never printed
-  or written anywhere; `GITHUB_TOKEN` alone cannot read Projects v2 (no
-  `project` scope). **Rotation note: the token expires 2027-12-09** — rotate
-  it before expiry and update the `OPENKB_COMMON_PAT` repository secret.
+- Board auth: `OPENKB_COMMON_PAT` — a **single-purpose, read-only** token:
+  classic PAT with exactly one scope, `read:project` (per GitHub's Projects
+  docs that scope covers the board queries; the code also reads public repo
+  activity and writes nothing anywhere). It is used **only** as the
+  Authorization header for GitHub GraphQL/REST inside the watcher job and is
+  never printed or written anywhere; `GITHUB_TOKEN` alone cannot read
+  Projects v2 (no `project` scope). **Rotation note:** the token deployed
+  before this rule had unverified scopes and expires **2027-12-09**; the
+  owner is replacing it with a `read:project`-only one (#249) — record the
+  replacement's expiry date here, rotate before it, and update the
+  `OPENKB_COMMON_PAT` repository secret.
 - Destination `chat_id` / `message_thread_id` are set in both workflows' `env`
   blocks (the alerts group/topic; example placeholders in this doc:
   `-1001234567890`, thread `111`).
@@ -162,6 +167,9 @@ more recent of `pushedAt` / `updatedAt`):
 ```bash
 # unit: formats (letter-exact), diff logic, inactivity logic
 uv run --no-sync pytest tests/test_task_events.py
+
+# secret-surface guard: the board token must stay in board-watch.yml only
+uv run --no-sync pytest tests/test_workflow_secrets.py
 
 # manual watcher run, no Telegram traffic, state untouched
 gh workflow run "Board watch" --ref main -f dry_run=true
@@ -193,5 +201,13 @@ runs. If the chain ever dies, any lucky `schedule` tick revives it; the manual r
 The New issue message carries ONE status line (never a transition): the item's
 board column at send time with its color circle, or `⚪ no status` when the
 issue is not on the board yet or has no column yet (the owner: useful info
-too). The lookup is read-only (OPENKB_COMMON_PAT) and never blocks the
-notification: any lookup failure falls back to `⚪ no status`.
+too). The lookup is read-only and never blocks the notification: any lookup
+failure falls back to `⚪ no status`.
+
+**Dormant in the issues workflow for now (#249):** the `issues: [opened]` job
+is triggerable by anyone, so the board token is deliberately NOT injected
+there (least privilege), and the lookup code itself is currently dead — it
+always falls back to `⚪ no status` — with its own fix tracked separately
+(#203). Every new-issue notification therefore shows `⚪ no status` until
+both land; when the lookup works again, wire the single-purpose read-only
+token from "Configuration and secrets" back into that job's `env`.
