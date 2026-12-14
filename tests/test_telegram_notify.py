@@ -41,8 +41,9 @@ deduped by number and sorted ascending. A second empty line always separates
 the block from the env line (mandatory while the block exists).
 
 Env-line rules (round 3, unchanged): the label is ``DEV`` or ``PROD`` (the old literal
-``URL`` label is gone). ``PROD`` is double-gated -- a release build (version
-tag ref starting with ``v``) AND a non-empty prod URL secret -- and with
+``URL`` label is gone). ``PROD`` is double-gated -- a release build (a
+fully-qualified version tag ref ``refs/tags/v…``, never a bare name -- #251)
+AND a non-empty prod URL secret -- and with
 ``TELEGRAM_PROD_URL`` deliberately deleted from the repo it is unreachable
 today: every build reports ``DEV``. The dev address is a private LAN value:
 it may live only in the repository secret and in the Telegram message to the
@@ -407,7 +408,10 @@ def test_prod_is_impossible_without_the_prod_secret():
 
 
 def test_release_ref_detection_is_version_tags_only():
-    release = ["refs/tags/v0.6.0", "refs/tags/v1", "v0.6.0", "v1.0.0-rc1"]
+    # Re-contracted for #251: only the fully-qualified refs/tags/v… form is
+    # a release ref. Bare names ("v0.6.0", "v1.0.0-rc1") were accepted before
+    # and are indistinguishable from branch names (see the regression test).
+    release = ["refs/tags/v0.6.0", "refs/tags/v1", "refs/tags/v1.0.0-rc1"]
     not_release = [
         "refs/heads/main",
         "refs/tags/0.6.0",
@@ -415,12 +419,31 @@ def test_release_ref_detection_is_version_tags_only():
         "refs/tags/v",
         "refs/tags/versioning",
         "refs/heads/v2-experiment",
+        "v0.6.0",
+        "v1.0.0-rc1",
+        "v0-fix",
+        "v2-experiment",
         "",
     ]
     for ref in release:
         assert tn.is_release_ref(ref), ref
     for ref in not_release:
         assert not tn.is_release_ref(ref), ref
+
+
+def test_branch_named_like_a_version_tag_never_selects_prod():
+    # Regression (#251): is_release_ref("v0-fix") returned True -- a branch
+    # named v<digit>... passed the PROD gate. BUILD_REF carries head_branch,
+    # a BARE name for ordinary runs, so a bare name must never be trusted:
+    # it cannot prove it came from a tag.
+    label, url = tn.resolve_environment("v0-fix", NEUTRAL_DEV_URL, NEUTRAL_PROD_URL)
+    assert (label, url) == ("DEV", NEUTRAL_DEV_URL)
+    assert not tn.is_release_ref("v0-fix")
+    # the qualified tag ref form is the only way to PROD
+    assert tn.resolve_environment("refs/tags/v0.6.0", NEUTRAL_DEV_URL, NEUTRAL_PROD_URL) == (
+        "PROD",
+        NEUTRAL_PROD_URL,
+    )
 
 
 def test_dev_secret_empty_falls_back_to_run_url_through_resolve():
