@@ -186,6 +186,12 @@ def test_upload_limit_ignores_non_multipart_requests():
 
 def test_add_endpoint_rejects_oversized_content_length(monkeypatch, kb_dir):
     """End to end: /api/v1/add answers 413 before anything is written down."""
+    # create_app wires the middleware from openkb.api's own binding (copied
+    # from openkb.api_helpers at import), so patch both bindings: the early
+    # guard reads the former, the _write_upload backstop the latter. Patching
+    # only api_helpers passes in isolation (fresh import copies the patched
+    # value) but not in the full suite (openkb.api is already imported).
+    monkeypatch.setattr("openkb.api.MAX_UPLOAD_REQUEST_BYTES", 100)
     monkeypatch.setattr("openkb.api_helpers.MAX_UPLOAD_REQUEST_BYTES", 100)
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda kb: kb_dir)

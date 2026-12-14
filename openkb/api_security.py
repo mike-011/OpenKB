@@ -85,7 +85,9 @@ class UploadBodyLimitMiddleware:
     The declared length covers the whole request body, multipart envelope
     included. Requests without a ``Content-Length`` (chunked) and bodies that
     lie about their length fall through to the ``_write_upload`` streaming
-    checks, which remain the enforcement backstop.
+    checks, which remain the enforcement backstop. The limit is fixed at
+    application startup: ``create_app`` wires it from
+    ``openkb.api_helpers.MAX_UPLOAD_REQUEST_BYTES``.
     """
 
     def __init__(self, app: ASGIApp, max_request_bytes: int) -> None:
