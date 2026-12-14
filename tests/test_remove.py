@@ -1432,3 +1432,20 @@ def test_run_remove_for_api_pageindex_failure_is_partial(kb_dir):
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
     assert "h_paper" in hashes
     assert hashes["h_paper"]["doc_id"] == "pi-doc-xyz"
+
+
+def test_run_remove_for_api_removes_registered_partial_doc(kb_dir):
+    """(#224) A document registered with the ``partial`` state is removable
+    like any other — the pre-#224 unregistered state made it invisible to
+    remove."""
+    _seed_one_doc_kb(kb_dir)
+    hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
+    hashes["h_a"]["status"] = "partial"
+    hashes["h_a"]["missing_concepts"] = ["alpha"]
+    (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(hashes))
+
+    from openkb.cli import run_remove_for_api
+
+    result = run_remove_for_api(kb_dir, "paper.pdf")
+    assert result["status"] == "removed"
+    assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {}
