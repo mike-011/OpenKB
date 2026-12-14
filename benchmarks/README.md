@@ -36,8 +36,9 @@ never becomes a 5), times
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
 tokens like «щопʼятниці»); a page citation matches the file stem as a whole
 page name (wikilink, path or bare mention) — a stem inside a longer name
-(`backup-rotation-policy`) is not a citation. Sabotage-proven: inverting the
-matcher fails the judge tests.
+(`backup-rotation-policy`) is not a citation; scoring reads the CLI's stdout
+only — log noise on stderr never flips a verdict. Sabotage-proven: inverting
+the matcher fails the judge tests.
 
 ## Usage
 

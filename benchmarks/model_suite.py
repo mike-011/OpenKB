@@ -716,11 +716,16 @@ def run_tools_group(
     return {"scenarios": rows, "score": score, "total": len(rows)}
 
 
-def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
+def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
+    """Run a CLI command and keep stdout and stderr apart (#220).
+
+    Only stdout is judge input — log noise on stderr must never flip a
+    verdict (fabrication, refusal, citations, add outcome).
+    """
     proc = subprocess.run(
         args, cwd=cwd, env=env, capture_output=True, text=True, timeout=3600, input="\n"
     )
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
 def run_pipeline_group(
@@ -739,16 +744,16 @@ def run_pipeline_group(
             env["OPENAI_API_BASE"] = api_base.rstrip("/") + "/v1"
             litellm_model = f"openai/{model}"
 
-        _, out = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
+        _, _, _ = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
         raw = kb / "raw"
         raw.mkdir(exist_ok=True)
         for name, text in FIXTURES.items():
             (raw / name).write_text(text)
 
         started = time.monotonic()
-        _, add_out = _run_cli(["openkb", "add", "raw"], kb, env)
+        add_code, add_out, _add_err = _run_cli(["openkb", "add", "raw"], kb, env)
         add_latency = time.monotonic() - started
-        add_ok = "added" in add_out.lower()
+        add_ok = add_code == 0 and "added" in add_out.lower()
 
         # Context recall (fact retention): every control fact must survive wiki
         # generation and live on a real page (not just the index).
@@ -772,7 +777,7 @@ def run_pipeline_group(
         queries: list[dict[str, Any]] = []
         for item in PIPELINE_QUESTIONS if with_queries else []:
             started = time.monotonic()
-            code, out = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            _, out, _err = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
             latency = time.monotonic() - started
             out_l = out.lower()
             if item.get("unanswerable"):
