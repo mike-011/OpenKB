@@ -286,7 +286,14 @@ class TestAddCommand:
         mock_add.assert_called_once()
         assert mock_add.call_args.args[0].name == "a.md"
 
-    def test_add_directory_prints_summary_and_cleans_empty_dirs(self, tmp_path):
+    def test_add_directory_outside_raw_keeps_files_and_dirs(self, tmp_path):
+        """#192: auto_delete_added_files is raw/ inbox hygiene ONLY.
+
+        Files outside kb_dir/raw are user originals and must never be
+        deleted, and empty directories outside raw/ (hidden ones included,
+        e.g. .git internals) must never be pruned. The previous expectations
+        here encoded exactly the destructive behavior #192 fixes.
+        """
         kb_dir = self._setup_kb(tmp_path)
         (kb_dir / ".openkb" / "config.yaml").write_text(
             "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
@@ -294,6 +301,8 @@ class TestAddCommand:
         docs_dir = tmp_path / "docs"
         sub_dir = docs_dir / "sub"
         sub_dir.mkdir(parents=True)
+        hidden_dir = docs_dir / ".git" / "branches"
+        hidden_dir.mkdir(parents=True)
         doc = sub_dir / "a.md"
         doc.write_text("# A")
 
@@ -303,12 +312,158 @@ class TestAddCommand:
             patch("openkb.cli._find_kb_dir", return_value=kb_dir),
         ):
             result = runner.invoke(cli, ["add", str(docs_dir)])
-            assert not doc.exists()
-            assert not sub_dir.exists()
-            assert (
-                "Summary: Added: 1, Skipped: 0, Failed: 0, Deleted: 1, Empty dirs cleaned: 1"
-                in result.output
-            )
+        assert doc.exists(), "originals outside raw/ must never be auto-deleted (#192)"
+        assert sub_dir.exists(), "dirs outside raw/ must never be pruned (#192)"
+        assert hidden_dir.exists(), "hidden dirs must never be pruned (#192)"
+        assert "Deleted: 0" in result.output
+        assert "Empty dirs cleaned" not in result.output
+
+    def test_add_skipped_file_outside_raw_is_kept(self, tmp_path):
+        """#192: auto-delete must never fire on "skipped" (dedup) — a skipped
+        file may be the user's only copy."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        docs_dir = tmp_path / "docs"
+        docs_dir.mkdir()
+        doc = docs_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="skipped"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            runner.invoke(cli, ["add", str(docs_dir)])
+        assert doc.exists(), "never auto-delete on skipped (#192)"
+
+    def test_add_skipped_file_in_raw_is_kept(self, tmp_path):
+        """#192: never delete on "skipped" inside raw/ either — that is how
+        `openkb add` used to delete the KB's own canonical raw/ copies."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        sub_dir = kb_dir / "raw" / "sub"
+        sub_dir.mkdir()
+        doc = sub_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="skipped"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert doc.exists(), "never auto-delete on skipped (#192)"
+        assert "Deleted: 0" in result.output
+
+    def test_add_no_arg_keeps_registered_raw_artifact(self, tmp_path):
+        """#192: a raw/ file that IS the registered raw artifact must survive
+        auto_delete_added_files — otherwise the registry's raw_path dangles.
+
+        End-to-end (real convert + registry write, compiler mocked): a fresh
+        top-level raw/ drop publishes in place, so the ingested file and the
+        registered raw_path are the same file.
+        """
+        from unittest.mock import AsyncMock
+
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        doc = kb_dir / "raw" / "notes.md"
+        doc.write_text("# Notes\n\nBody")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.agent.compiler.compile_short_doc", new_callable=AsyncMock),
+            patch("openkb.cli._setup_llm_key"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert "Added: 1" in result.output
+        hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
+        raw_paths = [m.get("raw_path") for m in hashes.values() if m.get("raw_path")]
+        assert raw_paths == ["raw/notes.md"]
+        assert doc.exists(), "the registered raw artifact must not be deleted (#192)"
+        for raw_path in raw_paths:
+            assert (kb_dir / raw_path).exists(), "registry raw_path must not dangle (#192)"
+
+    def test_add_string_false_does_not_enable_delete(self, tmp_path):
+        """#192: the flag is validated as a bool — the YAML string 'false' is
+        truthy in Python and must not enable deletion."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: 'false'\n", encoding="utf-8"
+        )
+        sub_dir = kb_dir / "raw" / "sub"
+        sub_dir.mkdir()
+        doc = sub_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="added"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert doc.exists(), "a non-bool flag must never enable deletion (#192)"
+        assert "Deleted: 0" in result.output
+
+    def test_add_kb_dir_excludes_wiki_and_openkb(self, tmp_path):
+        """#192: `add <kb_dir>` must never ingest or delete the KB's own
+        wiki/ and .openkb/ trees."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        page = kb_dir / "wiki" / "sources" / "page.md"
+        page.write_text("# Page")
+        internal = kb_dir / ".openkb" / "extra.md"
+        internal.write_text("# Internal")
+        raw_doc = kb_dir / "raw" / "keep.md"
+        raw_doc.write_text("# Keep")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="added") as mock_add,
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            runner.invoke(cli, ["add", str(kb_dir)])
+
+        called = [c.args[0] for c in mock_add.call_args_list]
+        assert called == [raw_doc], "wiki/ and .openkb/ must never be ingested (#192)"
+        assert page.exists(), "wiki/ pages must never be auto-deleted (#192)"
+        assert internal.exists(), ".openkb/ files must never be auto-deleted (#192)"
+
+    def test_add_cleanup_spares_hidden_dirs_under_raw(self, tmp_path):
+        """#192: empty-dir cleanup runs under raw/ only and never prunes
+        hidden directories."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        hidden = kb_dir / "raw" / ".hidden"
+        hidden.mkdir()
+        plain = kb_dir / "raw" / "plain"
+        plain.mkdir()
+        sub_dir = kb_dir / "raw" / "sub"
+        sub_dir.mkdir()
+        doc = sub_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="added"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert hidden.exists(), "hidden dirs must never be pruned (#192)"
+        assert not plain.exists()
+        assert not sub_dir.exists()
+        assert "Empty dirs cleaned: 2" in result.output
 
     def test_add_unsupported_extension(self, tmp_path):
         kb_dir = self._setup_kb(tmp_path)

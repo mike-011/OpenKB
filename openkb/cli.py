@@ -57,6 +57,7 @@ from openkb.config import (
     save_config,
     load_global_config,
     register_kb,
+    resolve_auto_delete_added_files,
     resolve_concurrency,
     set_extra_headers,
     resolve_parallel_tool_calls,
@@ -556,41 +557,115 @@ def add_single_file(
         )
 
 
-def _delete_if_auto_cleanup_enabled(file_path: Path, status: AddStatus, config: dict) -> bool:
-    """Delete file if auto_delete_added_files is enabled and ingestion succeeded/skipped.
+def _is_registered_raw_artifact(file_path: Path, kb_dir: Path) -> bool:
+    """True when a registry entry records ``file_path`` as its raw artifact (#192).
 
-    Deletes on both "added" (successful ingestion) and "skipped" (duplicate already
-    in KB) to keep raw/ directory clean. Preserves files on "failed" — and on
-    "added_partial", where one or more planned concept/entity updates are still
-    missing — so the user (or the next `openkb add` run) can retry.
+    ``raw_path`` points at the canonical raw copy that ``openkb remove`` and
+    the lint rely on; deleting it would leave a dangling registry entry. Both
+    a dedup hit and a fresh in-place publish can make a processed file BE
+    that artifact, so every deletion (auto-delete and the URL-ingest dedup
+    cleanup) consults this guard first.
+    """
+    from openkb.state import HashRegistry
+
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    try:
+        target = file_path.resolve()
+    except OSError:
+        return False
+    for meta in registry.all_entries().values():
+        raw = meta.get("raw_path")
+        if not raw:
+            continue
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = kb_dir / candidate
+        try:
+            if candidate.resolve() == target:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _is_kb_internal_path(file_path: Path, kb_dir: Path) -> bool:
+    """True for paths inside the KB's own ``wiki/`` or ``.openkb/`` trees (#192).
+
+    A directory ingest that covers the KB itself (``openkb add <kb_dir>``)
+    must never treat wiki/ pages or .openkb/ internals as source documents.
+    """
+    try:
+        resolved = file_path.resolve()
+        roots = [(kb_dir / name).resolve() for name in ("wiki", ".openkb")]
+    except OSError:
+        return False
+    return any(resolved == root or resolved.is_relative_to(root) for root in roots)
+
+
+def _delete_if_auto_cleanup_enabled(
+    file_path: Path, status: AddStatus, config: dict, kb_dir: Path
+) -> bool:
+    """Delete a consumed raw/ inbox leftover after a fully successful add (#192).
+
+    ``auto_delete_added_files`` is raw/ inbox hygiene and nothing else. It
+    fires only when ALL of these hold:
+
+    - the flag resolves to a strict ``True``
+      (:func:`openkb.config.resolve_auto_delete_added_files` — the YAML
+      string ``'false'`` must never enable deletion);
+    - the outcome is exactly ``"added"`` — never ``"skipped"`` (a dedup hit
+      may be the user's only copy), ``"added_partial"`` or ``"failed"``
+      (retry material);
+    - the file lives under ``kb_dir/raw`` — originals anywhere else belong
+      to the user and are never touched;
+    - the file is NOT a registered raw artifact (see
+      :func:`_is_registered_raw_artifact`) — deleting that would leave the
+      registry's ``raw_path`` dangling.
 
     Args:
         file_path: Path to the file to potentially delete.
         status: Result status from add_single_file ("added", "added_partial",
             "skipped", or "failed").
         config: Configuration dict (typically from resolve_effective_config).
+        kb_dir: The knowledge base root.
 
     Returns:
         True if file was deleted, False otherwise.
     """
-    if status in ("added", "skipped") and config.get("auto_delete_added_files", False):
-        try:
-            file_path.unlink(missing_ok=True)
-            return True
-        except Exception as exc:
-            logger.warning(f"Failed to delete {file_path.name}: {exc}")
-            return False
-    return False
+    if status != "added":
+        return False
+    if not resolve_auto_delete_added_files(config):
+        return False
+    try:
+        resolved = file_path.resolve()
+        raw_dir = (kb_dir / "raw").resolve()
+    except OSError:
+        return False
+    if not resolved.is_relative_to(raw_dir):
+        return False
+    if _is_registered_raw_artifact(file_path, kb_dir):
+        return False
+    try:
+        file_path.unlink(missing_ok=True)
+        return True
+    except Exception as exc:
+        logger.warning(f"Failed to delete {file_path.name}: {exc}")
+        return False
 
 
 def _cleanup_empty_directories(start_dir: Path) -> int:
-    """Recursively delete empty directories under start_dir.
+    """Recursively delete empty directories under ``start_dir`` (#192).
+
+    Callers pass the KB's ``raw/`` inbox and nothing else — cleanup must
+    never run over a user's directory tree (it used to prune ``.git``
+    internals that way). Hidden directories (dot names) are never pruned,
+    at any depth.
 
     Walks from deepest subdirectories up, deleting directories that become
     empty after file cleanup.
 
     Args:
-        start_dir: Root directory to clean up (e.g., kb_dir / "raw").
+        start_dir: Root directory to clean up (only ever kb_dir / "raw").
 
     Returns:
         Number of directories deleted.
@@ -599,6 +674,8 @@ def _cleanup_empty_directories(start_dir: Path) -> int:
     try:
         for directory in sorted(start_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
             if directory.is_dir() and directory != start_dir:
+                if any(part.startswith(".") for part in directory.relative_to(start_dir).parts):
+                    continue
                 try:
                     if not list(directory.iterdir()):
                         directory.rmdir()
@@ -1326,15 +1403,19 @@ def add(ctx, path, from_pageindex_cloud):
     walked recursively and added, an aggregated summary (added/skipped/
     failed/deleted counts) is printed at the end, and — if
     ``auto_delete_added_files`` is enabled — now-empty subdirectories under
-    ``raw/`` are cleaned up.
+    ``raw/`` are cleaned up. Directory ingestion always skips the KB's own
+    ``wiki/`` and ``.openkb/`` trees (#192).
 
     Alternatively, pass --from-pageindex-cloud <DOC_ID> to import a document
     that is already indexed in PageIndex Cloud, with no local file. Requires
     the PAGEINDEX_API_KEY environment variable.
 
-    If ``auto_delete_added_files`` is enabled in config.yaml, files are
-    automatically deleted after ingestion (both on successful addition and
-    on skip/duplicate).
+    If ``auto_delete_added_files: true`` (a real YAML bool) is set in
+    config.yaml, consumed files under the KB's ``raw/`` inbox are deleted
+    after a fully successful add (``"added"``) — never on skip/duplicate,
+    partial or failed outcomes, never outside ``raw/``, and never the
+    registered raw artifact (#192). Empty directories are pruned under
+    ``raw/`` only; hidden ones are spared.
     """
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -1375,11 +1456,14 @@ def add(ctx, path, from_pageindex_cloud):
             # Only clean up on dedup-skip. On "failed" we keep the file so
             # the user can retry (e.g. transient LLM error during compile)
             # without re-downloading — and so they don't lose data when
-            # indexing has already succeeded but compilation didn't.
+            # indexing has already succeeded but compilation didn't. The
+            # skipped cleanup removes THIS run's own duplicate download —
+            # never user data — and never a registered raw artifact (#192).
             if outcome == "skipped":
-                fetched.unlink(missing_ok=True)
+                if not _is_registered_raw_artifact(fetched, kb_dir):
+                    fetched.unlink(missing_ok=True)
             else:
-                _delete_if_auto_cleanup_enabled(fetched, outcome, config)
+                _delete_if_auto_cleanup_enabled(fetched, outcome, config, kb_dir)
             return
 
         target = Path(path)
@@ -1388,10 +1472,13 @@ def add(ctx, path, from_pageindex_cloud):
             return
 
     if target.is_dir():
+        # Never ingest the KB's own wiki/ pages or .openkb/ internals (#192).
         files = [
             f
             for f in sorted(target.rglob("*"))
-            if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
+            if f.is_file()
+            and f.suffix.lower() in SUPPORTED_EXTENSIONS
+            and not _is_kb_internal_path(f, kb_dir)
         ]
         if not files:
             click.echo(f"No supported files found in {target}.")
@@ -1408,11 +1495,11 @@ def add(ctx, path, from_pageindex_cloud):
                 skipped += 1
             else:
                 failed += 1
-            if _delete_if_auto_cleanup_enabled(f, outcome, config):
+            if _delete_if_auto_cleanup_enabled(f, outcome, config, kb_dir):
                 deleted += 1
 
-        if config.get("auto_delete_added_files", False):
-            dirs_deleted = _cleanup_empty_directories(target)
+        if resolve_auto_delete_added_files(config):
+            dirs_deleted = _cleanup_empty_directories(kb_dir / "raw")
 
         summary = f"Added: {added}, Skipped: {skipped}, Failed: {failed}, Deleted: {deleted}"
         if dirs_deleted > 0:
@@ -1426,7 +1513,7 @@ def add(ctx, path, from_pageindex_cloud):
             )
             return
         outcome = add_single_file(target, kb_dir)
-        _delete_if_auto_cleanup_enabled(target, outcome, config)
+        _delete_if_auto_cleanup_enabled(target, outcome, config, kb_dir)
 
 
 def _stream_to_tty() -> bool:
