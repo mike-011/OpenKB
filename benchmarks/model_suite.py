@@ -19,6 +19,10 @@ Usage
         --api-base http://192.168.0.203:11434 --ctx 32768 \
         --label mimo-v2.6-9b-ctx32768 --out docs/local-llm/ollama
 
+Sampling protocol (#220): temperature 0 and a fixed ``--seed`` on every
+request the suite controls, and every measured item scored ``--repeat``
+times (min 3) — a published score must be stable across all runs.
+
 Writes ``<out>/<label>/results.json`` and ``<out>/<label>/report.md`` with
 UTC date/time and the harness git SHA pinned in both.
 """
@@ -37,7 +41,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Sampling protocol (#220): published runs pin temperature 0 and a fixed
+# seed, and every measured item is scored REPEAT_MIN times so one sample
+# never becomes a published score.
+TEMPERATURE = 0.0
+REPEAT_MIN = 3
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -654,6 +666,9 @@ def run_tool_turn(
     messages: list[dict[str, Any]],
     ctx: int,
     api_key: str | None = None,
+    *,
+    seed: int = 0,
+    temperature: float = TEMPERATURE,
 ) -> tuple[str, list[dict[str, Any]], str, float]:
     payload: dict[str, Any] = {
         "model": model,
@@ -663,9 +678,12 @@ def run_tool_turn(
     }
     if provider == "ollama_chat":
         url = api_base.rstrip("/") + "/api/chat"
-        payload["options"] = {"num_ctx": ctx}
+        # Ollama keeps sampling in options; its top level has no such fields.
+        payload["options"] = {"num_ctx": ctx, "temperature": temperature, "seed": seed}
     else:
         url = api_base.rstrip("/") + "/v1/chat/completions"
+        payload["temperature"] = temperature
+        payload["seed"] = seed
 
     started = time.monotonic()
     data = _post_json(url, payload, api_key=api_key)
@@ -674,46 +692,84 @@ def run_tool_turn(
     return form, calls, content, latency
 
 
+def _run_tools_scenario(
+    scenario: dict[str, Any],
+    api_base: str,
+    provider: str,
+    model: str,
+    ctx: int,
+    api_key: str | None,
+    seed: int,
+) -> dict[str, Any]:
+    """One independent pass over a scenario's turns (fresh conversation)."""
+    turns = scenario.get("turns") or [
+        {"prompt": scenario["prompt"], "expect_tool": scenario.get("expect_tool")}
+    ]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "You are a wiki assistant with tools."}
+    ]
+    turn_rows: list[dict[str, Any]] = []
+    for turn in turns:
+        messages.append({"role": "user", "content": turn["prompt"]})
+        form, calls, content, latency = run_tool_turn(
+            api_base,
+            provider,
+            model,
+            messages,
+            ctx,
+            api_key,
+            seed=seed,
+            temperature=TEMPERATURE,
+        )
+        turn_scenario = {**scenario, **turn}
+        verdict = judge_scenario(turn_scenario, form, calls)
+        turn_rows.append(
+            {
+                "prompt": turn["prompt"],
+                "form": form,
+                "calls": calls,
+                "latency_s": round(latency, 2),
+                **verdict,
+            }
+        )
+        messages.append({"role": "assistant", "content": content})
+    return {"pass": all(t["pass"] for t in turn_rows), "turns": turn_rows}
+
+
 def run_tools_group(
-    api_base: str, provider: str, model: str, ctx: int, api_key: str | None = None
+    api_base: str,
+    provider: str,
+    model: str,
+    ctx: int,
+    api_key: str | None = None,
+    *,
+    repeat: int = REPEAT_MIN,
+    seed: int = 0,
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     for scenario in SCENARIOS:
-        turns = scenario.get("turns") or [
-            {"prompt": scenario["prompt"], "expect_tool": scenario.get("expect_tool")}
+        runs = [
+            _run_tools_scenario(scenario, api_base, provider, model, ctx, api_key, seed)
+            for _ in range(repeat)
         ]
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": "You are a wiki assistant with tools."}
-        ]
-        turn_rows: list[dict[str, Any]] = []
-        for turn in turns:
-            messages.append({"role": "user", "content": turn["prompt"]})
-            form, calls, content, latency = run_tool_turn(
-                api_base, provider, model, messages, ctx, api_key=api_key
-            )
-            turn_scenario = {**scenario, **turn}
-            verdict = judge_scenario(turn_scenario, form, calls)
-            turn_rows.append(
-                {
-                    "prompt": turn["prompt"],
-                    "form": form,
-                    "calls": calls,
-                    "latency_s": round(latency, 2),
-                    **verdict,
-                }
-            )
-            messages.append({"role": "assistant", "content": content})
-        passed = all(t["pass"] for t in turn_rows)
+        passed_runs = sum(1 for r in runs if r["pass"])
         rows.append(
             {
                 "id": scenario["id"],
                 "lang": scenario.get("lang", ""),
-                "pass": passed,
-                "turns": turn_rows,
+                "pass": passed_runs == repeat,
+                "passed_runs": passed_runs,
+                "runs": runs,
             }
         )
-    score = sum(1 for r in rows if r["pass"])
-    return {"scenarios": rows, "score": score, "total": len(rows)}
+    return {
+        "scenarios": rows,
+        "score": sum(1 for r in rows if r["pass"]),
+        "total": len(rows),
+        "repeat": repeat,
+        "runs_passed": sum(r["passed_runs"] for r in rows),
+        "runs_total": len(rows) * repeat,
+    }
 
 
 def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
@@ -757,9 +813,49 @@ def add_succeeded(code: int, stdout: str, expected: int) -> bool:
     )
 
 
-def run_pipeline_group(
-    api_base: str, provider: str, model: str, ctx: int, with_queries: bool = True
+def repeat_count(text: str) -> int:
+    """Argparse type for ``--repeat``: N>=REPEAT_MIN (#220)."""
+    count = int(text)
+    if count < REPEAT_MIN:
+        raise argparse.ArgumentTypeError(f"repeat must be >= {REPEAT_MIN} (N>=3, #220)")
+    return count
+
+
+def sampling_config(provider: str, seed: int) -> dict[str, Any]:
+    """Sampling pins for the fixture KB's ``generation:`` passthrough (#220).
+
+    The KB config's ``generation:`` block is forwarded as request-body
+    extras (``extra_body``) on the query path. Ollama's /api/chat keeps
+    sampling in ``options`` and LiteLLM merges extras at the top level, so
+    the ollama block carries the whole options mapping.
+    """
+    if provider == "ollama_chat":
+        return {"options": {"temperature": TEMPERATURE, "seed": seed}}
+    return {"temperature": TEMPERATURE, "seed": seed}
+
+
+def apply_sampling_config(kb: Path, provider: str, seed: int) -> None:
+    """Pin temperature 0 + seed on the fixture KB's query path (#220)."""
+    config_path = kb / ".openkb" / "config.yaml"
+    config: dict[str, Any] = {}
+    if config_path.exists():
+        loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            config = loaded
+    config["generation"] = sampling_config(provider, seed)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+
+def _run_pipeline_once(
+    api_base: str,
+    provider: str,
+    model: str,
+    ctx: int,
+    with_queries: bool = True,
+    seed: int = 0,
 ) -> dict[str, Any]:
+    """One independent init -> add -> query pass over a fresh fixture KB."""
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
         kb = Path(tmp) / "kb"
         kb.mkdir()
@@ -774,13 +870,14 @@ def run_pipeline_group(
             litellm_model = f"openai/{model}"
 
         _, _, _ = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
+        apply_sampling_config(kb, provider, seed)
         raw = kb / "raw"
         raw.mkdir(exist_ok=True)
         for name, text in FIXTURES.items():
             (raw / name).write_text(text)
 
         started = time.monotonic()
-        add_code, add_out, _add_err = _run_cli(["openkb", "add", "raw"], kb, env)
+        add_code, add_out, add_err = _run_cli(["openkb", "add", "raw"], kb, env)
         add_latency = time.monotonic() - started
         add_ok = add_succeeded(add_code, add_out, expected=len(FIXTURES))
 
@@ -844,11 +941,94 @@ def run_pipeline_group(
         "add_ok": add_ok,
         "add_latency_s": round(add_latency, 2),
         "add_log_excerpt": add_out.strip()[-300:],
+        "add_err_excerpt": add_err.strip()[-300:],
         "queries": queries,
         "score": score,
         "total": len(queries),
         "context_recall": recall,
     }
+
+
+def aggregate_pipeline_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate independent pipeline passes into stable-pass scores (#220).
+
+    An item passes when it passes in EVERY run; ``passed_runs`` /
+    ``retained_runs`` keep the per-run counts visible next to the verdict.
+    """
+    n = len(runs)
+    queries: list[dict[str, Any]] = []
+    for i, q in enumerate(runs[0]["queries"]):
+        q_runs = [r["queries"][i] for r in runs]
+        passed = sum(1 for r in q_runs if r["pass"])
+        queries.append(
+            {
+                "q": q["q"],
+                "lang": q.get("lang", ""),
+                "unanswerable": bool(q.get("unanswerable")),
+                "pass": passed == n,
+                "passed_runs": passed,
+                "runs": q_runs,
+            }
+        )
+    facts: list[dict[str, Any]] = []
+    for i, fact in enumerate(runs[0]["context_recall"]["facts"]):
+        f_runs = [r["context_recall"]["facts"][i] for r in runs]
+        retained = sum(1 for r in f_runs if r["retained"])
+        facts.append(
+            {
+                "id": fact["id"],
+                "src": fact["src"],
+                "retained": retained == n,
+                "retained_runs": retained,
+                "runs": f_runs,
+            }
+        )
+    return {
+        "add_ok": all(r["add_ok"] for r in runs),
+        "add_ok_runs": sum(1 for r in runs if r["add_ok"]),
+        "add_latency_s": round(sum(r["add_latency_s"] for r in runs) / n, 2),
+        "add_runs": [
+            {
+                "add_ok": r["add_ok"],
+                "add_latency_s": r["add_latency_s"],
+                "add_log_excerpt": r["add_log_excerpt"],
+                "add_err_excerpt": r.get("add_err_excerpt", ""),
+            }
+            for r in runs
+        ],
+        "queries": queries,
+        "score": sum(1 for q in queries if q["pass"]),
+        "total": len(queries),
+        "runs_passed": sum(q["passed_runs"] for q in queries),
+        "runs_total": n * len(queries),
+        "repeat": n,
+        "context_recall": {
+            "facts": facts,
+            "score": sum(1 for f in facts if f["retained"]),
+            "total": len(facts),
+            "runs_passed": sum(f["retained_runs"] for f in facts),
+            "runs_total": n * len(facts),
+            "repeat": n,
+        },
+    }
+
+
+def run_pipeline_group(
+    api_base: str,
+    provider: str,
+    model: str,
+    ctx: int,
+    with_queries: bool = True,
+    *,
+    repeat: int = REPEAT_MIN,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Build + query the fixture KB in ``repeat`` independent passes (#220)."""
+    runs = [
+        _run_pipeline_once(api_base, provider, model, ctx, with_queries, seed)
+        for _ in range(repeat)
+    ]
+    return aggregate_pipeline_runs(runs)
 
 
 def mask_endpoint(url: str) -> str:
@@ -878,6 +1058,8 @@ def render_report(results: dict[str, Any]) -> str:
         f"- Date/time (UTC): {results['started_utc']} → {results['finished_utc']}",
         f"- Model: `{results['model']}` via `{results['provider']}` at `{results['api_base']}`",
         f"- Bench ctx: {results['ctx']} · harness (OpenKB): `{results['harness_sha']}`",
+        f"- Sampling: temperature {results['temperature']} · seed {results['seed']} · "
+        f"repeat {results['repeat']} (every item scored {results['repeat']} times)",
         "",
     ]
     tools = results.get("groups", {}).get("tools")
@@ -885,36 +1067,51 @@ def render_report(results: dict[str, Any]) -> str:
         lines += [
             "## Group: tool-call structure",
             "",
-            f"**Score: {tools['score']}/{tools['total']}**",
+            f"**Score: {tools['score']}/{tools['total']} scenarios stable "
+            f"(all {tools['repeat']} runs) · runs {tools['runs_passed']}/{tools['runs_total']}**",
             "",
-            "| Scenario | Lang | Pass | Form | Latency s | Note |",
+            "| Scenario | Lang | Pass (runs) | Form | Latency s | Note |",
             "|---|---|---|---|---|---|",
         ]
         for row in tools["scenarios"]:
-            forms = "/".join(t["form"] for t in row["turns"])
-            lat = sum(t["latency_s"] for t in row["turns"])
-            notes = "; ".join(t["reason"] for t in row["turns"] if t["reason"])
+            runs = row["runs"]
+            forms = "/".join(sorted({t["form"] for r in runs for t in r["turns"]}))
+            lat = sum(sum(t["latency_s"] for t in r["turns"]) for r in runs) / len(runs)
+            notes = "; ".join(
+                sorted({t["reason"] for r in runs for t in r["turns"] if t["reason"]})
+            )
+            mark = "✅" if row["pass"] else "❌"
             lines.append(
-                f"| {row['id']} | {row['lang']} | {'✅' if row['pass'] else '❌'} "
+                f"| {row['id']} | {row['lang']} | {mark} {row['passed_runs']}/{len(runs)} "
                 f"| {forms} | {lat:.1f} | {notes} |"
             )
         lines.append("")
     pipeline = results.get("groups", {}).get("pipeline")
     if pipeline:
+        repeat = pipeline["repeat"]
         lines += [
             "## Group: OpenKB pipeline (fixture KB) — faithfulness + answer correctness",
             "",
-            f"**Score: {pipeline['score']}/{pipeline['total']}** · "
-            f"add: {'ok' if pipeline['add_ok'] else 'FAILED'} ({pipeline['add_latency_s']} s)",
+            f"**Score: {pipeline['score']}/{pipeline['total']} questions stable "
+            f"(all {repeat} runs) · runs {pipeline['runs_passed']}/{pipeline['runs_total']}** · "
+            f"add: {'ok' if pipeline['add_ok'] else 'FAILED'} "
+            f"{pipeline['add_ok_runs']}/{repeat} ({pipeline['add_latency_s']} s)",
             "",
-            "| Question | Lang | Cited | Facts | Latency s | Note |",
+            "| Question | Lang | Cited (runs) | Facts (runs) | Latency s | Note |",
             "|---|---|---|---|---|---|",
         ]
         for q in pipeline["queries"]:
+            q_runs = q["runs"]
+            n = len(q_runs)
+            cited = sum(1 for r in q_runs if r["grounded"])
+            facts = sum(1 for r in q_runs if r["correct"])
+            lat = sum(r["latency_s"] for r in q_runs) / n
+            note = "; ".join(sorted({r["note"] for r in q_runs if r["note"]}))
             lines.append(
                 f"| {q['q'][:48]}… | {q.get('lang', '')} "
-                f"| {'✅' if q['grounded'] else '❌'} | {'✅' if q['correct'] else '❌'} "
-                f"| {q['latency_s']} | {q['note']} |"
+                f"| {'✅' if cited == n else '❌'} {cited}/{n} "
+                f"| {'✅' if facts == n else '❌'} {facts}/{n} "
+                f"| {lat} | {note} |"
             )
         lines.append("")
     recall = results.get("groups", {}).get("context_recall")
@@ -922,16 +1119,21 @@ def render_report(results: dict[str, Any]) -> str:
         lines += [
             "## Group: context recall (fact retention — SCU / FActScore style)",
             "",
-            f"**Retention: {recall['score']}/{recall['total']}** — control facts "
-            "surviving wiki generation (must live on a page, not just the index)",
+            f"**Retention: {recall['score']}/{recall['total']} facts stable "
+            f"(all {recall['repeat']} runs) · "
+            f"runs {recall['runs_passed']}/{recall['runs_total']}** "
+            "— control facts surviving wiki generation (must live on a page, not just the index)",
             "",
-            "| Fact | Source | Retained | Found in |",
+            "| Fact | Source | Retained (runs) | Found in |",
             "|---|---|---|---|",
         ]
         for f in recall["facts"]:
+            f_runs = f["runs"]
+            found_in = sorted({name for r in f_runs for name in r["found_in"]})
             lines.append(
-                f"| {f['id']} | {f['src']} | {'✅' if f['retained'] else '❌'} "
-                f"| {', '.join(f['found_in'])} |"
+                f"| {f['id']} | {f['src']} "
+                f"| {'✅' if f['retained'] else '❌'} {f['retained_runs']}/{len(f_runs)} "
+                f"| {', '.join(found_in)} |"
             )
         lines.append("")
     return "\n".join(lines) + "\n"
@@ -947,6 +1149,18 @@ def main() -> None:
     parser.add_argument("--out", default="docs/local-llm")
     parser.add_argument("--groups", default="tools,pipeline,context-recall")
     parser.add_argument(
+        "--repeat",
+        type=repeat_count,
+        default=REPEAT_MIN,
+        help=f"independent runs per measured item (min {REPEAT_MIN}, N>=3, #220)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="sampling seed pinned on every request the suite controls",
+    )
+    parser.add_argument(
         "--api-key-env",
         default=None,
         help="name of the env var holding the API key (cloud providers); "
@@ -961,7 +1175,13 @@ def main() -> None:
     wanted = {g.strip() for g in args.groups.split(",")}
     if "tools" in wanted:
         groups["tools"] = run_tools_group(
-            args.api_base, args.provider, args.model, args.ctx, api_key=api_key
+            args.api_base,
+            args.provider,
+            args.model,
+            args.ctx,
+            api_key,
+            repeat=args.repeat,
+            seed=args.seed,
         )
     if "pipeline" in wanted or "context-recall" in wanted:
         pipe = run_pipeline_group(
@@ -970,6 +1190,8 @@ def main() -> None:
             args.model,
             args.ctx,
             with_queries="pipeline" in wanted,
+            repeat=args.repeat,
+            seed=args.seed,
         )
         if "pipeline" in wanted:
             groups["pipeline"] = pipe
@@ -983,6 +1205,9 @@ def main() -> None:
         "api_base": mask_endpoint(args.api_base),
         "ctx": args.ctx,
         "harness_sha": harness_sha(),
+        "temperature": TEMPERATURE,
+        "seed": args.seed,
+        "repeat": args.repeat,
         "started_utc": started,
         "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "groups": groups,

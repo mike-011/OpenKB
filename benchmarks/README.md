@@ -55,6 +55,15 @@ python benchmarks/model_suite.py \
 - `--provider openai` → `<api-base>/v1/chat/completions` (llama.cpp llama-server,
   llama-swap facade, any OpenAI-compatible server)
 
+Sampling protocol (#220): temperature 0 and a fixed `--seed` (default 0) on
+every request the suite controls — the direct tools payloads and the fixture
+KB's `generation:` config passthrough on the query path. `--repeat` scores
+every measured item N times (min 3 — `--repeat <3` is rejected) and the
+report shows per-item `passed/runs` cells next to the stable-pass score.
+The `openkb add` compile step exposes no sampling params (the CLI has no
+passthrough there), so wiki generation runs at the provider default;
+`--repeat` is what quantifies that variance.
+
 Output: `docs/local-llm/<provider>/<label>/results.json` + `report.md`
 (UTC date/time and the OpenKB git SHA pinned — results are only comparable
 within one harness version). Reports live per model under `docs/local-llm/`;
