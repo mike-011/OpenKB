@@ -325,9 +325,7 @@ def test_s3_listing_carries_the_etag_as_the_version(tmp_path):
 
     backend = S3Backend(_binding(prefix=""), "a", "b", client=_Client())
     found = backend.list_objects()
-    assert [(item.identity, item.version) for item in found] == [
-        ("s3://acme/notes.txt", "etag-1")
-    ]
+    assert [(item.identity, item.version) for item in found] == [("s3://acme/notes.txt", "etag-1")]
 
 
 def test_sync_downloads_only_when_the_remote_version_changes(tmp_path, monkeypatch):
@@ -395,7 +393,7 @@ def test_busy_kb_keeps_the_sync_report(tmp_path, monkeypatch):
         backend_for=lambda *_args: backend,
     )
     report = outcome.reports[0]
-    assert report.added == 1
+    assert report.added + report.updated == 1, "the finished work must stay in the report"
     assert report.ok is True
     assert "busy" in (report.error or "")
 

@@ -1,18 +1,23 @@
-"""Sync saved bindings into the knowledge base through ``add_single_file``."""
+"""Sync saved bindings into the knowledge base through ``add_single_file``.
+
+One sync per binding: list the remote, compile what changed, propagate
+deletions. ``docs/connectors-sync.md`` documents the full semantics.
+"""
 
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
-from openkb.connectors.model import S3Binding
+from openkb.connectors.model import GDriveBinding, OneDriveBinding, S3Binding
 from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import (
+    KbBusyError,
     SecretInStateError,
     fresh_entry,
     is_stale,
@@ -25,6 +30,7 @@ from openkb.state import HashRegistry
 RETRY_ATTEMPTS = 3
 
 AddFn = Callable[..., str]
+RemoveFn = Callable[..., str]
 SignInFn = Callable[[], object]
 
 
@@ -37,6 +43,7 @@ class BindingReport:
     skipped: int = 0
     updated: int = 0
     failed: int = 0
+    removed: int = 0
     error: str | None = None
     stale: bool = False
 
@@ -81,6 +88,16 @@ def _add_file(path: Path, kb_dir: Path, identity: str) -> str:
     return add_single_file(path, kb_dir, identity=identity)
 
 
+def _remove_file(kb_dir: Path, doc_id: str) -> str:
+    """Delete one compiled document through the regular remove pipeline."""
+    from openkb.cli import run_remove_for_api
+
+    result = run_remove_for_api(kb_dir, doc_id)
+    if result.get("status") == "removed":
+        return "removed"
+    raise ProviderError(str(result.get("message") or f"remove failed ({result.get('status')})"))
+
+
 def _retry(action: Callable[[], object]) -> object:
     last: TransientError | None = None
     for _attempt in range(RETRY_ATTEMPTS):
@@ -92,6 +109,25 @@ def _retry(action: Callable[[], object]) -> object:
     raise last
 
 
+def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
+    """The identity → version map the last completed sync recorded."""
+    entry = read_state(kb_dir).get(binding.name)
+    versions = entry.get("versions") if isinstance(entry, dict) else None
+    if not isinstance(versions, dict):
+        return {}
+    return {str(key): str(value) for key, value in versions.items()}
+
+
+def _doc_id_for(registry: HashRegistry, identity: str) -> str | None:
+    """The remove identifier (doc_name, else filename) compiled from ``identity``."""
+    for meta in registry.all_entries().values():
+        if meta.get("path") != identity:
+            continue
+        name = meta.get("doc_name") or meta.get("name")
+        return str(name) if isinstance(name, str) and name else None
+    return None
+
+
 def _record(
     kb_dir: Path,
     binding: Binding,
@@ -100,23 +136,38 @@ def _record(
     skipped: int,
     updated: int,
     failed: int,
+    removed: int,
     error: str | None,
     synced: bool,
-) -> None:
+    versions: dict[str, str] | None,
+) -> str | None:
+    """Persist one binding's status row; a busy KB never aborts the sync.
+
+    Returns a note when the row could not be written, so the caller can
+    keep the work's report and say why it was not saved. ``versions is
+    None`` preserves the previously recorded versions — a run without a
+    full listing must not erase them.
+    """
     entry = fresh_entry(binding.provider, binding.location())
     entry["added"] = added
     entry["skipped"] = skipped
     entry["updated"] = updated
     entry["failed"] = failed
+    entry["removed"] = removed
     entry["error"] = error
     if synced:
         entry["last_sync_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    entry["versions"] = versions if versions is not None else _previous_versions(kb_dir, binding)
     secrets = resolved_secrets(kb_dir)
     try:
-        update_state(kb_dir, binding.name, entry, secrets=secrets)
-    except SecretInStateError:
-        entry["error"] = "sync failed"
-        update_state(kb_dir, binding.name, entry, secrets=secrets)
+        try:
+            update_state(kb_dir, binding.name, entry, secrets=secrets)
+        except SecretInStateError:
+            entry["error"] = "sync failed"
+            update_state(kb_dir, binding.name, entry, secrets=secrets)
+    except KbBusyError as exc:
+        return str(exc)
+    return None
 
 
 def _sync_one(
@@ -124,9 +175,11 @@ def _sync_one(
     binding: Binding,
     backend: ObjectBackend,
     add: AddFn,
+    remove: RemoveFn,
 ) -> BindingReport:
-    added = skipped = updated = failed = 0
+    added = skipped = updated = failed = removed = 0
     error: str | None = None
+    previous = _previous_versions(kb_dir, binding)
     try:
         objects = _retry(backend.list_objects)
     except (TransientError, ProviderError) as exc:
@@ -137,8 +190,10 @@ def _sync_one(
             skipped=0,
             updated=0,
             failed=0,
+            removed=0,
             error=str(exc),
             synced=False,
+            versions=None,
         )
         return BindingReport(
             name=binding.name,
@@ -149,14 +204,21 @@ def _sync_one(
     assert isinstance(objects, list)
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
     allowed = _extensions()
+    remote_ids: set[str] = set()
+    versions: dict[str, str] = {}
     for obj in objects:
         if not isinstance(obj, RemoteObject):
             continue
+        remote_ids.add(obj.identity)
         suffix = Path(obj.name).suffix.lower()
         if suffix not in allowed:
             skipped += 1
             continue
         prior = registry.get_by_path(obj.identity)
+        if obj.version and prior is not None and previous.get(obj.identity) == obj.version:
+            skipped += 1
+            versions[obj.identity] = obj.version
+            continue
         try:
             with tempfile.TemporaryDirectory(prefix="openkb-src-") as tmp:
                 dest = Path(tmp) / (Path(obj.name).name or "object")
@@ -179,21 +241,53 @@ def _sync_one(
         elif status == "failed":
             failed += 1
             error = f"Failed to compile {obj.name}."
+            continue
         elif prior is not None:
             updated += 1
         else:
             added += 1
+        # Only full success pins the version: a failed or partial compile
+        # must be downloaded and compiled again on the next sync.
+        if status in ("added", "skipped"):
+            versions[obj.identity] = obj.version
+    # Remote deletions propagate: anything the last completed sync compiled
+    # and the listing no longer shows is removed from the wiki. Only a full
+    # listing reaches this point, and a failed removal stays in the map and
+    # is retried next sync.
+    for identity in previous:
+        if identity in remote_ids:
+            continue
+        doc_id = _doc_id_for(registry, identity)
+        if doc_id is None:
+            continue
+        try:
+            outcome = remove(kb_dir, doc_id)
+        except Exception as exc:
+            failed += 1
+            error = str(exc)
+            versions[identity] = previous[identity]
+            continue
+        if outcome == "removed":
+            removed += 1
+        else:
+            failed += 1
+            error = f"Failed to remove {identity}."
+            versions[identity] = previous[identity]
     ok = failed == 0
-    _record(
+    note = _record(
         kb_dir,
         binding,
         added=added,
         skipped=skipped,
         updated=updated,
         failed=failed,
+        removed=removed,
         error=error,
         synced=True,
+        versions=versions,
     )
+    if note is not None and error is None:
+        error = note
     return BindingReport(
         name=binding.name,
         provider=binding.provider,
@@ -202,11 +296,31 @@ def _sync_one(
         skipped=skipped,
         updated=updated,
         failed=failed,
+        removed=removed,
         error=error,
     )
 
 
-def _fail_group(kb_dir: Path, bindings: list[Binding], message: str) -> list[BindingReport]:
+def _sync_binding(
+    kb_dir: Path,
+    binding: Binding,
+    backend_factory: Callable[[], ObjectBackend],
+    add: AddFn,
+    remove: RemoveFn,
+) -> BindingReport:
+    """Sync one binding; any failure stays in this binding's report row."""
+    try:
+        return _sync_one(kb_dir, binding, backend_factory(), add, remove)
+    except Exception as exc:
+        return BindingReport(
+            name=binding.name,
+            provider=binding.provider,
+            ok=False,
+            error=str(exc),
+        )
+
+
+def _fail_group(kb_dir: Path, bindings: Sequence[Binding], message: str) -> list[BindingReport]:
     reports: list[BindingReport] = []
     for binding in bindings:
         _record(
@@ -216,8 +330,10 @@ def _fail_group(kb_dir: Path, bindings: list[Binding], message: str) -> list[Bin
             skipped=0,
             updated=0,
             failed=0,
+            removed=0,
             error=message,
             synced=False,
+            versions=None,
         )
         reports.append(
             BindingReport(
@@ -235,6 +351,7 @@ def _sync_s3_group(
     bindings: list[S3Binding],
     *,
     add: AddFn | None,
+    remove: RemoveFn | None,
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None,
 ) -> list[BindingReport]:
     creds = s3_credentials(kb_dir)
@@ -247,86 +364,94 @@ def _sync_s3_group(
         )
     access, secret = creds
     add_fn = add or _add_file
+    remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
-        backend = (
-            backend_for(binding, access, secret)
-            if backend_for is not None
-            else S3Backend(binding, access, secret)
-        )
-        reports.append(_sync_one(kb_dir, binding, backend, add_fn))
+
+        def make_backend(binding: S3Binding = binding) -> ObjectBackend:
+            if backend_for is not None:
+                return backend_for(binding, access, secret)
+            return S3Backend(binding, access, secret)
+
+        reports.append(_sync_binding(kb_dir, binding, make_backend, add_fn, remove_fn))
     return reports
 
 
 def _sync_gdrive_group(
     kb_dir: Path,
-    bindings: list[Binding],
+    bindings: list[GDriveBinding],
     *,
     non_interactive: bool,
     sign_in: SignInFn | None,
     announce: Callable[[str], None] | None,
     add: AddFn | None,
+    remove: RemoveFn | None,
     backend_for: Callable[[Binding, str], ObjectBackend] | None,
 ) -> list[BindingReport]:
     from openkb.connectors.gdrive import GDriveBackend, access_token_for
-    from openkb.connectors.model import GDriveBinding
 
-    try:
-        token = access_token_for(
+    def renew() -> str:
+        return access_token_for(
             kb_dir,
             non_interactive=non_interactive,
             sign_in_hook=sign_in if sign_in is not None else None,
             announce=announce,
         )
-    except ProviderError as exc:
+
+    try:
+        token = renew()
+    except Exception as exc:
         return _fail_group(kb_dir, bindings, str(exc))
     add_fn = add or _add_file
+    remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
-        if not isinstance(binding, GDriveBinding):
-            continue
-        backend = (
-            backend_for(binding, token)
-            if backend_for is not None
-            else GDriveBackend(binding, token)
-        )
-        reports.append(_sync_one(kb_dir, binding, backend, add_fn))
+
+        def make_backend(binding: GDriveBinding = binding) -> ObjectBackend:
+            if backend_for is not None:
+                return backend_for(binding, token)
+            return GDriveBackend(binding, token, token_fn=renew)
+
+        reports.append(_sync_binding(kb_dir, binding, make_backend, add_fn, remove_fn))
     return reports
 
 
 def _sync_onedrive_group(
     kb_dir: Path,
-    bindings: list[Binding],
+    bindings: list[OneDriveBinding],
     *,
     non_interactive: bool,
     sign_in: SignInFn | None,
     announce: Callable[[str], None] | None,
     add: AddFn | None,
+    remove: RemoveFn | None,
     backend_for: Callable[[Binding, str], ObjectBackend] | None,
 ) -> list[BindingReport]:
-    from openkb.connectors.model import OneDriveBinding
     from openkb.connectors.onedrive import OneDriveBackend, access_token_for
 
-    try:
-        token = access_token_for(
+    def renew() -> str:
+        return access_token_for(
             kb_dir,
             non_interactive=non_interactive,
             sign_in_hook=sign_in if sign_in is not None else None,
             announce=announce,
         )
-    except ProviderError as exc:
+
+    try:
+        token = renew()
+    except Exception as exc:
         return _fail_group(kb_dir, bindings, str(exc))
     add_fn = add or _add_file
+    remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
-        if not isinstance(binding, OneDriveBinding):
-            continue
-        backend = (
-            backend_for(binding, token)
-            if backend_for is not None
-            else OneDriveBackend(binding, token)
-        )
-        reports.append(_sync_one(kb_dir, binding, backend, add_fn))
+
+        def make_backend(binding: OneDriveBinding = binding) -> ObjectBackend:
+            if backend_for is not None:
+                return backend_for(binding, token)
+            return OneDriveBackend(binding, token, token_fn=renew)
+
+        reports.append(_sync_binding(kb_dir, binding, make_backend, add_fn, remove_fn))
     return reports
 
 
@@ -349,16 +474,23 @@ def sync_bindings(
     sign_in: SignInFn | None = None,
     announce: Callable[[str], None] | None = None,
     add: AddFn | None = None,
+    remove: RemoveFn | None = None,
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None = None,
     gdrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
     onedrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
 ) -> SyncOutcome:
     """Sync every binding, or the one named ``name``.
 
+    Each binding is independent: one provider's failure — including a
+    ``TransientError`` — is kept to its own report row and the rest still
+    run. Unchanged objects (same provider version) are not downloaded and
+    remote deletions are propagated; see ``docs/connectors-sync.md``.
+
     ``sign_in`` and ``announce`` are for Drive and OneDrive.
     ``--non-interactive`` drops both, so a missing or rejected token fails
-    that provider and no browser opens. ``add`` and the backend hooks exist
-    so tests skip the network and the compiler. S3 never calls ``sign_in``.
+    that provider and no browser opens. ``add``, ``remove`` and the backend
+    hooks exist so tests skip the network, the compiler and the remove
+    pipeline. S3 never calls ``sign_in``.
     """
     if non_interactive:
         sign_in = None
@@ -381,28 +513,40 @@ def sync_bindings(
     for provider, group in _grouped(bindings):
         if provider == "s3":
             s3_group = [item for item in group if isinstance(item, S3Binding)]
-            reports.extend(_sync_s3_group(kb_dir, s3_group, add=add, backend_for=backend_for))
+            reports.extend(
+                _sync_s3_group(
+                    kb_dir,
+                    s3_group,
+                    add=add,
+                    remove=remove,
+                    backend_for=backend_for,
+                )
+            )
         elif provider == "gdrive":
+            gdrive_group = [item for item in group if isinstance(item, GDriveBinding)]
             reports.extend(
                 _sync_gdrive_group(
                     kb_dir,
-                    group,
+                    gdrive_group,
                     non_interactive=non_interactive,
                     sign_in=sign_in,
                     announce=announce,
                     add=add,
+                    remove=remove,
                     backend_for=gdrive_backend_for,
                 )
             )
         elif provider == "onedrive":
+            onedrive_group = [item for item in group if isinstance(item, OneDriveBinding)]
             reports.extend(
                 _sync_onedrive_group(
                     kb_dir,
-                    group,
+                    onedrive_group,
                     non_interactive=non_interactive,
                     sign_in=sign_in,
                     announce=announce,
                     add=add,
+                    remove=remove,
                     backend_for=onedrive_backend_for,
                 )
             )
@@ -430,6 +574,7 @@ def binding_views(kb_dir: Path) -> list[dict[str, object]]:
                 "skipped": 0 if row is None else int(row.get("skipped") or 0),
                 "updated": 0 if row is None else int(row.get("updated") or 0),
                 "failed": 0 if row is None else int(row.get("failed") or 0),
+                "removed": 0 if row is None else int(row.get("removed") or 0),
                 "error": None if row is None else row.get("error"),
             }
         )

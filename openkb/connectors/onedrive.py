@@ -13,9 +13,15 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NoReturn, Protocol
+from typing import Any, NoReturn, Protocol, cast
 
-from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
+from openkb.connectors.backend import (
+    AuthExpired,
+    ProviderError,
+    RemoteObject,
+    TransientError,
+    call_renewing_once,
+)
 from openkb.connectors.credentials import (
     ONEDRIVE_REFRESH_TOKEN,
     onedrive_client,
@@ -52,7 +58,7 @@ class DriveItemClient(Protocol):
     """The slice of Microsoft Graph this backend uses."""
 
     def list_children(self, folder_path: str) -> list[dict[str, object]]:
-        """Return children. Each item has ``name`` and ``folder``."""
+        """Return children: ``name``, ``folder``, ``version`` items."""
 
     def download(self, file_path: str, dest: Path) -> None:
         """Write one file to ``dest``."""
@@ -70,6 +76,8 @@ def _load_msal() -> Any:
 
 def _translate(exc: Exception) -> NoReturn:
     status = getattr(exc, "code", None)
+    if status == 401:
+        raise AuthExpired("OneDrive access token expired (HTTP 401)") from exc
     if status in _TRANSIENT_STATUS:
         raise TransientError(f"OneDrive transient error (HTTP {status})") from exc
     name = type(exc).__name__
@@ -147,7 +155,7 @@ class _GraphClient:
 
     def list_children(self, folder_path: str) -> list[dict[str, object]]:
         found: list[dict[str, object]] = []
-        url: str | None = _children_url(folder_path) + "?$select=id,name,folder,file"
+        url: str | None = _children_url(folder_path) + "?$select=id,name,folder,file,eTag"
         while url:
             payload = _request_json(url, self._token)
             for item in payload.get("value") or []:
@@ -156,7 +164,14 @@ class _GraphClient:
                 name = item.get("name")
                 if not isinstance(name, str):
                     continue
-                found.append({"name": name, "folder": "folder" in item})
+                etag = item.get("eTag")
+                found.append(
+                    {
+                        "name": name,
+                        "folder": "folder" in item,
+                        "version": etag if isinstance(etag, str) else "",
+                    }
+                )
             next_link = payload.get("@odata.nextLink")
             url = next_link if isinstance(next_link, str) and next_link else None
         return found
@@ -175,40 +190,78 @@ def _walk(client: DriveItemClient, folder_path: str) -> list[RemoteObject]:
         if item.get("folder") is True:
             found.extend(_walk(client, full))
             continue
-        found.append(RemoteObject(identity=f"onedrive://{full}", name=name, locator=full))
+        version = item.get("version")
+        found.append(
+            RemoteObject(
+                identity=f"onedrive://{full}",
+                name=name,
+                locator=full,
+                version=version if isinstance(version, str) else "",
+            )
+        )
     return found
 
 
+ClientFactory = Callable[[str], "DriveItemClient"]
+
+
 class OneDriveBackend:
-    """List a path recursively and download one file."""
+    """List a path recursively and download one file.
+
+    ``client`` is either one :class:`DriveItemClient` or a factory taking
+    an access token (the factory form is how the client is rebuilt with a
+    fresh token). ``token_fn`` returns a renewed access token; without it
+    an expired token fails the object it interrupted.
+    """
 
     def __init__(
         self,
         binding: OneDriveBinding,
         access_token: str,
         *,
-        client: DriveItemClient | None = None,
+        client: DriveItemClient | ClientFactory | None = None,
+        token_fn: Callable[[], str] | None = None,
     ) -> None:
         self._binding = binding
-        self._client = client if client is not None else _GraphClient(access_token)
+        self._token_fn = token_fn
+        if client is not None and callable(client):
+            self._make_client: ClientFactory = cast(ClientFactory, client)
+        elif client is not None:
+            self._make_client = lambda _token: client
+        else:
+            self._make_client = lambda token: _GraphClient(token)
+        self._client = self._make_client(access_token)
+
+    def _renew_client(self) -> None:
+        assert self._token_fn is not None
+        self._client = self._make_client(self._token_fn())
 
     def list_objects(self) -> list[RemoteObject]:
-        try:
-            return _walk(self._client, self._binding.path)
-        except Exception as exc:
-            if isinstance(exc, (ProviderError, TransientError)):
-                raise
-            _translate(exc)
+        def action() -> list[RemoteObject]:
+            try:
+                return _walk(self._client, self._binding.path)
+            except Exception as exc:
+                if isinstance(exc, (ProviderError, TransientError)):
+                    raise
+                _translate(exc)
+
+        renew = self._renew_client if self._token_fn is not None else None
+        return call_renewing_once(action, renew)
 
     def download(self, obj: RemoteObject, dest: Path) -> None:
         if not obj.locator:
             raise ProviderError(f"OneDrive path is missing for {obj.identity}.")
-        try:
-            self._client.download(obj.locator, dest)
-        except Exception as exc:
-            if isinstance(exc, (ProviderError, TransientError)):
-                raise
-            _translate(exc)
+
+        def action() -> None:
+            try:
+                self._client.download(obj.locator, dest)
+            except Exception as exc:
+                if isinstance(exc, (ProviderError, TransientError)):
+                    raise
+                _translate(exc)
+
+        renew = self._renew_client if self._token_fn is not None else None
+        call_renewing_once(action, renew)
 
 
 def _missing_client_message() -> str:

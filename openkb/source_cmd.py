@@ -151,7 +151,7 @@ def sync_cmd(ctx, name, non_interactive) -> None:
             continue
         click.echo(
             f"{report.name}: added {report.added}, skipped {report.skipped}, "
-            f"updated {report.updated}, failed {report.failed}"
+            f"updated {report.updated}, failed {report.failed}, removed {report.removed}"
         )
         if report.error:
             click.echo(f"  {report.error}", err=True)

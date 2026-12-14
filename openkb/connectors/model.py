@@ -93,9 +93,14 @@ class GDriveBinding:
         return f"gdrive://{self.folder_id}/"
 
 
-def gdrive_object_identity(folder_id: str, relative_path: str) -> str:
-    """Registry identity. ``relative_path`` is the path under the bound folder."""
-    return f"gdrive://{folder_id}/{relative_path}"
+def gdrive_object_identity(folder_id: str, file_id: str) -> str:
+    """Registry identity for one Google Drive file.
+
+    The provider file id, not the display name: names can repeat inside a
+    folder (same-named files would overwrite each other) while ids cannot,
+    and a rename keeps the same identity.
+    """
+    return f"gdrive://{folder_id}/{file_id}"
 
 
 def parse_gdrive_folder(folder: str) -> str:

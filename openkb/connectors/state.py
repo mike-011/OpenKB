@@ -3,6 +3,13 @@
 The file is not the wiki. Writes go through :func:`atomic_write_json` while
 the exclusive ingest lock is held, and they do not open a mutation journal
 of their own (taking the lock does run the existing journal recovery).
+
+Each binding's row carries the sync counters, the error and
+``last_sync_at``, plus ``versions`` — a map of remote object identity to
+the provider version token (ETag / modifiedTime / eTag) of the copy the
+last completed sync compiled. Sync uses it to skip unchanged objects and
+to notice remote deletions; an empty string means the provider gave no
+version and the object is always re-downloaded.
 """
 
 from __future__ import annotations
@@ -20,7 +27,7 @@ BUSY_MESSAGE = (
     "knowledge base is busy (another `openkb add` or sync is running); retry when it finishes"
 )
 
-_COUNT_KEYS = ("added", "skipped", "updated", "failed")
+_COUNT_KEYS = ("added", "skipped", "updated", "failed", "removed")
 
 
 class SecretInStateError(ValueError):

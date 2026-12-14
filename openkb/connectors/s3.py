@@ -83,10 +83,12 @@ class S3Backend:
                     if not isinstance(key, str) or not key or key.endswith("/"):
                         continue
                     name = key.rsplit("/", 1)[-1]
+                    etag = item.get("ETag")
                     found.append(
                         RemoteObject(
                             identity=s3_object_identity(self._binding.bucket, key),
                             name=name,
+                            version=etag.strip('"') if isinstance(etag, str) else "",
                         )
                     )
         except Exception as exc:
