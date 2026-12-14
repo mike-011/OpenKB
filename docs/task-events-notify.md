@@ -147,8 +147,9 @@ more recent of `pushedAt` / `updatedAt`):
   referenced only through the `secrets` context — never committed, printed
   or logged.
 - Board auth: `OPENKB_COMMON_PAT` — classic PAT (scopes `repo`, `project`,
-  `write:packages`, `delete:packages`), used **only** as the Authorization
-  header for GitHub GraphQL/REST inside the watcher job. It is never printed
+  `write:packages`, `delete:packages`), used by the board-watch watcher job
+  (read/write of board state) and read-only by `telegram-task-notify.yml`
+  for the status-line lookup. It is never printed
   or written anywhere; `GITHUB_TOKEN` alone cannot read Projects v2 (no
   `project` scope). **Rotation note: the token expires 2027-12-09** — rotate
   it before expiry and update the `OPENKB_COMMON_PAT` repository secret.
