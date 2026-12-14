@@ -7,9 +7,40 @@ not import FastAPI.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from openkb.locks import atomic_write_text
+
+_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _has_line_separator(value: str) -> bool:
+    """Whether ``value`` contains ANY character ``str.splitlines()`` treats as
+    a line boundary — the exact splitter :func:`merge_env_file` uses to parse
+    ``.env``.
+
+    This is a strict superset of ``\\r``/``\\n``: ``str.splitlines()`` also
+    breaks on ``\\v \\f \\x1c \\x1d \\x1e \\x85 \\u2028 \\u2029``. Guarding only
+    CR/LF would let one of those smuggle a second ``KEY=VALUE`` line past the
+    guard and into ``.env`` (the parser splits on it even though the naive guard
+    doesn't see it). ``value != "".join(value.splitlines())`` is true iff at
+    least one such separator is present.
+    """
+    return value != "".join(value.splitlines())
+
+
+def _assignment_key(raw: str) -> str | None:
+    """The env key a line assigns, or ``None`` for comments/blank/other lines."""
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        return None
+    if line.startswith("export ") or line.startswith("export\t"):
+        line = line[len("export") :].lstrip()
+    if "=" not in line:
+        return None
+    key, _eq, _stored = line.partition("=")
+    return key.strip() or None
 
 
 def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
@@ -19,28 +50,43 @@ def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
     key matches what python-dotenv reads back. Callers hold the KB lock: this
     is a read-modify-write. Credential values are never logged.
 
+    Lines that are not assignments (comments, blanks) and assignment lines
+    whose key is not being updated are preserved verbatim and in order; an
+    update rewrites every line assigning its key in place, and new keys are
+    appended at the end.
+
+    A key that is not a bare env identifier, or a key/value containing a line
+    separator (see :func:`_has_line_separator`), is refused with ``ValueError``
+    before the file is touched: ``.env`` is line-oriented, so such a value
+    would inject extra ``KEY=VALUE`` lines.
+
     The file is tightened to ``0o600`` before the replace. ``atomic_write_text``
     copies the target's current mode onto its temp file, so the renamed result
     is already ``0600``.
     """
-    env_lines: dict[str, str] = {}
-    if env_path.exists():
-        for raw in env_path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line.startswith("export ") or line.startswith("export\t"):
-                line = line[len("export") :].lstrip()
-            if "=" not in line:
-                continue
-            key, _eq, stored = line.partition("=")
-            env_lines[key.strip()] = stored
     for key, value in updates.items():
-        if value is None:
-            env_lines.pop(key, None)
-        else:
-            env_lines[key] = value
+        if not _KEY_RE.fullmatch(key):
+            raise ValueError(f"invalid .env key: {key!r}")
+        if value is not None and _has_line_separator(value):
+            raise ValueError(f"env value for {key} must not contain a line separator")
+    lines: list[str] = []
+    if env_path.exists():
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    kept: list[str] = []
+    written: set[str] = set()
+    for raw in lines:
+        line_key = _assignment_key(raw)
+        if line_key is not None and line_key in updates:
+            written.add(line_key)
+            updated = updates[line_key]
+            if updated is not None:
+                kept.append(f"{line_key}={updated}")
+            continue
+        kept.append(raw)
+    for key, value in updates.items():
+        if value is not None and key not in written:
+            kept.append(f"{key}={value}")
     env_path.parent.mkdir(parents=True, exist_ok=True)
     env_path.touch(mode=0o600, exist_ok=True)
     env_path.chmod(0o600)
-    atomic_write_text(env_path, "".join(f"{k}={v}\n" for k, v in env_lines.items()))
+    atomic_write_text(env_path, "".join(f"{line}\n" for line in kept))
