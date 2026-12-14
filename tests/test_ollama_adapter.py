@@ -1076,8 +1076,9 @@ class TestSharedRetryBudget:
 
 
 class TestEnsureOllamaSideEffects:
-    """Process-wide side effects of _ensure_ollama_settings() (drop_params,
-    OPENAI_API_BASE -> OLLAMA_API_BASE propagation)."""
+    """Process-wide side effects of _ensure_ollama_settings() (drop_params
+    only — the endpoint is resolved by openkb.llm_endpoint and applied by
+    cli._setup_llm_key since #222)."""
 
     def test_sets_litellm_drop_params(self) -> None:
         import litellm
@@ -1093,7 +1094,12 @@ class TestEnsureOllamaSideEffects:
         finally:
             litellm.drop_params = previous
 
-    def test_propagates_openai_api_base(self, monkeypatch: Any) -> None:
+    def test_makes_no_env_writes(self, monkeypatch: Any) -> None:
+        """Endpoint propagation no longer happens here (#222): the resolver
+        decides and cli._setup_llm_key applies. The adapter must not mutate
+        os.environ — the old write was import-order dependent and unsafe for
+        the multi-KB REST server. (The propagation intent itself is pinned at
+        its new home in tests/test_llm_endpoint.py::TestCliAppliesEndpoint.)"""
         import os
 
         monkeypatch.setenv("OPENAI_API_BASE", "http://env-test:11434")
@@ -1103,19 +1109,7 @@ class TestEnsureOllamaSideEffects:
         agent = MagicMock()
         agent.model_settings = ms
         _ensure_ollama_settings(agent, None)
-        assert os.environ["OLLAMA_API_BASE"] == "http://env-test:11434"
-
-    def test_keeps_existing_ollama_api_base(self, monkeypatch: Any) -> None:
-        import os
-
-        monkeypatch.setenv("OLLAMA_API_BASE", "http://existing:1")
-        monkeypatch.setenv("OPENAI_API_BASE", "http://other:2")
-        ms = MagicMock()
-        ms.extra_args = {}
-        agent = MagicMock()
-        agent.model_settings = ms
-        _ensure_ollama_settings(agent, None)
-        assert os.environ["OLLAMA_API_BASE"] == "http://existing:1"
+        assert "OLLAMA_API_BASE" not in os.environ
 
 
 class TestSanitizeEdgeCases:

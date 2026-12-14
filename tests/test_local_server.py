@@ -60,6 +60,7 @@ class TestBundleWire:
         monkeypatch.setattr(config, "GLOBAL_CONFIG_DIR", tmp_path / "global")
         monkeypatch.delenv("LLM_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+        monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
         monkeypatch.delenv("LLM_API_BASE", raising=False)
         kb = tmp_path / "kb"
         (kb / ".openkb").mkdir(parents=True)
