@@ -70,8 +70,10 @@ Telegram or the state file.
 
 Secrets (never printed, never committed, never logged):
 - ``TELEGRAM_BOT_TOKEN`` -- Bot API auth (same bot as the CI alerts).
-- ``OPENKB_COMMON_PAT`` -- classic PAT, used ONLY as the Authorization header
-  for GitHub GraphQL in ``watch`` (Projects v2 needs the ``project`` scope).
+- ``OPENKB_COMMON_PAT`` -- single-purpose READ-ONLY board token (classic
+  PAT, one ``read:project`` scope), used ONLY as the Authorization header
+  for GitHub GraphQL reads -- board snapshot and repo activity, no writes.
+  Injected by the watcher workflow only (#249).
 
 Message formats, cadence and storage details: ``docs/task-events-notify.md``.
 """
