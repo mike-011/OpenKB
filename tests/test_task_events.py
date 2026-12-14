@@ -26,6 +26,11 @@ add-remove silent / unset<->column silent / title-only change silent.
 Inactivity rules pinned here: 45-day threshold, stop date = today + 15 days
 (the owner's "idle_day + 15 days from today"), daily (24h) dedupe.
 
+Log rules pinned here: a real run logs delivery evidence only
+(``message_id=... chat=... thread=...``) -- message bodies (titles, URLs,
+columns) must never reach the run log; the Actions log is public and the
+board is private planning tooling (review #162 part 2, #250).
+
 Fixture values come from the approved fake pools (docs/golden-principles.md:
 Harry Potter + footballer names, ``example-org/example-repo``-style repos,
 fictional domains, LAN 192.168.0.x) -- never this repo's real infrastructure.
@@ -582,3 +587,72 @@ def test_state_roundtrip(tmp_path):
 
 def test_load_state_missing_file_is_baseline(tmp_path):
     assert te.load_state(tmp_path / "absent.json") is None
+
+
+# --- Actions log hygiene (#250) ---------------------------------------------
+
+
+def _stub_log_env(monkeypatch, tmp_path):
+    """Hermetic ``main()`` environment: fake IDs from the approved fake pools."""
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    monkeypatch.setenv("TELEGRAM_THREAD_ID", "111")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "54321" + ":" + "test-bot-token")
+    monkeypatch.setenv("OPENKB_COMMON_PAT", "test" + "-pat-not-real")
+    monkeypatch.setenv("STATE_PATH", str(tmp_path / "board-state" / "state.json"))
+
+
+def _stub_delivery(monkeypatch, new_items):
+    """Stub every network touch; return the list ``send_message`` records."""
+    sent = []
+
+    def fake_send(token, payload, dry_run=False):
+        sent.append(dict(payload))
+        return {"ok": True, "result": {"message_id": 424242}}
+
+    monkeypatch.setattr(te, "send_message", fake_send)
+    monkeypatch.setattr(te, "fetch_board_items", lambda *args: (new_items, PALETTE))
+    monkeypatch.setattr(te, "fetch_repo_activity", lambda *args: date.today())
+    return sent
+
+
+def test_watch_run_log_carries_no_message_body(monkeypatch, tmp_path, capsys):
+    """A moved item's message reaches Telegram but never the run log (#250).
+
+    The Actions log is public and the board is private planning tooling
+    (golden-principles), so the status-change body (title, URL, columns) must
+    not be printed -- only the ``message_id`` delivery evidence.
+    """
+    _stub_log_env(monkeypatch, tmp_path)
+    te.save_state(
+        tmp_path / "board-state" / "state.json",
+        {"version": 1, "items": {KEY_ONE: _item(status=READY)}, "idle_warning_at": None},
+    )
+    sent = _stub_delivery(monkeypatch, {KEY_ONE: _item(status=IN_PROGRESS)})
+
+    assert te.main(["watch"]) == 0
+
+    out = capsys.readouterr().out
+    assert TITLE_ONE not in out
+    assert URL_ONE not in out
+    assert READY not in out and IN_PROGRESS not in out
+    assert "message_id=424242" in out
+    assert len(sent) == 1 and TITLE_ONE in sent[0]["text"]
+    state = te.load_state(tmp_path / "board-state" / "state.json")
+    assert state["items"][KEY_ONE]["status"] == IN_PROGRESS
+
+
+def test_new_issue_run_log_carries_no_message_body(monkeypatch, tmp_path, capsys):
+    """Same rule on the new-issue path: the title is delivered, not logged."""
+    _stub_log_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ISSUE_NUMBER", "7")
+    monkeypatch.setenv("ISSUE_TITLE", TITLE_ONE)
+    monkeypatch.setenv("ISSUE_URL", URL_ONE)
+    sent = _stub_delivery(monkeypatch, {KEY_ONE: _item(status=IN_PROGRESS)})
+
+    assert te.main(["new-issue"]) == 0
+
+    out = capsys.readouterr().out
+    assert TITLE_ONE not in out
+    assert URL_ONE not in out
+    assert "message_id=424242" in out
+    assert len(sent) == 1 and TITLE_ONE in sent[0]["text"]

@@ -594,9 +594,14 @@ def fetch_repo_activity(token: str, repository: str) -> date | None:
 # --- entry points -----------------------------------------------------------
 
 
-def _report(text: str, body: Mapping | None, chat_id: str, thread_id: str) -> None:
-    print("message:")
-    print(text)
+def _report(body: Mapping | None, chat_id: str, thread_id: str) -> None:
+    """Log delivery evidence only -- the message text is NEVER logged.
+
+    The Actions log is public and the board is private planning tooling, so
+    the body (title, URL, columns) reaches Telegram and nowhere else (review
+    #162 part 2, #250). ``message_id`` is the arrival evidence
+    (docs/task-events-notify.md).
+    """
     result = body.get("result") if isinstance(body, Mapping) else None
     if isinstance(result, Mapping):
         print(f"message_id={result.get('message_id')} chat={chat_id} thread={thread_id or '-'}")
@@ -642,7 +647,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"board status lookup skipped: {type(exc).__name__}")
         text = format_new_issue(int(number), title, url, status=status, status_color=status_color)
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
-        _report(text, body, chat_id, thread_id)
+        _report(body, chat_id, thread_id)
         return 0
 
     pat = env.get("OPENKB_COMMON_PAT", "").strip()
@@ -667,7 +672,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     for text in messages:
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
-        _report(text, body, chat_id, thread_id)
+        _report(body, chat_id, thread_id)
     if dry_run:
         print("dry-run: nothing sent, state untouched")
         return 0
