@@ -111,6 +111,14 @@ OPENAI_API_BASE=http://your-ollama-host:11434
 
 The adapter automatically propagates `OPENAI_API_BASE` → `OLLAMA_API_BASE`.
 
+With an `ollama/*` (or `ollama_chat/*`) model and no key or base configured,
+OpenKB auto-detects a local server on `127.0.0.1` (Ollama `:11434`, then
+OpenAI-compatible facades `:8081`/`:8080`), taking the first that answers
+with a valid service body. Detection is conservative (#238): it is skipped
+whenever any `*_API_KEY` is configured, and for non-local models it needs the
+`OPENKB_LOCAL_AUTODETECT=1` opt-in. Setting `OPENAI_API_BASE` explicitly, as
+above, bypasses detection entirely.
+
 ## How It Works
 
 ### Detection
