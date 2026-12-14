@@ -35,6 +35,7 @@ from openkb.api_connectors_router import connectors_router
 from openkb.api_documents_router import documents_router
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
+    MAX_UPLOAD_REQUEST_BYTES,
     _configure_cors,
     _init_kb_for_api,
     _iter_deck,
@@ -97,6 +98,7 @@ from openkb.api_models import (
 )
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
+from openkb.api_security import UploadBodyLimitMiddleware
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -164,6 +166,8 @@ def create_app() -> FastAPI:
     app = FastAPI(title="OpenKB API", lifespan=lifespan)
 
     _configure_cors(app)
+    # Reject oversized uploads on Content-Length before the multipart body is spooled (#247).
+    app.add_middleware(UploadBodyLimitMiddleware, max_request_bytes=MAX_UPLOAD_REQUEST_BYTES)
     app.include_router(graph_router)
     app.include_router(output_router)
     app.include_router(config_router)

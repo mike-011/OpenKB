@@ -95,6 +95,7 @@ Common status codes across all endpoints:
 - `401` — missing or wrong bearer token (only when `OPENKB_API_TOKEN` is set).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
+- `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
 All JSON endpoints use `Content-Type: application/json`. `/api/v1/add` is the
@@ -196,6 +197,12 @@ Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
 `.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`. `stream: true` emits per-file
 SSE events (`uploaded`, `file_start`, `file_done`, `final`); `stream: false`
 returns one JSON body. `400` if no files are uploaded.
+
+Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
+MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)
+caps the whole request. A request whose declared `Content-Length` already
+exceeds the request limit is rejected before its body is read; requests
+without a `Content-Length` (chunked) are enforced while streaming.
 
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`

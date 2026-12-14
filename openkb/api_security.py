@@ -8,13 +8,17 @@ Guards (issue #247):
 
 - :class:`SpaStaticFiles` — the Knowledge Workbench static mount whose SPA
   fallback serves ``index.html`` for extensionless navigation paths only.
+- :class:`UploadBodyLimitMiddleware` — rejects oversized ``multipart``
+  uploads on their declared ``Content-Length``, before the body is read.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 
 def spa_fallback_allowed(path: str) -> bool:
@@ -48,3 +52,56 @@ class SpaStaticFiles(StaticFiles):
         if not spa_fallback_allowed(path):
             return found
         return super().lookup_path("index.html")
+
+
+def _is_upload_request(scope: Scope) -> bool:
+    for name, value in scope.get("headers", []):
+        if name == b"content-type":
+            return value.split(b";", 1)[0].strip().lower() == b"multipart/form-data"
+    return False
+
+
+def _declared_content_length(scope: Scope) -> int | None:
+    for name, value in scope.get("headers", []):
+        if name == b"content-length":
+            try:
+                size = int(value)
+            except ValueError:
+                return None
+            return size if size >= 0 else None
+    return None
+
+
+class UploadBodyLimitMiddleware:
+    """Reject oversized uploads on ``Content-Length``, before the body is read.
+
+    FastAPI parses ``multipart/form-data`` (spooling every part to a temp file)
+    before any endpoint or dependency code runs, so the streaming checks in
+    ``openkb.api_helpers._write_upload`` fire only after the whole body has been
+    received (#247). This guard rejects up front when the declared
+    ``Content-Length`` already exceeds ``max_request_bytes``, so an oversized
+    upload never occupies spool disk or memory.
+
+    The declared length covers the whole request body, multipart envelope
+    included. Requests without a ``Content-Length`` (chunked) and bodies that
+    lie about their length fall through to the ``_write_upload`` streaming
+    checks, which remain the enforcement backstop.
+    """
+
+    def __init__(self, app: ASGIApp, max_request_bytes: int) -> None:
+        self.app = app
+        self.max_request_bytes = max_request_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not _is_upload_request(scope):
+            await self.app(scope, receive, send)
+            return
+        declared = _declared_content_length(scope)
+        if declared is None or declared <= self.max_request_bytes:
+            await self.app(scope, receive, send)
+            return
+        response = JSONResponse(
+            {"detail": f"Upload request exceeds limit of {self.max_request_bytes} bytes."},
+            status_code=413,
+        )
+        await response(scope, receive, send)
