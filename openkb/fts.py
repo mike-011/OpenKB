@@ -14,6 +14,9 @@ Design notes:
   into overlapping bigrams ("川普 普政 政府") before indexing and apply the
   same transform to query terms (classic CJK bigram trick, no external
   segmenter dependency).
+- Query terms are split on punctuation and quoted into FTS5 phrases, so
+  AND/OR/NOT stay literal words and pasted punctuation can never break the
+  MATCH expression ("gpt-4" matches as the phrase "gpt 4").
 - Long docs (``sources/*.json`` page arrays) are indexed one row per page,
   so a hit tells the agent exactly which ``pages=`` to pass to
   ``get_page_content``.
@@ -31,6 +34,9 @@ from pathlib import Path
 
 # CJK Unified Ideographs (+ ext A, compat). Runs of these get bigram-ised.
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff〇]+")
+
+# Punctuation runs split query tokens (FTS5 syntax chars, quotes, parens...).
+_PUNCT_RE = re.compile(r"[^\w一-鿿豈-﫿]+")
 
 _INDEX_DIRS = ("summaries", "concepts", "entities", "sources", "explorations")
 _KIND = {
@@ -190,38 +196,42 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
     clauses_or: list[str] = []
     raw_terms: list[str] = []
     for tok in query.split():
-        # Drop anything that is FTS5 syntax (quotes, parens, stars, colons...)
-        # so pasted punctuation can never break the MATCH expression.
-        tok = re.sub(r"[^\w一-鿿豈-﫿]+", "", tok)
-        if not tok:
-            continue
-        raw_terms.append(tok)
-        subs: list[tuple[str, str]] = []
-        pos = 0
-        for m in _CJK_RE.finditer(tok):
-            if m.start() > pos:
-                subs.append(("latin", tok[pos : m.start()]))
-            subs.append(("cjk", m.group(0)))
-            pos = m.end()
-        if pos < len(tok):
-            subs.append(("latin", tok[pos:]))
-
-        if len(subs) > 1:
-            # Mixed token (e.g. "ETA公司"): adjacency phrase, no prefix star.
-            parts = []
+        # Split on punctuation (quotes, parens, stars, dots...): pasted
+        # punctuation can never break the MATCH expression, and punctuated
+        # terms ("gpt-4", "foo.py") survive as adjacency phrases instead of
+        # being glued into unmatchable "gpt4" / "foopy".
+        pieces = [p for p in _PUNCT_RE.split(tok) if p]
+        raw_terms.extend(pieces)
+        parts: list[str] = []
+        n_cjk = 0
+        for piece in pieces:
+            subs: list[tuple[str, str]] = []
+            pos = 0
+            for m in _CJK_RE.finditer(piece):
+                if m.start() > pos:
+                    subs.append(("latin", piece[pos : m.start()]))
+                subs.append(("cjk", m.group(0)))
+                pos = m.end()
+            if pos < len(piece):
+                subs.append(("latin", piece[pos:]))
             for kind, s in subs:
-                parts.append(_bigramize(s) if kind == "cjk" else s)
-            clauses_and.append('"' + " ".join(parts) + '"')
-            clauses_or.append('"' + " ".join(parts) + '"')
-        elif subs:
-            kind, s = subs[0]
-            if kind == "cjk":
-                expr = '"' + _bigramize(s) + '"'
-                clauses_and.append(expr)
-                clauses_or.append(expr)
-            else:
-                clauses_and.append(s + "*")
-                clauses_or.append(s + "*")
+                if kind == "cjk":
+                    parts.append(_bigramize(s))
+                    n_cjk += 1
+                else:
+                    parts.append(s)
+
+        if not parts:
+            continue
+        if len(parts) == 1:
+            # Quoting keeps FTS5 keywords (AND/OR/NOT) as literal words.
+            expr = f'"{parts[0]}"' + ("" if n_cjk else "*")
+        else:
+            # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
+            # adjacency phrase, no prefix star.
+            expr = '"' + " ".join(parts) + '"'
+        clauses_and.append(expr)
+        clauses_or.append(expr)
     return " AND ".join(clauses_and), " OR ".join(clauses_or), raw_terms
 
 
