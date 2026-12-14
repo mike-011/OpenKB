@@ -49,6 +49,7 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
+from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
 from openkb.config import (
@@ -508,18 +509,22 @@ def _snapshot_add_paths(
 
 
 def _run_compile_with_retry(coro_factory, label: str) -> bool:
-    """Run a compile coroutine factory, retrying once on a hard exception.
+    """Run a compile coroutine factory, retrying once on a transient exception.
 
     Returns the compile coroutine's own bool result (``True`` = every planned
     concept/entity update was written, ``False`` = partial — see
     ``compile_short_doc``/``compile_long_doc``). A ``None`` result (e.g. from
     a test double that predates this contract) is treated as full success,
-    matching the old implicit "no exception raised = done" behavior. This is
-    orthogonal to the retry-on-exception loop below: a *raised* exception
-    here means the whole compile step blew up (plan call failed, etc.) and is
-    retried wholesale; a ``False`` return means the compile finished but some
-    individual concept/entity generations were unrecoverable even after their
-    own in-process retry sweep.
+    matching the old implicit "no exception raised = done" behavior.
+
+    This is the wholesale tier of the one retry policy
+    (``openkb/agent/retry_policy.py``): a *raised* exception here means the
+    whole compile step blew up (plan call failed after its own attempt
+    budget, etc.) and is retried once — only when the policy's isinstance
+    classifier marks it transient, and after the one backoff. A ``False``
+    return means the compile finished but some individual concept/entity
+    generations were unrecoverable even after their own deferred
+    regeneration sweep.
     """
     click.echo(f"  {label}...")
     for attempt in range(2):
@@ -527,9 +532,10 @@ def _run_compile_with_retry(coro_factory, label: str) -> bool:
             result = asyncio.run(coro_factory())
             return True if result is None else bool(result)
         except Exception as exc:
-            if attempt == 0:
-                click.echo("  Retrying compilation in 2s...")
-                time.sleep(2)
+            if attempt == 0 and retry_policy.is_retryable(exc):
+                delay = retry_policy.backoff_seconds(1)
+                click.echo(f"  Retrying compilation in {delay:.0f}s...")
+                time.sleep(delay)
             else:
                 click.echo(f"  [ERROR] Compilation failed: {exc}")
                 logger.debug("Compilation traceback:", exc_info=True)
