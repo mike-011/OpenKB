@@ -782,6 +782,56 @@ def test_unknown_chat_session_returns_404(monkeypatch, kb_dir):
     assert response.status_code == 404
 
 
+def test_sessions_delete_rejects_path_traversal_id(monkeypatch, kb_dir):
+    """Regression (#240): POST /chat/sessions/delete must not delete a *.json
+    outside the chats dir when session_id is an absolute path (reviewer repro
+    via TestClient)."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    victim = kb_dir / "victim.json"
+    victim.write_text("{}", encoding="utf-8")
+
+    response = client.post(
+        "/api/v1/chat/sessions/delete",
+        json={"kb": kb, "session_id": str(kb_dir / "victim")},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 422
+    assert victim.exists()
+
+
+def test_sessions_load_rejects_path_traversal_id(monkeypatch, kb_dir):
+    """Regression (#240): POST /chat/sessions/load must not return a
+    session-shaped JSON outside the chats dir (reviewer repro via TestClient)."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    victim = kb_dir / "victim.json"
+    victim.write_text(
+        json.dumps(
+            {
+                "id": "victim",
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "model": "gpt-4o-mini",
+                "user_turns": ["secret question"],
+                "assistant_texts": ["secret answer"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/api/v1/chat/sessions/load",
+        json={"kb": kb, "session_id": str(kb_dir / "victim")},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 422
+
+
 def test_list_endpoint_returns_empty_inventory(monkeypatch, kb_dir):
     client = _client(monkeypatch)
     kb = _use_named_kb(monkeypatch, kb_dir)

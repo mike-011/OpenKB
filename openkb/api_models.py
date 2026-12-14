@@ -72,12 +72,12 @@ class ChatSessionLoadResponse(BaseModel):
 
 class ChatSessionLoadRequest(BaseModel):
     kb: str = Field(..., min_length=1)
-    session_id: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class ChatSessionDeleteRequest(BaseModel):
     kb: str = Field(..., min_length=1)
-    session_id: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class ChatSessionDeleteResponse(BaseModel):
