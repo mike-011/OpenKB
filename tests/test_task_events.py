@@ -25,6 +25,9 @@ Diff rules pinned here: move detected / no-move silent / baseline silent /
 add-remove silent / unset<->column silent / title-only change silent.
 Inactivity rules pinned here: 45-day threshold, stop date = today + 15 days
 (the owner's "idle_day + 15 days from today"), daily (24h) dedupe.
+Delivery rules pinned here (#204): per-message delivery state (a failure on
+message k never re-sends 1..k-1 on the next run), bounded send retries with
+HTTP 429 honouring Telegram's retry_after.
 
 Fixture values come from the approved fake pools (docs/golden-principles.md:
 Harry Potter + footballer names, ``example-org/example-repo``-style repos,
@@ -34,7 +37,11 @@ fictional domains, LAN 192.168.0.x) -- never this repo's real infrastructure.
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
+import urllib.error
 from datetime import date, datetime, timedelta, timezone
+from email.message import Message
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "task_events.py"
@@ -582,3 +589,294 @@ def test_state_roundtrip(tmp_path):
 
 def test_load_state_missing_file_is_baseline(tmp_path):
     assert te.load_state(tmp_path / "absent.json") is None
+
+
+# --- delivery reliability (per-message state + retries, #204) ---------------
+
+
+def _recording_send(sent, fail_on=None):
+    """Fake ``send_message``: records delivered texts, optionally fails once.
+
+    ``fail_on=<k>`` simulates a transient failure on the k-th send call (the
+    SystemExit shape matches the real send_message's failure surface). Dry
+    runs record nothing, mirroring the real send_message contract.
+    """
+    calls = {"n": 0}
+
+    def fake_send(token, payload, dry_run=False):
+        calls["n"] += 1
+        if fail_on is not None and calls["n"] == fail_on:
+            raise SystemExit("sendMessage failed: HTTP 429 Too Many Requests (simulated)")
+        if not dry_run:
+            sent.append(payload["text"])
+        return {"ok": True, "result": {"message_id": calls["n"]}}
+
+    return fake_send
+
+
+def _watch_env(monkeypatch, state_path):
+    """Fake the watch-mode environment and the two GraphQL fetches."""
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("OPENKB_COMMON_PAT", "fake-pat")
+    monkeypatch.setenv("STATE_PATH", str(state_path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example-repo")
+
+
+def test_transient_failure_does_not_resend_delivered_messages(monkeypatch, tmp_path):
+    # Regression (#204): 3 moves, the SECOND send fails transiently. The
+    # already-delivered first message must be recorded before the failure so
+    # the next run resumes at message 2 -- never re-sending message 1.
+    state_path = tmp_path / "board-state" / "state.json"
+    old = {
+        KEY_ONE: _item(status=BOARD),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=BOARD),
+    }
+    new = {
+        KEY_ONE: _item(status=IN_PROGRESS),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=IN_PROGRESS),
+    }
+    te.save_state(state_path, {"version": 1, "items": old, "idle_warning_at": None})
+    _watch_env(monkeypatch, state_path)
+    monkeypatch.setattr(te, "fetch_board_items", lambda *args: (dict(new), dict(PALETTE)))
+    monkeypatch.setattr(te, "fetch_repo_activity", lambda *args: None)
+
+    msg_one = (
+        f"\U0001f500 Status change:\n{ANCHOR_ONE}\n\n\U0001f7e2 Backlog -> \U0001f7e1 In progress"
+    )
+    msg_two = (
+        f'\U0001f500 Status change:\n<a href="{URL_TWO}">'
+        f"#{8} {TITLE_TWO}</a>\n\n\U0001f7e2 Backlog -> \U0001f7e1 In progress"
+    )
+
+    run1: list[str] = []
+    monkeypatch.setattr(te, "send_message", _recording_send(run1, fail_on=2))
+    try:
+        te.main(["watch"])
+    except SystemExit:
+        pass  # the simulated transient failure surfaces exactly as in CI
+    assert run1 == [msg_one]
+
+    run2: list[str] = []
+    monkeypatch.setattr(te, "send_message", _recording_send(run2))
+    assert te.main(["watch"]) == 0
+    assert run2 == [msg_two]  # message 1 is NOT re-sent; batch resumes at 2
+
+
+def test_watch_run_saves_state_even_without_messages(monkeypatch, tmp_path):
+    # Silent adds are still recorded by the final save of a message-less run.
+    state_path = tmp_path / "board-state" / "state.json"
+    old = {KEY_ONE: _item(status=BOARD)}
+    new = {
+        KEY_ONE: _item(status=BOARD),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=BOARD),
+    }
+    te.save_state(state_path, {"version": 1, "items": old, "idle_warning_at": None})
+    _watch_env(monkeypatch, state_path)
+    monkeypatch.setattr(te, "fetch_board_items", lambda *args: (dict(new), dict(PALETTE)))
+    monkeypatch.setattr(te, "fetch_repo_activity", lambda *args: None)
+    run: list[str] = []
+    monkeypatch.setattr(te, "send_message", _recording_send(run))
+    assert te.main(["watch"]) == 0
+    assert run == []
+    assert te.load_state(state_path)["items"] == new
+
+
+def test_dry_run_never_touches_state(monkeypatch, tmp_path):
+    # The per-message save points must stay dry-run-clean (state untouched).
+    state_path = tmp_path / "board-state" / "state.json"
+    seeded = {"version": 1, "items": {KEY_ONE: _item(status=BOARD)}, "idle_warning_at": None}
+    te.save_state(state_path, seeded)
+    _watch_env(monkeypatch, state_path)
+    monkeypatch.setattr(
+        te,
+        "fetch_board_items",
+        lambda *args: ({KEY_ONE: _item(status=IN_PROGRESS)}, dict(PALETTE)),
+    )
+    monkeypatch.setattr(te, "fetch_repo_activity", lambda *args: None)
+    run: list[str] = []
+    monkeypatch.setattr(te, "send_message", _recording_send(run))
+    assert te.main(["watch", "--dry-run"]) == 0
+    assert run == []  # dry runs send nothing
+    assert te.load_state(state_path) == seeded  # and persist nothing
+
+
+# --- per-message delivery state (plan_delivery / deliver_messages) ----------
+
+
+def test_plan_delivery_step_states_advance_one_message_at_a_time():
+    old = {
+        KEY_ONE: _item(status=BOARD),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=BOARD),
+    }
+    new = {
+        KEY_ONE: _item(status=IN_PROGRESS),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=IN_PROGRESS),
+    }
+    steps, final_state = te.plan_delivery(
+        {"items": old, "idle_warning_at": None}, new, 0, NOW, status_colors=PALETTE
+    )
+    assert [step["key"] for step in steps] == [KEY_ONE, KEY_TWO]
+    # after message 1: move one advanced, move two still pending at its old column
+    assert steps[0]["state"]["items"][KEY_ONE]["status"] == IN_PROGRESS
+    assert steps[0]["state"]["items"][KEY_TWO]["status"] == BOARD
+    # after message 2: everything advanced; the final state is the new snapshot
+    assert steps[1]["state"]["items"][KEY_TWO]["status"] == IN_PROGRESS
+    assert final_state["items"] == new
+
+
+def test_plan_delivery_matches_plan_run_and_records_warning_on_delivery():
+    state_in = {"items": {KEY_ONE: _item(status=BOARD)}, "idle_warning_at": None}
+    new = {KEY_ONE: _item(status=READY)}
+    steps, final_state = te.plan_delivery(state_in, new, 45, NOW, status_colors=PALETTE)
+    messages, new_state = te.plan_run(state_in, new, 45, NOW, status_colors=PALETTE)
+    assert [step["text"] for step in steps] == messages
+    assert final_state == new_state
+    assert steps[-1]["key"] == "idle-warning"
+    # the 24h dedupe timestamp lands with the warning's own delivery
+    assert steps[-1]["state"]["idle_warning_at"] == NOW.isoformat()
+
+
+def test_plan_delivery_baseline_has_no_steps():
+    steps, final_state = te.plan_delivery(None, {KEY_ONE: _item(status=READY)}, 99, NOW)
+    assert steps == []
+    assert final_state["items"][KEY_ONE]["status"] == READY
+
+
+def test_deliver_messages_saves_progress_per_message_and_stops_on_failure():
+    steps = [
+        {"key": "a", "text": "one", "state": {"n": 1}},
+        {"key": "b", "text": "two", "state": {"n": 2}},
+        {"key": "c", "text": "three", "state": {"n": 3}},
+    ]
+    sent: list[str] = []
+    saved: list[dict] = []
+
+    def fake_send(text):
+        sent.append(text)
+        if text == "two":
+            raise SystemExit("sendMessage failed (simulated)")
+
+    try:
+        te.deliver_messages(steps, fake_send, saved.append)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("the send failure must propagate to the caller")
+    assert sent == ["one", "two"]
+    assert saved == [{"n": 1}]  # only delivered messages are recorded
+
+
+def test_deliver_messages_without_steps_saves_nothing():
+    saved: list[dict] = []
+    te.deliver_messages([], lambda text: None, saved.append)
+    assert saved == []
+
+
+# --- send retries honouring retry_after (#204) ------------------------------
+
+OK_BODY = json.dumps({"ok": True, "result": {"message_id": 42}}).encode("utf-8")
+
+
+def _http_error(code, payload):
+    """A real HTTPError carrying ``payload`` as its response body."""
+    return urllib.error.HTTPError(
+        "https://api.telegram.org/botfake-token/sendMessage",
+        code,
+        "error",
+        Message(),
+        io.BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+
+
+class _FakeOpener:
+    """Fake urlopen: raises/returns the given results in call order."""
+
+    def __init__(self, *results):
+        self.queue = list(results)
+        self.calls: list = []
+
+    def __call__(self, request, timeout=None):
+        self.calls.append(request)
+        item = self.queue.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return io.BytesIO(item)
+
+
+def test_send_message_honours_retry_after_on_429():
+    opener = _FakeOpener(
+        _http_error(429, {"ok": False, "parameters": {"retry_after": 7}}),
+        OK_BODY,
+    )
+    waits: list[float] = []
+    body = te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert body == {"ok": True, "result": {"message_id": 42}}
+    assert waits == [7.0]  # the server's retry_after, honoured exactly
+    assert len(opener.calls) == 2
+
+
+def test_send_message_caps_retry_after_to_bound_the_run():
+    opener = _FakeOpener(
+        _http_error(429, {"ok": False, "parameters": {"retry_after": 600}}),
+        OK_BODY,
+    )
+    waits: list[float] = []
+    te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert waits == [te.RETRY_AFTER_CAP]
+
+
+def test_send_message_429_without_retry_after_uses_flat_backoff():
+    opener = _FakeOpener(_http_error(429, {"ok": False}), OK_BODY)
+    waits: list[float] = []
+    te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert waits == [te.SEND_BACKOFF_SECONDS]
+
+
+def test_send_message_retries_transient_5xx_and_network_errors():
+    opener = _FakeOpener(
+        _http_error(502, {"ok": False}),
+        urllib.error.URLError("connection reset (simulated)"),
+        OK_BODY,
+    )
+    waits: list[float] = []
+    te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert waits == [te.SEND_BACKOFF_SECONDS, te.SEND_BACKOFF_SECONDS]
+    assert len(opener.calls) == 3
+
+
+def test_send_message_gives_up_after_send_attempts():
+    opener = _FakeOpener(
+        *[_http_error(429, {"ok": False, "parameters": {"retry_after": 1}}) for _ in range(3)]
+    )
+    waits: list[float] = []
+    try:
+        te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("exhausted retries must raise SystemExit")
+    assert len(opener.calls) == te.SEND_ATTEMPTS
+    assert waits == [1.0, 1.0]  # retry_after honoured between the attempts
+
+
+def test_send_message_permanent_4xx_fails_without_retry():
+    opener = _FakeOpener(_http_error(400, {"ok": False, "description": "chat not found"}))
+    waits: list[float] = []
+    try:
+        te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("permanent failures must raise SystemExit")
+    assert len(opener.calls) == 1
+    assert waits == []  # nothing to wait for: retrying cannot help
+
+
+def test_retry_delay_classification():
+    assert te.retry_delay(429, '{"parameters": {"retry_after": 7}}') == 7.0
+    assert te.retry_delay(429, "not json") == te.SEND_BACKOFF_SECONDS
+    assert te.retry_delay(500, "") == te.SEND_BACKOFF_SECONDS
+    assert te.retry_delay(503, "") == te.SEND_BACKOFF_SECONDS
+    assert te.retry_delay(400, "") is None
+    assert te.retry_delay(403, "") is None

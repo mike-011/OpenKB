@@ -6,7 +6,7 @@ deterministic** (no model calls, no tokens), delivered as Telegram **HTML**
 (thread 23 — split from the CI alerts topic (thread 3) per owner decision
 2026-12-10, see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)).
 Two paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
-pinned down by `tests/test_task_events.py` (53 tests).
+pinned down by `tests/test_task_events.py` (72 tests).
 
 ## What fires
 
@@ -112,10 +112,12 @@ with **actions/cache**:
 
 - restore: exact key `board-state-<run_id>-<run_attempt>` (never matches an
   older run) + `restore-keys: board-state-` → the **most recent** entry wins;
-- save: a fresh entry under the same unique key, **only on success** and
-  never on dry runs — a failed run keeps the old state, so the next tick
-  re-delivers its batch (at-least-once; a duplicate message after a partial
-  failure is preferred over a silently dropped move). Dry runs
+- save: a fresh entry under the same unique key whenever the job ran and was
+  not a dry run. The state file advances **per delivered message** (#204):
+  the script records each move the moment its message lands, so a failure on
+  message *k* leaves 1..*k*−1 recorded and the next tick resumes at *k* —
+  no duplicate re-sends, no dropped moves. Once the whole batch is delivered
+  the run records the full new snapshot. Dry runs
   (`workflow_dispatch` input `dry_run`) print messages and never touch
   Telegram or state.
 
@@ -125,6 +127,16 @@ the current board. If GitHub ever evicts the cache entries (no access in 7
 days, or repo cache eviction), the watcher degrades to one silent re-baseline
 and moves made during the gap are lost — acceptable for a board watcher;
 the fix is simply to keep the schedule alive.
+
+## Send retries (#204)
+
+Each `sendMessage` is attempted up to **3 times** on transient failures:
+HTTP 429 waits exactly the server's `retry_after` (capped at 120 s so one
+flood wait cannot pin the job), HTTP 5xx and network errors wait 2 s between
+attempts. Permanent errors (other 4xx — bad chat id, parse error) fail
+immediately without retries. When the attempts run out, the run ends red
+with the per-message state already saved — the next tick (≤ 15 min later)
+resumes the batch at the first undelivered message.
 
 ## Inactivity guard
 
