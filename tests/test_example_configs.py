@@ -53,28 +53,91 @@ def _example_configs(root: Path) -> list[Path]:
     return [p for p in found if p.is_file()]
 
 
-def _problems(path: Path, root: Path) -> list[str]:
-    """One 'file:line: problem. How to fix: ...' entry per violation."""
+def _tracked_files(root: Path) -> list[Path]:
+    """Every file git tracks under root (index contents, sorted).
+
+    ``git ls-files`` is the source of truth for "tracked": it includes
+    staged additions (how QA probe C2 stages its file) and excludes
+    untracked build artifacts (.venv, __pycache__) that a directory walk
+    would drag in.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise AssertionError(
+            f"git ls-files failed under {root} ({exc}) - the conflict-marker "
+            "gate reads the tracked set from git. How to fix: run the test "
+            "suite from a git checkout of the repository."
+        ) from exc
+    names = [name for name in result.stdout.split("\0") if name]
+    return sorted(p for p in (root / name for name in names) if p.is_file())
+
+
+def _read_text(path: Path) -> str | None:
+    """UTF-8 text of the file, or None when the file is not text.
+
+    Classification is by strict UTF-8 decode (plus a NUL sniff), never by
+    extension: examples/docs/deepseek-r1.pdf is tracked, has no NUL in its
+    first 8 KiB and still raises UnicodeDecodeError at byte 10 on dev
+    (a9c87bc). Binary files cannot hold reviewable text conflict markers,
+    so they are skipped - what must never happen is a raw UnicodeDecodeError
+    traceback where a report belongs.
+    """
+    data = path.read_bytes()
+    if b"\x00" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _marker_problems(path: Path, root: Path) -> list[str]:
+    """One 'file:line: problem. How to fix: ...' per conflict marker.
+
+    Binary files are skipped (see _read_text): a marker inside binary
+    bytes is not a reviewable conflict.
+    """
+    text = _read_text(path)
+    if text is None:
+        return []
     rel = path.relative_to(root).as_posix()
-    text = path.read_text(encoding="utf-8")
-    problems = [
+    return [
         f"{rel}:{lineno}: merge-conflict marker {line.strip()!r} left in a "
-        "shipped file. How to fix: finish the merge (or delete the leftover "
-        "marker line) and commit the resolved file."
+        "tracked text file. How to fix: finish the merge (or delete the "
+        "leftover marker line) and commit the resolved file."
         for lineno, line in enumerate(text.splitlines(), 1)
         if _CONFLICT_MARKER.match(line)
     ]
+
+
+def _yaml_problems(path: Path, root: Path) -> list[str]:
+    """One 'file:line: problem. How to fix: ...' per YAML parse failure."""
+    rel = path.relative_to(root).as_posix()
+    text = _read_text(path)
+    if text is None:
+        return [
+            f"{rel}:1: is not UTF-8 text. How to fix: save the shipped "
+            "example config as UTF-8 text - shipped examples must stay "
+            "copy-pasteable."
+        ]
     try:
-        yaml.safe_load(path.read_text(encoding="utf-8"))
+        yaml.safe_load(text)
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         line = mark.line + 1 if mark is not None else "?"
-        problems.append(
+        return [
             f"{rel}:{line}: does not parse as YAML. How to fix: repair the "
             "syntax so yaml.safe_load accepts the file - shipped examples "
             "must stay copy-pasteable."
-        )
-    return problems
+        ]
+    return []
 
 
 def test_no_conflict_marker_in_any_tracked_text_file():
