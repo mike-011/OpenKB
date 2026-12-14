@@ -3424,3 +3424,61 @@ class TestFrontmatterDashBoundary:
         assert 'type: "Concept"' in text
         # Must have a properly closed frontmatter block (two '---' occurrences).
         assert text.count("---") >= 2
+
+
+class TestSummaryResponseShapes:
+    """#209: the summary LLM response may come back as a JSON array — the
+    expected object wrapped in a single-element list, or a bare list of
+    strings. Parsing it must never crash the compile."""
+
+    _EMPTY_PLAN = json.dumps(
+        {
+            "concepts": {"create": [], "update": [], "related": []},
+            "entities": {"create": [], "update": [], "related": []},
+        }
+    )
+
+    def _kb_setup(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "sources").mkdir(parents=True)
+        (wiki / "summaries").mkdir(parents=True)
+        (wiki / "concepts").mkdir(parents=True)
+        (wiki / "index.md").write_text(
+            "# Index\n\n## Documents\n\n## Concepts\n\n## Explorations\n",
+            encoding="utf-8",
+        )
+        source_path = wiki / "sources" / "test-doc.md"
+        source_path.write_text("# Test Doc\n\nSome content.", encoding="utf-8")
+        (tmp_path / ".openkb").mkdir()
+        return source_path
+
+    async def _compile_with_summary_response(self, tmp_path, summary_response: str):
+        source_path = self._kb_setup(tmp_path)
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(
+                side_effect=_mock_completion([summary_response, self._EMPTY_PLAN])
+            )
+            mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([]))
+            mock_litellm.token_counter = MagicMock(return_value=50)
+            await compile_short_doc("test-doc", source_path, tmp_path, "gpt-4o-mini")
+
+    @pytest.mark.asyncio
+    async def test_object_wrapped_in_array_is_unwrapped(self, tmp_path):
+        """The ``[{...}]`` quirk (same as ``_parse_page_json`` handles) must
+        yield the object's description/content, not raw JSON in the page."""
+        await self._compile_with_summary_response(
+            tmp_path,
+            json.dumps(
+                [{"description": "Discusses transformers", "content": "# Summary\n\nBody."}]
+            ),
+        )
+        summary_text = (tmp_path / "wiki" / "summaries" / "test-doc.md").read_text(encoding="utf-8")
+        assert "# Summary" in summary_text
+        assert "Discusses transformers" in summary_text
+        assert "[{" not in summary_text
+
+    @pytest.mark.asyncio
+    async def test_array_of_scalars_does_not_crash(self, tmp_path):
+        await self._compile_with_summary_response(tmp_path, json.dumps(["Plain summary text."]))
+        summary_text = (tmp_path / "wiki" / "summaries" / "test-doc.md").read_text(encoding="utf-8")
+        assert "Plain summary text." in summary_text
