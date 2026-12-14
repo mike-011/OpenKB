@@ -22,11 +22,13 @@
 
 The idea is based on a [concept](https://x.com/karpathy/status/2039805659525644595) described by Andrej Karpathy: LLMs generate summaries, concept pages, and cross-references, all maintained automatically. Knowledge compounds over time instead of being re-derived on every query.
 
+This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
+
 ### Why not traditional RAG?
 
 Traditional RAG rediscovers knowledge from scratch on every query. Nothing accumulates. OpenKB compiles knowledge once into a persistent wiki, then keeps it current. Cross-references already exist, contradictions are flagged, and synthesis reflects everything consumed.
 
-OpenKB has two layers: a **wiki foundation** that compiles and maintains your knowledge, and **generators** (query / chat / Skill Factory) that turn it into useful output. See [Usage](#️-usage) for the full command list.
+OpenKB has two layers: a **wiki foundation** that compiles and maintains your knowledge, and **generators** (query / chat / Skill Factory) that turn it into useful output. See [Usage](#usage) for the full command list.
 
 ### Features
 
@@ -44,23 +46,25 @@ OpenKB has two layers: a **wiki foundation** that compiles and maintains your kn
 
 ### Install
 
+This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). Install from this repository:
+
 ```bash
-pip install openkb
+pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
 <details>
 <summary><b><i>Other install options:</i></b></summary>
 
-- **Latest from GitHub:**
+- **Pin a release tag:**
 
   ```bash
-  pip install git+https://github.com/VectifyAI/OpenKB.git
+  pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.5.1"
   ```
 
 - **Install from source** (editable, for development):
 
   ```bash
-  git clone https://github.com/VectifyAI/OpenKB.git
+  git clone https://github.com/mike-011/OpenKB.git
   cd OpenKB
   pip install -e .
   ```
@@ -112,7 +116,7 @@ Subscription-based providers that authenticate via OAuth device flow (e.g. `chat
 OpenKB ships a bundled web UI, served by the REST API at `/`. Install the API extra and start the server — no configuration needed:
 
 ```bash
-pip install "openkb[web]"
+pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"
 openkb-web                       # serves the API + Workbench at http://127.0.0.1:7566/
 ```
 
@@ -127,7 +131,7 @@ The Workbench UI speaks English and Russian — switch languages with the globe 
 Bind a bucket prefix and compile those objects into the local wiki. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`.
 
 ```bash
-pip install "openkb[s3]"
+pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env
 # OPENKB_S3_ACCESS_KEY_ID=...
 # OPENKB_S3_SECRET_ACCESS_KEY=...
@@ -143,7 +147,7 @@ An empty `--prefix` is the bucket root. `openkb source remove` deletes the bindi
 Bind a folder in the user's own Drive and compile those files into the local wiki. The client library is an optional extra. Create an OAuth client of type **Desktop app** in Google Cloud. Google's installed-app flow accepts the loopback redirect `http://127.0.0.1:7567/callback` (the [desktop-app guide](https://developers.google.com/identity/protocols/oauth2/native-app) documents `http://127.0.0.1:<port>`, and a Desktop client has no redirect-URI field to fill in). OpenKB listens on `127.0.0.1` only.
 
 ```bash
-pip install "openkb[gdrive]"
+pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_GDRIVE_CLIENT_ID=...
 # OPENKB_GDRIVE_CLIENT_SECRET=...
@@ -159,7 +163,7 @@ Scope is read-only access to that user's Drive. `openkb source add gdrive --non-
 Bind a path in the user's own OneDrive (personal or work/school) and compile those files into the local wiki. Register an app on the Microsoft identity platform with the **Mobile and desktop applications** platform. The portal's Redirect URIs box cannot add `http://127.0.0.1`; Microsoft's reply-URL rules accept `http://localhost` and ignore the port for that host, while the path must match. Register `http://localhost/callback`. OpenKB sends `http://localhost:7567/callback` and listens on `127.0.0.1` only. Scope is `Files.Read` plus `offline_access`. The common endpoint covers personal and work or school accounts.
 
 ```bash
-pip install "openkb[onedrive]"
+pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_ONEDRIVE_CLIENT_ID=...
 # OPENKB_ONEDRIVE_CLIENT_SECRET=...
@@ -200,6 +204,8 @@ When you add a document, the LLM:
 5. Updates the **index** and **log**
 
 A single source might touch 10--15 wiki pages. Knowledge accumulates: each document enriches the existing wiki rather than sitting in isolation.
+
+<a id="usage"></a>
 
 # ⚙️ Usage
 
@@ -284,6 +290,8 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 
 </details>
 
+<a id="configuration"></a>
+
 # 🔧 Configuration
 
 ### Settings
@@ -346,7 +354,7 @@ OpenKB ships a `SKILL.md` so any agent can read your compiled wiki. No extra run
 <br>
 
 ```
-/plugin marketplace add VectifyAI/OpenKB
+/plugin marketplace add mike-011/OpenKB
 /plugin install openkb@vectify
 ```
 
@@ -359,7 +367,7 @@ OpenKB ships a `SKILL.md` so any agent can read your compiled wiki. No extra run
 *(no marketplace command yet; manual symlink)*
 
 ```bash
-git clone https://github.com/VectifyAI/OpenKB.git ~/openkb-src
+git clone https://github.com/mike-011/OpenKB.git ~/openkb-src
 mkdir -p ~/.agents/skills
 ln -s ~/openkb-src/skills/openkb ~/.agents/skills/openkb
 ```
@@ -371,7 +379,7 @@ ln -s ~/openkb-src/skills/openkb ~/.agents/skills/openkb
 <br>
 
 ```bash
-gemini skills install https://github.com/VectifyAI/OpenKB.git --path skills/openkb --consent
+gemini skills install https://github.com/mike-011/OpenKB.git --path skills/openkb --consent
 ```
 
 </details>
@@ -417,7 +425,7 @@ See the [full REST API reference](examples/rest-api/README.md#rest-api) for endp
 
 ### Contributing
 
-Contributions are welcome! Submit a pull request or open an [issue](https://github.com/VectifyAI/OpenKB/issues) for bugs and feature requests. For larger changes, consider opening an issue first to discuss the approach.
+Contributions are welcome! Start with [CONTRIBUTING.md](CONTRIBUTING.md) — branch model, hard rules and change discipline. Open a [ticket](https://github.com/mike-011/OpenKB/issues) for bugs and feature requests; for larger changes, open an issue first to discuss the approach. Vulnerability reports go per [SECURITY.md](SECURITY.md).
 
 ### License
 
