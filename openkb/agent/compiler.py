@@ -260,66 +260,76 @@ Return ONLY the Markdown content (no frontmatter, no code fences).
 # LLM helpers
 # ---------------------------------------------------------------------------
 
+# Exception classes captured at IMPORT TIME (same pattern as
+# _NON_RETRYABLE_LLM_ERRORS below): tests replace this module's ``litellm``
+# wholesale with a mock (patch("openkb.agent.compiler.litellm")), and
+# attribute lookups on a MagicMock then raise TypeError inside isinstance().
+# Captured class objects cannot be mocked away.
+_RETRYABLE_TRANSIENT_ERRORS: tuple[type[Exception], ...] = (
+    litellm.Timeout,
+    litellm.APIConnectionError,
+    litellm.InternalServerError,
+    litellm.BadGatewayError,
+    litellm.ServiceUnavailableError,
+    litellm.RateLimitError,
+    ConnectionError,
+    TimeoutError,
+)
+_PERMANENT_API_ERRORS: tuple[type[Exception], ...] = (
+    litellm.AuthenticationError,
+    litellm.PermissionDeniedError,
+    litellm.BadRequestError,
+)
+_LLM_API_ERROR: type[Exception] = litellm.APIError
+
 
 def _should_retry_exception(exc: Exception) -> bool:
     """Determine whether an exception is retryable (transient error).
 
+    The decision is made against REAL exception classes -- litellm's
+    exception hierarchy plus Python builtins -- and, for a generic
+    ``litellm.APIError``, against its HTTP ``status_code``. Matching on
+    ``type(exc).__name__`` substrings diverged from the pinned litellm
+    classes (#215): ``InternalServerError`` (500) and ``BadGatewayError``
+    (502) were classified permanent while a generic ``litellm.APIError``
+    with a 4xx ``status_code`` was classified transient.
+
     Returns True for temporary API/network errors that may succeed on retry:
-    - Timeout (client-side or server-side)
-    - APIError 5xx (server errors)
-    - RateLimitError (429)
-    - ConnectionError / ServiceUnavailableError
+    - litellm.Timeout (408) / litellm.APIConnectionError (network)
+    - litellm.InternalServerError (500) / litellm.BadGatewayError (502) /
+      litellm.ServiceUnavailableError (503)
+    - litellm.RateLimitError (429)
+    - litellm.APIError with a 5xx status_code
+    - builtin ConnectionError / TimeoutError
 
     Returns False for permanent errors that won't be fixed by retry:
     - TruncatedResponseError (model hit max_tokens)
     - ValueError, TypeError (malformed input/output)
-    - AuthenticationError (credentials issue)
-    - BadRequestError (invalid parameters)
+    - litellm.AuthenticationError (401) / litellm.PermissionDeniedError (403)
+    - litellm.BadRequestError and its subclasses (4xx)
+    - litellm.APIError with a 4xx status_code
     - Unknown error types (conservative approach)
     """
-    exc_type_name = type(exc).__name__
+    # ===== NOT RETRYABLE (permanent errors) =====
+
+    # Model hit max_tokens limit; content validation failures
+    if isinstance(exc, TruncatedResponseError | ValueError | TypeError):
+        return False
+
+    # Authentication / permission / bad-parameters failures (4xx classes)
+    if isinstance(exc, _PERMANENT_API_ERRORS):
+        return False
 
     # ===== RETRYABLE (transient errors) =====
 
-    # Timeout (network/gateway timeout)
-    if "Timeout" in exc_type_name:
+    # Timeouts, connection drops, 5xx subclasses and 429 rate limiting
+    if isinstance(exc, _RETRYABLE_TRANSIENT_ERRORS):
         return True
 
-    # Generic API errors (5xx range, but not 4xx)
-    if "APIError" in exc_type_name:
-        # Don't retry if it's a BadRequest/Invalid error (4xx)
-        if "Invalid" not in exc_type_name and "BadRequest" not in exc_type_name:
-            return True
-
-    # Rate limiting (429)
-    if "RateLimitError" in exc_type_name or "Rate" in exc_type_name:
-        return True
-
-    # Connection errors
-    if "ConnectionError" in exc_type_name:
-        return True
-
-    # Service unavailable
-    if "ServiceUnavailable" in exc_type_name:
-        return True
-
-    # ===== NOT RETRYABLE (permanent errors) =====
-
-    # Model hit max_tokens limit
-    if isinstance(exc, TruncatedResponseError):
-        return False
-
-    # Content validation failures
-    if "ValueError" in exc_type_name or "TypeError" in exc_type_name:
-        return False
-
-    # Authentication failures
-    if "Auth" in exc_type_name or "Permission" in exc_type_name:
-        return False
-
-    # Bad parameters/requests
-    if "BadRequest" in exc_type_name or "Invalid" in exc_type_name:
-        return False
+    # Generic litellm.APIError: decided by its HTTP status_code (5xx only)
+    if isinstance(exc, _LLM_API_ERROR):
+        status_code = getattr(exc, "status_code", None)
+        return isinstance(status_code, int) and status_code >= 500
 
     # ===== UNKNOWN: Conservative approach =====
     # Don't retry errors we don't recognize
