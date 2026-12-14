@@ -65,6 +65,13 @@ State file (JSON, actions/cache ``board-state-*`` in CI):
     {"version": 1, "items": {<project item node id>: {number, title, url,
     "status"}}, "idle_warning_at": <ISO-8601 UTC or null>}
 
+Delivery is per-message (#204): ``watch`` persists the state right after
+EACH delivered message (that move's item advanced in ``items``), so a
+failure on message k never re-sends 1..k-1 -- the next run resumes at k.
+Sends are retried on transient failures (HTTP 429 honours Telegram's
+``retry_after``); a permanent failure still exits non-zero with the
+already-delivered messages recorded.
+
 Dry runs (``--dry-run`` / ``DRY_RUN=1``) print the messages and NEVER touch
 Telegram or the state file.
 
@@ -82,6 +89,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -312,19 +320,34 @@ def idle_warning_due(idle_days: int, last_warning_at: datetime | None, now: date
     return (now - last_warning_at) >= IDLE_WARNING_COOLDOWN
 
 
-def plan_run(
+def _step_state(old_items: Mapping, advanced: Mapping, warning_at: datetime | None) -> dict:
+    """The state valid after one more delivered message (#204): the previous
+    items plus every so-far-delivered move advanced to the new snapshot."""
+    return {
+        "version": STATE_VERSION,
+        "items": {**old_items, **advanced},
+        "idle_warning_at": format_datetime(warning_at),
+    }
+
+
+def plan_delivery(
     state: Mapping | None,
     new_items: Mapping,
     idle_days: int,
     now: datetime,
     status_colors: Mapping[str, str] | None = None,
-) -> tuple[list[str], dict]:
-    """Pure decision core: ``(messages to send, new state to persist)``.
+) -> tuple[list[dict], dict]:
+    """Delivery-robust decision core: ``(steps, final_state)`` (fixes #204).
+
+    Each step is ``{"key", "text", "state"}``: the message to send and the
+    state to persist the moment THAT message is delivered -- per-message
+    progress, so a failure on message k never re-sends 1..k-1 on the next
+    run. ``final_state`` is what a fully delivered batch leaves behind.
 
     ``state`` is the previous state mapping, or ``None`` for a baseline run --
-    which is silent by definition: it only initializes the state, no
-    notifications of any kind. Messages = one per formattable move (board
-    drafts skipped), then at most one idle warning.
+    which is silent by definition: it produces no steps and only initializes
+    the final state. Steps run in the message order: one per formattable move
+    (board drafts skipped), then at most one idle warning.
 
     ``status_colors`` maps Status option name -> option color (read from the
     board snapshot); unknown/missing colors render the gray circle.
@@ -334,33 +357,64 @@ def plan_run(
     old_items = old_state.get("items") or {}
     colors = dict(status_colors or {})
     last_warning_at = parse_datetime(old_state.get("idle_warning_at"))
-    messages: list[str] = []
+    steps: list[dict] = []
+    advanced: dict = {}
     next_warning_at = last_warning_at
     if not baseline:
         for move in diff_status_moves(old_items, new_items):
             number = move.get("number")
             if not isinstance(number, int) or not move["title"] or not move["url"]:
                 continue  # board draft: tracked silently, no message shape fits
-            messages.append(
-                format_status_change(
-                    number,
-                    move["title"],
-                    move["old_status"],
-                    str(colors.get(move["old_status"]) or ""),
-                    move["new_status"],
-                    str(colors.get(move["new_status"]) or ""),
-                    move["url"],
-                )
+            key = str(move["key"])
+            advanced[key] = dict(new_items[key])
+            steps.append(
+                {
+                    "key": key,
+                    "text": format_status_change(
+                        number,
+                        move["title"],
+                        move["old_status"],
+                        str(colors.get(move["old_status"]) or ""),
+                        move["new_status"],
+                        str(colors.get(move["new_status"]) or ""),
+                        move["url"],
+                    ),
+                    "state": _step_state(old_items, advanced, last_warning_at),
+                }
             )
         if idle_warning_due(idle_days, last_warning_at, now):
-            messages.append(format_idle_warning(now.date()))
             next_warning_at = now
-    new_state = {
+            steps.append(
+                {
+                    "key": "idle-warning",
+                    "text": format_idle_warning(now.date()),
+                    "state": _step_state(old_items, advanced, next_warning_at),
+                }
+            )
+    final_state = {
         "version": STATE_VERSION,
         "items": dict(new_items),
         "idle_warning_at": format_datetime(next_warning_at),
     }
-    return messages, new_state
+    return steps, final_state
+
+
+def plan_run(
+    state: Mapping | None,
+    new_items: Mapping,
+    idle_days: int,
+    now: datetime,
+    status_colors: Mapping[str, str] | None = None,
+) -> tuple[list[str], dict]:
+    """Pure decision core: ``(messages to send, new state to persist)``.
+
+    Thin wrapper over :func:`plan_delivery` (#204) that keeps the original
+    all-or-nothing contract (message texts and the final state only) for
+    callers that plan without delivering. See ``plan_delivery`` for the
+    semantics of baseline runs, message order and ``status_colors``.
+    """
+    steps, final_state = plan_delivery(state, new_items, idle_days, now, status_colors)
+    return [step["text"] for step in steps], final_state
 
 
 # --- GraphQL payload parsing ------------------------------------------------
@@ -504,11 +558,56 @@ def save_state(path: str | Path, state: Mapping) -> None:
     tmp_path.replace(state_path)
 
 
-# --- network (never called by the unit tests) -------------------------------
+# --- network (Telegram send retries are unit-tested through injected
+# seams -- no real traffic; the GraphQL helpers are exercised in CI only) ----
+
+# Delivery reliability (#204): bounded retries for transient send failures.
+SEND_ATTEMPTS = 3
+SEND_BACKOFF_SECONDS = 2.0
+RETRY_AFTER_CAP = 120.0
 
 
-def send_message(token: str, payload: Mapping, dry_run: bool = False) -> dict | None:
+def _parse_retry_after(raw: str) -> float | None:
+    """Telegram's ``parameters.retry_after`` (seconds) from a 429 body.
+
+    ``None`` when the body carries no usable value -- the caller then falls
+    back to the flat backoff.
+    """
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    params = body.get("parameters") if isinstance(body, Mapping) else None
+    value = params.get("retry_after") if isinstance(params, Mapping) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+    return None
+
+
+def retry_delay(error_code: int, error_body: str) -> float | None:
+    """Seconds to wait before retrying sendMessage (``None`` = permanent).
+
+    HTTP 429 honours the server's ``retry_after`` exactly (capped at
+    ``RETRY_AFTER_CAP`` so one flood wait cannot pin the CI job for hours);
+    5xx are transient with a flat backoff; every other code is permanent
+    (bad chat id, parse error -- retrying cannot help).
+    """
+    if error_code == 429:
+        return min(_parse_retry_after(error_body) or SEND_BACKOFF_SECONDS, RETRY_AFTER_CAP)
+    if 500 <= error_code < 600:
+        return SEND_BACKOFF_SECONDS
+    return None
+
+
+def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=None, sleep=None):
     """POST to Telegram sendMessage; return the response JSON (has message_id).
+
+    Transient failures retry up to ``SEND_ATTEMPTS`` attempts, each wait
+    chosen by :func:`retry_delay` (#204) -- a 429 sleeps the server's
+    ``retry_after`` before the next attempt. Exhausted retries and permanent
+    failures raise SystemExit; the caller keeps the per-message delivery
+    state around that boundary (:func:`deliver_messages`). ``opener`` /
+    ``sleep`` are test seams (production: urllib, time.sleep).
 
     Dry run: print the payload, send nothing, return ``None``. The request URL
     carries the bot token -- never echo it on failure.
@@ -517,23 +616,33 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False) -> dict | 
         print("dry-run payload:")
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return None
+    open_url = opener or urllib.request.urlopen
+    wait = sleep or time.sleep
     request = urllib.request.Request(
         f"{TELEGRAM_API}/bot{token}/sendMessage",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise SystemExit(f"sendMessage failed: HTTP {exc.code} {detail}") from None
-    except urllib.error.URLError as exc:
-        raise SystemExit(f"sendMessage failed: {exc.reason}") from None
-    if not body.get("ok"):
-        raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
-    return body
+    for attempt in range(1, SEND_ATTEMPTS + 1):
+        try:
+            with open_url(request, timeout=30) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            delay = retry_delay(exc.code, raw)
+            if delay is None or attempt == SEND_ATTEMPTS:
+                raise SystemExit(f"sendMessage failed: HTTP {exc.code} {raw[:300]}") from None
+            wait(delay)
+        except urllib.error.URLError as exc:
+            if attempt == SEND_ATTEMPTS:
+                raise SystemExit(f"sendMessage failed: {exc.reason}") from None
+            wait(SEND_BACKOFF_SECONDS)
+        else:
+            if not body.get("ok"):
+                raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
+            return body
+    raise SystemExit("sendMessage failed")  # unreachable: exits above
 
 
 def graphql(token: str, query: str, variables: Mapping | None = None) -> dict:
@@ -602,6 +711,20 @@ def _report(text: str, body: Mapping | None, chat_id: str, thread_id: str) -> No
         print(f"message_id={result.get('message_id')} chat={chat_id} thread={thread_id or '-'}")
 
 
+def deliver_messages(steps: list[dict], send, save) -> None:
+    """Deliver every planned step, persisting per-message progress (fixes #204).
+
+    ``send(text)`` delivers one message (reporting included) and ``save(state)``
+    persists that step's state -- called immediately after each success. A
+    failure inside ``send`` (after send_message's bounded retries) propagates
+    with every earlier message already recorded, so the next run resumes at
+    the first undelivered message instead of re-sending 1..k-1.
+    """
+    for step in steps:
+        send(step["text"])
+        save(step["state"])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Deterministic Telegram task-event notifications (#122)"
@@ -658,20 +781,27 @@ def main(argv: list[str] | None = None) -> int:
     new_items, status_colors = fetch_board_items(pat, owner, project_number)
     last_activity = fetch_repo_activity(pat, repository)
     idle_days = idle_days_between(last_activity, now.date()) if last_activity else 0
-    messages, new_state = plan_run(state, new_items, idle_days, now, status_colors)
+    steps, final_state = plan_delivery(state, new_items, idle_days, now, status_colors)
 
     prev = "baseline" if state is None else str(len(state.get("items") or {}))
     print(
         f"board items: {len(new_items)} (previous: {prev}); "
-        f"idle days: {idle_days}; messages: {len(messages)}"
+        f"idle days: {idle_days}; messages: {len(steps)}"
     )
-    for text in messages:
+
+    def send_one(text: str) -> None:
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
         _report(text, body, chat_id, thread_id)
+
+    def persist_step(step_state: Mapping) -> None:
+        if not dry_run:  # dry runs leave state untouched, by design
+            save_state(state_path, step_state)
+
+    deliver_messages(steps, send_one, persist_step)
     if dry_run:
         print("dry-run: nothing sent, state untouched")
         return 0
-    save_state(state_path, new_state)
+    save_state(state_path, final_state)  # only reached when ALL messages landed
     return 0
 
 
