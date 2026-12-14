@@ -15,7 +15,7 @@ anywhere once a KB is initialized.
 | Command | Purpose | Key flags |
 | --- | --- | --- |
 | `add <path\|dir\|URL>` | Ingest documents | `--from-pageindex-cloud` |
-| `query <question>` | One-off question | `--save`, `--raw` |
+| `query <question>` | One-off question | `--save` |
 | `remove <id>` | Delete a document | `--keep-raw`, `--keep-empty`, `--dry-run`, `--yes` |
 | `recompile [doc]` | Re-run the compile pipeline | `--all`, `--dry-run`, `--yes`, `--refresh-schema` |
 | `lint` | Check wiki integrity | `--fix` |
@@ -58,14 +58,13 @@ is what produced [`sample-wiki/`](sample-wiki/) in this folder.
 ```bash
 openkb query "What are the main contributions of this paper?"
 openkb query "Compare the two training objectives" --save
-openkb query "How does this KB work?" --raw | less
+openkb query "How does this KB work?" | less
 ```
 
 - `--save` writes the answer to `wiki/explorations/<slug>.md` with a `query:`
   frontmatter field, so good answers become part of the wiki.
-- `--raw` prints raw Markdown (no rich rendering) — useful for piping.
 - Output streams in a terminal and switches to a plain final answer when piped or
-  redirected, so it's safe in scripts.
+  redirected, so it's safe in scripts. The answer is plain Markdown either way.
 
 > **See it:** a real `--save` result is in
 > [`sample-wiki/explorations/`](sample-wiki/explorations/).

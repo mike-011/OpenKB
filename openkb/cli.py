@@ -1553,15 +1553,8 @@ def fts_search_cmd(ctx, fts_query, limit):
 @cli.command()
 @click.argument("question")
 @click.option("--save", is_flag=True, default=False, help="Save the answer to wiki/explorations/.")
-@click.option(
-    "--raw",
-    "raw",
-    is_flag=True,
-    default=False,
-    help="Show raw markdown source instead of rendered output (keeps tool-call colors).",
-)
 @click.pass_context
-def query(ctx, question, save, raw):
+def query(ctx, question, save):
     """Query the knowledge base with QUESTION."""
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -1576,7 +1569,7 @@ def query(ctx, question, save, raw):
 
     stream = _stream_to_tty()
     try:
-        answer = asyncio.run(run_query(question, kb_dir, model, stream=stream, raw=raw))
+        answer = asyncio.run(run_query(question, kb_dir, model, stream=stream))
         if not stream and answer:
             click.echo(answer)
     except Exception as exc:
@@ -2656,15 +2649,8 @@ async def iter_recompile(
     default=False,
     help="Disable colored output.",
 )
-@click.option(
-    "--raw",
-    "raw",
-    is_flag=True,
-    default=False,
-    help="Show raw markdown source instead of rendered output (keeps prompt and tool-call colors).",
-)
 @click.pass_context
-def chat(ctx, resume, list_sessions_flag, delete_id, no_color, raw):
+def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
     """Start an interactive chat with the knowledge base."""
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -2733,7 +2719,7 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color, raw):
     from openkb.agent.chat import run_chat
 
     try:
-        asyncio.run(run_chat(kb_dir, session, no_color=no_color, raw=raw))
+        asyncio.run(run_chat(kb_dir, session, no_color=no_color))
     except Exception as exc:
         click.echo(f"[ERROR] Chat failed: {exc}")
 
