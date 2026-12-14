@@ -58,6 +58,44 @@ def test_init_creates_structure(tmp_path):
         )
 
 
+def test_init_writes_gitignore_for_env(tmp_path):
+    # Refresh tokens are auto-written to <kb>/.env, so init must keep that
+    # file out of version control (#246).
+    runner = CliRunner()
+    with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
+        result = runner.invoke(cli, ["init"], input="\n\n")
+        assert result.exit_code == 0
+        from pathlib import Path
+
+        assert ".env" in Path(".gitignore").read_text(encoding="utf-8").splitlines()
+
+
+def test_init_appends_env_to_an_existing_gitignore(tmp_path):
+    runner = CliRunner()
+    with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
+        from pathlib import Path
+
+        Path(".gitignore").write_text("# kb scratch\nnotes.tmp\n", encoding="utf-8")
+        result = runner.invoke(cli, ["init"], input="\n\n")
+        assert result.exit_code == 0
+        assert Path(".gitignore").read_text(encoding="utf-8").splitlines() == [
+            "# kb scratch",
+            "notes.tmp",
+            ".env",
+        ]
+
+
+def test_initialize_kb_writes_gitignore_for_env(tmp_path, monkeypatch):
+    # The REST mirror of `openkb init` writes .env too, so it gets the same
+    # .gitignore (#246).
+    monkeypatch.chdir(tmp_path)
+    with patch("openkb.cli.register_kb"):
+        from openkb.cli import initialize_kb
+
+        initialize_kb(tmp_path / "kb")
+    assert ".env" in (tmp_path / "kb" / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+
 def test_init_schema_content(tmp_path):
     runner = CliRunner()
     with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):

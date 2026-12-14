@@ -124,6 +124,26 @@ def test_state_refuses_a_credential(tmp_path):
     assert read_state(kb) == {}
 
 
+def test_state_refuses_a_credential_with_quotes(tmp_path):
+    # json.dumps escapes a double quote inside strings, so a raw substring
+    # scan of the serialized document misses this secret (#246).
+    secret = "tok" + chr(34) + "-quoted" + chr(34) + "-9"
+    kb = _kb(tmp_path)
+    with pytest.raises(SecretInStateError):
+        update_state(kb, "papers", {"error": "leaked " + secret}, secrets=[secret])
+    assert read_state(kb) == {}
+
+
+def test_state_refuses_a_non_ascii_credential(tmp_path):
+    # json.dumps escapes non-ASCII to \\uXXXX by default, so a raw substring
+    # scan of the serialized document misses this secret (#246).
+    secret = "\u0441\u0435\u043a\u0440\u0435\u0442-\u0442\u043e\u043a\u0435\u043d-7"
+    kb = _kb(tmp_path)
+    with pytest.raises(SecretInStateError):
+        update_state(kb, "papers", {"error": "leaked " + secret}, secrets=[secret])
+    assert read_state(kb) == {}
+
+
 def test_state_write_times_out_while_add_holds_the_lock(tmp_path):
     assert LOCK_TIMEOUT_SECONDS == 30
     kb = _kb(tmp_path)
