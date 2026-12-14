@@ -11,6 +11,11 @@ docs/golden-principles.md#change-discipline):
 1. subject is conventional — ``type(scope)?: description``;
 2. the message references a ticket — ``Refs #N`` / ``Fixes #N``.
 
+The one documented exception (CONTRIBUTING.md "Dependency updates",
+review round 1 finding 1): dependency pull requests are exempt from rule 2
+— the pull request itself is the record — so CI runs the lint with
+``--tickets optional`` for them. Rule 1 applies there too.
+
 Regression grounding: review #162 (GitHub #164) found commits 463ca1e
 ("Fork: OpenKB CE by sysadmins") and 8f74bdf ("Reorder title and link
 format in README") with non-conventional subjects and no ticket reference
@@ -194,6 +199,81 @@ def test_pr_title_flag_takes_precedence_over_env(monkeypatch, capsys):
     assert "OK" in capsys.readouterr().out
 
 
-def test_nothing_to_lint_is_a_usage_error(capsys):
-    with pytest.raises(SystemExit):
+def test_nothing_to_lint_is_a_usage_error(monkeypatch):
+    # Re-contracted (review round 1 finding 2): assert the documented exit
+    # code 2 and clear PR_TITLE so a shell with it exported cannot turn this
+    # usage error into a title lint.
+    monkeypatch.delenv("PR_TITLE", raising=False)
+    with pytest.raises(SystemExit) as excinfo:
         cl.main([])
+    assert excinfo.value.code == 2
+
+
+# --------------------------------- dependency-PR ticket exemption (round 1)
+
+# Review round 1, finding 1: CONTRIBUTING.md "Dependency updates" documents
+# dependency pull requests as the one exception to the ticket rule ("the
+# pull request itself is the record"), and the flow merges them on their own.
+# The gate must honor that: `--tickets optional` (how CI runs it for
+# `dependabot[bot]` PRs) skips rule 2 only — rule 1 and the PR-title rule
+# still apply.
+
+_DEPENDABOT_SUBJECT = "chore(deps): bump the python group with 22 updates"
+
+
+def test_tickets_optional_skips_the_ticket_rule():
+    assert cl.lint_commit(_DEPENDABOT_SUBJECT, "", require_ticket=False) == []
+
+
+def test_tickets_optional_still_applies_the_subject_rule():
+    problems = cl.lint_commit(_OFFENDER_SUBJECT_FORK, "", require_ticket=False)
+    assert problems and "conventional" in problems[0]
+    assert not any("ticket" in p for p in problems)
+
+
+def test_tickets_required_is_the_default():
+    problems = cl.lint_commit("fix(x): y", "")
+    assert any("ticket" in p for p in problems)
+
+
+def test_dependency_pull_request_range_passes_without_tickets(tmp_path, monkeypatch, capsys):
+    # The real dependabot commit subject shape (PRs #149-#158): no ticket
+    # reference exists for these, by policy.
+    repo = _init_repo(tmp_path)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", _DEPENDABOT_SUBJECT)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "chore(deps): bump vite from 1.0.0 to 2.0.0")
+    monkeypatch.chdir(repo)
+    rc = cl.main(["--tickets", "optional", "--range", "HEAD"])
+    assert rc == 0
+    assert "OK" in capsys.readouterr().out
+
+
+def test_tickets_optional_still_rejects_bad_subjects_in_the_range(tmp_path, monkeypatch, capsys):
+    repo = _init_repo(tmp_path)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", _OFFENDER_SUBJECT_FORK)
+    monkeypatch.chdir(repo)
+    rc = cl.main(["--tickets", "optional", "--range", "HEAD"])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "conventional" in out
+    # The ticket RULE must not fire (the static remediation footer always
+    # mentions the word "ticket", so assert the violation phrase instead).
+    assert "no ticket reference" not in out
+
+
+def test_default_range_still_requires_tickets(tmp_path, monkeypatch, capsys):
+    repo = _init_repo(tmp_path)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", _DEPENDABOT_SUBJECT)
+    monkeypatch.chdir(repo)
+    rc = cl.main(["--range", "HEAD"])
+    assert rc == 1
+    assert "ticket" in capsys.readouterr().out
+
+
+def test_tickets_flag_rejects_unknown_values():
+    # Pins the flag surface to the two documented modes. Note: this passes
+    # even before the fix (argparse rejects any unknown flag with exit 2) —
+    # it guards the choices list of the implemented flag, not the fix itself.
+    with pytest.raises(SystemExit) as excinfo:
+        cl.main(["--tickets", "sometimes", "--pr-title", "docs: x"])
+    assert excinfo.value.code == 2
