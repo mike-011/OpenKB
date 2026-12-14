@@ -1,7 +1,7 @@
 """Google Drive list and download.
 
-The API client is imported only when a real backend is built. Tests pass a
-fake client and never import the SDK.
+The API client is imported only when a real backend is built. Tests build
+the real client against a stub SDK installed in ``sys.modules``.
 """
 
 from __future__ import annotations
