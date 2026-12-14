@@ -34,6 +34,7 @@ fictional domains, LAN 192.168.0.x) -- never this repo's real infrastructure.
 from __future__ import annotations
 
 import importlib.util
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -582,3 +583,67 @@ def test_state_roundtrip(tmp_path):
 
 def test_load_state_missing_file_is_baseline(tmp_path):
     assert te.load_state(tmp_path / "absent.json") is None
+
+
+# --- pick_issue_status on real input shapes (#215) --------------------------
+# The callers pass fetch_board_items() items (parse_board_snapshot() output)
+# and raw GraphQL project items. The old single {} case never entered the
+# loop body; every shape a producer actually emits returned (None, None).
+
+
+def test_pick_issue_status_reads_parse_board_snapshot_items():
+    data = _response([_node(KEY_ONE)])
+    items = te.parse_board_snapshot(data)
+    colors = te.parse_status_colors(data)
+    assert te.pick_issue_status(items, colors, 7) == (BOARD, "GREEN")
+
+
+def test_pick_issue_status_without_number_match_is_none():
+    data = _response([_node(KEY_ONE)])
+    items = te.parse_board_snapshot(data)
+    assert te.pick_issue_status(items, te.parse_status_colors(data), 99) == (None, None)
+
+
+def test_pick_issue_status_item_without_column_is_none():
+    data = _response([_node(KEY_ONE, status=None)])
+    items = te.parse_board_snapshot(data)
+    assert te.pick_issue_status(items, te.parse_status_colors(data), 7) == (None, None)
+
+
+def test_pick_issue_status_color_absent_from_palette_is_empty():
+    data = _response([_node(KEY_ONE)])
+    items = te.parse_board_snapshot(data)
+    assert te.pick_issue_status(items, {}, 7) == (BOARD, "")
+
+
+def test_pick_issue_status_reads_raw_graphql_nodes():
+    assert te.pick_issue_status({KEY_ONE: _node(KEY_ONE)}, PALETTE, 7) == (BOARD, "GREEN")
+
+
+# --- main(): the new-issue status line end to end (#215) --------------------
+# Regression: with issue #7 in Backlog on the board, the payload must end in
+# "🟢 Backlog" -- the old lookup returned (None, None) for every
+# fetch_board_items() shape and emitted "⚪ no status" (the workflow sets
+# OPENKB_COMMON_PAT, so the lookup runs in production).
+
+
+def _no_network(*args, **kwargs):
+    raise AssertionError("tests must never touch the network")
+
+
+def test_main_new_issue_dry_run_reports_the_board_status(monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    monkeypatch.setenv("OPENKB_COMMON_PAT", "FAKE_PAT_0000")
+    monkeypatch.setenv("ISSUE_NUMBER", "7")
+    monkeypatch.setenv("ISSUE_TITLE", TITLE_ONE)
+    monkeypatch.setenv("ISSUE_URL", URL_ONE)
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(te, "graphql", _no_network)
+    monkeypatch.setattr(
+        te, "fetch_board_items", lambda token, owner, number: ({KEY_ONE: _item()}, PALETTE)
+    )
+    assert te.main(["new-issue", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"\U0001f195 New issue:\n{ANCHOR_ONE}\n\n\U0001f7e2 Backlog" in out
+    assert "\u26aa no status" not in out
+    assert out.rstrip().endswith("\U0001f7e2 Backlog")
