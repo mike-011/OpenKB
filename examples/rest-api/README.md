@@ -87,12 +87,35 @@ Common status codes across all endpoints:
 - `400` — invalid request body, unknown `kb`, or a KB that isn't an OpenKB dir
   (missing `.openkb/` or `wiki/`).
 - `401` — missing or wrong bearer token (only when `OPENKB_API_TOKEN` is set).
+- `403` — state-changing request carrying a foreign `Origin` header (see
+  [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
 - `500` — server error.
 
 All JSON endpoints use `Content-Type: application/json`. `/api/v1/add` is the
 only `multipart/form-data` endpoint.
+
+### Cross-site request forgery (Origin check)
+
+A `multipart/form-data` POST is a browser *simple* request: a foreign web
+page can send one with no CORS preflight, so the request executes even
+though the response is unreadable — any website could plant a document and
+trigger a compile. To close that hole, every state-changing request
+(`POST`/`PUT`/`PATCH`/`DELETE`) whose `Origin` header is foreign is refused
+with `403` before any handler runs:
+
+- requests with **no** `Origin` header (curl, scripts, server-to-server) pass
+  — there is nothing ambient for a browser to forge;
+- **same-origin** requests pass (the `Origin` host matches the request
+  `Host`), so the bundled Workbench keeps working;
+- origins listed **explicitly** in `OPENKB_CORS_ORIGINS` pass — a remote
+  front end must be listed there by its exact origin;
+- a `*` wildcard does **not** count: CORS `*` widens response reading only
+  and grants no state-changing trust. A deployment that really does serve a
+  cross-origin front end lists its exact origin(s) instead.
+
+`GET`/`HEAD`/`OPTIONS` and WebSocket traffic are not affected.
 
 ### Streaming (SSE)
 

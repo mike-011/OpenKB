@@ -33,6 +33,7 @@ from openkb.api_models import (
     RemoveRequest,
     SkillRequest,
 )
+from openkb.api_security import configured_cors_origins
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -60,17 +61,7 @@ MAX_UPLOAD_REQUEST_BYTES = int(
 
 def _configure_cors(app: FastAPI) -> None:
     """Allow browser frontends to call the API (configurable via env)."""
-    raw = os.environ.get("OPENKB_CORS_ORIGINS", "")
-    wildcard = raw.strip() == "*"
-    if wildcard:
-        origins = ["*"]
-    else:
-        origins = [o.strip() for o in raw.split(",") if o.strip()] or [
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:7566",
-            "http://127.0.0.1:7566",
-        ]
+    origins, wildcard = configured_cors_origins()
     # A wildcard origin with credentials is insecure: any site can issue
     # credentialed cross-origin requests. Reject this combination by forcing
     # credentials off for wildcards, which still allows unauthenticated
