@@ -453,13 +453,19 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     api_key = _resolve_env("LLM_API_KEY")
     base_url = _resolve_env("OPENAI_API_BASE")
 
-    # Local-first convenience (#49): when nothing is configured at all,
-    # probe once per process for a local LLM server. Cloud users (any key
-    # or base set) never pay the probe.
+    # Local-first convenience (#49), hardened for #238: auto-detect runs only
+    # for an evidently local setup (an explicitly local model or the
+    # OPENKB_LOCAL_AUTODETECT opt-in) and never alongside a cloud credential,
+    # so a probed base is never paired with a cloud key. Probe response bodies
+    # are validated in local_server.detect_local_api_base.
     if api_key is None and base_url is None:
-        from openkb.local_server import detect_local_api_base
+        from openkb.local_server import detect_local_api_base_if_allowed
 
-        base_url = detect_local_api_base()
+        base_url = detect_local_api_base_if_allowed(
+            model=str(resolve_effective_config(kb_dir)[0].get("model") or ""),
+            autodetect=_resolve_env("OPENKB_LOCAL_AUTODETECT"),
+            env_sources=(kb_values, os.environ, global_values),
+        )
 
     extra_headers: dict[str, str] = {}
     timeout: float | None = None
