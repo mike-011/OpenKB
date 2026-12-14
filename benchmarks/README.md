@@ -34,8 +34,10 @@ name counts only in date position, directly beside a number; the modal "may"
 never becomes a 5), times
 (02:00 = 2:00); a fact matches when its tokens sit inside ONE sentence;
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
-tokens like «щопʼятниці»). Sabotage-proven: inverting the matcher fails the
-judge tests.
+tokens like «щопʼятниці»); a page citation matches the file stem as a whole
+page name (wikilink, path or bare mention) — a stem inside a longer name
+(`backup-rotation-policy`) is not a citation. Sabotage-proven: inverting the
+matcher fails the judge tests.
 
 ## Usage
 

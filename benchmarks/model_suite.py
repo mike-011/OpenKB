@@ -386,11 +386,17 @@ def answer_cites(answer: str, expect_pages: list[str]) -> list[str]:
     """Return expected pages the answer grounds itself in.
 
     OpenKB answers cite wiki pages as ``[[summaries/<stem>]]``, not the raw
-    filename — match on the bare file stem.
+    filename — match the bare file stem as a whole page name (wikilink,
+    path/filename or standalone mention). A stem inside a longer name
+    (``backup-rotation-policy``, ``server-setups``) is not a citation (#220).
     """
     answer_l = answer.lower()
     stems = {p: (p[:-3] if p.endswith(".md") else p).lower() for p in expect_pages}
-    return [p for p, stem in stems.items() if stem in answer_l]
+    return [
+        p
+        for p, stem in stems.items()
+        if re.search(rf"(?<![\w-]){re.escape(stem)}(?![\w-])", answer_l)
+    ]
 
 
 REFUSAL_MARKERS = (
