@@ -56,7 +56,8 @@ logged, committed or put in the repo. The environment URL is a private LAN
 address: it may exist ONLY in the secret value and in the Telegram message
 text sent to the private chat, never in repo files, issue/PR bodies or
 comments, commit messages or CI logs. Every printed byte (preview, dry-run
-payload) therefore masks it via ``redact`` -- see
+payload) therefore masks it via ``redact`` -- raw AND HTML-escaped forms
+(#253) -- see
 ``test_printed_output_masks_env_url_while_payload_carries_it``.
 """
 
@@ -199,11 +200,19 @@ def resolve_environment(
 
 
 def redact(text: str, *secret_values: str) -> str:
-    """Mask every environment URL in anything that gets printed or logged."""
+    """Mask every environment URL in anything that gets printed or logged.
+
+    Both the raw value and its HTML-escaped form are masked (#253): the
+    message text is escaped for Telegram's HTML parse mode, so a URL carrying
+    ``&`` reaches the preview as ``&amp;``-text -- masking only the raw form
+    would leak it into the CI logs. The escaped form is replaced first so the
+    two replacements cannot interfere with each other.
+    """
     for secret_value in secret_values:
         value = (secret_value or "").strip()
         if value:
-            text = text.replace(value, REDACTED)
+            for form in (escape_html(value), value):
+                text = text.replace(form, REDACTED)
     return text
 
 

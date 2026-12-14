@@ -159,8 +159,8 @@ otherwise each notification would trigger the next one forever.
   3. Nowhere else: **not** in repo files, **not** in issue/PR bodies or
      comments, **not** in commit messages, **not** in CI logs. Logs are
      public, so every printed byte (preview, dry-run JSON, warnings) passes
-     through `redact()`, which masks the dev and prod values as
-     `<ENV URL masked …>`; the unit test
+     through `redact()`, which masks the dev and prod values — both raw and
+     HTML-escaped forms (#253) — as `<ENV URL masked …>`; the unit test
      `test_printed_output_masks_env_url_while_payload_carries_it` pins the
      split (payload carries it, stdout masks it).
 - Target `chat_id` / `message_thread_id` are set in the workflow's `env` block
