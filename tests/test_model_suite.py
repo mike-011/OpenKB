@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from benchmarks import model_suite as ms
 
 
@@ -136,6 +138,37 @@ class TestNormalizeFacts:
         text = "Konserwacja zapasowa odbywa się w soboty o 03:00 czasu warszawskiego."
         fact = next(f for f in ms.FACTS if f["id"] == "pl-konserwacja-sat-0300")
         assert ms.fact_in_text(text, fact["needles"])
+
+
+class TestDottedQuadFacts:
+    """Dotted-quad addresses (fact ip-monitor, #217): the tokenizer must keep
+    the address in ONE token and quads must match exactly, like numbers."""
+
+    def test_dotted_quad_tokenizes_as_one_token(self):
+        toks = ms.normalize_tokens("The monitoring server runs on 192.168.0.137.")
+        assert "192.168.0.137" in toks
+        assert "168" not in toks
+
+    def test_ip_monitor_fact_matches_address_sentence(self):
+        text = "The monitoring server runs on 192.168.0.137."
+        fact = next(f for f in ms.FACTS if f["id"] == "ip-monitor")
+        assert ms.fact_in_text(text, fact["needles"])
+
+    def test_ip_monitor_other_address_does_not_match(self):
+        text = "The monitoring server runs on 192.168.0.203."
+        fact = next(f for f in ms.FACTS if f["id"] == "ip-monitor")
+        assert not ms.fact_in_text(text, fact["needles"])
+
+    def test_quad_prefix_does_not_match_longer_address(self):
+        # Quads are atomic like numbers: "192.168.0.1" != "192.168.0.137".
+        assert not ms.fact_in_text("Host 192.168.0.137 answers ping.", [["192.168.0.1"]])
+
+    @pytest.mark.parametrize("fact", ms.FACTS, ids=[f["id"] for f in ms.FACTS])
+    def test_every_fact_matches_its_own_fixture(self, fact):
+        # A fact that cannot match its own source fixture can never be
+        # retained: "Retention (N)" silently degrades to (N-1) for every
+        # model (#217). One test per fact keeps failures granular.
+        assert ms.fact_in_text(ms.FIXTURES[fact["src"]], fact["needles"])
 
 
 class TestReport:
