@@ -44,6 +44,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
+- **Exit code:** `0` when every file was added or skipped; `1` when any file
+  failed or was left partial (`Failed:` in the batch summary) — and when a URL
+  could not be fetched.
 
 Compiling [`../docs/attention-is-all-you-need.pdf`](../docs/attention-is-all-you-need.pdf)
 is what produced [`sample-wiki/`](sample-wiki/) in this folder.

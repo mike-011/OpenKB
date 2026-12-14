@@ -1335,6 +1335,10 @@ def add(ctx, path, from_pageindex_cloud):
     If ``auto_delete_added_files`` is enabled in config.yaml, files are
     automatically deleted after ingestion (both on successful addition and
     on skip/duplicate).
+
+    Exit code is 0 when every file was added or skipped, and 1 when any file
+    failed or was left ``added_partial`` (both count under "Failed:" in the
+    batch summary) — and when a URL could not be fetched.
     """
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -1347,7 +1351,7 @@ def add(ctx, path, from_pageindex_cloud):
             click.echo("Provide either PATH or --from-pageindex-cloud, not both.")
             return
         outcome = import_from_pageindex_cloud(from_pageindex_cloud, kb_dir)
-        if outcome == "failed":
+        if outcome in ("failed", "added_partial"):
             ctx.exit(1)
         return
 
@@ -1370,7 +1374,8 @@ def add(ctx, path, from_pageindex_cloud):
         if looks_like_url(path):
             fetched = fetch_url_to_raw(path, kb_dir)
             if fetched is None:
-                return
+                ctx.exit(1)
+                return  # unreachable — narrows `fetched` for type checkers
             outcome = add_single_file(fetched, kb_dir)
             # Only clean up on dedup-skip. On "failed" we keep the file so
             # the user can retry (e.g. transient LLM error during compile)
@@ -1380,6 +1385,8 @@ def add(ctx, path, from_pageindex_cloud):
                 fetched.unlink(missing_ok=True)
             else:
                 _delete_if_auto_cleanup_enabled(fetched, outcome, config)
+            if outcome in ("failed", "added_partial"):
+                ctx.exit(1)
             return
 
         target = Path(path)
@@ -1418,6 +1425,11 @@ def add(ctx, path, from_pageindex_cloud):
         if dirs_deleted > 0:
             summary += f", Empty dirs cleaned: {dirs_deleted}"
         click.echo(f"\n\nSummary: {summary}")
+        # The exit code must agree with the printed summary: anything counted
+        # under "Failed:" (hard failures and added_partial leftovers) is a
+        # non-zero run.
+        if failed:
+            ctx.exit(1)
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             click.echo(
@@ -1427,6 +1439,8 @@ def add(ctx, path, from_pageindex_cloud):
             return
         outcome = add_single_file(target, kb_dir)
         _delete_if_auto_cleanup_enabled(target, outcome, config)
+        if outcome in ("failed", "added_partial"):
+            ctx.exit(1)
 
 
 def _stream_to_tty() -> bool:
