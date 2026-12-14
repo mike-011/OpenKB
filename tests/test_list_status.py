@@ -119,6 +119,56 @@ class TestListCommand:
         assert "Entities:" not in result.output
         assert "Entities (" not in result.output
 
+    def test_list_marks_partial_documents(self, tmp_path):
+        """(#224) Documents registered with the ``partial`` state are listed
+        with their state and the number of missing updates — pre-#224 they
+        were invisible to `openkb list` entirely."""
+        kb_dir = _setup_kb(tmp_path)
+        hashes = {
+            "abc123": {"name": "paper.pdf", "type": "pdf"},
+            "def456": {
+                "name": "notes.md",
+                "type": "md",
+                "status": "partial",
+                "missing_concepts": ["alpha", "beta"],
+                "missing_entities": ["ada"],
+            },
+        }
+        (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(hashes))
+
+        runner = CliRunner()
+        with patch("openkb.cli._find_kb_dir", return_value=kb_dir):
+            result = runner.invoke(cli, ["list"])
+
+        assert "Status" in result.output
+        assert "partial (3 missing)" in result.output
+
+
+class TestGetKbListPartialState:
+    def test_get_kb_list_exposes_partial_state(self, tmp_path):
+        """(#224) The REST ``/list`` inventory carries the registered state so
+        API clients can see — and target — partial documents."""
+        kb_dir = _setup_kb(tmp_path)
+        hashes = {
+            "abc123": {"name": "paper.pdf", "type": "pdf"},
+            "def456": {
+                "name": "notes.md",
+                "type": "md",
+                "status": "partial",
+                "missing_concepts": ["alpha"],
+                "missing_entities": [],
+            },
+        }
+        (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(hashes))
+
+        from openkb.cli import get_kb_list
+
+        docs = {d["name"]: d for d in get_kb_list(kb_dir)["documents"]}
+        assert docs["notes.md"]["status"] == "partial"
+        assert docs["notes.md"]["missing_concepts"] == ["alpha"]
+        assert docs["notes.md"]["missing_entities"] == []
+        assert docs["paper.pdf"]["status"] == "complete"
+
 
 class TestStatusCommand:
     def test_status_no_kb(self, tmp_path):

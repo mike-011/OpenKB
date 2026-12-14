@@ -26,7 +26,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import litellm
 
@@ -42,6 +42,35 @@ from openkb.locks import atomic_write_text
 from openkb.schema import INDEX_SEED, get_agents_md
 
 logger = logging.getLogger(__name__)
+
+
+class CompileOutcome(NamedTuple):
+    """Result of one compile pass over a document (#224).
+
+    ``complete`` is ``True`` iff every planned concept/entity update was
+    written (after the deferred retry sweep). When it is ``False``, the
+    sanitized slugs of the updates that never generated are listed in
+    ``missing_concepts`` / ``missing_entities`` — both may be empty when the
+    failure happened before the plan was known (e.g. an unparseable plan),
+    i.e. "missing but unnamed".
+
+    The registry records this on the document's entry (``status: "partial"``
+    plus the two slug lists), which is what makes ``list``/``remove``/
+    ``recompile`` and a targeted retry work on partial documents.
+
+    Truthiness mirrors ``complete`` so ``if compile_ok:`` call sites keep
+    their pre-#224 meaning. Legacy returns (``None`` = nothing planned,
+    bare ``bool`` from old test doubles) are coerced by
+    ``openkb.cli._normalize_compile_outcome``.
+    """
+
+    complete: bool
+    missing_concepts: list[str]
+    missing_entities: list[str]
+
+    def __bool__(self) -> bool:
+        return self.complete
+
 
 # ---------------------------------------------------------------------------
 # Prompt templates
@@ -1979,7 +2008,7 @@ async def _compile_concepts(
     rewrite_summary: bool = False,
     entity_types: list[str] | None = None,
     bundle=None,
-) -> bool:
+) -> CompileOutcome | None:
     """Shared Steps 2-4: concepts plan → generate/update → index.
 
     Uses ``_CONCEPTS_PLAN_USER`` to get a plan with create/update/related
@@ -1989,10 +2018,11 @@ async def _compile_concepts(
     summary is rewritten by the LLM after concepts are finalized so its
     wikilinks reflect the actual concept pages on disk.
 
-    Returns ``True`` when every planned concept and entity was written
-    (after the deferred retry sweep), ``False`` if any are still missing —
-    the caller uses this to decide whether the source document can be
-    considered fully compiled.
+    Returns a :class:`CompileOutcome` — ``complete=True`` when every planned
+    concept and entity was written (after the deferred retry sweep), and the
+    missing slugs named when any are still absent (#224). ``None`` (the
+    plan-call context-window fallback path) means nothing was planned, which
+    callers treat as complete.
     """
     source_file = f"summaries/{doc_name}.md"
 
@@ -2106,7 +2136,8 @@ async def _compile_concepts(
         _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
         # Unparseable plan output means nothing was even attempted — treat as
         # incomplete (not a "nothing to do" success) so the caller retries.
-        return False
+        # The missing slugs are unknown (the plan never parsed), hence empty.
+        return CompileOutcome(False, [], [])
 
     # Fallback: if LLM returns a flat list, treat all items as "create".
     # The new plan contract nests concepts under a "concepts" key alongside
@@ -2128,7 +2159,7 @@ async def _compile_concepts(
         _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
         # Same as above: a scalar plan is a malformed-response case, not a
         # deliberate "no concepts here" plan — treat as incomplete.
-        return False
+        return CompileOutcome(False, [], [])
 
     if isinstance(parsed, list):
         plan = {"create": _filter_concept_items(parsed, "list"), "update": [], "related": []}
@@ -2215,7 +2246,7 @@ async def _compile_concepts(
         # were planned and all got dropped as malformed (original_total > 0,
         # already warned above), that's real content loss — report incomplete
         # so the caller retries instead of silently accepting it.
-        return original_total == 0
+        return CompileOutcome(original_total == 0, [], [])
 
     # Build the whitelist of valid wikilink targets the LLM may emit. It
     # combines what already exists on disk with what *this* round will
@@ -2713,12 +2744,28 @@ async def _compile_concepts(
         entity_meta=entity_meta,
     )
 
-    # True only if every planned concept and entity survived the retry sweep
-    # above. Callers (compile_short_doc/compile_long_doc → add_single_file)
-    # use this to avoid registering the source hash / deleting the raw file
-    # when some planned updates are still missing, so the next `openkb add`
-    # of the same file retries them instead of silently losing them.
-    return len(pending_writes) >= total and len(entity_pending) >= etotal
+    # Complete only if every planned concept and entity survived the retry
+    # sweep above. Callers (compile_short_doc/compile_long_doc →
+    # add_single_file) use this to carry the ``partial`` registered state
+    # (#224) when some planned updates are still missing, so the document
+    # stays visible to list/remove/recompile and a targeted retry can
+    # converge the missing pieces instead of silently losing them. The
+    # missing slugs are the plan items whose generation failed twice.
+    missing_concepts = [
+        _sanitize_concept_name(item["name"])
+        for (kind, item), r in zip(concept_task_items, results)
+        if isinstance(r, Exception)
+    ]
+    missing_entities = [
+        _sanitize_concept_name(item["name"])
+        for (kind, item), r in zip(entity_task_items, entity_results)
+        if isinstance(r, Exception)
+    ]
+    return CompileOutcome(
+        len(pending_writes) >= total and len(entity_pending) >= etotal,
+        missing_concepts,
+        missing_entities,
+    )
 
 
 async def compile_short_doc(
@@ -2728,14 +2775,16 @@ async def compile_short_doc(
     model: str,
     max_concurrency: int = DEFAULT_COMPILE_CONCURRENCY,
     bundle=None,
-) -> bool:
+) -> CompileOutcome | None:
     """Compile a short document using a multi-step LLM pipeline with caching.
 
     Step 1: Build base context A (schema + doc content), generate summary.
     Steps 2-4: Delegated to ``_compile_concepts``.
 
-    Returns ``True`` iff every planned concept/entity update was written
-    (see ``_compile_concepts``); ``False`` signals a partial compile.
+    Returns a :class:`CompileOutcome` whose ``complete`` is True iff every
+    planned concept/entity update was written (see ``_compile_concepts``);
+    ``complete=False`` (with the missing slugs named) signals a partial
+    compile. ``None`` = LLM ingestion skipped (unprocessable stub written).
     """
     from openkb.config import resolve_effective_config
 
@@ -2850,14 +2899,16 @@ async def compile_long_doc(
     doc_description: str = "",
     max_concurrency: int = DEFAULT_COMPILE_CONCURRENCY,
     bundle=None,
-) -> bool:
+) -> CompileOutcome | None:
     """Compile a long (PageIndex) document's concepts and index.
 
     The summary page is already written by the indexer. This function
     generates concept pages and updates the index.
 
-    Returns ``True`` iff every planned concept/entity update was written
-    (see ``_compile_concepts``); ``False`` signals a partial compile.
+    Returns a :class:`CompileOutcome` whose ``complete`` is True iff every
+    planned concept/entity update was written (see ``_compile_concepts``);
+    ``complete=False`` (with the missing slugs named) signals a partial
+    compile (#224).
     """
     from openkb.config import resolve_effective_config
 

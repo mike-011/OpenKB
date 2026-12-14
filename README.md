@@ -228,6 +228,15 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 
 </details>
 
+**Partial compiles.** A compile can finish with some planned concept/entity
+updates still missing (after the built-in retries). The document is then
+registered with the `partial` state: `openkb list` shows `partial (N missing)`
+in its Status column, `openkb remove` and `openkb recompile` treat it like any
+other document, and a targeted retry — re-adding the file, re-running the
+import, or `openkb recompile <doc>` — re-runs just the document's compile (no
+re-conversion, no re-indexing) until a pass completes. The registry entry
+records which concept/entity updates are still missing along the way.
+
 → **Example:** the everyday loop walked through end to end — [`examples/commands/`](examples/commands/).
 
 ## Layer 2: 💡 Generators — turn the wiki into output

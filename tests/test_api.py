@@ -825,6 +825,9 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
     assert response.status_code == 200
     payload = response.json()
     assert payload["document_count"] == 2
+    # The per-document "status"/"missing_*" keys (the registered "partial"
+    # state, #224) are part of the document contract now; re-contracted from
+    # the pre-#224 five-key shape.
     assert payload["documents"] == [
         {
             "hash": "abc123",
@@ -832,6 +835,9 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
             "type": "pdf",
             "display_type": "short",
             "pages": 12,
+            "status": "complete",
+            "missing_concepts": [],
+            "missing_entities": [],
         },
         {
             "hash": "def456",
@@ -839,11 +845,39 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
             "type": "md",
             "display_type": "short",
             "pages": None,
+            "status": "complete",
+            "missing_concepts": [],
+            "missing_entities": [],
         },
     ]
     assert payload["summaries"] == ["paper"]
     assert payload["concepts"] == ["attention"]
     assert payload["reports"] == ["lint_20260101_000000.md"]
+
+
+def test_list_endpoint_exposes_partial_state(monkeypatch, kb_dir):
+    """(#224) A document registered with the ``partial`` state surfaces its
+    state and missing slugs through ``/api/v1/list``."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    hashes = {
+        "def456": {
+            "name": "notes.md",
+            "type": "md",
+            "status": "partial",
+            "missing_concepts": ["alpha"],
+            "missing_entities": ["ada"],
+        },
+    }
+    (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(hashes), encoding="utf-8")
+
+    response = client.post("/api/v1/list", json={"kb": kb}, headers=_auth())
+
+    assert response.status_code == 200
+    doc = response.json()["documents"][0]
+    assert doc["status"] == "partial"
+    assert doc["missing_concepts"] == ["alpha"]
+    assert doc["missing_entities"] == ["ada"]
 
 
 def test_list_endpoint_includes_entities(monkeypatch, kb_dir):
