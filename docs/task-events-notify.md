@@ -6,7 +6,7 @@ deterministic** (no model calls, no tokens), delivered as Telegram **HTML**
 (thread 23 — split from the CI alerts topic (thread 3) per owner decision
 2026-12-10, see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)).
 Two paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
-pinned down by `tests/test_task_events.py` (53 tests).
+pinned down by `tests/test_task_events.py` (59 tests).
 
 ## What fires
 
@@ -49,8 +49,9 @@ HTML rules (owner-final):
 
 - the **title is the hyperlink itself** — the URL appears only inside
   `<a href="…">`, never in parens or on a line of its own;
-- the title is **user-controlled** and gets HTML-escaped (`&` first, then
-  `<` and `>`) before landing inside the `<a>` element;
+- the title **and the board column names** are user-controlled and get
+  HTML-escaped (`&` first, then `<` and `>`) before landing in the message
+  (#253: a column name like `R&D <b>x</b>` must never break or inject HTML);
 - all messages are sent with Telegram `parse_mode=HTML`.
 
 Status line emoji: one owner-approved circle per column, keyed on the Status

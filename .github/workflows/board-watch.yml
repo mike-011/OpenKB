@@ -110,6 +110,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4 (pinned)
+        with:
+          persist-credentials: false
       - name: Wait for the next tick slot
         run: sleep 840
       - name: Dispatch the successor run unless another chain is rolling
