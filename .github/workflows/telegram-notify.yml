@@ -44,7 +44,7 @@ on:
         required: false
         default: ""
       context:
-        description: "Extra context line, e.g. 'PROD : https://example.com'; empty = CI-Context trailer / URL line only"
+        description: "Extra context line, e.g. 'PROD : https://example.com'; empty = CI-Context trailer (push events on protected branches only) / URL line only"
         required: false
         default: ""
       dry_run:
@@ -96,6 +96,11 @@ jobs:
           # tag name first, else this run's own ref -- only a version tag
           # (refs/tags/v…) counts as a release build.
           BUILD_REF: ${{ github.event.workflow_run.head_branch || github.ref }}
+          # Trust gate for the CI-Context trailer (#248): the triggering
+          # build's own event (push / pull_request / workflow_dispatch) --
+          # the commit trailer is honoured only for push events onto
+          # protected branches (commit_trailer_allowed in the script).
+          BUILD_EVENT: ${{ github.event.workflow_run.event || github.event_name }}
           # url + number MUST come from the same run payload (line-2 rule):
           # workflow_run fields for trigger runs, this dispatch run's own
           # id/number for workflow_dispatch tests. Never mix the two.
