@@ -55,9 +55,11 @@ Diff rules (tight scope, owner spec):
 Inactivity guard rules:
 - Repo activity age = today (UTC) minus the most recent of ``pushedAt`` /
   ``updatedAt`` (repository GraphQL). Idle >= 45 days -> warn.
-- The stop date is "today + 15 days" (the owner's formula "idle_day + 15 days
-  from today": the guard fires at idle day 45 and scheduled workflows
-  auto-disable at idle day 60, so the warning window is 15 days).
+- The stop date is the auto-disable day: last activity + 60 days,
+  computed from the LAST ACTIVITY, never from the warning day (#205). The
+  owner's formula "idle_day + 15 days from today" holds when the guard
+  fires at idle day 45; later warnings shrink the window honestly (idle
+  day 59 -> one day left).
 - At most one warning per 24h, deduped through the SAME state file
   (``idle_warning_at``). Under 45 days: silent.
 
@@ -124,9 +126,12 @@ IDLE_WARNING_STOP_PREFIX = "Notifications will stop on "
 
 # Inactivity guard thresholds (#122 owner additions): warn from idle day 45,
 # GitHub auto-disables scheduled workflows at idle day 60 -- the owner's
-# "idle_day + 15 days from today" window between the two.
+# "idle_day + 15 days from today" warning window at the threshold. The stop
+# date is the auto-disable day itself, computed from the last activity
+# (#205), so later warnings promise only the days that remain.
 IDLE_THRESHOLD_DAYS = 45
 IDLE_STOP_OFFSET_DAYS = 15
+IDLE_DISABLE_DAYS = IDLE_THRESHOLD_DAYS + IDLE_STOP_OFFSET_DAYS
 IDLE_WARNING_COOLDOWN = timedelta(hours=24)
 
 STATE_VERSION = 1
@@ -236,19 +241,24 @@ def format_status_change(
     )
 
 
-def warning_stop_date(today: date) -> date:
-    """The "Notifications will stop on" date: ``today + 15 days``.
+def warning_stop_date(last_activity: date) -> date:
+    """The "Notifications will stop on" date: the auto-disable day.
 
-    The owner's formula "idle_day + 15 days from today" (#122): the guard
-    fires at idle day 45 and the schedule auto-disables at idle day 60, so the
-    promised stop point is 15 days out from the warning day.
+    ``last_activity + 60 days`` -- the day GitHub disables scheduled
+    workflows for inactivity. A property of the LAST ACTIVITY, never of the
+    warning day (#205): the owner's "idle_day + 15 days from today" holds
+    when the guard fires at idle day 45, and the window shrinks honestly
+    for later warnings (idle day 59 -> one day left).
     """
-    return today + timedelta(days=IDLE_STOP_OFFSET_DAYS)
+    return last_activity + timedelta(days=IDLE_DISABLE_DAYS)
 
 
-def format_idle_warning(today: date) -> str:
-    """Letter-exact idle warning: header / auto-disable line / stop-date line."""
-    stop = warning_stop_date(today).isoformat()
+def format_idle_warning(last_activity: date) -> str:
+    """Letter-exact idle warning: header / auto-disable line / stop-date line.
+
+    ``last_activity`` (not the warning day) drives the stop date.
+    """
+    stop = warning_stop_date(last_activity).isoformat()
     return f"{IDLE_WARNING_LINE}\n{IDLE_WARNING_AUTO_DISABLE}\n{IDLE_WARNING_STOP_PREFIX}{stop}"
 
 
@@ -353,7 +363,10 @@ def plan_run(
                 )
             )
         if idle_warning_due(idle_days, last_warning_at, now):
-            messages.append(format_idle_warning(now.date()))
+            # Stop date from the last activity (#205): today minus idle
+            # days -- the exact inverse of idle_days_between.
+            last_activity = now.date() - timedelta(days=idle_days)
+            messages.append(format_idle_warning(last_activity))
             next_warning_at = now
     new_state = {
         "version": STATE_VERSION,

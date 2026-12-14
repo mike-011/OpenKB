@@ -23,8 +23,9 @@ HTML-escaped (&, <, >) before landing inside the anchor.
 
 Diff rules pinned here: move detected / no-move silent / baseline silent /
 add-remove silent / unset<->column silent / title-only change silent.
-Inactivity rules pinned here: 45-day threshold, stop date = today + 15 days
-(the owner's "idle_day + 15 days from today"), daily (24h) dedupe.
+Inactivity rules pinned here: 45-day threshold, stop date = last activity
++ 60 days (the auto-disable day -- the window shrinks as idle grows), daily
+(24h) dedupe.
 
 Fixture values come from the approved fake pools (docs/golden-principles.md:
 Harry Potter + footballer names, ``example-org/example-repo``-style repos,
@@ -195,17 +196,14 @@ def test_status_change_arrow_is_plain_ascii_arrow():
 
 
 def test_idle_warning_message_is_letter_exact():
-    text = te.format_idle_warning(date(2026, 12, 10))
+    # Last activity 2026-10-26 -- 45 idle days before NOW (2026-12-10),
+    # the guard's first warning day.
+    text = te.format_idle_warning(date(2026, 10, 26))
     assert text == (
         "\u26a0\ufe0f Repo idle 45+ days\n"
         "Scheduled workflows auto-disable at 60 days of inactivity!\n"
         "Notifications will stop on 2026-12-25"
     )
-
-
-def test_idle_warning_stop_date_is_fifteen_days_from_today():
-    assert te.warning_stop_date(date(2026, 12, 10)) == date(2026, 12, 25)
-    assert te.warning_stop_date(date(2027, 1, 31)) == date(2027, 2, 15)
 
 
 def test_warning_stop_offset_matches_the_owner_formula():
@@ -464,6 +462,29 @@ def test_plan_run_keeps_last_warning_timestamp_when_not_due():
     messages, state = te.plan_run(state_in, {}, 50, NOW)
     assert messages == []
     assert state["idle_warning_at"] == last.isoformat()
+
+
+def test_stop_date_is_the_auto_disable_day_computed_from_last_activity():
+    # #205: the promised stop date is the 60-day auto-disable day computed
+    # from LAST ACTIVITY, never from the warning day. The old "today + 15"
+    # rule held only when the warning fired on idle day 45 and promised a
+    # full 15 days even on idle day 59.
+    assert te.warning_stop_date(date(2026, 10, 26)) == date(2026, 12, 25)
+    assert te.warning_stop_date(date(2026, 12, 10)) == date(2027, 2, 8)
+    assert te.warning_stop_date(date(2027, 1, 31)) == date(2027, 4, 1)
+
+
+def test_idle_day_59_warning_promises_tomorrow_not_fifteen_days():
+    # #205 regression: on idle day 59 (last activity 2026-10-12) the
+    # schedule auto-disables tomorrow (2026-12-11); the old code promised
+    # "today + 15" = 2026-12-25 on every warning day.
+    messages, state = te.plan_run({"items": {}, "idle_warning_at": None}, {}, 59, NOW)
+    assert messages == [
+        "\u26a0\ufe0f Repo idle 45+ days\n"
+        "Scheduled workflows auto-disable at 60 days of inactivity!\n"
+        "Notifications will stop on 2026-12-11"
+    ]
+    assert state["idle_warning_at"] == NOW.isoformat()
 
 
 # --- GraphQL snapshot parsing ----------------------------------------------
