@@ -593,7 +593,7 @@ def test_printed_output_masks_the_escaped_env_url_form(monkeypatch, capsys):
 
 
 def test_fit_escaped_cuts_raw_text_and_never_splits_html_entities():
-    raw = "a&b" * 200  # every triple escapes to 8 chars ("a&amp;b")
+    raw = "a&b" * 200  # every triple escapes to 7 chars ("a&amp;b")
     fitted = tn.fit_escaped(raw, 50)
     assert raw.startswith(fitted[:-1]), "cut the RAW text, keep its prefix"
     assert fitted.endswith("\u2026"), "every cut is honestly marked"
