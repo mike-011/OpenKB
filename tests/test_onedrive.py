@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import json
+import sys
 import threading
+import types
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
 from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
+from openkb.connectors.credentials import ONEDRIVE_REFRESH_TOKEN
 from openkb.connectors.model import parse_onedrive_binding, parse_onedrive_path
 from openkb.connectors.oauth import LOOPBACK_PORT, AuthRejected
 from openkb.connectors.onedrive import (
+    GRAPH_ROOT,
     LOOPBACK_HOST,
+    ONEDRIVE_AUTHORITY,
+    ONEDRIVE_GRAPH_SCOPE,
     ONEDRIVE_REDIRECT_URI,
     OneDriveBackend,
     _load_msal,
+    _StripAuthOnCrossHost,
     access_token_for,
     download_graph_file,
     prepare_onedrive_binding,
@@ -307,14 +317,175 @@ def test_refresh_gives_up_after_three_transient_failures(tmp_path, monkeypatch):
     assert calls["n"] == 3
 
 
-def test_missing_msal_names_the_extra():
-    try:
-        import msal  # noqa: F401
-    except ImportError:
-        with pytest.raises(ProviderError, match=r"openkb\[onedrive\]"):
-            _load_msal()
-    else:
-        pytest.skip("msal is installed in this environment")
+def test_missing_msal_names_the_extra(monkeypatch):
+    """Always assert the extras hint, with or without msal installed
+    (Refs #212): ``None`` in ``sys.modules`` blocks the import everywhere."""
+    monkeypatch.setitem(sys.modules, "msal", None)
+    with pytest.raises(ProviderError, match=r"openkb\[onedrive\]"):
+        _load_msal()
+
+
+def test_msal_app_is_built_from_the_stored_refresh_token(tmp_path, monkeypatch):
+    """Refs #212: the real ``_default_refresh`` path constructs the msal
+    ``ConfidentialClientApplication`` with the bound credentials and the
+    Graph scope, then saves a rotated refresh token to the KB env."""
+    _isolate(monkeypatch, tmp_path)
+    kb = _kb(tmp_path)
+    _client_env(kb, refresh="refresh-1")
+    monkeypatch.delenv("OPENKB_ONEDRIVE_REFRESH_TOKEN", raising=False)
+    calls: dict = {}
+
+    class _App:
+        def acquire_token_by_refresh_token(self, refresh_token, scopes=None):
+            calls["acquire"] = (refresh_token, scopes)
+            return {"access_token": "access-1", "refresh_token": "refresh-2"}
+
+    def app_factory(client_id, **kwargs):
+        calls["app"] = (client_id, dict(kwargs))
+        return _App()
+
+    stub = types.ModuleType("msal")
+    stub.ConfidentialClientApplication = app_factory
+    monkeypatch.setitem(sys.modules, "msal", stub)
+
+    assert access_token_for(kb, non_interactive=True) == "access-1"
+    client_id, kwargs = calls["app"]
+    assert client_id == "client"
+    assert kwargs.get("authority") == ONEDRIVE_AUTHORITY
+    assert kwargs.get("client_credential") == "secret"
+    assert calls["acquire"] == ("refresh-1", [ONEDRIVE_GRAPH_SCOPE])
+    saved = (kb / ".env").read_text(encoding="utf-8")
+    expected = ONEDRIVE_REFRESH_TOKEN + chr(61) + "refresh-" + "2"
+    assert expected in saved
+
+
+def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
+    """Refs #212: ``OneDriveBackend`` built with NO injected client — the real
+    ``_GraphClient`` follows ``@odata.nextLink`` pagination, recurses into
+    folders and downloads to ``dest`` through the urllib seam (msal stubbed)."""
+    monkeypatch.setitem(sys.modules, "msal", types.ModuleType("msal"))
+    seen: list = []
+    pages = {
+        f"{GRAPH_ROOT}Documents/Papers:/children?$select=id,name,folder,file": {
+            "value": [{"name": "sub", "folder": {}}, {"name": "a.txt", "file": {}}],
+            "@odata.nextLink": "https://example.invalid/next-page",
+        },
+        "https://example.invalid/next-page": {"value": [{"name": "c.bin", "file": {}}]},
+        f"{GRAPH_ROOT}Documents/Papers/sub:/children?$select=id,name,folder,file": {
+            "value": [{"name": "b.pdf", "file": {}}]
+        },
+    }
+
+    class _JsonResponse:
+        def __init__(self, payload) -> None:
+            self._payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(self._payload).encode("utf-8")
+
+    def fake_urlopen(request, timeout=None):
+        seen.append((request.full_url, request.get_header("Authorization")))
+        return _JsonResponse(pages[request.full_url])
+
+    class _BytesResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"pdf-bytes"
+
+    class _Opener:
+        def open(self, request, timeout=None):
+            seen.append((request.full_url, request.get_header("Authorization")))
+            return _BytesResponse()
+
+    opener_handlers: list = []
+
+    def fake_build_opener(*handlers):
+        opener_handlers.extend(handlers)
+        return _Opener()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+
+    binding = parse_onedrive_binding(name="papers", path="Documents/Papers")
+    backend = OneDriveBackend(binding, "access-token")
+    found = backend.list_objects()
+    assert [item.identity for item in found] == [
+        "onedrive://Documents/Papers/sub/b.pdf",
+        "onedrive://Documents/Papers/a.txt",
+        "onedrive://Documents/Papers/c.bin",
+    ]
+    assert seen[0][0].endswith("Documents/Papers:/children?$select=id,name,folder,file")
+    assert seen[0][1] == "Bearer access-token"
+    assert seen[1][0] == "https://example.invalid/next-page"
+    assert seen[2][0].endswith("Documents/Papers/sub:/children?$select=id,name,folder,file")
+
+    out = tmp_path / "a.txt"
+    backend.download(found[1], out)
+    assert out.read_bytes() == b"pdf-bytes"
+    assert opener_handlers == [_StripAuthOnCrossHost]
+    assert seen[3][0].endswith("Documents/Papers/a.txt:/content")
+    assert seen[3][1] == "Bearer access-token"
+
+
+def test_graph_stub_sdk_translates_errors(tmp_path, monkeypatch):
+    """Refs #212: 429/5xx and timeout-ish failures become ``TransientError``;
+    everything else becomes ``ProviderError`` on the real Graph paths."""
+    monkeypatch.setitem(sys.modules, "msal", types.ModuleType("msal"))
+    boom: list = []
+
+    def fake_urlopen(request, timeout=None):
+        raise boom[0]
+
+    def fake_build_opener(*handlers):
+        class _Opener:
+            def open(self, request, timeout=None):
+                raise boom[0]
+
+        return _Opener()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+    binding = parse_onedrive_binding(name="papers", path="Documents/Papers")
+    backend = OneDriveBackend(binding, "access-token")
+
+    class _ReadTimeout(Exception):
+        pass
+
+    class _SSLFailure(Exception):
+        pass
+
+    list_cases = [
+        (urllib.error.HTTPError("u", 429, "rate", None, None), TransientError, "HTTP 429"),
+        (urllib.error.HTTPError("u", 503, "busy", None, None), TransientError, "HTTP 503"),
+        (urllib.error.URLError("down"), TransientError, "could not be reached"),
+        (urllib.error.HTTPError("u", 404, "gone", None, None), ProviderError, "OneDrive error"),
+    ]
+    for exc, expected, match in list_cases:
+        boom[:] = [exc]
+        with pytest.raises(expected, match=match):
+            backend.list_objects()
+
+    obj = RemoteObject("onedrive://Documents/Papers/a.txt", "a.txt", "Documents/Papers/a.txt")
+    out = tmp_path / "a.txt"
+    download_cases = [
+        (_ReadTimeout(), TransientError, "transient error"),
+        (_SSLFailure(), ProviderError, "OneDrive error"),
+    ]
+    for exc, expected, match in download_cases:
+        boom[:] = [exc]
+        with pytest.raises(expected, match=match):
+            backend.download(obj, out)
 
 
 def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
