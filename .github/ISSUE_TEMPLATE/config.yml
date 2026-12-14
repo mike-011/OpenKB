@@ -1,0 +1,10 @@
+# Issue chooser configuration (issue #188).
+# Blank issues stay off: every issue starts from the Task template. The only
+# extra entry points vulnerability reports at GitHub's private
+# security-advisory form — never at a public issue (see SECURITY.md).
+blank_issues_enabled: false
+
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/mike-011/OpenKB/security/advisories/new
+    about: Vulnerabilities and leaked secrets are reported privately (Security tab) — never in a public issue. See SECURITY.md.
