@@ -60,9 +60,8 @@ registered tools, the no-tools retry is triggered.
 
 ### Retry Flow
 
-Applies to the non-streamed paths (`run_with_retry()` /
-`arun_with_retry()`); the streamed path retries `ModelBehaviorError`
-only (see Limitations).
+Applies to the non-streamed path (`arun_with_retry()`); the streamed path
+retries `ModelBehaviorError` only (see Limitations).
 
 1. `Runner.run()` completes successfully.
 2. Adapter checks: did the model call any tools?
@@ -92,14 +91,14 @@ ollama:
 
 | File | Description |
 |---|---|
-| `openkb/agent/ollama_adapter.py` | Added `_has_tool_calls()`, `_build_nudge_message()`, `_append_nudge()`, and no-tools retry loop in `arun_with_retry()` / `run_with_retry()` |
-| `tests/test_ollama_adapter.py` | 93 unit tests (nudge retry, sanitize, streaming retry, config) |
+| `openkb/agent/ollama_adapter.py` | Added `_has_tool_calls()`, `_build_nudge_message()`, `_append_nudge()`, and no-tools retry loop in `arun_with_retry()` |
+| `tests/test_ollama_adapter.py` | 88 unit tests (nudge retry, sanitize, streaming retry, config) |
 
 ## Testing
 
 ```bash
-python -m pytest tests/test_ollama_adapter.py -v  # 93 passed
-python -m pytest tests/ -q                          # 1438 passed
+python -m pytest tests/test_ollama_adapter.py -v  # 88 passed
+python -m pytest tests/ -q                          # 1641 passed, 1 skipped
 ```
 
 ## Sanitization of Ungrounded Output
@@ -145,7 +144,7 @@ See also `docs/ollama_tool_call_adapter.md` for full model requirements.
 - The retry budget is shared with `ModelBehaviorError` retries. If a model
   both hallucinates tool names AND answers without tools, the retries may
   be consumed by the hallucination loop before the no-tools check runs.
-- The no-tools nudge runs only on the non-streamed paths
-  (`run_with_retry()` / `arun_with_retry()`). `run_streamed_with_retry()`
+- The no-tools nudge runs only on the non-streamed path
+  (`arun_with_retry()`). `run_streamed_with_retry()`
   retries `ModelBehaviorError` only — a streamed run that answers without
   tools is returned as-is.

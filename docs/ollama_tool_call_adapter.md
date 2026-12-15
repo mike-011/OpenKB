@@ -37,8 +37,7 @@ all 12 model-resolution sites in `cli.py`.
 
 ### 2. Retry on tool-name hallucination
 
-`run_with_retry()`, `arun_with_retry()` and `run_streamed_with_retry()`
-wrap the SDK Runner
+`arun_with_retry()` and `run_streamed_with_retry()` wrap the SDK Runner
 in try/except for `ModelBehaviorError`. On error, a corrective message is
 appended:
 
@@ -158,10 +157,10 @@ with a corrective message and continues yielding events seamlessly.
 
 ```bash
 # Run adapter tests
-python -m pytest tests/test_ollama_adapter.py -v  # 93 passed
+python -m pytest tests/test_ollama_adapter.py -v  # 88 passed
 
 # Run full test suite (non-Ollama path unchanged)
-python -m pytest tests/ -q  # 1438 passed
+python -m pytest tests/ -q  # 1641 passed, 1 skipped
 ```
 
 ## Minimum Model Requirements

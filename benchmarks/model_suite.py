@@ -746,7 +746,7 @@ def run_pipeline_group(
         queries: list[dict[str, Any]] = []
         for item in PIPELINE_QUESTIONS if with_queries else []:
             started = time.monotonic()
-            code, out = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            code, out = _run_cli(["openkb", "query", item["q"]], kb, env)
             latency = time.monotonic() - started
             out_l = out.lower()
             if item.get("unanswerable"):

@@ -95,18 +95,21 @@ logger = logging.getLogger(__name__)
 DEBUG_LOGS_DIRNAME = "logs"
 
 
-def _configure_console_logging() -> None:
-    """Set up root logging so the console only ever shows WARNING+ messages.
+def _configure_console_logging(console_level: int = logging.WARNING) -> None:
+    """Set up root logging with the console handler pinned to ``console_level``.
 
-    Historically ``-v``/``--verbose`` raised the ``openkb`` logger to DEBUG
-    *and* let that flow straight to the console via the root handler
+    The default (WARNING) means the console only ever shows WARNING+
+    messages. Historically ``-v``/``--verbose`` raised the ``openkb`` logger
+    to DEBUG *and* let that flow straight to the console via the root handler
     ``logging.basicConfig`` installs, which is unusable for a batch ``add``
     over many files (the request/response dump for every LLM call would
-    scroll past). DEBUG detail is instead captured per file by
-    ``_per_file_debug_log`` into ``logs/<file>.log`` — this function just
-    pins the console handler's own level to WARNING so it can never emit
-    DEBUG/INFO records regardless of what level a logger further up allows
-    through (``-v`` still controls whether those records are created at all).
+    scroll past). DEBUG detail for ``add`` is instead captured per file by
+    ``_per_file_debug_log`` into ``logs/<file>.log`` — and the ``add`` command
+    keeps the console at the WARNING default even under ``-v``. Every other
+    command passes ``console_level=logging.DEBUG`` under ``-v`` so verbose
+    logging is actually visible on the console. The root logger itself always
+    stays at WARNING, so third-party DEBUG/INFO noise (LiteLLM & co.) is
+    filtered before it reaches any handler regardless of ``console_level``.
     """
     root_logger = logging.getLogger()
     if not root_logger.handlers:
@@ -114,7 +117,7 @@ def _configure_console_logging() -> None:
         handler.setFormatter(logging.Formatter("%(name)s %(levelname)s: %(message)s"))
         root_logger.addHandler(handler)
     for existing_handler in root_logger.handlers:
-        existing_handler.setLevel(logging.WARNING)
+        existing_handler.setLevel(console_level)
     root_logger.setLevel(logging.WARNING)
 
 
@@ -1079,7 +1082,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
 @click.pass_context
 def cli(ctx, verbose, kb_dir_override):
     """OpenKB — Karpathy's LLM Knowledge Base workflow, powered by PageIndex."""
-    _configure_console_logging()
+    _configure_console_logging(logging.DEBUG if verbose else logging.WARNING)
     if verbose:
         logging.getLogger("openkb").setLevel(logging.DEBUG)
     ctx.ensure_object(dict)
@@ -1335,7 +1338,15 @@ def add(ctx, path, from_pageindex_cloud):
     If ``auto_delete_added_files`` is enabled in config.yaml, files are
     automatically deleted after ingestion (both on successful addition and
     on skip/duplicate).
+
+    Exit code is 0 when every file was added or skipped, and 1 when any file
+    failed or was left ``added_partial`` (both count under "Failed:" in the
+    batch summary) — and when a URL could not be fetched.
     """
+    # Keep the batch console quiet even under `-v`: DEBUG detail goes to the
+    # per-file `logs/<file>.log` instead (see `_per_file_debug_log`), and the
+    # LLM request/response dump per file would drown the status lines.
+    _configure_console_logging()
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
@@ -1347,7 +1358,7 @@ def add(ctx, path, from_pageindex_cloud):
             click.echo("Provide either PATH or --from-pageindex-cloud, not both.")
             return
         outcome = import_from_pageindex_cloud(from_pageindex_cloud, kb_dir)
-        if outcome == "failed":
+        if outcome in ("failed", "added_partial"):
             ctx.exit(1)
         return
 
@@ -1370,7 +1381,8 @@ def add(ctx, path, from_pageindex_cloud):
         if looks_like_url(path):
             fetched = fetch_url_to_raw(path, kb_dir)
             if fetched is None:
-                return
+                ctx.exit(1)
+                return  # unreachable — narrows `fetched` for type checkers
             outcome = add_single_file(fetched, kb_dir)
             # Only clean up on dedup-skip. On "failed" we keep the file so
             # the user can retry (e.g. transient LLM error during compile)
@@ -1380,6 +1392,8 @@ def add(ctx, path, from_pageindex_cloud):
                 fetched.unlink(missing_ok=True)
             else:
                 _delete_if_auto_cleanup_enabled(fetched, outcome, config)
+            if outcome in ("failed", "added_partial"):
+                ctx.exit(1)
             return
 
         target = Path(path)
@@ -1418,6 +1432,11 @@ def add(ctx, path, from_pageindex_cloud):
         if dirs_deleted > 0:
             summary += f", Empty dirs cleaned: {dirs_deleted}"
         click.echo(f"\n\nSummary: {summary}")
+        # The exit code must agree with the printed summary: anything counted
+        # under "Failed:" (hard failures and added_partial leftovers) is a
+        # non-zero run.
+        if failed:
+            ctx.exit(1)
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             click.echo(
@@ -1427,6 +1446,8 @@ def add(ctx, path, from_pageindex_cloud):
             return
         outcome = add_single_file(target, kb_dir)
         _delete_if_auto_cleanup_enabled(target, outcome, config)
+        if outcome in ("failed", "added_partial"):
+            ctx.exit(1)
 
 
 def _stream_to_tty() -> bool:
@@ -1532,15 +1553,8 @@ def fts_search_cmd(ctx, fts_query, limit):
 @cli.command()
 @click.argument("question")
 @click.option("--save", is_flag=True, default=False, help="Save the answer to wiki/explorations/.")
-@click.option(
-    "--raw",
-    "raw",
-    is_flag=True,
-    default=False,
-    help="Show raw markdown source instead of rendered output (keeps tool-call colors).",
-)
 @click.pass_context
-def query(ctx, question, save, raw):
+def query(ctx, question, save):
     """Query the knowledge base with QUESTION."""
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -1555,7 +1569,7 @@ def query(ctx, question, save, raw):
 
     stream = _stream_to_tty()
     try:
-        answer = asyncio.run(run_query(question, kb_dir, model, stream=stream, raw=raw))
+        answer = asyncio.run(run_query(question, kb_dir, model, stream=stream))
         if not stream and answer:
             click.echo(answer)
     except Exception as exc:
@@ -2635,15 +2649,8 @@ async def iter_recompile(
     default=False,
     help="Disable colored output.",
 )
-@click.option(
-    "--raw",
-    "raw",
-    is_flag=True,
-    default=False,
-    help="Show raw markdown source instead of rendered output (keeps prompt and tool-call colors).",
-)
 @click.pass_context
-def chat(ctx, resume, list_sessions_flag, delete_id, no_color, raw):
+def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
     """Start an interactive chat with the knowledge base."""
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -2712,7 +2719,7 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color, raw):
     from openkb.agent.chat import run_chat
 
     try:
-        asyncio.run(run_chat(kb_dir, session, no_color=no_color, raw=raw))
+        asyncio.run(run_chat(kb_dir, session, no_color=no_color))
     except Exception as exc:
         click.echo(f"[ERROR] Chat failed: {exc}")
 
