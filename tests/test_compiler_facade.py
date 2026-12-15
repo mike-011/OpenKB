@@ -56,7 +56,6 @@ _SEAM_OWNERS = {
 
 # Public API that must remain defined by openkb.agent.compiler itself.
 _PUBLIC_API = (
-    "DEFAULT_COMPILE_CONCURRENCY",
     "compile_long_doc",
     "compile_short_doc",
     "scan_affected_pages",
@@ -84,3 +83,8 @@ def test_public_api_is_defined_by_compiler(name: str) -> None:
     compiler = importlib.import_module(_FACADE)
     fn = getattr(compiler, name)
     assert fn.__module__ == _FACADE
+
+
+def test_compile_concurrency_constant_stays_public() -> None:
+    compiler = importlib.import_module(_FACADE)
+    assert isinstance(compiler.DEFAULT_COMPILE_CONCURRENCY, int)
