@@ -146,11 +146,11 @@ with a corrective message and continues yielding events seamlessly.
 |---|---|
 | `openkb/agent/ollama_adapter.py` | Adapter module (rewrite + retry + timeout + config) |
 | `openkb/agent/query.py` | Uses adapter for Ollama models in query/chat |
-| `openkb/agent/compiler.py` | Passes `api_base` from env for CLI path |
+| `openkb/agent/llm_call.py` | Passes `api_base` from env for CLI path |
 | `openkb/cli.py` | `rewrite_ollama_model` on all model resolutions |
 | `openkb/add_coordinator.py` | Imports adapter for side effects |
 | `tests/test_ollama_adapter.py` | 93 unit tests (rewrite, retry, sanitize, streaming) |
-| `tests/test_ollama_api_base.py` | api_base propagation tests (compiler + import side effect) |
+| `tests/test_ollama_api_base.py` | api_base propagation tests (llm_call + import side effect) |
 | `tests/test_ollama_wiring.py` | query routing / model rewrite tests |
 | `docs/ollama_tool_call_adapter.md` | This documentation |
 

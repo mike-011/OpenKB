@@ -1244,7 +1244,7 @@ class TestCompileShortDoc:
             }
         )
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion(
                     [
@@ -1291,7 +1291,7 @@ class TestCompileShortDoc:
         source_path.write_text("Content", encoding="utf-8")
         (tmp_path / ".openkb").mkdir()
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion(["Plain summary text", "not valid json"])
             )
@@ -1350,7 +1350,7 @@ class TestCompileShortDocFallbacks:
         rewrite_response = ""
         concept_response = json.dumps({"brief": "C", "content": "# T\n\nBody."})
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion(
                     [
@@ -1402,7 +1402,7 @@ class TestCompileShortDocFallbacks:
                 raise RuntimeError("simulated API failure")
             return [_mock_response([summary_response, plan_response][idx])]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=sync_side_effect)
             mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([concept_response]))
             # Must NOT raise out of compile_short_doc
@@ -1428,7 +1428,7 @@ class TestCompileShortDocFallbacks:
         # Plan call returns non-JSON garbage → triggers early return
         plan_response = "not valid json at all"
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion([summary_response, plan_response])
             )
@@ -1461,7 +1461,7 @@ class TestCompileShortDocFallbacks:
             }
         )
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion([summary_response, empty_plan_response])
             )
@@ -1489,7 +1489,7 @@ class TestCompileShortDocFallbacks:
         # Plan call returns a bare JSON scalar (an integer).
         scalar_plan_response = "42"
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion([summary_response, scalar_plan_response])
             )
@@ -1533,7 +1533,7 @@ class TestCompileShortDocFallbacks:
                 return [_mock_response(summary_response)]
             raise error
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=side_effect)
             # Must not raise out of compile_short_doc.
             await compile_short_doc("doc", source_path, tmp_path, "claude-sonnet-4-5")
@@ -1595,7 +1595,7 @@ class TestCompileShortDocFallbacks:
             return [_mock_response(plan_response)]
 
         with (
-            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.llm_call.litellm") as mock_litellm,
         ):
             mock_litellm.completion = MagicMock(side_effect=side_effect)
             mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([concept_response]))
@@ -1662,7 +1662,7 @@ class TestCompileShortDocFallbacks:
                 raise error
             return [_mock_response(rewritten_summary)]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=side_effect)
             mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([concept_response]))
             await compile_short_doc("doc", source_path, tmp_path, "claude-sonnet-4-5")
@@ -1722,7 +1722,7 @@ class TestCompileShortDocFallbacks:
                 return [_mock_response(plan_response)]
             raise error  # both the first rewrite attempt and its retry fail
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=side_effect)
             mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([concept_response]))
             # Must not raise out of compile_short_doc.
@@ -1749,10 +1749,11 @@ class TestOversizedDocumentSkip:
         wiki, source_path = TestCompileShortDocFallbacks._setup_kb(tmp_path)
 
         with (
-            patch("openkb.agent.compiler._max_input_tokens", return_value=1000),
-            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.context_window._max_input_tokens", return_value=1000),
+            patch("openkb.agent.context_window.litellm") as mock_ctx_litellm,
+            patch("openkb.agent.llm_call.litellm") as mock_litellm,
         ):
-            mock_litellm.token_counter = MagicMock(return_value=999_999)
+            mock_ctx_litellm.token_counter = MagicMock(return_value=999_999)
             await compile_short_doc("doc", source_path, tmp_path, "gpt-4o-mini")
             mock_litellm.completion.assert_not_called()
 
@@ -1777,8 +1778,8 @@ class TestOversizedDocumentSkip:
             llm_provider="anthropic",
         )
         with (
-            patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
-            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.llm_call._Spinner", _NoOpSpinner),
+            patch("openkb.agent.llm_call.litellm") as mock_litellm,
         ):
             mock_litellm.completion = MagicMock(side_effect=error)
             # Must not raise out of compile_short_doc.
@@ -1826,8 +1827,8 @@ class TestNonRetryableLLMErrors:
             llm_provider="anthropic",
         )
         with (
-            patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
-            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.llm_call._Spinner", _NoOpSpinner),
+            patch("openkb.agent.llm_call.litellm") as mock_litellm,
         ):
             mock_litellm.completion = MagicMock(side_effect=error)
             with pytest.raises(litellm.ContextWindowExceededError):
@@ -1843,7 +1844,7 @@ class TestNonRetryableLLMErrors:
             model="m",
             llm_provider="anthropic",
         )
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(side_effect=error)
             with pytest.raises(litellm.ContextWindowExceededError):
                 await _llm_call_async("m", [{"role": "user", "content": "hi"}], "step")
@@ -1909,7 +1910,7 @@ class TestCacheControl:
             captured_async_calls.append(kwargs["messages"])
             return [_mock_response(concept_response)]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=sync_side_effect)
             mock_litellm.acompletion = AsyncMock(side_effect=async_side_effect)
             await compile_short_doc("doc", src, tmp_path, "anthropic/claude-sonnet-4-5")
@@ -1976,7 +1977,7 @@ class TestCacheControl:
             content = "Overview text" if len(captured) == 1 else plan_response
             return [_mock_response(content)]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=sync_side_effect)
             mock_litellm.acompletion = AsyncMock()
             await compile_long_doc(
@@ -2025,7 +2026,7 @@ class TestCompileLongDoc:
             }
         )
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion([overview_response, concepts_list_response])
             )
@@ -2110,7 +2111,7 @@ class TestCompileConceptsPlan:
             content = create_page_response if idx == 0 else update_page_response
             return [_mock_response(content)]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=ordered_acompletion)
             await _compile_concepts(
@@ -2163,7 +2164,7 @@ class TestCompileConceptsPlan:
             {"create": [{"name": "attention", "title": "Attention"}], "update": [], "related": []}
         )
         array_page = json.dumps([{"brief": "b", "content": "# Attention\n\nRecovered body."}])
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([array_page]))
             await _compile_concepts(
@@ -2198,7 +2199,7 @@ class TestCompileConceptsPlan:
         async def truncated_acompletion(*args, **kwargs):
             return [_mock_response(truncated_page, finish_reason="length")]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=truncated_acompletion)
             await _compile_concepts(
@@ -2228,7 +2229,7 @@ class TestCompileConceptsPlan:
         async def truncated_acompletion(*args, **kwargs):
             return [_mock_response(truncated_page, finish_reason="length")]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=truncated_acompletion)
             await _compile_concepts(
@@ -2285,7 +2286,7 @@ class TestCompileConceptsPlan:
             mock_resp.usage.prompt_tokens_details = None
             return [mock_resp]  # stream-shaped (single final chunk)
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=flaky_acompletion)
             result = await _compile_concepts(
@@ -2319,7 +2320,7 @@ class TestCompileConceptsPlan:
         async def always_fails(*args, **kwargs):
             raise RuntimeError("simulated persistent gateway timeout")
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=always_fails)
             result = await _compile_concepts(
@@ -2384,7 +2385,7 @@ class TestCompileConceptsPlan:
         async def truncated_acompletion(*args, **kwargs):
             return [_mock_response(truncated_page, finish_reason="length")]
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=truncated_acompletion)
             await _compile_concepts(
@@ -2420,7 +2421,7 @@ class TestCompileConceptsPlan:
         system_msg = {"role": "system", "content": "You are a wiki agent."}
         doc_msg = {"role": "user", "content": "Document content."}
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(
                 side_effect=_mock_completion([empty_content_response])
@@ -2467,7 +2468,7 @@ class TestCompileConceptsPlan:
         doc_msg = {"role": "user", "content": "Document content."}
         summary = "Summary."
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock()
             await _compile_concepts(
@@ -2509,7 +2510,7 @@ class TestCompileConceptsPlan:
         doc_msg = {"role": "user", "content": "Document content."}
         summary = "Summary."
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(
                 side_effect=_mock_acompletion([concept_page_response])
@@ -2570,7 +2571,7 @@ class TestBriefIntegration:
             }
         )
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(
                 side_effect=_mock_completion([summary_resp, plan_resp])
             )
@@ -2735,8 +2736,8 @@ class TestCompileEntitiesEndToEnd:
         async def fake_llm_async(model, messages, label, **kw):
             return fake_llm(model, messages, label, **kw)
 
-        monkeypatch.setattr("openkb.agent.compiler._llm_call", fake_llm)
-        monkeypatch.setattr("openkb.agent.compiler._llm_call_async", fake_llm_async)
+        monkeypatch.setattr("openkb.agent.concept_pipeline._llm_call", fake_llm)
+        monkeypatch.setattr("openkb.agent.llm_call._llm_call_async", fake_llm_async)
 
         from openkb.agent.compiler import _compile_concepts
 
@@ -2803,8 +2804,8 @@ class TestCompileEntitiesEndToEnd:
         async def fake_llm_async(model, messages, label, **kw):
             return fake_llm(model, messages, label, **kw)
 
-        monkeypatch.setattr("openkb.agent.compiler._llm_call", fake_llm)
-        monkeypatch.setattr("openkb.agent.compiler._llm_call_async", fake_llm_async)
+        monkeypatch.setattr("openkb.agent.concept_pipeline._llm_call", fake_llm)
+        monkeypatch.setattr("openkb.agent.llm_call._llm_call_async", fake_llm_async)
 
         from openkb.agent.compiler import _compile_concepts
 
@@ -2865,8 +2866,8 @@ class TestCompileEntitiesEndToEnd:
         async def fake_llm_async(model, messages, label, **kw):
             return fake_llm(model, messages, label, **kw)
 
-        monkeypatch.setattr("openkb.agent.compiler._llm_call", fake_llm)
-        monkeypatch.setattr("openkb.agent.compiler._llm_call_async", fake_llm_async)
+        monkeypatch.setattr("openkb.agent.concept_pipeline._llm_call", fake_llm)
+        monkeypatch.setattr("openkb.agent.llm_call._llm_call_async", fake_llm_async)
 
         from openkb.agent.compiler import _compile_concepts
 
@@ -2927,8 +2928,8 @@ class TestCompileEntitiesEndToEnd:
             seen_messages.append((label, messages))
             return fake_llm(model, messages, label, **kw)
 
-        monkeypatch.setattr("openkb.agent.compiler._llm_call", fake_llm)
-        monkeypatch.setattr("openkb.agent.compiler._llm_call_async", fake_llm_async)
+        monkeypatch.setattr("openkb.agent.concept_pipeline._llm_call", fake_llm)
+        monkeypatch.setattr("openkb.agent.llm_call._llm_call_async", fake_llm_async)
 
         from openkb.agent.compiler import _compile_concepts
 
@@ -2979,8 +2980,8 @@ class TestCompileEntitiesEndToEnd:
         async def fake_llm_async(model, messages, label, **kw):
             return fake_llm(model, messages, label, **kw)
 
-        monkeypatch.setattr("openkb.agent.compiler._llm_call", fake_llm)
-        monkeypatch.setattr("openkb.agent.compiler._llm_call_async", fake_llm_async)
+        monkeypatch.setattr("openkb.agent.concept_pipeline._llm_call", fake_llm)
+        monkeypatch.setattr("openkb.agent.llm_call._llm_call_async", fake_llm_async)
 
         from openkb.agent.compiler import _compile_concepts
 
@@ -3025,8 +3026,8 @@ class TestCompileEntitiesEndToEnd:
             seen_messages.append((label, messages))
             return fake_llm(model, messages, label, **kw)
 
-        monkeypatch.setattr("openkb.agent.compiler._llm_call", fake_llm)
-        monkeypatch.setattr("openkb.agent.compiler._llm_call_async", fake_llm_async)
+        monkeypatch.setattr("openkb.agent.concept_pipeline._llm_call", fake_llm)
+        monkeypatch.setattr("openkb.agent.llm_call._llm_call_async", fake_llm_async)
 
         from openkb.agent.compiler import _compile_concepts
 
@@ -3069,7 +3070,7 @@ def test_ensure_h2_section_quiet_suppresses_drift_warning(caplog):
 
     from openkb.agent.compiler import _ensure_h2_section
 
-    with caplog.at_level(logging.WARNING, logger="openkb.agent.compiler"):
+    with caplog.at_level(logging.WARNING, logger="openkb.agent.wiki_index"):
         lines = ["# Doc", ""]
         _ensure_h2_section(lines, "## Entities", quiet=True)
         assert "## Entities" in lines
@@ -3104,7 +3105,7 @@ class TestLLMCallExtraHeaders:
         from openkb.config import set_extra_headers
 
         set_extra_headers({"Editor-Version": "vscode/1.95.0"})
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion(["ok"]))
             out = _llm_call("m", [{"role": "user", "content": "hi"}], "step")
         assert out == "ok"
@@ -3114,7 +3115,7 @@ class TestLLMCallExtraHeaders:
     def test_llm_call_no_extra_headers_by_default(self):
         from openkb.agent.compiler import _llm_call
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion(["ok"]))
             _llm_call("m", [{"role": "user", "content": "hi"}], "step")
         assert "extra_headers" not in mock_litellm.completion.call_args.kwargs
@@ -3124,7 +3125,7 @@ class TestLLMCallExtraHeaders:
         from openkb.config import set_extra_headers
 
         set_extra_headers({"Editor-Version": "from-config"})
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=_mock_completion(["ok"]))
             _llm_call(
                 "m",
@@ -3141,7 +3142,7 @@ class TestLLMCallExtraHeaders:
         from openkb.config import set_extra_headers
 
         set_extra_headers({"Copilot-Integration-Id": "vscode-chat"})
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion(["ok"]))
             out = await _llm_call_async("m", [{"role": "user", "content": "hi"}], "step")
         assert out == "ok"
@@ -3157,10 +3158,10 @@ class TestLLMStreamTimingDebugLogging:
     def test_llm_call_logs_stream_start_and_end_at_debug(self, caplog):
         from openkb.agent.compiler import _llm_call
 
-        caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
+        caplog.set_level(logging.DEBUG, logger="openkb.agent.llm_call")
         with (
-            patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
-            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.llm_call._Spinner", _NoOpSpinner),
+            patch("openkb.agent.llm_call.litellm") as mock_litellm,
         ):
             mock_litellm.completion = MagicMock(
                 return_value=iter(["chunk-1", "chunk-2", "chunk-3"])
@@ -3183,8 +3184,8 @@ class TestLLMStreamTimingDebugLogging:
     async def test_llm_call_async_logs_stream_start_and_end_at_debug(self, caplog):
         from openkb.agent.compiler import _llm_call_async
 
-        caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        caplog.set_level(logging.DEBUG, logger="openkb.agent.llm_call")
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(
                 return_value=_AsyncStream(["chunk-1", "chunk-2", "chunk-3"])
             )
@@ -3204,11 +3205,11 @@ class TestLLMStreamTimingDebugLogging:
     def test_llm_call_logs_interruption_before_reraising(self, caplog):
         from openkb.agent.compiler import _llm_call
 
-        caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
+        caplog.set_level(logging.DEBUG, logger="openkb.agent.llm_call")
         error = RuntimeError("stream exploded")
         with (
-            patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
-            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.llm_call._Spinner", _NoOpSpinner),
+            patch("openkb.agent.llm_call.litellm") as mock_litellm,
         ):
             # Fresh generator per call: _llm_call now retries 3 times total
             # (fixed resilience floor), and a real litellm.completion() call
@@ -3238,9 +3239,9 @@ class TestLLMStreamTimingDebugLogging:
     async def test_llm_call_async_logs_interruption_before_reraising(self, caplog):
         from openkb.agent.compiler import _llm_call_async
 
-        caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
+        caplog.set_level(logging.DEBUG, logger="openkb.agent.llm_call")
         error = RuntimeError("stream exploded")
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             # Fresh _AsyncStream per call (see the sync test above for why):
             # _llm_call_async now retries 3 times total.
             mock_litellm.acompletion = AsyncMock(
@@ -3271,11 +3272,11 @@ class TestLLMStreamTimingDebugLogging:
         instead of an inapplicable chunk number."""
         from openkb.agent.compiler import _llm_call
 
-        caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
+        caplog.set_level(logging.DEBUG, logger="openkb.agent.llm_call")
         error = RuntimeError("connect timeout")
         with (
-            patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
-            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.llm_call._Spinner", _NoOpSpinner),
+            patch("openkb.agent.llm_call.litellm") as mock_litellm,
         ):
             # Fresh generator per call (see test_llm_call_logs_interruption_before_reraising):
             # _llm_call now retries 3 times total.
@@ -3338,7 +3339,7 @@ class TestCacheControlStripping:
         from openkb.agent.compiler import _cached_text, _llm_call
 
         with patch(
-            "openkb.agent.compiler.litellm.completion",
+            "openkb.agent.llm_call.litellm.completion",
             MagicMock(side_effect=_mock_completion(["ok"])),
         ) as mock_completion:
             _llm_call(
@@ -3353,7 +3354,7 @@ class TestCacheControlStripping:
         from openkb.agent.compiler import _cached_text, _llm_call
 
         with patch(
-            "openkb.agent.compiler.litellm.completion",
+            "openkb.agent.llm_call.litellm.completion",
             MagicMock(side_effect=_mock_completion(["ok"])),
         ) as mock_completion:
             _llm_call(

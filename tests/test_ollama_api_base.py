@@ -1,7 +1,7 @@
 """Tests for Ollama api_base propagation (commit 9f1e1013).
 
 The ``ollama_chat`` LiteLLM provider does not read ``OPENAI_API_BASE``, so
-``compiler._llm_call`` / ``_llm_call_async`` must pass ``api_base`` explicitly
+``llm_call._llm_call`` / ``_llm_call_async`` must pass ``api_base`` explicitly
 from the environment when no credential bundle is set, and importing
 ``openkb.agent.ollama_adapter`` must propagate ``OPENAI_API_BASE`` to
 ``OLLAMA_API_BASE`` + ``litellm.api_base`` as a module-level side effect.
@@ -37,7 +37,7 @@ class TestLlmCallApiBase:
 
         monkeypatch.setenv("OPENAI_API_BASE", "http://ollama-env:11434")
         monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             out = _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary")
 
@@ -50,7 +50,7 @@ class TestLlmCallApiBase:
 
         monkeypatch.delenv("OPENAI_API_BASE", raising=False)
         monkeypatch.setenv("OLLAMA_API_BASE", "http://ollama-only:11434")
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary")
 
@@ -62,7 +62,7 @@ class TestLlmCallApiBase:
 
         monkeypatch.delenv("OPENAI_API_BASE", raising=False)
         monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary")
 
@@ -72,7 +72,7 @@ class TestLlmCallApiBase:
         from openkb.agent.compiler import _llm_call
 
         monkeypatch.setenv("OPENAI_API_BASE", "http://env:1")
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary", api_base="http://explicit:2")
 
@@ -88,7 +88,7 @@ class TestLlmCallApiBase:
         bundle.base_url = "http://kb-llm:9000"
         bundle.extra_headers = {}
         bundle.timeout = None
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary", bundle=bundle)
 
@@ -103,7 +103,7 @@ class TestLlmCallApiBase:
 
         monkeypatch.setenv("OPENAI_API_BASE", "http://ollama-env:11434")
         monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=[_fake_response()])
             out = await _llm_call_async("ollama_chat/gemma4:12b", MESSAGES, "summary")
 
@@ -121,7 +121,7 @@ class TestLlmCallApiBase:
         bundle.base_url = "http://kb-llm:9000"
         bundle.extra_headers = {}
         bundle.timeout = None
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with patch("openkb.agent.llm_call.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=[_fake_response()])
             await _llm_call_async("ollama_chat/gemma4:12b", MESSAGES, "summary", bundle=bundle)
 
