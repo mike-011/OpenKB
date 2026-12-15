@@ -1,0 +1,84 @@
+# Connector sync semantics
+
+What one `openkb source sync [name]` run — or `POST /api/v1/connectors/sync` —
+does to a bound location (an S3 prefix, a Google Drive folder or a OneDrive
+path). This is the contract behind the `added / skipped / updated / failed /
+removed` counters.
+
+## Per binding, in order
+
+1. **List the remote**, recursively, through the provider backend. A listing
+   that still fails after the transient-retry budget fails only this
+   binding's report row: nothing is downloaded, compiled or removed, and the
+   previously recorded state is preserved.
+2. **Compile what changed.** For every object with a supported extension:
+   - *unchanged* — the provider version matches the one recorded by the last
+     completed sync **and** the document is still in the registry — is
+     counted `skipped` and is **not downloaded**;
+   - otherwise the object is downloaded to a temp dir and compiled through
+     the regular `add` pipeline: `added` for a new document, `updated` when
+     the registry already had that identity, `skipped` when `add` dedups
+     (identical content already in the KB);
+   - a failed or *partial* compile is counted `failed` and is retried on the
+     next sync — its version is deliberately not pinned;
+   - objects with unsupported extensions are counted `skipped`.
+3. **Propagate deletions.** An identity that the last completed sync
+   recorded and the listing no longer shows is removed through the regular
+   remove pipeline (summary and source files, concept/entity page pruning,
+   index entry, registry row, PageIndex cleanup, lint sweep) and counted
+   `removed`. A failed removal is counted `failed` and retried next sync.
+   Identities no completed sync ever recorded are left alone, so an
+   incomplete state can never trigger a removal.
+
+## Change detection (version tokens)
+
+Each listing carries a provider change token per object: the S3 `ETag`
+(quotes stripped), the Google Drive `modifiedTime`, the OneDrive `eTag`.
+Sync records them in `<kb>/.openkb/connector-state.json` under the binding's
+`versions` map (identity → token), rewritten only by a completed sync. An
+object whose token is empty/unknown is always downloaded and compiled.
+
+## Identity rules
+
+| Provider | Identity | Consequence |
+|---|---|---|
+| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. |
+| Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
+| OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
+
+## Failure isolation
+
+Every binding produces its own report row and never takes another one down:
+provider errors — including a `TransientError` from a token or sign-in
+endpoint — fail that provider's row while the other providers still run.
+`--non-interactive` turns any need for browser sign-in into a provider
+failure instead of opening a browser.
+
+## Access tokens
+
+An access token is not assumed to last a whole run. On HTTP 401 the backend
+renews it from the stored refresh token (a rotated refresh token is saved),
+rebuilds its client and retries the request once. Without a refresh path the
+401 fails just the object it interrupted. S3 uses static key pairs and does
+not apply this.
+
+## Busy knowledge base
+
+When the ingest lock is held (a concurrent `openkb add` or sync), the sync
+**finishes its work and keeps the report**; only the status-row write is
+lost, and the report `error` says so. Because the status row also carries the
+version map, the next sync re-checks those objects instead of skipping them.
+
+## Counters
+
+| Counter | Meaning |
+|---|---|
+| `added` | New documents compiled. |
+| `updated` | Existing identities recompiled after a change. |
+| `skipped` | Not recompiled: unchanged remote version, `add` dedup, or unsupported extension. |
+| `failed` | Download/compile/remove failures; retried next sync. |
+| `removed` | Documents deleted because the remote object is gone. |
+
+The counters are exposed by `openkb source sync`, `GET /api/v1/connectors`
+and `POST /api/v1/connectors/sync`. Covered by `tests/test_connectors.py`,
+`tests/test_gdrive.py` and `tests/test_onedrive.py`.
