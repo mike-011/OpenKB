@@ -44,7 +44,9 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 # Working locally
 
-Everything installs with one command: `uv sync --extra dev`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found.
+**Supported Python: 3.10–3.13** (matching the `pyproject.toml` classifiers).
+
+Everything installs with one command: `uv sync --extra dev --python 3.12`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found.
 
 Before every push, three things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests. If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
 
