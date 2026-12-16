@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import yaml
 from fastapi import HTTPException
@@ -221,6 +222,13 @@ def read_global_config() -> GlobalConfigResponse:
     from dotenv import dotenv_values
 
     gc = load_global_config()
+    # Merge DEFAULT_CONFIG into gc so resolve_entity_types sees the default
+    # entity_types and adds "other" (matching the KB config path which uses
+    # resolve_effective_config). Only whitelisted scalar keys are merged.
+    effective_global: dict[str, Any] = dict(DEFAULT_CONFIG)
+    for key in ("model", "language", "pageindex_threshold", "entity_types"):
+        if key in gc and gc[key] is not None:
+            effective_global[key] = gc[key]
     # GLOBAL_CONFIG_DIR is read through the module object (not imported by name)
     # because tests monkeypatch openkb.config.GLOBAL_CONFIG_DIR per test.
     env_path = _config_module.GLOBAL_CONFIG_DIR / ".env"
@@ -228,11 +236,11 @@ def read_global_config() -> GlobalConfigResponse:
     if env_path.exists():
         env_values = dict(dotenv_values(str(env_path)))
     return GlobalConfigResponse(
-        model=gc.get("model", DEFAULT_CONFIG["model"]),
-        language=gc.get("language", DEFAULT_CONFIG["language"]),
-        pageindex_threshold=gc.get("pageindex_threshold", DEFAULT_CONFIG["pageindex_threshold"]),
+        model=effective_global["model"],
+        language=effective_global["language"],
+        pageindex_threshold=effective_global["pageindex_threshold"],
         # Effective global vocabulary (cleaned; defaults to DEFAULT_ENTITY_TYPES).
-        entity_types=resolve_entity_types(gc, warn=False),
+        entity_types=resolve_entity_types(effective_global, warn=False),
         # Report the EFFECTIVE root (env > global.yaml kb_root > default) via the
         # module object so a test-monkeypatched GLOBAL_CONFIG_DIR is honored.
         kb_root=str(_config_module.kb_root_dir()),

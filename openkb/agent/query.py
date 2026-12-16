@@ -289,6 +289,7 @@ async def iter_agent_response_events(
     *,
     max_turns: int = MAX_TURNS,
     run_config: Any = None,
+    config: dict | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield non-TTY events for a streamed agent response.
 
@@ -308,6 +309,7 @@ async def iter_agent_response_events(
             input_data,
             max_turns=max_turns,
             run_config=run_config,
+            config=config,
         )
     else:
         result = (

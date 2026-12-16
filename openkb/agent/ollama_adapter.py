@@ -521,15 +521,17 @@ def run_streamed_with_retry(
     run_config: Any = None,
     max_retries: int | None = None,
     timeout: float | None = None,
+    config: dict | None = None,
 ) -> Any:
     """Run ``Runner.run_streamed`` with retry on ``ModelBehaviorError``.
 
     If *max_retries* or *timeout* are ``None``, they are resolved from the
-    KB config's ``ollama:`` block (or process-wide / default fallbacks).
+    ``ollama:`` block of *config* (the KB config passed by the caller; or
+    process-wide / default fallbacks).
     """
     if max_retries is None or timeout is None:
         try:
-            cfg_max_retries, cfg_timeout = resolve_ollama_settings({})
+            cfg_max_retries, cfg_timeout = resolve_ollama_settings(config or {})
         except Exception:
             cfg_max_retries, cfg_timeout = DEFAULT_MAX_RETRIES, DEFAULT_OLLAMA_TIMEOUT
         if max_retries is None:

@@ -182,3 +182,79 @@ class TestRunQueryRouting:
         mock_swr.assert_called_once()
         assert events
         assert events[-1]["event"] == "final"
+
+
+class TestChatReplOllamaAdapter:
+    """The interactive chat REPL (_run_turn) must route Ollama models through
+    run_streamed_with_retry and forward the KB config."""
+
+    @pytest.mark.asyncio
+    async def test_ollama_uses_run_streamed_with_retry(self, tmp_path: Any) -> None:
+        from openkb.agent.chat import _run_turn
+        from openkb.agent.chat_session import ChatSession
+        from openkb.agent.query import build_chat_agent
+
+        (tmp_path / "wiki").mkdir()
+        (tmp_path / ".openkb").mkdir()
+        session = ChatSession.new(tmp_path, "ollama/gemma4:12b", "en")
+        agent = build_chat_agent(tmp_path, "ollama/gemma4:12b")
+        mock_stream = MagicMock()
+        mock_stream.final_output = "ans"
+        mock_stream.stream_events = lambda: _empty_events()
+
+        with patch(
+            "openkb.agent.chat.run_streamed_with_retry",
+            return_value=mock_stream,
+        ) as mock_swr:
+            await _run_turn(agent, session, "hello", MagicMock())
+
+        mock_swr.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_non_ollama_uses_bare_runner(self, tmp_path: Any) -> None:
+        from openkb.agent.chat import _run_turn
+        from openkb.agent.chat_session import ChatSession
+        from openkb.agent.query import build_chat_agent
+
+        (tmp_path / "wiki").mkdir()
+        (tmp_path / ".openkb").mkdir()
+        session = ChatSession.new(tmp_path, "gpt-4o-mini", "en")
+        agent = build_chat_agent(tmp_path, "gpt-4o-mini")
+        mock_stream = MagicMock()
+        mock_stream.final_output = "ans"
+        mock_stream.stream_events = lambda: _empty_events()
+
+        with (
+            patch(
+                "openkb.agent.chat.run_streamed_with_retry",
+                new_callable=MagicMock,
+            ) as mock_swr,
+            patch("agents.Runner.run_streamed", return_value=mock_stream) as mock_bare,
+        ):
+            await _run_turn(agent, session, "hello", MagicMock())
+
+        mock_bare.assert_called_once()
+        mock_swr.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_config_forwarded_to_adapter(self, tmp_path: Any) -> None:
+        from openkb.agent.chat import _run_turn
+        from openkb.agent.chat_session import ChatSession
+        from openkb.agent.query import build_chat_agent
+
+        (tmp_path / "wiki").mkdir()
+        (tmp_path / ".openkb").mkdir()
+        session = ChatSession.new(tmp_path, "ollama/gemma4:12b", "en")
+        agent = build_chat_agent(tmp_path, "ollama/gemma4:12b")
+        mock_stream = MagicMock()
+        mock_stream.final_output = "ans"
+        mock_stream.stream_events = lambda: _empty_events()
+        config = {"ollama": {"timeout": 123, "tool_call_retries": 2}}
+
+        with patch(
+            "openkb.agent.chat.run_streamed_with_retry",
+            return_value=mock_stream,
+        ) as mock_swr:
+            await _run_turn(agent, session, "hello", MagicMock(), config=config)
+
+        assert mock_swr.call_args.kwargs.get("config") is config

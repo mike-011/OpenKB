@@ -381,8 +381,13 @@ def _kb(tmp_path: Path) -> Path:
 def _isolated_global(monkeypatch, tmp_path):
     gdir = tmp_path / "global-config"
     gdir.mkdir()
+    # Monkeypatch both the public API and the internal paths module so that
+    # main.py/resolvers.py (which import from paths.py) see the isolated dir.
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", gdir)
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_PATH", gdir / "global.yaml")
+    monkeypatch.setattr("openkb.config.paths.GLOBAL_CONFIG_DIR", gdir)
+    monkeypatch.setattr("openkb.config.paths.GLOBAL_CONFIG_PATH", gdir / "global.yaml")
+    monkeypatch.setattr("openkb.config.paths.GLOBAL_CONFIG_LOCK_PATH", gdir / "global.lock")
     return gdir
 
 
