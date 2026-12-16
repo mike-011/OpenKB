@@ -24,8 +24,17 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - Lint/format/types: `ruff check .` · `ruff format .` · `mypy openkb`
 
 ## Module map (openkb/)
-- `cli.py` — Click CLI entry point & command wiring *(large; see tech-debt)*.
-- `config.py` — config loading/validation (LiteLLM passthrough, env).
+- `cli.py` — Click CLI entry point & command wiring *(large; see tech-debt).*
+- `config/` — config package:
+  - `constants.py` — DEFAULT_CONFIG, DEFAULT_ENTITY_TYPES
+  - `paths.py` — config directory paths (GLOBAL_CONFIG_DIR, etc.)
+  - `main.py` — loading/layering (load_config, load_global_config,
+    resolve_effective_config, register_kb, etc.)
+  - `resolvers.py` — typed resolve_* accessors and credential bundle
+  - `runtime.py` — process-wide LiteLLM state helpers (set_extra_headers,
+    get_extra_headers, set_timeout, get_timeout, set_parallel_tool_calls,
+    get_parallel_tool_calls)
+  - `__init__.py` — re-exports all public names for backward compatibility
 - `converter.py` — document → markdown conversion (markitdown).
 - `url_ingest.py` — fetch & ingest URLs (trafilatura).
 - `source_cmd.py` — `openkb source` remote bindings (S3).

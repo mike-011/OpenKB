@@ -24,6 +24,10 @@ from prompt_toolkit.shortcuts import CompleteStyle, print_formatted_text
 from prompt_toolkit.styles import Style
 
 from openkb.agent.chat_session import ChatSession
+from openkb.agent.ollama_adapter import (
+    is_ollama_backend,
+    run_streamed_with_retry,
+)
 from openkb.agent.query import (
     MAX_TURNS,
     build_chat_agent,
@@ -343,6 +347,7 @@ async def _run_turn(
     *,
     use_color: bool = True,
     raw: bool = False,
+    config: dict | None = None,
 ) -> None:
     """Run one agent turn with streaming output and persist the new history."""
     from agents import (
@@ -354,7 +359,15 @@ async def _run_turn(
 
     new_input = session.history + [{"role": "user", "content": user_input}]
 
-    result = Runner.run_streamed(agent, new_input, max_turns=MAX_TURNS)
+    if is_ollama_backend(getattr(agent, "model", "")):
+        result = run_streamed_with_retry(
+            agent,
+            new_input,
+            max_turns=MAX_TURNS,
+            config=config,
+        )
+    else:
+        result = Runner.run_streamed(agent, new_input, max_turns=MAX_TURNS)
 
     print()
     collected: list[str] = []
@@ -1025,7 +1038,15 @@ async def run_chat(
         with kb_ingest_lock(kb_dir / ".openkb"):
             append_log(kb_dir / "wiki", "query", user_input)
         try:
-            await _run_turn(agent, session, user_input, style, use_color=use_color, raw=raw)
+            await _run_turn(
+                agent,
+                session,
+                user_input,
+                style,
+                use_color=use_color,
+                raw=raw,
+                config=config,
+            )
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:
