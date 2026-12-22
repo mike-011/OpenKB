@@ -9,7 +9,7 @@ import pytest
 
 from openkb.agent import chat as chat_mod
 from openkb.agent.chat import iter_chat_turn_events
-from openkb.agent.chat_session import ChatSession, load_session
+from openkb.agent.chat_session import ChatSession, delete_session, load_session
 
 
 def _image_history() -> list[dict[str, object]]:
@@ -201,3 +201,82 @@ async def test_substantive_streamed_text_is_not_duplicated_by_final(tmp_path, mo
     text_steps = [s for s in persisted_trace if s.get("kind") == "text"]
     assert len(text_steps) == 1
     assert text_steps[0]["text"] == "The real answer."
+
+
+def _victim_session_json() -> str:
+    """A minimal session-shaped JSON payload, as the load exploit needs."""
+    return json.dumps(
+        {
+            "id": "victim",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "model": "gpt-4o-mini",
+            "user_turns": ["secret question"],
+            "assistant_texts": ["secret answer"],
+        }
+    )
+
+
+def test_delete_session_rejects_absolute_path_traversal(tmp_path):
+    """Regression (#240): an absolute session_id must never leave the chats dir.
+
+    Before the fix ``delete_session`` joined the id unchecked: calling it with
+    an absolute path (without ``.json``) deleted a victim file outside the KB
+    and returned True.
+    """
+    victim = tmp_path / "victim.json"
+    victim.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        delete_session(tmp_path / "kb", str(tmp_path / "victim"))
+
+    assert victim.exists()
+
+
+def test_delete_session_rejects_relative_path_traversal(tmp_path):
+    """Regression (#240): ``../`` segments in the session id are refused."""
+    victim = tmp_path / "victim.json"
+    victim.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        # chats_dir is <kb>/.openkb/chats — three levels below the victim.
+        delete_session(tmp_path / "kb", "../../../victim")
+
+    assert victim.exists()
+
+
+def test_load_session_rejects_absolute_path_traversal(tmp_path):
+    """Regression (#240): load must not read session-shaped JSON outside the KB."""
+    victim = tmp_path / "victim.json"
+    victim.write_text(_victim_session_json(), encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        load_session(tmp_path / "kb", str(tmp_path / "victim"))
+
+
+def test_delete_session_rejects_symlink_escape(tmp_path):
+    """Second layer (#240): even a pattern-clean id whose resolved path lands
+    outside the chats dir (a symlink) is refused."""
+    chats = tmp_path / "kb" / ".openkb" / "chats"
+    chats.mkdir(parents=True)
+    victim = tmp_path / "victim.json"
+    victim.write_text("{}", encoding="utf-8")
+    (chats / "link.json").symlink_to(victim)
+
+    with pytest.raises(ValueError):
+        delete_session(tmp_path / "kb", "link")
+
+    assert victim.exists()
+
+
+def test_load_session_rejects_symlink_escape(tmp_path):
+    """Second layer (#240): a symlinked session file must not expose outside
+    content to load (read_text follows the link)."""
+    chats = tmp_path / "kb" / ".openkb" / "chats"
+    chats.mkdir(parents=True)
+    victim = tmp_path / "victim.json"
+    victim.write_text(_victim_session_json(), encoding="utf-8")
+    (chats / "link.json").symlink_to(victim)
+
+    with pytest.raises(ValueError):
+        load_session(tmp_path / "kb", "link")
