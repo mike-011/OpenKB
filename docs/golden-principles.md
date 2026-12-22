@@ -45,8 +45,13 @@ only in board fields or internal chat.
 ## Size and shape
 <a id="file-size"></a>
 - **Keep modules focused and under 800 lines** (enforced by
-  `tests/test_file_size.py`). Split large modules into focused units by
-  responsibility. Existing over-limit files are grandfathered (with reasons)
+  `tests/test_file_size.py` over `openkb/`, `benchmarks/` and `scripts/`).
+  Split large modules into focused units by responsibility. `tests/` and
+  `.github/` are excluded on purpose (#214): test catalogs grow with
+  coverage, and workflow glue is sized by the workflows it serves. The
+  covered and excluded directories are declared and self-tested in the
+  test — every top-level directory holding `*.py` must be declared in or
+  out of scope. Existing over-limit files are grandfathered (with reasons)
   in the test's `_GRANDFATHERED` set and additionally tracked in
   `docs/internal/tech-debt.md` *(maintainer-local, not in git)*.
 
