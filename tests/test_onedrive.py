@@ -15,6 +15,7 @@ from openkb.connectors.onedrive import (
     LOOPBACK_HOST,
     ONEDRIVE_REDIRECT_URI,
     OneDriveBackend,
+    _GraphClient,
     _load_msal,
     access_token_for,
     download_graph_file,
@@ -464,3 +465,68 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     assert response.status_code == 400
     assert "Sign-in is required" in response.text
     assert not (kb / ".openkb" / "config.yaml").exists()
+
+
+# ---------------------------------------------------------------------------
+# #206 sync correctness: version tokens and token renewal
+# ---------------------------------------------------------------------------
+
+
+def test_walk_carries_the_etag_as_the_version():
+    class _Files:
+        def list_children(self, folder_path: str):
+            return [{"name": "a.txt", "folder": False, "version": "etag-7"}]
+
+        def download(self, file_path: str, dest: Path) -> None:  # pragma: no cover
+            raise AssertionError("no download expected")
+
+    backend = OneDriveBackend(
+        parse_onedrive_binding(name="papers", path="Documents/Papers"),
+        "access",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    [obj] = backend.list_objects()
+    assert obj.version == "etag-7"
+
+
+def test_graph_client_maps_the_etag_to_the_version(monkeypatch):
+    monkeypatch.setattr("openkb.connectors.onedrive._load_msal", lambda: object())
+    monkeypatch.setattr(
+        "openkb.connectors.onedrive._request_json",
+        lambda url, token: {"value": [{"name": "a.txt", "file": {}, "eTag": "etag-7"}]},
+    )
+    client = _GraphClient("access")
+    assert client.list_children("Documents/Papers") == [
+        {"name": "a.txt", "folder": False, "version": "etag-7"}
+    ]
+
+
+def test_expired_access_token_is_renewed_and_the_download_retried(tmp_path):
+    from openkb.connectors.backend import AuthExpired
+
+    built: list[str] = []
+
+    class _Files:
+        def __init__(self, token: str) -> None:
+            self._token = token
+            built.append(token)
+
+        def list_children(self, folder_path: str):
+            return [{"name": "a.txt", "folder": False}]
+
+        def download(self, file_path: str, dest: Path) -> None:
+            if self._token == "access-1":
+                raise AuthExpired("token expired")
+            dest.write_text("content", encoding="utf-8")
+
+    backend = OneDriveBackend(
+        parse_onedrive_binding(name="papers", path="Documents/Papers"),
+        "access-1",
+        client=lambda token: _Files(token),  # type: ignore[arg-type]
+        token_fn=lambda: "fresh-1",
+    )
+    obj = backend.list_objects()[0]
+    out = tmp_path / "a.txt"
+    backend.download(obj, out)
+    assert out.read_text(encoding="utf-8") == "content"
+    assert built == ["access-1", "fresh-1"]

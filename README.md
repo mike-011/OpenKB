@@ -170,6 +170,10 @@ openkb source sync papers
 
 `openkb source add onedrive --non-interactive` saves the binding only when a refresh token is already stored. SharePoint sites are not available. Downloads are streamed to disk in 64 KiB chunks and capped at 512 MiB per file (`MAX_DOWNLOAD_BYTES` in `openkb/connectors/onedrive.py`); a file over the cap fails that object's sync with an error and leaves no partial file behind.
 
+### Sync semantics
+
+`openkb source sync` compiles what changed since the last sync (ETag / modifiedTime / eTag change tokens), propagates remote deletions through the regular remove pipeline, keeps each provider's failures to its own report row, and renews an expired access token mid-run. Google Drive files are identified by file id, so same-named files never overwrite each other. The full contract — counters, identity rules, busy-KB behavior — is in [docs/connectors-sync.md](docs/connectors-sync.md).
+
 # 🧩 How OpenKB Works
 
 ### Architecture

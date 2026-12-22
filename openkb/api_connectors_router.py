@@ -34,6 +34,7 @@ class ConnectorView(BaseModel):
     skipped: int = 0
     updated: int = 0
     failed: int = 0
+    removed: int = 0
     error: str | None = None
 
 
@@ -71,6 +72,7 @@ class BindingSyncView(BaseModel):
     skipped: int
     updated: int
     failed: int
+    removed: int
     error: str | None = None
 
 
@@ -189,6 +191,7 @@ async def sync_connectors_endpoint(
                 skipped=item.skipped,
                 updated=item.updated,
                 failed=item.failed,
+                removed=item.removed,
                 error=item.error,
             )
             for item in outcome.reports

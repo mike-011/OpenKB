@@ -8,9 +8,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn, Protocol
+from typing import NoReturn, Protocol, cast
 
-from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
+from openkb.connectors.backend import (
+    AuthExpired,
+    ProviderError,
+    RemoteObject,
+    TransientError,
+    call_renewing_once,
+)
 from openkb.connectors.credentials import GDRIVE_REFRESH_TOKEN, gdrive_client, gdrive_refresh_token
 from openkb.connectors.model import GDriveBinding, gdrive_object_identity, parse_gdrive_binding
 from openkb.connectors.oauth import (
@@ -38,7 +44,7 @@ class DriveClient(Protocol):
     """The slice of the Drive API this backend uses."""
 
     def list_folder(self, folder_id: str) -> list[dict[str, object]]:
-        """Return children. Each item has ``id``, ``name``, and ``folder``."""
+        """Return children: ``id``, ``name``, ``folder``, ``version`` items."""
 
     def download(self, file_id: str, dest: Path) -> None:
         """Write one file to ``dest``."""
@@ -58,6 +64,8 @@ def _load_google():
 
 def _translate(exc: Exception) -> NoReturn:
     status = getattr(getattr(exc, "resp", None), "status", None)
+    if status == 401:
+        raise AuthExpired("Drive access token expired (HTTP 401)") from exc
     if status in _TRANSIENT_STATUS:
         raise TransientError(f"Drive transient error (HTTP {status})") from exc
     name = type(exc).__name__
@@ -81,7 +89,7 @@ class _GoogleClient:
                     self._service.files()
                     .list(
                         q=f"'{folder_id}' in parents and trashed = false",
-                        fields="nextPageToken, files(id, name, mimeType)",
+                        fields="nextPageToken, files(id, name, mimeType, modifiedTime)",
                         pageSize=1000,
                         pageToken=page_token,
                         supportsAllDrives=False,
@@ -97,11 +105,13 @@ class _GoogleClient:
                 file_id = item.get("id")
                 if not isinstance(name, str) or not isinstance(file_id, str):
                     continue
+                modified = item.get("modifiedTime")
                 found.append(
                     {
                         "id": file_id,
                         "name": name,
                         "folder": item.get("mimeType") == _FOLDER_MIME,
+                        "version": modified if isinstance(modified, str) else "",
                     }
                 )
             page_token = response.get("nextPageToken")
@@ -123,53 +133,88 @@ class _GoogleClient:
                     _translate(exc)
 
 
-def _walk(client: DriveClient, root_id: str, folder_id: str, relative: str) -> list[RemoteObject]:
+def _walk(client: DriveClient, root_id: str, folder_id: str) -> list[RemoteObject]:
     found: list[RemoteObject] = []
     for item in client.list_folder(folder_id):
         name = item.get("name")
         file_id = item.get("id")
         if not isinstance(name, str) or not name or not isinstance(file_id, str):
             continue
-        path = name if not relative else f"{relative}/{name}"
         if item.get("folder") is True:
-            found.extend(_walk(client, root_id, file_id, path))
+            found.extend(_walk(client, root_id, file_id))
             continue
+        version = item.get("version")
         found.append(
             RemoteObject(
-                identity=gdrive_object_identity(root_id, path),
+                identity=gdrive_object_identity(root_id, file_id),
                 name=name,
                 locator=file_id,
+                version=version if isinstance(version, str) else "",
             )
         )
     return found
 
 
+ClientFactory = Callable[[str], "DriveClient"]
+
+
 class GDriveBackend:
-    """List a folder recursively and download one file."""
+    """List a folder recursively and download one file.
+
+    ``client`` is either one :class:`DriveClient` or a factory taking an
+    access token (the factory form is how the client is rebuilt with a
+    fresh token). ``token_fn`` returns a renewed access token; without it
+    an expired token fails the object it interrupted.
+    """
 
     def __init__(
-        self, binding: GDriveBinding, access_token: str, *, client: DriveClient | None = None
+        self,
+        binding: GDriveBinding,
+        access_token: str,
+        *,
+        client: DriveClient | ClientFactory | None = None,
+        token_fn: Callable[[], str] | None = None,
     ):
         self._binding = binding
-        self._client = client if client is not None else _GoogleClient(access_token)
+        self._token_fn = token_fn
+        if client is not None and callable(client):
+            self._make_client: ClientFactory = cast(ClientFactory, client)
+        elif client is not None:
+            self._make_client = lambda _token: client
+        else:
+            self._make_client = lambda token: _GoogleClient(token)
+        self._client = self._make_client(access_token)
+
+    def _renew_client(self) -> None:
+        assert self._token_fn is not None
+        self._client = self._make_client(self._token_fn())
 
     def list_objects(self) -> list[RemoteObject]:
-        try:
-            return _walk(self._client, self._binding.folder_id, self._binding.folder_id, "")
-        except Exception as exc:
-            if isinstance(exc, (ProviderError, TransientError)):
-                raise
-            _translate(exc)
+        def action() -> list[RemoteObject]:
+            try:
+                return _walk(self._client, self._binding.folder_id, self._binding.folder_id)
+            except Exception as exc:
+                if isinstance(exc, (ProviderError, TransientError)):
+                    raise
+                _translate(exc)
+
+        renew = self._renew_client if self._token_fn is not None else None
+        return call_renewing_once(action, renew)
 
     def download(self, obj: RemoteObject, dest: Path) -> None:
         if not obj.locator:
             raise ProviderError(f"Drive file id is missing for {obj.identity}.")
-        try:
-            self._client.download(obj.locator, dest)
-        except Exception as exc:
-            if isinstance(exc, (ProviderError, TransientError)):
-                raise
-            _translate(exc)
+
+        def action() -> None:
+            try:
+                self._client.download(obj.locator, dest)
+            except Exception as exc:
+                if isinstance(exc, (ProviderError, TransientError)):
+                    raise
+                _translate(exc)
+
+        renew = self._renew_client if self._token_fn is not None else None
+        call_renewing_once(action, renew)
 
 
 def run_gdrive_sign_in(kb_dir: Path, *, announce: Announce | None = None) -> str:

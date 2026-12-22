@@ -15,6 +15,7 @@ import pytest
 from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
 from openkb.connectors.gdrive import (
     GDriveBackend,
+    _GoogleClient,
     _load_google,
     access_token_for,
     prepare_gdrive_binding,
@@ -386,9 +387,12 @@ def test_listing_shape_uses_the_bound_folder_id():
 
     binding = parse_gdrive_binding(name="notes", folder="root-folder")
     backend = GDriveBackend(binding, "access", client=_Files())  # type: ignore[arg-type]
+    # Identity is the provider file id (#206): display names can repeat, ids
+    # cannot, so same-named files never overwrite each other and a rename
+    # keeps its identity.
     assert backend.list_objects() == [
         RemoteObject(
-            identity="gdrive://root-folder/sub/notes.txt",
+            identity="gdrive://root-folder/file",
             name="notes.txt",
             locator="file",
         )
@@ -484,3 +488,181 @@ def test_api_add_is_non_interactive(tmp_path, monkeypatch):
     assert response.status_code == 400
     assert "Sign-in is required" in response.text
     assert not (kb / ".openkb" / "config.yaml").exists()
+
+
+# ---------------------------------------------------------------------------
+# #206 sync correctness: Drive identity, version tokens, token renewal
+# ---------------------------------------------------------------------------
+
+
+def test_same_named_files_keep_distinct_identities():
+    class _Files:
+        def list_folder(self, folder_id: str):
+            return [
+                {"id": "id-1", "name": "notes.txt", "folder": False},
+                {"id": "id-2", "name": "notes.txt", "folder": False},
+            ]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            dest.write_text(file_id, encoding="utf-8")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    found = backend.list_objects()
+    assert [obj.identity for obj in found] == [
+        "gdrive://1AbCdefghij/id-1",
+        "gdrive://1AbCdefghij/id-2",
+    ]
+    assert len({obj.identity for obj in found}) == 2
+
+
+def test_listing_carries_the_modified_time_as_the_version():
+    class _Files:
+        def list_folder(self, folder_id: str):
+            return [
+                {
+                    "id": "file-1",
+                    "name": "notes.txt",
+                    "folder": False,
+                    "version": "2026-12-01T10:00:00Z",
+                }
+            ]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            dest.write_text(file_id, encoding="utf-8")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    [obj] = backend.list_objects()
+    assert obj.version == "2026-12-01T10:00:00Z"
+
+
+def test_google_client_maps_modified_time_to_the_version(monkeypatch):
+    class _Creds:
+        def __init__(self, token: str) -> None:
+            self.token = token
+
+    class _Request:
+        def execute(self):
+            return {
+                "files": [
+                    {
+                        "id": "file-1",
+                        "name": "notes.txt",
+                        "mimeType": "text/plain",
+                        "modifiedTime": "2026-12-01T10:00:00Z",
+                    }
+                ]
+            }
+
+    class _FilesResource:
+        def list(self, **kwargs):
+            return _Request()
+
+    class _Service:
+        def files(self):
+            return _FilesResource()
+
+    monkeypatch.setattr(
+        "openkb.connectors.gdrive._load_google",
+        lambda: (_Creds, lambda *args, **kwargs: _Service(), object),
+    )
+    client = _GoogleClient("access")
+    assert client.list_folder("1AbCdefghij") == [
+        {
+            "id": "file-1",
+            "name": "notes.txt",
+            "folder": False,
+            "version": "2026-12-01T10:00:00Z",
+        }
+    ]
+
+
+def test_expired_access_token_is_renewed_and_the_download_retried(tmp_path):
+    from openkb.connectors.backend import AuthExpired
+
+    built: list[str] = []
+
+    class _Files:
+        def __init__(self, token: str) -> None:
+            self._token = token
+            built.append(token)
+
+        def list_folder(self, folder_id: str):
+            return [{"id": "file-1", "name": "notes.txt", "folder": False}]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            if self._token == "access-1":
+                raise AuthExpired("token expired")
+            dest.write_text("content", encoding="utf-8")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access-1",
+        client=lambda token: _Files(token),  # type: ignore[arg-type]
+        token_fn=lambda: "fresh-1",
+    )
+    obj = backend.list_objects()[0]
+    out = tmp_path / "notes.txt"
+    backend.download(obj, out)
+    assert out.read_text(encoding="utf-8") == "content"
+    assert built == ["access-1", "fresh-1"]
+
+
+def test_expired_access_token_without_a_refresher_fails_the_object(tmp_path):
+    from openkb.connectors.backend import AuthExpired
+
+    class _Files:
+        def list_folder(self, folder_id: str):
+            return [{"id": "file-1", "name": "notes.txt", "folder": False}]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            raise AuthExpired("token expired")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access-1",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    obj = backend.list_objects()[0]
+    with pytest.raises(AuthExpired):
+        backend.download(obj, tmp_path / "notes.txt")
+
+
+def test_transient_sign_in_failure_does_not_stop_s3(tmp_path, monkeypatch):
+    _isolate(monkeypatch, tmp_path)
+    kb = _kb(tmp_path)
+    _client_env(kb)
+    (kb / ".env").write_text(
+        (kb / ".env").read_text(encoding="utf-8")
+        + "OPENKB_S3_ACCESS_KEY_ID=AKIA\nOPENKB_S3_SECRET_ACCESS_KEY=secret-s3\n",
+        encoding="utf-8",
+    )
+    from openkb.connectors.model import parse_s3_binding
+    from openkb.connectors.store import upsert_binding
+
+    upsert_binding(
+        kb, parse_s3_binding(name="papers", region="us-east-1", bucket="acme", prefix="")
+    )
+    upsert_binding(kb, parse_gdrive_binding(name="notes", folder="1AbCdefghij"))
+
+    def fail() -> str:
+        raise TransientError("token endpoint gone")
+
+    outcome = sync_bindings(
+        kb,
+        sign_in=fail,
+        add=lambda path, kb_dir, identity: "added",
+        backend_for=lambda binding, access, secret: _EmptyBackend(),
+        gdrive_backend_for=lambda binding, token: _EmptyBackend(),
+    )
+    by_name = {item.name: item for item in outcome.reports}
+    assert by_name["papers"].ok
+    assert by_name["notes"].ok is False
+    assert "token endpoint gone" in (by_name["notes"].error or "")
