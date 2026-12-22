@@ -7,6 +7,12 @@ name: Publish to PyPI
 #      publishes to PyPI via OIDC trusted publishing, and creates a GitHub
 #      Release with auto-generated notes.
 #
+# The work is split into two jobs on purpose (#252): `build` runs untrusted
+# code (npm lifecycle scripts, Python build backend hooks) with a read-only
+# token and no OIDC; `publish` holds id-token: write and contents: write but
+# runs no build or install steps — it only downloads the artifacts `build`
+# produced and uploads them. Never merge the two back together.
+#
 # Tag must follow PEP 440: `v0.1.4`, `v0.2.0rc1`, `v0.1.4.dev0`. The
 # leading `v` is stripped by hatch-vcs when computing the package version.
 #
@@ -25,16 +31,18 @@ on:
   workflow_dispatch:
 
 jobs:
-  publish:
+  # Untrusted build half: dependency installs and package build run here,
+  # under a least-privilege token (no OIDC, no write access). Checkout does
+  # not persist credentials — third-party build code must never see them.
+  build:
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
-      id-token: write   # OIDC trusted publishing to PyPI
-      contents: write   # Create GitHub Release
+      contents: read
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
           fetch-depth: 0   # hatch-vcs needs full history + tags
+          persist-credentials: false
 
       - uses: actions/setup-python@f677139bbe7f9c59b41e40162b753c062f5d49a3  # v5.2.0
         with:
@@ -53,8 +61,10 @@ jobs:
           npm ci
           npm run build
 
+      # Pinned exactly (repo supply-chain policy): a bare `pip install build`
+      # would float to whatever PyPI serves next (#252).
       - name: Install build tools
-        run: pip install build
+        run: pip install build==1.6.1
 
       # Stamp the release build (#202): writes openkb/_build_stamp +
       # openkb/_build_channel, which hatch `artifacts` ships inside the
@@ -66,6 +76,27 @@ jobs:
 
       - name: Build package
         run: python -m build
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: dist
+          path: dist/
+
+  # Privileged publish half: OIDC to PyPI and the GitHub Release. Runs no
+  # dependency installs, no builds and no checkout — it only consumes the
+  # artifacts the build job produced (#252).
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write   # OIDC trusted publishing to PyPI
+      contents: write   # Create GitHub Release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: dist
+          path: dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b  # release/v1.14.0
