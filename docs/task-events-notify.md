@@ -112,25 +112,45 @@ invisible:
 
 ## State storage
 
-One JSON file (`board-state/state.json` inside the workspace) carries the
-previous snapshot and the last idle-warning timestamp. In CI it is persisted
-with **actions/cache**:
+One JSON file (`board-state/state.json`, `STATE_PATH`) carries the previous
+snapshot and the last idle-warning timestamp. In CI it is persisted in a
+**private state repository** (`STATE_REPOSITORY`, default
+`mike-011/openkb-board-state`; the file lives at the same relative path on
+that repo's default branch) through `scripts/state_repo.py` (unit-tested by
+`tests/test_state_repo.py`):
 
-- restore: exact key `board-state-<run_id>-<run_attempt>` (never matches an
-  older run) + `restore-keys: board-state-` → the **most recent** entry wins;
-- save: a fresh entry under the same unique key, **only on success** and
-  never on dry runs — a failed run keeps the old state, so the next tick
-  re-delivers its batch (at-least-once; a duplicate message after a partial
-  failure is preferred over a silently dropped move). Dry runs
-  (`workflow_dispatch` input `dry_run`) print messages and never touch
-  Telegram or state.
+- **restore** (every run, dry runs included): `GET …/contents/…` of the state
+  file. No file there = a **baseline** run (silent state initialization);
+- **save** (only on success, never on dry runs): `PUT …/contents/…` — create
+  or update (the blob `sha` of the current file rides along on updates), one
+  timestamped commit per tick as a free audit trail. A failed run keeps the
+  old state, so the next tick re-delivers its batch (at-least-once; a
+  duplicate message after a partial failure is preferred over a silently
+  dropped move). Dry runs (`workflow_dispatch` input `dry_run`) print
+  messages and never touch Telegram or state.
+
+Why not `actions/cache`: cache entries created on `main` are **restorable by
+pull request workflows**, and the snapshot carries every board item's title
+and URL — the full board walked out through any pull request (review #162,
+part 2, finding #250). The state repository is **private**, so the snapshot
+is readable only with `OPENKB_COMMON_PAT`, which never leaves the watcher
+job — and as a commit it is never evicted the way cache entries are.
+
+**Owner setup (one command — before the release that ships this change):**
+
+```bash
+gh repo create mike-011/openkb-board-state --private
+```
+
+Without it, every watcher tick fails **loudly** (the run error names this
+exact command) instead of silently re-baselining and dropping moves. If the
+token is ever narrowed (review #162, part 2, wants a single-purpose board
+token), the replacement needs read/write `contents` access to this state
+repository as well.
 
 **First run without state = silent baseline initialization** — no
 notifications of any kind (including the idle warning); the run just records
-the current board. If GitHub ever evicts the cache entries (no access in 7
-days, or repo cache eviction), the watcher degrades to one silent re-baseline
-and moves made during the gap are lost — acceptable for a board watcher;
-the fix is simply to keep the schedule alive.
+the current board.
 
 ## Inactivity guard
 
@@ -154,7 +174,9 @@ more recent of `pushedAt` / `updatedAt`):
   or logged.
 - Board auth: `OPENKB_COMMON_PAT` — classic PAT (scopes `repo`, `project`,
   `write:packages`, `delete:packages`), used **only** as the Authorization
-  header for GitHub GraphQL/REST inside the watcher job. It is never printed
+  header for GitHub GraphQL/REST inside the watcher job — the board/activity
+  queries and the state-repository contents API (`scripts/state_repo.py`).
+  It is never printed
   or written anywhere; `GITHUB_TOKEN` alone cannot read Projects v2 (no
   `project` scope). **Rotation note: the token expires 2027-12-09** — rotate
   it before expiry and update the `OPENKB_COMMON_PAT` repository secret.
@@ -173,6 +195,9 @@ more recent of `pushedAt` / `updatedAt`):
 ```bash
 # unit: formats (letter-exact), diff logic, inactivity logic
 uv run --no-sync pytest tests/test_task_events.py
+
+# unit: state transport (baseline semantics, create/update, workflow shape)
+uv run --no-sync pytest tests/test_state_repo.py
 
 # manual watcher run, no Telegram traffic, state untouched
 gh workflow run "Board watch" --ref main -f dry_run=true

@@ -61,7 +61,9 @@ Inactivity guard rules:
 - At most one warning per 24h, deduped through the SAME state file
   (``idle_warning_at``). Under 45 days: silent.
 
-State file (JSON, actions/cache ``board-state-*`` in CI):
+State file (JSON; ``STATE_PATH``, in CI restored/saved through
+``scripts/state_repo.py`` from the PRIVATE state repository, never
+actions/cache):
     {"version": 1, "items": {<project item node id>: {number, title, url,
     "status"}}, "idle_warning_at": <ISO-8601 UTC or null>}
 
