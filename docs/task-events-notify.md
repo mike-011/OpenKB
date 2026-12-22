@@ -6,24 +6,30 @@ deterministic** (no model calls, no tokens), delivered as Telegram **HTML**
 (thread 23 — split from the CI alerts topic (thread 3) per owner decision
 2026-12-10, see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)).
 Two paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
-pinned down by `tests/test_task_events.py` (53 tests).
+pinned down by `tests/test_task_events.py`.
 
 ## What fires
 
 | Event | Trigger | Latency | Message |
 | --- | --- | --- | --- |
 | New issue (any assignee) | `.github/workflows/telegram-task-notify.yml`, native `issues: [opened]` | near-instant | `🆕 New issue:` |
-|| Board column move | `.github/workflows/board-watch.yml`, schedule `*/15 * * * *` + `workflow_dispatch` | ~15 min (offset ticks at :04/:19/:34/:49 UTC — GitHub drops schedule events at hourly boundaries), best effort (see below) | `🔀 Status change:` |
+|| Board column move | `.github/workflows/board-watch.yml`, schedule `4,19,34,49 * * * *` (every 15 min, offset off the hourly boundary) + `workflow_dispatch` | ~15 min (offset ticks at :04/:19/:34/:49 UTC — GitHub drops schedule events at hourly boundaries), best effort (see below) | `🔀 Status change:` |
 | Repo idle 45+ days | same watcher job | daily (max 1 per 24 h) | `⚠️ Repo idle 45+ days` |
 
 ## Message formats (letter-exact, Telegram HTML — `parse_mode=HTML`)
 
-New issue (2 lines):
+New issue (4 lines — header and title link with no empty line between them,
+then exactly **one** empty line before the status line):
 
 ```text
 🆕 New issue:
 <a href="<html_url>">#<N> <title></a>
+
+<emoji> <board column>
 ```
+
+The status line shows `⚪ no status` when the issue has no board column yet
+(details in the [status-line section](#new-issue-message-the-single-status-line-owner-request) below).
 
 Board column move (one message per moved item; 4 lines — line 1 ends with a
 colon and has **no** empty line after it, then exactly **one** empty line
@@ -152,10 +158,15 @@ more recent of `pushedAt` / `updatedAt`):
   or written anywhere; `GITHUB_TOKEN` alone cannot read Projects v2 (no
   `project` scope). **Rotation note: the token expires 2027-12-09** — rotate
   it before expiry and update the `OPENKB_COMMON_PAT` repository secret.
-- Destination `chat_id` / `message_thread_id` are set in both workflows' `env`
-  blocks (the alerts group/topic; example placeholders in this doc:
+- Destination `chat_id` / `message_thread_id` come from repository secrets
+  (`TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_TASKS` — the alerts group / TASKS
+  topic) wired into both workflows' `env` blocks; the IDs live only in those
+  secrets and are never committed (example placeholders in this doc:
   `-1001234567890`, thread `111`).
-- Both workflows run with `permissions: contents: read` (checkout only).
+- Both workflows run with top-level `permissions: contents: read` (checkout
+  only) — one carve-out: the board-watch `chain` job elevates to
+  `actions: write` (+ `contents: read`) so it can dispatch the next tick
+  (see the chain section below).
 
 ## Verifying
 
