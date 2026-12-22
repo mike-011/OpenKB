@@ -91,4 +91,4 @@ class TestWorkflowsStampBeforeDistributionBuild:
             for wf_name, job_id, steps in _jobs()
             if any(_BUILD_RE.search(s.get("run") or "") for s in steps)
         }
-        assert {"publish", "container-smoke", "web-e2e"} <= builders
+        assert {"build", "container-smoke", "web-e2e"} <= builders
