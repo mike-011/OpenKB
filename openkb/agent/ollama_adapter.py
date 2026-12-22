@@ -363,15 +363,17 @@ def run_with_retry(
     run_config: Any = None,
     max_retries: int | None = None,
     timeout: float | None = None,
+    config: dict | None = None,
 ) -> Any:
     """Run ``Runner.run_sync`` with retry on ``ModelBehaviorError`` for Ollama.
 
     If *max_retries* or *timeout* are ``None``, they are resolved from the
-    KB config's ``ollama:`` block (or process-wide / default fallbacks).
+    ``ollama:`` block of *config* (the KB config passed by the caller; or
+    process-wide / default fallbacks).
     """
     if max_retries is None or timeout is None:
         try:
-            cfg_max_retries, cfg_timeout = resolve_ollama_settings({})
+            cfg_max_retries, cfg_timeout = resolve_ollama_settings(config or {})
         except Exception:
             cfg_max_retries, cfg_timeout = DEFAULT_MAX_RETRIES, DEFAULT_OLLAMA_TIMEOUT
         if max_retries is None:
@@ -439,17 +441,17 @@ async def arun_with_retry(
     run_config: Any = None,
     max_retries: int | None = None,
     timeout: float | None = None,
+    config: dict | None = None,
 ) -> Any:
     """Async version of :func:`run_with_retry` using ``await Runner.run``.
 
     If *max_retries* or *timeout* are ``None``, they are resolved from the
-    KB config's ``ollama:`` block (or process-wide / default fallbacks).
+    ``ollama:`` block of *config* (the KB config passed by the caller; or
+    process-wide / default fallbacks).
     """
     if max_retries is None or timeout is None:
         try:
-            # resolve_effective_config needs a kb_dir, but we may not have one.
-            # Fall back to defaults if config is unavailable.
-            cfg_max_retries, cfg_timeout = resolve_ollama_settings({})
+            cfg_max_retries, cfg_timeout = resolve_ollama_settings(config or {})
         except Exception:
             cfg_max_retries, cfg_timeout = DEFAULT_MAX_RETRIES, DEFAULT_OLLAMA_TIMEOUT
         if max_retries is None:
@@ -521,15 +523,17 @@ def run_streamed_with_retry(
     run_config: Any = None,
     max_retries: int | None = None,
     timeout: float | None = None,
+    config: dict | None = None,
 ) -> Any:
     """Run ``Runner.run_streamed`` with retry on ``ModelBehaviorError``.
 
     If *max_retries* or *timeout* are ``None``, they are resolved from the
-    KB config's ``ollama:`` block (or process-wide / default fallbacks).
+    ``ollama:`` block of *config* (the KB config passed by the caller; or
+    process-wide / default fallbacks).
     """
     if max_retries is None or timeout is None:
         try:
-            cfg_max_retries, cfg_timeout = resolve_ollama_settings({})
+            cfg_max_retries, cfg_timeout = resolve_ollama_settings(config or {})
         except Exception:
             cfg_max_retries, cfg_timeout = DEFAULT_MAX_RETRIES, DEFAULT_OLLAMA_TIMEOUT
         if max_retries is None:

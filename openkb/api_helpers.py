@@ -443,7 +443,7 @@ async def _stream_query(
         agent = build_query_agent(str(kb_dir / "wiki"), model, language=language, bundle=bundle)
         final_answer = ""
         async for event in iter_agent_response_events(
-            agent, request.question, run_config=run_config
+            agent, request.question, run_config=run_config, config=config
         ):
             data = event["data"]
             if event["event"] == "final":
@@ -486,11 +486,12 @@ async def _stream_chat(
 ) -> AsyncIterator[str]:
     yield _sse("start", {"endpoint": "chat", "session_id": session.id})
     run_config = build_run_config_from_bundle(session.model, bundle)
+    config = resolve_effective_config(kb_dir)[0]
     try:
         append_log(kb_dir / "wiki", "query", request.message)
         agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
         async for event in iter_chat_turn_events(
-            agent, session, request.message, run_config=run_config
+            agent, session, request.message, run_config=run_config, config=config
         ):
             if await fastapi_request.is_disconnected():
                 break

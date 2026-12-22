@@ -75,6 +75,15 @@ ollama:
   tool_call_retries: 3      # max retries on hallucinated tool names, default 3
 ```
 
+### Where it is read
+
+The block is read from the KB's effective config (`resolve_effective_config`:
+defaults layered with `.openkb/config.yaml`) and passed into the retry
+wrappers' `config` parameter by `run_query()` and
+`iter_agent_response_events()` — covering `openkb query`, the REST `/query`
+stream and the REST `/chat` stream (issue #173). Callers that pass no
+`config` fall back to process-wide / built-in defaults.
+
 ### Timeout precedence (highest to lowest)
 
 1. `ollama.timeout` in `config.yaml`
@@ -149,7 +158,7 @@ with a corrective message and continues yielding events seamlessly.
 | `openkb/agent/compiler.py` | Passes `api_base` from env for CLI path |
 | `openkb/cli.py` | `rewrite_ollama_model` on all model resolutions |
 | `openkb/add_coordinator.py` | Imports adapter for side effects |
-| `tests/test_ollama_adapter.py` | 93 unit tests (rewrite, retry, sanitize, streaming) |
+| `tests/test_ollama_adapter.py` | 97 unit tests (rewrite, retry, sanitize, streaming, config→behaviour) |
 | `tests/test_ollama_api_base.py` | api_base propagation tests (compiler + import side effect) |
 | `tests/test_ollama_wiring.py` | query routing / model rewrite tests |
 | `docs/ollama_tool_call_adapter.md` | This documentation |
@@ -158,10 +167,10 @@ with a corrective message and continues yielding events seamlessly.
 
 ```bash
 # Run adapter tests
-python -m pytest tests/test_ollama_adapter.py -v  # 93 passed
+python -m pytest tests/test_ollama_adapter.py -v  # 97 passed
 
 # Run full test suite (non-Ollama path unchanged)
-python -m pytest tests/ -q  # 1438 passed
+python -m pytest tests/ -q  # 1643 passed, 1 skipped
 ```
 
 ## Minimum Model Requirements
@@ -236,6 +245,10 @@ as an object; the LiteLLM/agents-SDK path normalizes both shapes.
 - Very small models (1B params) may still fail after retries — the
   adapter prevents crashes but cannot fix a model's fundamental inability
   to follow tool-use instructions.
+- The interactive `openkb chat` REPL runs its turns through a bare
+  `Runner.run_streamed()` and does not use this adapter (no retry loop, no
+  `ollama:` timeout). `openkb query` and the REST `/query` and `/chat`
+  streams are covered.
 - The `add` path makes multiple sequential LLM calls (summary +
   concepts); on very slow hardware the second call may time out. Raise
   `ollama.timeout` or `litellm.timeout` to accommodate.

@@ -329,6 +329,7 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         session = _load_or_create_session(kb_dir, request.session_id)
         run_config = build_run_config_from_bundle(session.model, bundle)
+        config = resolve_effective_config(kb_dir)[0]
 
         if request.stream:
             return StreamingResponse(
@@ -341,7 +342,7 @@ def create_app() -> FastAPI:
             append_log(kb_dir / "wiki", "query", request.message)
             agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
             async for event in iter_chat_turn_events(
-                agent, session, request.message, run_config=run_config
+                agent, session, request.message, run_config=run_config, config=config
             ):
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
