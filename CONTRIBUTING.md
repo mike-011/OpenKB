@@ -30,7 +30,9 @@ The body records the current state and every decision settled in the comments. I
 
 Every change brings evidence. Not "done" but "done, here is the proof": which tests were added and how they failed before the fix, what the linter said, which commit had green CI. When tests are impossible, say so explicitly and explain why.
 
-Commits are conventional, one meaning per commit: `feat`, `fix`, `docs`, `ci`, `test`, `chore`, with a scope in parentheses and the ticket referenced in the body.
+Commits are conventional, one meaning per commit: `feat`, `fix`, `docs`, `ci`, `test`, `chore`, with a scope in parentheses and the ticket referenced in the body. Precisely: the subject reads `type(scope)?: description` — the type being one of `feat`, `fix`, `docs`, `ci`, `test`, `chore`, `style`, `refactor`, `perf`, `build`, `revert`, `bench`, `sec`, `release` — and the message body carries the ticket reference as `Refs #N` (the ticket stays open) or `Fixes #N` (it closes). Both rules are checked mechanically in CI on every pull request (`scripts/commit_lint.py`): a non-conventional subject cannot land anywhere, and a missing ticket reference cannot land anywhere except the dependency pull requests — the one exception from [Dependency updates](#dependency-updates), where the pull request itself is the record.
+
+This applies to every file, README and docs included: a README edit is a change like any other — ticket first, then a branch and a pull request through the usual review. There is no edit small enough to skip the flow; two ticketless README commits with free-form subjects are exactly why the rule is now enforced (see #164).
 
 And last, about honesty. If a check was not run, we say so. Admitting a gap beats passing the desired for the verified.
 
@@ -46,7 +48,7 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 Everything installs with one command: `uv sync --extra dev`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found.
 
-Before every push, three things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests. If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
+Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
 
 The browser end-to-end tests live in `frontend` and run through Playwright. They are the slowest, so locally they are run on purpose, and the full set is left to CI.
 
@@ -64,7 +66,7 @@ Three kinds of pull request arrive, and they are handled differently.
 
 **A security update** — one per vulnerable package, opened immediately, bypassing both the groups and the open pull request limit. Each carries its advisory identifier in the body. These are worth taking quickly, but "quickly" still means starting the application before merging, and writing in the ticket why if something blocks them.
 
-**Tickets.** Dependency pull requests are the one exception to the ticket rule from Change discipline: the pull request itself is the record. Its body carries the advisory identifiers, the changelog and the diff, and a ticket would only duplicate them — thirteen bot pull requests in one run would become thirteen tickets that live and die with them. A ticket appears when there is a decision to make rather than a merge to perform: postponing an update, reverting one, or untangling a breakage. At that point there is something to discuss and somewhere to discuss it.
+**Tickets.** Dependency pull requests are the one exception to the ticket rule from Change discipline: the pull request itself is the record. The commit lint in CI knows this and enforces only the subject rule on them. Its body carries the advisory identifiers, the changelog and the diff, and a ticket would only duplicate them — thirteen bot pull requests in one run would become thirteen tickets that live and die with them. A ticket appears when there is a decision to make rather than a merge to perform: postponing an update, reverting one, or untangling a breakage. At that point there is something to discuss and somewhere to discuss it.
 
 One rule overrides the rest: never during a freeze before a release. A dependency surprise at that moment cannot be untangled from the release itself, and the release stops being a known quantity.
 
