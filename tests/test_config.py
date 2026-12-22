@@ -69,6 +69,31 @@ def test_resolve_parallel_tool_calls_rejects_non_bool(caplog):
     assert "parallel_tool_calls" in caplog.text
 
 
+# --- auto_delete_added_files --------------------------------------------------
+#
+# The flag gates FILE DELETION, so it must be a real bool: anything else
+# (the YAML string 'false' is the classic trap — truthy in Python) must be
+# rejected to "disabled", never to "enabled" (#192).
+
+
+def test_resolve_auto_delete_added_files_bools():
+    from openkb.config import resolve_auto_delete_added_files
+
+    assert resolve_auto_delete_added_files({}) is False
+    assert resolve_auto_delete_added_files({"auto_delete_added_files": True}) is True
+    assert resolve_auto_delete_added_files({"auto_delete_added_files": False}) is False
+
+
+def test_resolve_auto_delete_added_files_rejects_non_bool(caplog):
+    from openkb.config import resolve_auto_delete_added_files
+
+    with caplog.at_level(logging.WARNING, logger="openkb.config"):
+        assert resolve_auto_delete_added_files({"auto_delete_added_files": "false"}) is False
+    assert "auto_delete_added_files" in caplog.text
+    assert resolve_auto_delete_added_files({"auto_delete_added_files": 1}) is False
+    assert resolve_auto_delete_added_files({"auto_delete_added_files": None}) is False
+
+
 def test_parallel_tool_calls_stash_roundtrip():
     set_parallel_tool_calls(False, True)
     assert get_parallel_tool_calls() == (False, True)
