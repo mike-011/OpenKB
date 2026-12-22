@@ -44,21 +44,15 @@ logger = logging.getLogger(__name__)
 
 # Propagate OPENAI_API_BASE → OLLAMA_API_BASE at import time so the
 # ``ollama_chat`` LiteLLM provider picks up the correct endpoint even
-# for code paths that don't go through the adapter (e.g. ``openkb add``).
-# LiteLLM's ollama_chat provider reads OLLAMA_API_BASE, not OPENAI_API_BASE.
+# for code paths that rely on LiteLLM's own env resolution (e.g. the
+# chat/query agent path). LiteLLM's ollama_chat provider reads
+# OLLAMA_API_BASE, not OPENAI_API_BASE. The Ollama-scoped env var is the
+# only global we set here: the process-global ``litellm.api_base`` would
+# reroute every provider's requests whenever OPENAI_API_BASE is exported,
+# so it must never be written (#243).
 _openai_base = os.environ.get("OPENAI_API_BASE")
-if _openai_base:
-    if not os.environ.get("OLLAMA_API_BASE"):
-        os.environ["OLLAMA_API_BASE"] = _openai_base
-    # Also set litellm module-level api_base so calls without explicit
-    # api_base= parameter (e.g. openkb add) reach the Ollama endpoint.
-    try:
-        import litellm as _litellm
-
-        if not getattr(_litellm, "api_base", None):
-            _litellm.api_base = _openai_base
-    except ImportError:
-        pass
+if _openai_base and not os.environ.get("OLLAMA_API_BASE"):
+    os.environ["OLLAMA_API_BASE"] = _openai_base
 
 # Maximum retry attempts for tool-call hallucination errors.
 DEFAULT_MAX_RETRIES = 3

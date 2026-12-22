@@ -62,8 +62,9 @@ shows the query/chat agent's current set). Up to `tool_call_retries` times (conf
 For `ollama_chat`, LiteLLM rejects `parallel_tool_calls` and does not read
 `OPENAI_API_BASE`. The adapter sets:
 - `litellm.drop_params = True` (drop unsupported params)
-- `OLLAMA_API_BASE` from `OPENAI_API_BASE` (env var + litellm module level)
-- `api_base` in compiler LLM calls (for the `add` path)
+- `OLLAMA_API_BASE` from `OPENAI_API_BASE` (env var only — never the
+  process-global `litellm.api_base`, which would reroute every provider)
+- `api_base` in compiler LLM calls (Ollama models only, for the `add` path)
 
 ## Configuration
 
