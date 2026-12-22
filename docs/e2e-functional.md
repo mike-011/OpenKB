@@ -1,8 +1,13 @@
 # E2E functional suite (UI map) — #96
 
-Playwright functional coverage of every page and flow of the Knowledge
-Workbench UI, in English. Source: `frontend/e2e/functional.spec.ts` over the
-shared harness `frontend/e2e/helpers.ts`; runs in CI job `web-e2e`
+Playwright functional coverage of the Knowledge Workbench UI, scoped to what
+the tests actually drive (#213): every page of the UI map renders and carries
+its real English copy (Home, ChatSession, KbList, KbDetail, Settings), and
+every interaction listed under "What it asserts" is driven end-to-end by a
+click, submit or navigation — never a presence check alone. Flows that no
+test drives yet are named under "Not covered". Source:
+`frontend/e2e/functional.spec.ts` over the shared harness
+`frontend/e2e/helpers.ts`; runs in CI job `web-e2e`
 (`npx playwright test` against the packaged app + built SPA bundle).
 
 ## What it asserts (15 tests)
@@ -13,7 +18,8 @@ shared harness `frontend/e2e/helpers.ts`; runs in CI job `web-e2e`
   IS a button and opens that chat.
 - **ChatSession (open, send, stream)**
   - *open*: deep link restores user/assistant turns plus the interleaved
-    trace (narration text + a settled, clickable `Read …` tool step with ✅).
+    trace (narration text + a settled `Read …` tool step rendered as a button
+    with ✅).
   - *send + stream*: Home composer → `/chat/new` handoff; the reply streams
     progressively (first delta visible while the stream is still open), the
     `Thinking…` affordance shows before any step, a whitelisted read becomes a
@@ -30,8 +36,10 @@ shared harness `frontend/e2e/helpers.ts`; runs in CI job `web-e2e`
   reader with the `wiki/<type>/<name>.md` breadcrumb and Edit/Delete buttons
   (Edit swaps in the Markdown editor + the page-links panel); the settings
   sheet shows Config / Credentials / Maintenance / Danger zone with inherited
-  badges, the write-only API-key hint, a working file-watcher toggle
-  (`watch/start` asserted) and the type-the-name delete confirmation.
+  badges, the write-only API-key hint, a file-watcher toggle whose start
+  half is driven (`watch/start` asserted) and the delete-arming prompt (the
+  type-the-name confirmation appears; deletion itself is never executed —
+  see Not covered).
 - **Settings tabs** — Model (fields, inline threshold validation, minimal
   RFC-7386 save patch asserted exactly), General (language combobox, entity
   vocabulary chips, KB root), Data sources (honest "connect from a KB" note +
@@ -39,6 +47,38 @@ shared harness `frontend/e2e/helpers.ts`; runs in CI job `web-e2e`
   `build: <stamp> · <channel>` on its own line, fork credit, thanks list).
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
+
+## Not covered (#213)
+
+No test drives these flows yet — all of them are mockable through this
+harness; they are simply never clicked or submitted. Grep signature in
+parentheses against `frontend/e2e/`:
+
+- **upload** (`POST /api/v1/add`) — no `setInputFiles` in any spec.
+- **document delete** (`POST /api/v1/remove`) and **page delete**
+  (`POST /api/v1/page/delete`) — the Delete buttons are only counted.
+- **KB delete execution** (`POST /api/v1/kb/delete`) — "Delete this knowledge
+  base" arms the prompt; "Delete permanently" only gets `toHaveCount(1)`.
+- **recompile** (`POST /api/v1/recompile`) — "Recompile all" is only counted.
+- **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
+  counted.
+- **connector bind / sync / remove** (`POST /api/v1/connectors`,
+  `/connectors/sync`, `/connectors/remove`) — only the no-KB Settings cards
+  are asserted; the KB-page connector cards never open.
+- **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
+  "Clear" count only; no key is entered or saved.
+- **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
+- **document source** (`POST /api/v1/document/source`) — never requested.
+- **watch stop** (`POST /api/v1/watch/stop`) — the Stop button is only counted.
+- **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
+  `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
+
+Harness gaps to close before these can be added: `mockApi` parses
+`request.postDataJSON()` unconditionally (a multipart `POST /api/v1/add`
+throws before any route matches) and has no route for `POST /api/v1/kb/delete`,
+`POST /api/v1/recompile` or the `/api/v1/connectors*` endpoints — those fall
+through to the JSON 404. The other endpoints above are modeled already and
+need only new tests.
 
 ## Harness notes (why the mocks)
 
