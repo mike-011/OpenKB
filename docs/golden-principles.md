@@ -53,7 +53,8 @@ only in board fields or internal chat.
 - **Every change ships all five: ticket → tests → docs → commit → evidence.**
   1. **Ticket** — an issue describing the problem and acceptance criteria,
      opened BEFORE the code; branch and commits reference it
-     (`Fixes #N` / `Refs #N`). No ticket → no change.
+     (`Fixes #N` / `Refs #N`). No ticket → no change (dependency pull
+     requests are the one exception — CONTRIBUTING.md "Dependency updates").
   2. **Tests** — automated tests for the new/expected behavior. A bug fix
      needs a regression test proven to FAIL without the fix (run it against
      the old behavior first). Never delete or weaken a test for a green run.
@@ -61,7 +62,10 @@ only in board fields or internal chat.
      whenever behavior or interfaces change.
   4. **Commit** — conventional message (`feat(agent):`, `fix(cli):`,
      `test(agent):`, `docs:`, `style:`), one logical change per commit, the
-     ticket referenced in the body.
+     ticket referenced in the body. Enforced in CI by
+     `scripts/commit_lint.py` (PR title + every commit of the PR; the
+     ticket rule is skipped for dependency pull requests — the one
+     documented exception, CONTRIBUTING.md "Dependency updates").
   5. **Evidence** — CI run link(s) and test counts from a real run, pasted
      into the PR (checklist: `.github/pull_request_template.md`). A claim
      without run output is not evidence.
