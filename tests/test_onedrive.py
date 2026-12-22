@@ -452,7 +452,7 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
 
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda name: kb)
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
-    response = TestClient(create_app()).post(
+    response = TestClient(create_app(), base_url="http://localhost").post(
         "/api/v1/connectors",
         headers={"Authorization": "Bearer secret"},
         json={

@@ -16,7 +16,7 @@ def _client(monkeypatch, token: str | None = "secret") -> TestClient:
         monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://localhost")
 
 
 def _auth(token: str = "secret") -> dict[str, str]:
@@ -1626,7 +1626,7 @@ def test_cors_explicit_origins_keep_credentials(monkeypatch):
 def test_token_compare_digest_accepts_correct(monkeypatch, kb_dir):
     """compare_digest should accept the correct token and reject wrong ones."""
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     # Wrong token -> 401
     r = client.get("/api/v1/kbs", headers={"Authorization": "Bearer wrong"})
     assert r.status_code == 401
@@ -1678,7 +1678,7 @@ def test_concurrent_same_kb_lint_serialized(monkeypatch, kb_dir):
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": True}, headers=_auth()),
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": True}, headers=_auth()),
@@ -1721,7 +1721,7 @@ def test_concurrent_readonly_lint_not_serialized(monkeypatch, kb_dir):
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": False}, headers=_auth()),
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": False}, headers=_auth()),
@@ -1770,7 +1770,7 @@ def test_query_endpoint_passes_kb_key_in_bundle(monkeypatch, kb_dir):
 
     monkeypatch.setattr("openkb.api.run_query", fake_run_query)
 
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     r = client.post(
         "/api/v1/query",
         json={"kb": kb, "question": "q", "stream": False},
@@ -1844,7 +1844,7 @@ def test_concurrent_same_kb_recompile_serialized(monkeypatch, kb_dir):
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post(
                     "/api/v1/recompile", json={"kb": "test-kb", "all_docs": True}, headers=_auth()
@@ -1905,7 +1905,7 @@ def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_fac
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post(
                     "/api/v1/recompile", json={"kb": "kb-a", "all_docs": True}, headers=_auth()

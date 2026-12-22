@@ -20,7 +20,7 @@ def _client(monkeypatch, token: str | None = "secret") -> TestClient:
         monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://localhost")
 
 
 def _auth(token: str = "secret") -> dict[str, str]:

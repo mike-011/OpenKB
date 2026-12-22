@@ -120,7 +120,7 @@ pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"
 openkb-web                       # serves the API + Workbench at http://127.0.0.1:7566/
 ```
 
-Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
+Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. Requests are checked against a Host allow-list (loopback names by default — `OPENKB_ALLOWED_HOSTS` widens it), and `openkb-api` refuses to bind a non-loopback host without a token. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
 
 The Workbench UI speaks English and Russian — switch languages with the globe button in the top-right chrome (the cycle order is en → ru). A label missing from a translation falls back to English. UI strings live in `frontend/src/locales/{en,ru}/`, and `npm run i18n:check` (part of `npm run build`) keeps the bundles in sync: base keys are identical across the two locales, and every plural group carries exactly the forms its language needs (en `one/other`, ru `one/few/many/other`), so a count never falls back to English.
 

@@ -97,6 +97,7 @@ from openkb.api_models import (
 )
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
+from openkb.api_security import configure_trusted_hosts, ensure_safe_bind
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -164,6 +165,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="OpenKB API", lifespan=lifespan)
 
     _configure_cors(app)
+    configure_trusted_hosts(app)
     app.include_router(graph_router)
     app.include_router(output_router)
     app.include_router(config_router)
@@ -778,6 +780,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7566)
     parser.add_argument("--reload", action="store_true")
     args = parser.parse_args()
+    ensure_safe_bind(args.host)
 
     import uvicorn
 

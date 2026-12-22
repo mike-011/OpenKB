@@ -479,7 +479,7 @@ def test_api_add_is_non_interactive(tmp_path, monkeypatch):
     _client_env(kb)
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda name: kb)
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     response = client.post(
         "/api/v1/connectors",
         headers={"Authorization": "Bearer secret"},
