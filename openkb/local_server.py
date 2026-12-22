@@ -1,9 +1,9 @@
 """Auto-detect a local OpenAI-compatible or Ollama LLM server.
 
 Last-resort LLM ``api_base`` when nothing is configured explicitly: lets
-`openkb` work out of the box against a local Ollama (e.g. the Lenovo PVE
-box) without any env setup. Cloud users are unaffected — the probe only
-runs when no api key and no base URL are configured at all.
+`openkb` work out of the box against a local Ollama without any env setup.
+Cloud users are unaffected — the probe only runs when no api key and no
+base URL are configured at all.
 
 Probes (localhost only, sub-second timeout):
 - http://127.0.0.1:11434  (Ollama, /api/version)
