@@ -37,24 +37,9 @@ from openkb.config import (
     resolve_entity_types,
     save_config,
 )
-from openkb.envfile import merge_env_file
+from openkb.envfile import _has_line_separator, merge_env_file
 
 logger = logging.getLogger(__name__)
-
-
-def _has_line_separator(value: str) -> bool:
-    """Whether ``value`` contains ANY character ``str.splitlines()`` treats as a
-    line boundary — the exact splitter :func:`_merge_patch_env` uses to parse
-    ``.env``.
-
-    This is a strict superset of ``\\r``/``\\n``: ``str.splitlines()`` also
-    breaks on ``\\v \\f \\x1c \\x1d \\x1e \\x85 \\u2028 \\u2029``. Guarding only
-    CR/LF would let one of those smuggle a second ``KEY=VALUE`` line past the
-    guard and into ``.env`` (the parser splits on it even though the naive guard
-    doesn't see it). ``value != "".join(value.splitlines())`` is true iff at
-    least one such separator is present.
-    """
-    return value != "".join(value.splitlines())
 
 
 def _reject_credential_newlines(

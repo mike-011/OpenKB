@@ -63,10 +63,20 @@ def is_stale(provider: str, location: dict[str, str], entry: dict[str, Any] | No
 
 
 def _reject_secrets(document: dict[str, Any], secrets: list[str]) -> None:
+    # json.dumps escapes quotes and non-ASCII characters, so scan both the
+    # default (ascii) serialization and the readable one, and look for each
+    # secret in raw AND JSON-escaped form (#246).
     payload = json.dumps(document)
+    readable = json.dumps(document, ensure_ascii=False)
     for secret in secrets:
-        if secret and secret in payload:
-            raise SecretInStateError("refusing to write connector state that contains a credential")
+        if not secret:
+            continue
+        escaped = json.dumps(secret)[1:-1]
+        for needle in (secret, escaped):
+            if needle in payload or needle in readable:
+                raise SecretInStateError(
+                    "refusing to write connector state that contains a credential"
+                )
 
 
 def update_state(
