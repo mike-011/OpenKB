@@ -46,7 +46,7 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 # Working locally
 
-Everything installs with one command: `uv sync --extra dev`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found.
+Everything installs with one command: `uv sync --extra dev --extra api`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 
 Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
 
