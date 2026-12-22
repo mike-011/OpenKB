@@ -49,7 +49,7 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
-from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, compile_long_doc
+from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
 from openkb.config import (
     DEFAULT_CONFIG,
@@ -322,8 +322,10 @@ _TYPE_DISPLAY_MAP = {
 # Outcome of a single-document add/import. "added_partial" means the document
 # was ingested and every concept/entity that *did* generate was written, but
 # one or more planned concept/entity updates were unrecoverable (even after
-# the in-process retry sweep in ``_compile_concepts``) — the source hash is
-# intentionally left unregistered so the file is retried, not silently lost.
+# the in-process retry sweep in ``_compile_concepts``). The source hash is
+# registered carrying the ``partial`` state (#224 — ``status: "partial"`` plus
+# the missing slugs) so the document stays visible to list/remove/recompile
+# and a targeted retry (re-add the file, or ``openkb recompile``) converges it.
 AddStatus = Literal["added", "added_partial", "skipped", "failed"]
 
 # Registry types that were compiled via the long-doc pipeline (tree + per-page
@@ -508,17 +510,18 @@ def _snapshot_add_paths(
     return paths
 
 
-def _run_compile_with_retry(coro_factory, label: str) -> bool:
+def _run_compile_with_retry(coro_factory, label: str) -> "CompileOutcome":
     """Run a compile coroutine factory, retrying once on a hard exception.
 
-    Returns the compile coroutine's own bool result (``True`` = every planned
-    concept/entity update was written, ``False`` = partial — see
-    ``compile_short_doc``/``compile_long_doc``). A ``None`` result (e.g. from
-    a test double that predates this contract) is treated as full success,
-    matching the old implicit "no exception raised = done" behavior. This is
-    orthogonal to the retry-on-exception loop below: a *raised* exception
-    here means the whole compile step blew up (plan call failed, etc.) and is
-    retried wholesale; a ``False`` return means the compile finished but some
+    Returns the normalized :class:`CompileOutcome` of the compile coroutine
+    (``complete=True`` = every planned concept/entity update was written,
+    ``False`` = partial — see ``compile_short_doc``/``compile_long_doc``).
+    A ``None`` result (e.g. from a test double that predates this contract,
+    or the unprocessable-stub paths) is treated as full success, matching the
+    old implicit "no exception raised = done" behavior. This is orthogonal to
+    the retry-on-exception loop below: a *raised* exception here means the
+    whole compile step blew up (plan call failed, etc.) and is retried
+    wholesale; an incomplete outcome means the compile finished but some
     individual concept/entity generations were unrecoverable even after their
     own in-process retry sweep.
     """
@@ -526,7 +529,7 @@ def _run_compile_with_retry(coro_factory, label: str) -> bool:
     for attempt in range(2):
         try:
             result = asyncio.run(coro_factory())
-            return True if result is None else bool(result)
+            return _normalize_compile_outcome(result)
         except Exception as exc:
             if attempt == 0:
                 click.echo("  Retrying compilation in 2s...")
@@ -535,7 +538,141 @@ def _run_compile_with_retry(coro_factory, label: str) -> bool:
                 click.echo(f"  [ERROR] Compilation failed: {exc}")
                 logger.debug("Compilation traceback:", exc_info=True)
                 raise
-    return False  # pragma: no cover - unreachable (loop always returns or raises)
+    return _normalize_compile_outcome(False)  # pragma: no cover - unreachable
+
+
+def _normalize_compile_outcome(result) -> CompileOutcome:
+    """Coerce a compile call's return value into a :class:`CompileOutcome`.
+
+    ``CompileOutcome`` passes through; ``None`` (unprocessable-stub paths,
+    legacy test doubles) means complete. Any other truthy/falsy value (bare
+    ``bool`` test doubles, ``MagicMock`` returns) is wrapped with empty slug
+    lists, since it carries no missing-slug detail.
+    """
+    if isinstance(result, CompileOutcome):
+        return result
+    if result is None:
+        return CompileOutcome(True, [], [])
+    return CompileOutcome(bool(result), [], [])
+
+
+def _apply_outcome_to_meta(meta: dict, outcome: CompileOutcome) -> None:
+    """Record the compile state on a registry entry's metadata, in place (#224).
+
+    A complete compile leaves no marker (backward compatible with pre-#224
+    entries — "complete" is the absence of the state); a partial one carries
+    ``status: "partial"`` plus the slugs of the planned concept/entity
+    updates that are still missing. Clearing is included: a later complete
+    compile strips a stale marker.
+    """
+    if outcome.complete:
+        meta.pop("status", None)
+        meta.pop("missing_concepts", None)
+        meta.pop("missing_entities", None)
+    else:
+        meta["status"] = "partial"
+        meta["missing_concepts"] = list(outcome.missing_concepts)
+        meta["missing_entities"] = list(outcome.missing_entities)
+
+
+def _record_compile_outcome(registry, file_hash: str, meta: dict, outcome: CompileOutcome) -> None:
+    """Persist ``outcome`` on the registry entry ``file_hash`` -> ``meta``."""
+    _apply_outcome_to_meta(meta, outcome)
+    registry.add(file_hash, meta)
+
+
+def _retry_partial_doc(
+    kb_dir: Path,
+    file_hash: str,
+    meta: dict,
+    config: dict,
+    model: str,
+) -> AddStatus:
+    """Targeted retry for a document registered with the ``partial`` state (#224).
+
+    Re-runs only the compile step — no re-conversion, no PageIndex re-index —
+    from the document's on-disk artifacts (the same inputs ``openkb
+    recompile`` uses), then records the resulting state on the registry
+    entry, converging it to a plain registration when a compile pass
+    completes. This is "a targeted retry" in the #224 sense: the retry
+    targets one registered document's compile (whose missing concept/entity
+    updates are what it owes and recovers), instead of the pre-#224 blunt
+    mechanism (hash left unregistered → the whole file re-ingested wholesale
+    on every ``add``).
+
+    Callers must hold the KB ingest lock — this runs inside
+    ``add_single_file``'s lock and the cloud-import checks — so no locking is
+    done here (mirroring how the ``recompile`` command compiles under its
+    lock). Registry write is the last step so a crashed retry keeps the entry
+    retryable.
+    """
+    from openkb.agent.compiler import compile_short_doc
+
+    openkb_dir = kb_dir / ".openkb"
+    wiki_dir = kb_dir / "wiki"
+    doc_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
+    display = meta.get("name", doc_name)
+    click.echo(
+        f"  [RETRY] {display} is registered as partial — retrying its compile to "
+        "recover the missing concept/entity updates."
+    )
+
+    if _is_long_doc(meta):
+        doc_id = meta.get("doc_id")
+        summary_path = wiki_dir / "summaries" / f"{doc_name}.md"
+        if not doc_id:
+            click.echo(
+                f"  [ERROR] Cannot retry {display}: its registry entry has no "
+                f"doc_id. Run `openkb remove {display}` and add the document again."
+            )
+            return "failed"
+        if not summary_path.exists():
+            click.echo(
+                f"  [ERROR] Cannot retry {display}: wiki/summaries/{doc_name}.md is "
+                f"missing. Run `openkb remove {display}` and add the document again."
+            )
+            return "failed"
+        outcome = _run_compile_with_retry(
+            lambda: compile_long_doc(
+                doc_name,
+                summary_path,
+                doc_id,
+                kb_dir,
+                model,
+                max_concurrency=resolve_concurrency(config) or DEFAULT_COMPILE_CONCURRENCY,
+            ),
+            label=f"Retrying long doc (doc_id={doc_id})",
+        )
+    else:
+        source_path = wiki_dir / "sources" / f"{doc_name}.md"
+        if not source_path.exists():
+            click.echo(
+                f"  [ERROR] Cannot retry {display}: wiki/sources/{doc_name}.md is missing. "
+                f"Run `openkb remove {display}` and add the document again."
+            )
+            return "failed"
+        outcome = _run_compile_with_retry(
+            lambda: compile_short_doc(
+                doc_name,
+                source_path,
+                kb_dir,
+                model,
+                max_concurrency=resolve_concurrency(config) or DEFAULT_COMPILE_CONCURRENCY,
+            ),
+            label=f"Retrying short doc {doc_name}",
+        )
+
+    from openkb.state import HashRegistry
+
+    _record_compile_outcome(HashRegistry(openkb_dir / "hashes.json"), file_hash, meta, outcome)
+    if outcome.complete:
+        click.echo(f"  [OK] {display} complete — the partial marker is cleared.")
+        return "added"
+    click.echo(
+        f"  [WARN] {display} still has concept/entity updates missing after the retry "
+        "(see warnings above)."
+    )
+    return "added_partial"
 
 
 def add_single_file(
@@ -747,9 +884,11 @@ def _add_single_file_locked_impl(
     Returns:
         ``"added"`` on full success, ``"added_partial"`` when the document was
         ingested but one or more planned concept/entity updates are still
-        missing (hash intentionally left unregistered so a re-add retries
-        them), ``"skipped"`` when the file's hash is already in the registry
-        (dedup), or ``"failed"`` when any pipeline stage raised. URL-ingest
+        missing (the hash is registered with the ``partial`` state and the
+        missing slugs — #224 — so a re-add of this file runs a targeted retry
+        and ``openkb recompile`` can converge it), ``"skipped"`` when the
+        file's hash is already in the registry (dedup of a complete entry),
+        or ``"failed"`` when any pipeline stage raised. URL-ingest
         distinguishes these so it can unlink the just-downloaded raw file on
         dedup (it would otherwise be an orphan) while preserving it on
         failure/partial success so the user can retry without re-downloading.
@@ -781,18 +920,28 @@ def _add_single_file_locked_impl(
         return "failed"
 
     if result.skipped:
+        file_hash = result.file_hash
+        registry = HashRegistry(openkb_dir / "hashes.json")
+        stored = registry.get(file_hash) if file_hash else None
+        if file_hash and stored is not None and stored.get("status") == "partial":
+            # Targeted retry (#224): this content is already ingested, only
+            # its compile is partial — converge it instead of a blind skip.
+            _cleanup_staging_dirs([staging_dir])
+            return _retry_partial_doc(kb_dir, file_hash, stored, config, model)
         click.echo(f"  [SKIP] Already in knowledge base: {file_path.name}")
         _cleanup_staging_dirs([staging_dir])
         return "skipped"
 
     doc_name = result.doc_name or file_path.stem
     index_result = None  # populated only on the long-doc branch
-    compile_ok = True  # False if any planned concept/entity update is missing
+    # Normalized compile state; .complete is False if any planned
+    # concept/entity update is missing.
+    compile_outcome = _normalize_compile_outcome(True)
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
 
     def commit_body(snapshot) -> None:
-        nonlocal index_result, compile_ok
+        nonlocal index_result, compile_outcome
         publish_staged_tree(staging_dir, kb_dir)
         if final_raw is not None:
             result.raw_path = final_raw
@@ -837,7 +986,7 @@ def _add_single_file_locked_impl(
                 )
 
             summary_path = kb_dir / "wiki" / "summaries" / f"{doc_name}.md"
-            compile_ok = _run_compile_with_retry(
+            compile_outcome = _run_compile_with_retry(
                 lambda: compile_long_doc(
                     doc_name,
                     summary_path,
@@ -854,7 +1003,7 @@ def _add_single_file_locked_impl(
             if result.source_path is None:
                 raise RuntimeError(f"Converted document has no source artifact: {file_path.name}")
             source_path = result.source_path
-            compile_ok = _run_compile_with_retry(
+            compile_outcome = _run_compile_with_retry(
                 lambda: compile_short_doc(
                     doc_name,
                     source_path,
@@ -866,12 +1015,12 @@ def _add_single_file_locked_impl(
                 label="Compiling short doc",
             )
 
-        # Register hash only after a fully successful compile. A partial
-        # compile (some planned concept/entity update still missing after
-        # the in-process retry sweep) intentionally leaves the hash
-        # unregistered so the next `openkb add` of this file is treated as
-        # new — not a duplicate to skip — and retries the missing pieces.
-        if compile_ok and result.file_hash:
+        # Register the hash after the compile, carrying the compile's state
+        # (#224). A partial compile (some planned concept/entity update still
+        # missing after the in-process retry sweep) registers with the
+        # ``partial`` marker and the missing slugs, so the document stays
+        # visible to list/remove/recompile and a targeted retry converges it.
+        if result.file_hash:
             registry = HashRegistry(openkb_dir / "hashes.json")
             doc_type = "long_pdf" if result.is_long_doc else file_path.suffix.lstrip(".")
             meta = {
@@ -886,6 +1035,7 @@ def _add_single_file_locked_impl(
                 meta["source_path"] = _registry_path(result.source_path, kb_dir)
             if index_result is not None:
                 meta["doc_id"] = index_result.doc_id
+            _apply_outcome_to_meta(meta, compile_outcome)
             registry.remove_by_doc_name(doc_name)
             for existing_hash, existing_meta in list(registry.all_entries().items()):
                 if (
@@ -919,13 +1069,15 @@ def _add_single_file_locked_impl(
     )
     if not run_add_mutation(kb_dir, plan):
         return "failed"
-    if compile_ok:
+    if compile_outcome.complete:
         click.echo(f"  [OK] {file_path.name} added to knowledge base.")
         return "added"
+    missing_total = len(compile_outcome.missing_concepts) + len(compile_outcome.missing_entities)
+    missing_note = f" ({missing_total} missing)" if missing_total else ""
     click.echo(
         f"  [WARN] {file_path.name} added with some concept/entity updates missing "
-        "(see warnings above). Hash not registered — the next `openkb add` run will "
-        "retry the missing pieces."
+        f"(see warnings above). Registered as partial{missing_note} — re-add the "
+        f"file or run `openkb recompile {doc_name}` to retry them."
     )
     return "added_partial"
 
@@ -962,7 +1114,7 @@ def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult
     elif status_str == "added_partial":
         message = (
             f"Added with some concept/entity updates missing: {file_path.name} "
-            "(will be retried on the next add)"
+            "(registered as partial; re-add the file or recompile the doc to retry)"
         )
     else:
         message = f"Added: {file_path.name}"
@@ -1029,6 +1181,9 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
     with kb_ingest_lock(kb_dir / ".openkb"):
         registry = HashRegistry(openkb_dir / "hashes.json")
         if registry.is_known(synthetic_hash):
+            stored = registry.get(synthetic_hash) or {}
+            if stored.get("status") == "partial":
+                return _retry_partial_doc(kb_dir, synthetic_hash, stored, config, model)
             click.echo(f"  [SKIP] Already imported from PageIndex Cloud: {doc_id}")
             return "skipped"
 
@@ -1047,15 +1202,20 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
         with kb_ingest_lock(kb_dir / ".openkb"):
             registry = HashRegistry(openkb_dir / "hashes.json")
             if registry.is_known(synthetic_hash):
+                stored = registry.get(synthetic_hash) or {}
+                if stored.get("status") == "partial":
+                    return _retry_partial_doc(kb_dir, synthetic_hash, stored, config, model)
                 click.echo(f"  [SKIP] Already imported from PageIndex Cloud: {doc_id}")
                 return "skipped"
 
             stem = _cloud_display_stem(cloud.cloud_name, doc_id)
             doc_name = resolve_doc_name_from_key(stem, path_key, registry)
-            compile_ok = True  # False if any planned concept/entity update is missing
+            # Normalized compile state; .complete is False if any planned
+            # concept/entity update is missing.
+            compile_outcome = _normalize_compile_outcome(True)
 
             def commit_body(_snapshot) -> None:
-                nonlocal compile_ok
+                nonlocal compile_outcome
                 summary_path = _write_long_doc_artifacts(
                     cloud.tree,
                     cloud.all_pages,
@@ -1064,7 +1224,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                     kb_dir,
                     description=cloud.description,
                 )
-                compile_ok = _run_compile_with_retry(
+                compile_outcome = _run_compile_with_retry(
                     lambda: compile_long_doc(
                         doc_name,
                         summary_path,
@@ -1077,14 +1237,13 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                     label=f"Compiling imported doc (doc_id={doc_id})",
                 )
 
-                # Register the raw-less cloud entry only after a fully successful
-                # compile. There is no raw file fallback for a cloud import (the
-                # doc_id is deterministic), so registering on a partial compile
-                # would permanently mask the missing concept/entity updates —
-                # re-importing the same doc_id would just be treated as a dup
-                # and skipped forever.
-                if not compile_ok:
-                    return
+                # Register the raw-less cloud entry carrying the compile's
+                # state (#224): a complete compile registers plain, a partial
+                # one with the ``partial`` marker + the missing slugs. The doc
+                # is then visible to list/remove/recompile, and re-importing
+                # the same doc_id runs the targeted retry instead of masking
+                # the missing updates (the pre-#224 rationale for leaving the
+                # entry unregistered on a partial compile).
                 registry = HashRegistry(openkb_dir / "hashes.json")
                 meta = {
                     "name": cloud.cloud_name,
@@ -1097,6 +1256,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                     ),
                     "doc_id": doc_id,
                 }
+                _apply_outcome_to_meta(meta, compile_outcome)
                 registry.remove_by_doc_name(doc_name)
                 registry.add(synthetic_hash, meta)
 
@@ -1128,12 +1288,13 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
         logger.debug("Cloud import mutation traceback:", exc_info=True)
         return "failed"
 
-    if compile_ok:
+    if compile_outcome.complete:
         click.echo(f"  [OK] {doc_name} imported from PageIndex Cloud.")
         return "added"
     click.echo(
         f"  [WARN] {doc_name} imported with some concept/entity updates missing "
-        "(see warnings above); hash not registered so re-running the import will retry them."
+        "(see warnings above); registered as partial — re-running the import "
+        "(or `openkb recompile`) retries them."
     )
     return "added_partial"
 
@@ -2315,9 +2476,10 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     wiki_dir = kb_dir / "wiki"
     registry = HashRegistry(openkb_dir / "hashes.json")
 
-    # Resolve the set of docs to recompile.
+    # Resolve the set of docs to recompile (hash + metadata pairs — the hash
+    # is needed to record the compile state on the entry, #224).
     if all_docs:
-        entries = list(registry.all_entries().values())
+        entries = list(registry.all_entries().items())
         if not entries:
             click.echo("No documents indexed yet. Run `openkb add` first.")
             return
@@ -2334,7 +2496,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 click.echo(f"  - {m.get('name', '?')}  (doc_name: {m.get('doc_name', '?')})")
             click.echo("Use a more specific name or the exact doc_name slug.")
             return
-        targets = [matches[0][1]]
+        targets = [matches[0]]
 
     def _classify(meta: dict) -> str:
         return "long" if _is_long_doc(meta) else "short"
@@ -2342,7 +2504,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     # --dry-run: enumerate only, no LLM calls, no writes.
     if dry_run:
         click.echo(f"Would recompile {len(targets)} document(s):")
-        for meta in targets:
+        for _file_hash, meta in targets:
             name = meta.get("doc_name") or meta.get("name", "?")
             click.echo(f"  - {name}  ({_classify(meta)})")
         click.echo(
@@ -2376,9 +2538,10 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     from openkb.agent import compiler
 
     recompiled = 0
+    partial = 0
     skipped = 0
     total = len(targets)
-    for i, meta in enumerate(targets, 1):
+    for i, (file_hash, meta) in enumerate(targets, 1):
         name = meta.get("doc_name") or Path(meta.get("name", "")).stem
         if not name:
             click.echo(f"[{i}/{total}] [SKIP] registry entry has no doc_name.")
@@ -2405,7 +2568,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
             click.echo(f"[{i}/{total}] Recompiling long doc {name}...")
             start = time.time()
             try:
-                asyncio.run(
+                compile_result = asyncio.run(
                     compiler.compile_long_doc(
                         name,
                         summary_path,
@@ -2420,8 +2583,18 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
                 continue
-            click.echo(f"  [OK] {name} ({time.time() - start:.1f}s)")
-            recompiled += 1
+            outcome = _normalize_compile_outcome(compile_result)
+            _record_compile_outcome(registry, file_hash, meta, outcome)
+            if outcome.complete:
+                click.echo(f"  [OK] {name} ({time.time() - start:.1f}s)")
+                recompiled += 1
+            else:
+                missing_n = len(outcome.missing_concepts) + len(outcome.missing_entities)
+                click.echo(
+                    f"  [WARN] {name} still partial: {missing_n} concept/entity "
+                    f"update(s) missing ({time.time() - start:.1f}s)"
+                )
+                partial += 1
         else:
             source_path = wiki_dir / "sources" / f"{name}.md"
             if not source_path.exists():
@@ -2434,7 +2607,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
             click.echo(f"[{i}/{total}] Recompiling short doc {name}...")
             start = time.time()
             try:
-                asyncio.run(
+                compile_result = asyncio.run(
                     compiler.compile_short_doc(
                         name,
                         source_path,
@@ -2448,11 +2621,25 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
                 continue
-            click.echo(f"  [OK] {name} ({time.time() - start:.1f}s)")
-            recompiled += 1
+            outcome = _normalize_compile_outcome(compile_result)
+            _record_compile_outcome(registry, file_hash, meta, outcome)
+            if outcome.complete:
+                click.echo(f"  [OK] {name} ({time.time() - start:.1f}s)")
+                recompiled += 1
+            else:
+                missing_n = len(outcome.missing_concepts) + len(outcome.missing_entities)
+                click.echo(
+                    f"  [WARN] {name} still partial: {missing_n} concept/entity "
+                    f"update(s) missing ({time.time() - start:.1f}s)"
+                )
+                partial += 1
 
-    click.echo(f"\nDone: recompiled {recompiled}, skipped {skipped}.")
-    append_log(wiki_dir, "recompile", f"recompiled {recompiled}, skipped {skipped}")
+    click.echo(f"\nDone: recompiled {recompiled}, partial {partial}, skipped {skipped}.")
+    append_log(
+        wiki_dir,
+        "recompile",
+        f"recompiled {recompiled}, partial {partial}, skipped {skipped}",
+    )
 
 
 async def iter_recompile(
@@ -2506,7 +2693,7 @@ async def iter_recompile(
 
         # --- resolve targets ---
         if all_docs:
-            entries = list(registry.all_entries().values())
+            entries = list(registry.all_entries().items())
             if not entries:
                 yield {"event": "error", "code": 404, "message": "No documents indexed yet."}
                 return
@@ -2533,7 +2720,7 @@ async def iter_recompile(
                     ],
                 }
                 return
-            targets = [matches[0][1]]
+            targets = [matches[0]]
 
         total = len(targets)
         yield {"event": "start", "total": total, "all_docs": all_docs}
@@ -2548,7 +2735,7 @@ async def iter_recompile(
                         "doc_name": meta.get("doc_name") or meta.get("name", "?"),
                         "type": _classify(meta),
                     }
-                    for meta in targets
+                    for _file_hash, meta in targets
                 ],
                 "total": total,
             }
@@ -2557,6 +2744,7 @@ async def iter_recompile(
                 "status": "dry_run",
                 "total": total,
                 "recompiled": 0,
+                "partial": 0,
                 "skipped": 0,
                 "docs": [],
             }
@@ -2573,9 +2761,10 @@ async def iter_recompile(
         from openkb.agent import compiler
 
         recompiled = 0
+        partial = 0
         skipped = 0
         docs: list[dict] = []
-        for meta in targets:
+        for file_hash, meta in targets:
             name = meta.get("doc_name") or Path(meta.get("name", "")).stem
             doc_type = _classify(meta)
             ok = False
@@ -2613,7 +2802,7 @@ async def iter_recompile(
                 else:
                     start = time.time()
                     try:
-                        await compiler.compile_long_doc(
+                        compile_result = await compiler.compile_long_doc(
                             name, summary_path, doc_id, kb_dir, model, bundle=bundle
                         )
                     except Exception as exc:
@@ -2626,15 +2815,20 @@ async def iter_recompile(
                             "message": f"Compilation failed: {exc}",
                         }
                     else:
+                        outcome = _normalize_compile_outcome(compile_result)
+                        _record_compile_outcome(registry, file_hash, meta, outcome)
+                        missing_n = len(outcome.missing_concepts) + len(outcome.missing_entities)
                         doc = {
                             "name": name,
                             "doc_name": name,
                             "type": "long",
-                            "status": "ok",
+                            "status": "ok" if outcome.complete else "partial",
                             "elapsed": round(time.time() - start, 1),
-                            "message": None,
+                            "message": None
+                            if outcome.complete
+                            else f"{missing_n} concept/entity update(s) still missing.",
                         }
-                        ok = True
+                        ok = outcome.complete
             else:
                 source_path = wiki_dir / "sources" / f"{name}.md"
                 if not source_path.exists():
@@ -2649,7 +2843,7 @@ async def iter_recompile(
                 else:
                     start = time.time()
                     try:
-                        await compiler.compile_short_doc(
+                        compile_result = await compiler.compile_short_doc(
                             name, source_path, kb_dir, model, bundle=bundle
                         )
                     except Exception as exc:
@@ -2662,29 +2856,41 @@ async def iter_recompile(
                             "message": f"Compilation failed: {exc}",
                         }
                     else:
+                        outcome = _normalize_compile_outcome(compile_result)
+                        _record_compile_outcome(registry, file_hash, meta, outcome)
+                        missing_n = len(outcome.missing_concepts) + len(outcome.missing_entities)
                         doc = {
                             "name": name,
                             "doc_name": name,
                             "type": "short",
-                            "status": "ok",
+                            "status": "ok" if outcome.complete else "partial",
                             "elapsed": round(time.time() - start, 1),
-                            "message": None,
+                            "message": None
+                            if outcome.complete
+                            else f"{missing_n} concept/entity update(s) still missing.",
                         }
-                        ok = True
+                        ok = outcome.complete
 
             docs.append(doc)
             yield {"event": "doc", **doc}
             if ok:
                 recompiled += 1
+            elif doc.get("status") == "partial":
+                partial += 1
             else:
                 skipped += 1
 
-        append_log(wiki_dir, "recompile", f"recompiled {recompiled}, skipped {skipped}")
+        append_log(
+            wiki_dir,
+            "recompile",
+            f"recompiled {recompiled}, partial {partial}, skipped {skipped}",
+        )
         yield {
             "event": "final",
             "status": "done",
             "total": total,
             "recompiled": recompiled,
+            "partial": partial,
             "skipped": skipped,
             "docs": docs,
         }
@@ -2955,6 +3161,20 @@ def visualize(ctx, open_browser):
             )
 
 
+def _partial_status_label(meta: dict) -> str:
+    """Registry-state label for ``openkb list`` (#224).
+
+    Empty for complete entries (the common case stays quiet); ``partial
+    (N missing)`` for the registered ``partial`` state, where N is the number
+    of concept/entity updates the document still owes (bare ``partial`` when
+    the plan never parsed and the slugs are unknown).
+    """
+    if meta.get("status") != "partial":
+        return ""
+    missing = len(meta.get("missing_concepts") or []) + len(meta.get("missing_entities") or [])
+    return f"partial ({missing} missing)" if missing else "partial"
+
+
 def print_list(kb_dir: Path) -> None:
     """Print all documents in the knowledge base. Usable from CLI and chat REPL."""
     openkb_dir = kb_dir / ".openkb"
@@ -2968,18 +3188,20 @@ def print_list(kb_dir: Path) -> None:
         click.echo("No documents indexed yet.")
         return
 
-    # Display documents table with count in header
+    # Display documents table with count in header. The Status column shows
+    # the registered ``partial`` state (#224) and is blank for complete docs.
     doc_count = len(hashes)
     click.echo(f"Documents ({doc_count}):")
-    click.echo(f"  {'Name':<40} {'Type':<12} {'Pages':<8}")
-    click.echo(f"  {'-' * 40} {'-' * 12} {'-' * 8}")
+    click.echo(f"  {'Name':<40} {'Type':<12} {'Pages':<8} {'Status':<20}")
+    click.echo(f"  {'-' * 40} {'-' * 12} {'-' * 8} {'-' * 20}")
     for file_hash, meta in hashes.items():
         name = meta.get("name", "unknown")
         raw_type = meta.get("type", "unknown")
         display = _display_type(raw_type)
         pages = meta.get("pages", "")
         pages_str = str(pages) if pages else ""
-        click.echo(f"  {name:<40} {display:<12} {pages_str:<8}")
+        status_str = _partial_status_label(meta)
+        click.echo(f"  {name:<40} {display:<12} {pages_str:<8} {status_str:<20}")
 
     # Display summaries
     summaries_dir = kb_dir / "wiki" / "summaries"
@@ -4043,6 +4265,11 @@ def get_kb_list(kb_dir: Path) -> dict[str, Any]:
                 "type": raw_type,
                 "display_type": _display_type(raw_type),
                 "pages": pages if pages not in ("", 0) else None,
+                # Registered compile state (#224): "complete" (no marker) or
+                # "partial" with the slugs the doc still owes.
+                "status": meta.get("status") or "complete",
+                "missing_concepts": list(meta.get("missing_concepts") or []),
+                "missing_entities": list(meta.get("missing_entities") or []),
             }
         )
 

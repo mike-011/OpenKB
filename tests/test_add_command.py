@@ -553,12 +553,17 @@ class TestAddCommand:
         assert "path" in meta
         assert "stale-old-hash" not in hashes
 
-    def test_add_short_doc_partial_compile_skips_hash_and_keeps_file(self, tmp_path):
-        """When compile_short_doc reports an incomplete compile (some planned
-        concept/entity update was still missing after its own retry sweep),
-        the CLI must not register the hash or delete the raw file — so a
-        subsequent `openkb add` of the same file retries the missing pieces
-        instead of silently losing them."""
+    def test_add_short_doc_partial_compile_registers_partial_state_and_keeps_file(self, tmp_path):
+        """(#224) When compile_short_doc reports an incomplete compile (some
+        planned concept/entity update was still missing after its own retry
+        sweep), the CLI must register the hash with the ``partial`` state and
+        keep the raw file — so list/remove/recompile see the document and a
+        targeted retry can converge it.
+
+        Re-contracts the pre-#224 test
+        ``test_add_short_doc_partial_compile_skips_hash_and_keeps_file``, which
+        asserted the opposite registry contract (hash left UNREGISTERED). The
+        raw-file half of the old contract is kept unchanged."""
         kb_dir = self._setup_kb(tmp_path)
         (kb_dir / ".openkb" / "config.yaml").write_text(
             "model: gpt-4o-mini\nauto_delete_added_files: true\n"
@@ -596,9 +601,204 @@ class TestAddCommand:
         import json as json_mod
 
         hashes = json_mod.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
-        assert mock_result.file_hash not in hashes, (
-            "hash must stay unregistered on a partial compile so a re-add retries it"
+        meta = hashes.get(mock_result.file_hash)
+        assert meta is not None, (
+            "a partial compile registers the hash carrying the partial state "
+            "(#224) so list/remove/recompile and a targeted retry work"
         )
+        assert meta["status"] == "partial"
+        assert meta["missing_concepts"] == []
+        assert meta["missing_entities"] == []
+
+    def test_add_short_doc_partial_compile_records_missing_slugs(self, tmp_path):
+        """(#224) The registry entry records which planned updates are still
+        missing — the review's prescribed 'partial marker and the missing
+        slugs' — so a targeted retry knows what it still owes."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+
+        source_path = kb_dir / "wiki" / "sources" / "test.md"
+        source_path.write_text("# Hello converted")
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(
+            raw_path=kb_dir / "raw" / "test.md",
+            source_path=source_path,
+            is_long_doc=False,
+            file_hash="deadbeef00" * 8,
+            doc_name="test",
+        )
+
+        async def compile_partial(*args, **kwargs):
+            from openkb.agent.compiler import CompileOutcome
+
+            return CompileOutcome(False, ["alpha"], ["ada"])
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_partial),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        import json as json_mod
+
+        hashes = json_mod.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
+        meta = hashes[mock_result.file_hash]
+        assert meta["status"] == "partial"
+        assert meta["missing_concepts"] == ["alpha"]
+        assert meta["missing_entities"] == ["ada"]
+
+    def test_add_full_compile_registers_without_partial_marker(self, tmp_path):
+        """(#224) A complete compile registers with no partial-state fields —
+        only the partial state carries the marker."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+
+        source_path = kb_dir / "wiki" / "sources" / "test.md"
+        source_path.write_text("# Hello converted")
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(
+            raw_path=kb_dir / "raw" / "test.md",
+            source_path=source_path,
+            is_long_doc=False,
+            file_hash="deadbeef00" * 8,
+            doc_name="test",
+        )
+
+        async def compile_ok(*args, **kwargs):
+            return True
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_ok),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        import json as json_mod
+
+        hashes = json_mod.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
+        meta = hashes[mock_result.file_hash]
+        assert "status" not in meta
+        assert "missing_concepts" not in meta
+        assert "missing_entities" not in meta
+
+    def test_readd_of_partial_doc_runs_targeted_retry(self, tmp_path):
+        """(#224) Re-adding a file whose registered entry is ``partial`` runs a
+        targeted retry — the compile step only, no re-conversion or re-index —
+        and clears the marker when the compile completes."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+        (kb_dir / "wiki" / "sources" / "test.md").write_text("# Hello converted")
+
+        from openkb.state import HashRegistry
+
+        HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
+            "deadbeef00" * 8,
+            {
+                "name": "test.md",
+                "doc_name": "test",
+                "type": "md",
+                "path": "raw/test.md",
+                "raw_path": "raw/test.md",
+                "source_path": "wiki/sources/test.md",
+                "status": "partial",
+                "missing_concepts": ["alpha"],
+                "missing_entities": [],
+            },
+        )
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(skipped=True, file_hash="deadbeef00" * 8, doc_name="test")
+
+        compile_calls = []
+
+        async def compile_ok(*args, **kwargs):
+            compile_calls.append((args, kwargs))
+            return True
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_ok),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        assert "registered as partial" in result.output
+        assert "the partial marker is cleared" in result.output
+        assert len(compile_calls) == 1, "the targeted retry re-runs the compile only"
+
+        from openkb.state import HashRegistry as FreshRegistry
+
+        meta = FreshRegistry(kb_dir / ".openkb" / "hashes.json").get("deadbeef00" * 8)
+        assert meta is not None, "the entry survives (it is a registered state)"
+        assert "status" not in meta
+        assert "missing_concepts" not in meta
+
+    def test_readd_of_partial_doc_keeps_marker_when_retry_stays_partial(self, tmp_path):
+        """(#224) A retry that is still incomplete keeps the marker and
+        refreshes the missing slugs to the current failure set."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+        (kb_dir / "wiki" / "sources" / "test.md").write_text("# Hello converted")
+
+        from openkb.state import HashRegistry
+
+        HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
+            "deadbeef00" * 8,
+            {
+                "name": "test.md",
+                "doc_name": "test",
+                "type": "md",
+                "path": "raw/test.md",
+                "source_path": "wiki/sources/test.md",
+                "status": "partial",
+                "missing_concepts": ["old"],
+                "missing_entities": [],
+            },
+        )
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(skipped=True, file_hash="deadbeef00" * 8, doc_name="test")
+
+        async def compile_partial(*args, **kwargs):
+            from openkb.agent.compiler import CompileOutcome
+
+            return CompileOutcome(False, ["beta"], [])
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_partial),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        assert "still has concept/entity updates missing" in result.output
+
+        from openkb.state import HashRegistry as FreshRegistry
+
+        meta = FreshRegistry(kb_dir / ".openkb" / "hashes.json").get("deadbeef00" * 8)
+        assert meta is not None
+        assert meta["status"] == "partial"
+        assert meta["missing_concepts"] == ["beta"]
 
     def test_add_oldest_legacy_entry_converges_to_single_entry(self, tmp_path):
         """Editing a pre-doc_name-era document must not fork the registry.
@@ -974,6 +1174,81 @@ class TestImportFromPageindexCloud:
 
         assert second == "skipped"
         assert mock_prepare.call_count == 1  # not fetched again
+
+    def test_partial_cloud_import_registers_partial_state(self, tmp_path):
+        """(#224) A cloud import whose compile is incomplete registers the
+        synthetic hash with the ``partial`` state — visible to list/remove/
+        recompile and retryable. (Pre-#224 it was left unregistered, so the
+        missing updates were masked or the whole import re-ran forever.)"""
+        import hashlib
+
+        from openkb.cli import import_from_pageindex_cloud
+        from openkb.state import HashRegistry
+
+        kb_dir = self._setup_kb(tmp_path)
+        cloud = self._cloud_data()
+        with (
+            patch("openkb.cli.prepare_cloud_import", return_value=cloud),
+            patch("openkb.cli.compile_long_doc", return_value=False) as mock_compile,
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            outcome = import_from_pageindex_cloud("cloud-1", kb_dir)
+
+        assert outcome == "added_partial"
+        mock_compile.assert_called_once()
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+        synthetic = hashlib.sha256(b"pageindex-cloud:cloud-1").hexdigest()
+        meta = registry.get(synthetic)
+        assert meta is not None
+        assert meta["status"] == "partial"
+
+    def test_reimport_of_partial_cloud_doc_targets_retry(self, tmp_path):
+        """(#224) Re-importing a doc_id whose entry is ``partial`` runs the
+        targeted retry from the on-disk artifacts (no cloud fetch) instead of
+        skipping the doc forever."""
+        import hashlib
+
+        from openkb.cli import import_from_pageindex_cloud
+        from openkb.state import HashRegistry
+
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / "wiki" / "summaries" / "Cloud-Paper.md").write_text(
+            "---\nsources: []\n---\n\n# Cloud Paper\n", encoding="utf-8"
+        )
+        synthetic = hashlib.sha256(b"pageindex-cloud:cloud-1").hexdigest()
+        HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
+            synthetic,
+            {
+                "name": "Cloud-Paper",
+                "doc_name": "Cloud-Paper",
+                "type": "pageindex_cloud",
+                "origin": "cloud",
+                "path": "pageindex-cloud:cloud-1",
+                "source_path": "wiki/sources/Cloud-Paper.json",
+                "doc_id": "cloud-1",
+                "status": "partial",
+                "missing_concepts": ["alpha"],
+                "missing_entities": [],
+            },
+        )
+
+        with (
+            patch(
+                "openkb.cli.prepare_cloud_import",
+                return_value=self._cloud_data(),
+            ) as mock_prepare,
+            patch("openkb.cli.compile_long_doc", return_value=True) as mock_compile,
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            outcome = import_from_pageindex_cloud("cloud-1", kb_dir)
+
+        assert outcome == "added"
+        mock_prepare.assert_not_called()  # a retry needs no cloud fetch
+        mock_compile.assert_called_once()
+        meta = HashRegistry(kb_dir / ".openkb" / "hashes.json").get(synthetic)
+        assert meta is not None
+        assert "status" not in meta
+        assert "missing_concepts" not in meta
 
     def test_import_failure_returns_failed_and_registers_nothing(self, tmp_path):
         from openkb.cli import import_from_pageindex_cloud

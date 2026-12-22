@@ -2299,7 +2299,11 @@ class TestCompileConceptsPlan:
                 1,  # max_concurrency=1 for deterministic call ordering
             )
 
-        assert result is True, "the retry sweep should recover the failed concept"
+        from openkb.agent.compiler import CompileOutcome
+
+        assert result == CompileOutcome(True, [], []), (
+            "the retry sweep should recover the failed concept"
+        )
         assert (wiki / "concepts" / "beta.md").exists()
         assert (wiki / "concepts" / "alpha.md").exists(), "alpha must be written after its retry"
         assert "Recovered on retry." in (wiki / "concepts" / "alpha.md").read_text()
@@ -2333,8 +2337,53 @@ class TestCompileConceptsPlan:
                 1,
             )
 
-        assert result is False, "a concept that fails both attempts must be reported as incomplete"
+        from openkb.agent.compiler import CompileOutcome
+
+        assert result == CompileOutcome(False, ["ghost"], []), (
+            "a concept that fails both attempts must be reported as incomplete, "
+            "with its slug recorded as missing"
+        )
         assert not (wiki / "concepts" / "ghost.md").exists()
+
+    @pytest.mark.asyncio
+    async def test_compile_concepts_records_missing_concept_and_entity_slugs(self, tmp_path):
+        """(#224) The outcome names the planned updates that never generated —
+        both the concept and the entity side — so the registry can record
+        exactly what a targeted retry still owes."""
+        wiki = self._setup_wiki(tmp_path)
+        plan_response = json.dumps(
+            {
+                "create": [{"name": "ghost", "title": "Ghost"}],
+                "update": [],
+                "related": [],
+                "entities": {
+                    "create": [{"name": "ghost-ent", "title": "Ghost Ent", "type": "other"}],
+                    "update": [],
+                    "related": [],
+                },
+            }
+        )
+
+        async def always_fails(*args, **kwargs):
+            raise RuntimeError("simulated persistent gateway timeout")
+
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
+            mock_litellm.acompletion = AsyncMock(side_effect=always_fails)
+            result = await _compile_concepts(
+                wiki,
+                tmp_path,
+                "gpt-4o-mini",
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": "d"},
+                "summary",
+                "test-doc",
+                1,
+            )
+
+        from openkb.agent.compiler import CompileOutcome
+
+        assert result == CompileOutcome(False, ["ghost"], ["ghost-ent"])
 
     def test_page_fields_maps_response_shapes(self):
         """Shared mapping used by all four page closures: object, single-element

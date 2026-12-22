@@ -130,6 +130,97 @@ def test_recompile_long_dispatches_compile_long_doc_with_doc_id(kb_dir):
 
 
 # ---------------------------------------------------------------------------
+# registered "partial" state (#224)
+# ---------------------------------------------------------------------------
+
+
+def _seed_short_partial(kb_dir: Path) -> None:
+    """One short doc whose registry entry carries the ``partial`` state."""
+    _seed_short(kb_dir)
+    entry = json.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
+    entry["h_s"].update(
+        {
+            "status": "partial",
+            "missing_concepts": ["old"],
+            "missing_entities": [],
+        }
+    )
+    (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(entry))
+
+
+def _read_short_meta(kb_dir: Path) -> dict:
+    return json.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))["h_s"]
+
+
+def test_recompile_partial_doc_clears_marker_on_success(kb_dir):
+    """(#224) `openkb recompile` converges a registered-``partial`` doc: a
+    complete compile clears the marker and the missing slugs."""
+    _seed_short_partial(kb_dir)
+
+    with patch(
+        "openkb.agent.compiler.compile_short_doc",
+        new_callable=AsyncMock,
+        return_value=True,
+    ):
+        result = _invoke(kb_dir, ["recompile", "notes.md"])
+
+    assert result.exit_code == 0, result.output
+    meta = _read_short_meta(kb_dir)
+    assert "status" not in meta
+    assert "missing_concepts" not in meta
+    assert "missing_entities" not in meta
+
+
+def test_recompile_still_partial_refreshes_missing_slugs(kb_dir):
+    """(#224) A recompile that is still incomplete keeps the marker and
+    records the currently-missing slugs."""
+    _seed_short_partial(kb_dir)
+
+    from openkb.agent.compiler import CompileOutcome
+
+    with patch(
+        "openkb.agent.compiler.compile_short_doc",
+        new_callable=AsyncMock,
+        return_value=CompileOutcome(False, ["beta"], []),
+    ):
+        result = _invoke(kb_dir, ["recompile", "notes.md"])
+
+    assert result.exit_code == 0, result.output
+    assert "still partial" in result.output
+    meta = _read_short_meta(kb_dir)
+    assert meta["status"] == "partial"
+    assert meta["missing_concepts"] == ["beta"]
+
+
+def test_iter_recompile_partial_updates_registry_and_reports_status(kb_dir):
+    """(#224) The REST recompile lane records the registered state too, and
+    the per-doc event says ``partial`` instead of ``ok``."""
+    _seed_short_partial(kb_dir)
+
+    from openkb.agent.compiler import CompileOutcome
+    from openkb.cli import iter_recompile
+
+    async def compile_partial(*args, **kwargs):
+        return CompileOutcome(False, ["beta"], ["ada"])
+
+    async def collect(gen):
+        return [evt async for evt in gen]
+
+    with (
+        patch("openkb.agent.compiler.compile_short_doc", new=compile_partial),
+        patch("openkb.cli._setup_llm_key"),
+    ):
+        events = asyncio.run(collect(iter_recompile(kb_dir, "notes.md")))
+
+    doc_events = [e for e in events if e["event"] == "doc"]
+    assert doc_events[0]["status"] == "partial"
+    meta = _read_short_meta(kb_dir)
+    assert meta["status"] == "partial"
+    assert meta["missing_concepts"] == ["beta"]
+    assert meta["missing_entities"] == ["ada"]
+
+
+# ---------------------------------------------------------------------------
 # cloud-import dispatch (type=pageindex_cloud) — must use the LONG path
 # ---------------------------------------------------------------------------
 
