@@ -261,14 +261,25 @@ Return ONLY the Markdown content (no frontmatter, no code fences).
 # ---------------------------------------------------------------------------
 
 
-def _should_retry_exception(exc: Exception) -> bool:
+def _should_retry_exception(exc: Exception, *, stream_phase: bool = False) -> bool:
     """Determine whether an exception is retryable (transient error).
+
+    This classifier drives the retry loops in ``_llm_call`` /
+    ``_llm_call_async`` (#195): a ``False`` here means the error is raised on
+    the first attempt, not just logged differently.
+
+    ``stream_phase`` marks a failure that surfaced while the response stream
+    was being consumed — the request was accepted and answered, and the
+    stream then died mid-flight or arrived empty. Whatever its type name,
+    that is a transport hiccup — except for the known-permanent errors below,
+    which keep their verdict.
 
     Returns True for temporary API/network errors that may succeed on retry:
     - Timeout (client-side or server-side)
     - APIError 5xx (server errors)
     - RateLimitError (429)
     - ConnectionError / ServiceUnavailableError
+    - stream-consumption failures (see ``stream_phase``)
 
     Returns False for permanent errors that won't be fixed by retry:
     - TruncatedResponseError (model hit max_tokens)
@@ -279,7 +290,32 @@ def _should_retry_exception(exc: Exception) -> bool:
     """
     exc_type_name = type(exc).__name__
 
+    # ===== NOT RETRYABLE (permanent errors) =====
+    # Checked first so they keep their verdict even in the stream phase.
+
+    # Model hit max_tokens limit
+    if isinstance(exc, TruncatedResponseError):
+        return False
+
+    # Content validation failures
+    if "ValueError" in exc_type_name or "TypeError" in exc_type_name:
+        return False
+
+    # Authentication failures
+    if "Auth" in exc_type_name or "Permission" in exc_type_name:
+        return False
+
+    # Bad parameters/requests
+    if "BadRequest" in exc_type_name or "Invalid" in exc_type_name:
+        return False
+
     # ===== RETRYABLE (transient errors) =====
+
+    # Stream transport failure: the provider call succeeded and the stream
+    # then died mid-flight or arrived empty — a transient hiccup whatever the
+    # exception type is.
+    if stream_phase:
+        return True
 
     # Timeout (network/gateway timeout)
     if "Timeout" in exc_type_name:
@@ -303,27 +339,25 @@ def _should_retry_exception(exc: Exception) -> bool:
     if "ServiceUnavailable" in exc_type_name:
         return True
 
-    # ===== NOT RETRYABLE (permanent errors) =====
-
-    # Model hit max_tokens limit
-    if isinstance(exc, TruncatedResponseError):
-        return False
-
-    # Content validation failures
-    if "ValueError" in exc_type_name or "TypeError" in exc_type_name:
-        return False
-
-    # Authentication failures
-    if "Auth" in exc_type_name or "Permission" in exc_type_name:
-        return False
-
-    # Bad parameters/requests
-    if "BadRequest" in exc_type_name or "Invalid" in exc_type_name:
-        return False
-
     # ===== UNKNOWN: Conservative approach =====
     # Don't retry errors we don't recognize
     return False
+
+
+# Exponential backoff schedule for stream re-attempts (see
+# _retry_backoff_seconds): base * 2 ** failed_attempt, capped.
+_RETRY_BACKOFF_BASE_SECONDS = 2.0
+_RETRY_BACKOFF_MAX_SECONDS = 30.0
+
+
+def _retry_backoff_seconds(attempt: int) -> float:
+    """Seconds to wait after failed attempt ``attempt`` (0-based) before the
+    next one: 2s, 4s, 8s, ... capped at 30s.
+
+    Used by the retry loops in ``_llm_call`` / ``_llm_call_async`` so a
+    transient provider hiccup gets real wall-clock time to clear (#195).
+    """
+    return min(_RETRY_BACKOFF_BASE_SECONDS * (2**attempt), _RETRY_BACKOFF_MAX_SECONDS)
 
 
 def _cached_text(text: str) -> list[dict]:
@@ -637,8 +671,11 @@ def _llm_call(
     :func:`_merge_stream_chunks` so callers see the same shape as before.
 
     Transient errors (Timeout, 5xx, 429) are retried with a bounded budget
-    (LiteLLM ``num_retries`` + 2 stream re-attempts); permanent errors
-    (4xx, truncation, validation) are raised immediately.
+    (LiteLLM ``num_retries`` + 2 stream re-attempts) and exponential backoff
+    between the stream re-attempts; permanent errors (4xx, truncation,
+    validation) are raised immediately. The retry decision comes from
+    :func:`_should_retry_exception` and drives this loop (#195) — it is not
+    just log wording.
     """
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
@@ -680,16 +717,28 @@ def _llm_call(
     # _compile_concepts is the next retry tier above this one.
     attempts = 3
     for attempt in range(attempts):
+        stream_phase = False
         try:
             stream = litellm.completion(model=model, messages=messages, stream=True, **kwargs)
+            # Everything below is stream transport: the request was accepted
+            # and answered, so a failure here is a mid-flight hiccup (#195).
+            stream_phase = True
             chunks = _consume_stream(stream, step_name, t0)
             if not chunks:
                 raise RuntimeError(f"LLM [{step_name}] stream produced no chunks")
             response = _merge_stream_chunks(chunks, messages)
             break
         except Exception as exc:
-            if attempt == attempts - 1 or isinstance(exc, _NON_RETRYABLE_LLM_ERRORS):
-                if _should_retry_exception(exc):
+            # The classifier drives the loop (#195): permanent errors (auth,
+            # bad request, truncation, unknown types) fail fast on the first
+            # attempt; only transient ones — including stream-transport
+            # failures — are retried. _NON_RETRYABLE_LLM_ERRORS stays a hard
+            # block on top of the classifier's decision.
+            retryable = _should_retry_exception(exc, stream_phase=stream_phase) and not isinstance(
+                exc, _NON_RETRYABLE_LLM_ERRORS
+            )
+            if attempt == attempts - 1 or not retryable:
+                if retryable:
                     logger.warning(
                         "LLM [%s] failed with transient error after %d attempts: %s",
                         step_name,
@@ -706,13 +755,16 @@ def _llm_call(
                     )
                 spinner.stop("failed")
                 raise
+            delay = _retry_backoff_seconds(attempt)
             logger.warning(
-                "LLM [%s] attempt %d/%d failed: %s; retrying...",
+                "LLM [%s] attempt %d/%d failed: %s; retrying in %.1fs...",
                 step_name,
                 attempt + 1,
                 attempts,
                 exc,
+                delay,
             )
+            time.sleep(delay)
     content = response.choices[0].message.content or ""
     truncated = _warn_if_truncated(response, step_name, kwargs.get("max_tokens"))
 
@@ -740,8 +792,9 @@ async def _llm_call_async(
 
     See ``_llm_call`` for why ``stream=True`` is used.
 
-    Transient errors are retried with the same bounded budget; permanent
-    errors are raised immediately.
+    Transient errors are retried with the same bounded budget and exponential
+    backoff; permanent errors are raised immediately — the classifier drives
+    this loop exactly as in ``_llm_call`` (#195).
     """
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
@@ -781,10 +834,14 @@ async def _llm_call_async(
     # _compile_concepts is the next retry tier above this one.
     attempts = 3
     for attempt in range(attempts):
+        stream_phase = False
         try:
             stream = await litellm.acompletion(
                 model=model, messages=messages, stream=True, **kwargs
             )
+            # Everything below is stream transport: the request was accepted
+            # and answered, so a failure here is a mid-flight hiccup (#195).
+            stream_phase = True
             if hasattr(stream, "__aiter__"):
                 chunks = await _consume_stream_async(stream, step_name, t0)
             else:
@@ -794,8 +851,16 @@ async def _llm_call_async(
             response = _merge_stream_chunks(chunks, messages)
             break
         except Exception as exc:
-            if attempt == attempts - 1 or isinstance(exc, _NON_RETRYABLE_LLM_ERRORS):
-                if _should_retry_exception(exc):
+            # The classifier drives the loop (#195): permanent errors (auth,
+            # bad request, truncation, unknown types) fail fast on the first
+            # attempt; only transient ones — including stream-transport
+            # failures — are retried. _NON_RETRYABLE_LLM_ERRORS stays a hard
+            # block on top of the classifier's decision.
+            retryable = _should_retry_exception(exc, stream_phase=stream_phase) and not isinstance(
+                exc, _NON_RETRYABLE_LLM_ERRORS
+            )
+            if attempt == attempts - 1 or not retryable:
+                if retryable:
                     logger.warning(
                         "LLM [%s] failed with transient error after %d attempts: %s",
                         step_name,
@@ -811,13 +876,16 @@ async def _llm_call_async(
                         exc_info=True,
                     )
                 raise
+            delay = _retry_backoff_seconds(attempt)
             logger.warning(
-                "LLM [%s] attempt %d/%d failed: %s; retrying...",
+                "LLM [%s] attempt %d/%d failed: %s; retrying in %.1fs...",
                 step_name,
                 attempt + 1,
                 attempts,
                 exc,
+                delay,
             )
+            await asyncio.sleep(delay)
     content = response.choices[0].message.content or ""
     truncated = _warn_if_truncated(response, step_name, kwargs.get("max_tokens"))
 

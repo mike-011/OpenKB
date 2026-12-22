@@ -3,6 +3,8 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from openkb.agent.compiler import (
     TruncatedResponseError,
     _llm_call,
@@ -178,3 +180,133 @@ class TestRetryKwargForwarding:
             asyncio.run(_llm_call_async("gpt-4o", [{"role": "user", "content": "hi"}], "step"))
         assert acompletion.call_args.kwargs["num_retries"] == 2
         assert "retries" not in acompletion.call_args.kwargs
+
+
+class TestRetryLoopClassifierDriven:
+    """Regression tests for #195: the retry loop must take its retry decision
+    from ``_should_retry_exception``. The classifier used to pick only the log
+    wording while permanent errors (auth, bad request) burned the whole
+    3-attempt budget before being logged as "permanent error (no retry)".
+    """
+
+    def test_llm_call_does_not_retry_authentication_error(self):
+        with patch(
+            "openkb.agent.compiler.litellm.completion",
+            side_effect=AuthenticationError("invalid api key"),
+        ) as completion:
+            with pytest.raises(AuthenticationError):
+                _llm_call("gpt-4o", [{"role": "user", "content": "hi"}], "step")
+        assert completion.call_count == 1, "a permanent auth error must fail on the first attempt"
+
+    def test_llm_call_does_not_retry_bad_request_error(self):
+        with patch(
+            "openkb.agent.compiler.litellm.completion",
+            side_effect=BadRequestError("invalid params"),
+        ) as completion:
+            with pytest.raises(BadRequestError):
+                _llm_call("gpt-4o", [{"role": "user", "content": "hi"}], "step")
+        assert completion.call_count == 1, (
+            "a permanent bad-request error must fail on the first attempt"
+        )
+
+    def test_llm_call_async_does_not_retry_authentication_error(self):
+        with patch(
+            "openkb.agent.compiler.litellm.acompletion",
+            new_callable=AsyncMock,
+            side_effect=AuthenticationError("invalid api key"),
+        ) as acompletion:
+            with pytest.raises(AuthenticationError):
+                asyncio.run(_llm_call_async("gpt-4o", [{"role": "user", "content": "hi"}], "step"))
+        assert acompletion.call_count == 1, "a permanent auth error must fail on the first attempt"
+
+    def test_llm_call_async_does_not_retry_bad_request_error(self):
+        with patch(
+            "openkb.agent.compiler.litellm.acompletion",
+            new_callable=AsyncMock,
+            side_effect=BadRequestError("invalid params"),
+        ) as acompletion:
+            with pytest.raises(BadRequestError):
+                asyncio.run(_llm_call_async("gpt-4o", [{"role": "user", "content": "hi"}], "step"))
+        assert acompletion.call_count == 1, (
+            "a permanent bad-request error must fail on the first attempt"
+        )
+
+
+class TestRetryBackoff:
+    """Regression tests for #195: retries must be spaced by exponential
+    backoff instead of firing back-to-back with no wait at all."""
+
+    def test_llm_call_backs_off_between_transient_attempts(self):
+        with (
+            patch(
+                "openkb.agent.compiler.litellm.completion",
+                side_effect=[TimeoutError("t1"), TimeoutError("t2"), [_fake_response()]],
+            ) as completion,
+            patch("openkb.agent.compiler.time.sleep") as sleep,
+        ):
+            _llm_call("gpt-4o", [{"role": "user", "content": "hi"}], "step")
+        assert completion.call_count == 3
+        delays = [c.args[0] for c in sleep.call_args_list]
+        assert delays == [2.0, 4.0], f"expected growing backoff, got {delays}"
+
+    def test_llm_call_async_backs_off_between_transient_attempts(self):
+        with (
+            patch(
+                "openkb.agent.compiler.litellm.acompletion",
+                new_callable=AsyncMock,
+                side_effect=[TimeoutError("t1"), TimeoutError("t2"), [_fake_response()]],
+            ) as acompletion,
+            patch("openkb.agent.compiler.asyncio.sleep", new_callable=AsyncMock) as sleep,
+        ):
+            asyncio.run(_llm_call_async("gpt-4o", [{"role": "user", "content": "hi"}], "step"))
+        assert acompletion.call_count == 3
+        delays = [c.args[0] for c in sleep.call_args_list]
+        assert delays == [2.0, 4.0], f"expected growing backoff, got {delays}"
+
+    def test_backoff_schedule_is_exponential_and_capped(self):
+        from openkb.agent.compiler import _retry_backoff_seconds
+
+        assert _retry_backoff_seconds(0) == 2.0
+        assert _retry_backoff_seconds(1) == 4.0
+        assert _retry_backoff_seconds(2) == 8.0
+        assert _retry_backoff_seconds(50) == 30.0
+
+
+class TestRetryBudgetAndPreservation:
+    """Guards around the fixed loop: the bounded transient budget survives,
+    and the empty-stream failure stays retryable."""
+
+    def test_transient_error_exhausts_attempts_then_raises(self):
+        with (
+            patch(
+                "openkb.agent.compiler.litellm.completion",
+                side_effect=TimeoutError("gateway timeout"),
+            ) as completion,
+            patch("openkb.agent.compiler.time.sleep"),
+        ):
+            with pytest.raises(TimeoutError):
+                _llm_call("gpt-4o", [{"role": "user", "content": "hi"}], "step")
+        assert completion.call_count == 3
+
+    def test_empty_stream_is_retried_then_succeeds(self):
+        with (
+            patch(
+                "openkb.agent.compiler.litellm.completion",
+                side_effect=[[], [_fake_response()]],
+            ) as completion,
+            patch("openkb.agent.compiler.time.sleep"),
+        ):
+            result = _llm_call("gpt-4o", [{"role": "user", "content": "hi"}], "step")
+        assert completion.call_count == 2, "a dropped stream must be retried once"
+        assert result == "ok"
+
+    def test_stream_phase_makes_unknown_transport_errors_transient(self):
+        """A stream that dies mid-flight is a transport hiccup whatever the
+        type name says — but the same error at call time stays unclassified
+        (conservative)."""
+        assert _should_retry_exception(RuntimeError("stream exploded"), stream_phase=True) is True
+        assert _should_retry_exception(RuntimeError("stream exploded")) is False
+
+    def test_stream_phase_keeps_permanent_errors_permanent(self):
+        assert _should_retry_exception(ValueError("bad chunk"), stream_phase=True) is False
+        assert _should_retry_exception(AuthenticationError("bad key"), stream_phase=True) is False
