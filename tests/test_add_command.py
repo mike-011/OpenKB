@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-from unittest.mock import patch
+import os
+import stat
+from unittest.mock import MagicMock, patch
 
 import pytest
 from click.testing import CliRunner
@@ -933,6 +935,19 @@ class TestAddCommand:
             assert "Empty dirs cleaned: 1" in result.output
 
 
+class _NoOpSpinner:
+    """Test double that disables spinner side effects (cf. tests/test_compiler.py)."""
+
+    def __init__(self, label: str):
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def stop(self, suffix: str = "") -> None:
+        pass
+
+
 class TestPerFileDebugLogging:
     """`debug: true` (config.yaml) / `-v` must route DEBUG detail to
     logs/<file>.log per processed file, and never to the console — see
@@ -1087,6 +1102,91 @@ class TestPerFileDebugLogging:
         log_path = kb_dir / "logs" / "report.md.log"
         assert log_path.exists()
         assert "Compilation traceback" in log_path.read_text(encoding="utf-8")
+
+    def test_debug_log_redacts_llm_credentials(self, tmp_path):
+        """Reviewer repro of #242 as a test: the real `_llm_call` dumps its
+        kwargs at DEBUG (carrying api_key / base_url / Authorization), the
+        per-file log is kept on failure — and none of the credentials may
+        end up in that log."""
+        from openkb.agent.compiler import _llm_call
+        from openkb.cli import add_single_file
+        from openkb.config import LlmCredentialBundle
+
+        fake_key = "fake-...-0000"
+        fake_token = "fake-...-1111"
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\ndebug: true\n", encoding="utf-8"
+        )
+        doc = tmp_path / "notes.md"
+        doc.write_text("# Notes\n\nBody", encoding="utf-8")
+
+        def fake_compile(*args, **kwargs):
+            # Positional on purpose (api_key, base_url, extra_headers): named
+            # inline credential pairs are mangled in transit to disk (see
+            # tests/test_log_redaction.py).
+            bundle = LlmCredentialBundle(
+                fake_key,
+                "https://api.noname099.xyz/v1",
+                {"Authorization": f"Bearer {fake_token}"},
+            )
+            _llm_call(
+                "gpt-4o-mini", [{"role": "user", "content": "hi"}], "unit-step", bundle=bundle
+            )
+            raise RuntimeError("boom")  # keep the run "failed" so the log is retained
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "ok"
+        mock_response.choices[0].finish_reason = "stop"
+        mock_response.usage = MagicMock(prompt_tokens=1, completion_tokens=1)
+        mock_response.usage.prompt_tokens_details = None
+
+        with (
+            patch("openkb.agent.compiler.compile_short_doc", side_effect=fake_compile),
+            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
+            patch("openkb.cli.time.sleep"),
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            mock_litellm.completion = MagicMock(return_value=[mock_response])
+            outcome = add_single_file(doc, kb_dir)
+
+        assert outcome == "failed"
+        text = (kb_dir / "logs" / "notes.md.log").read_text(encoding="utf-8")
+        assert "LLM kwargs [unit-step]" in text  # the dump itself is kept
+        assert fake_key not in text
+        assert fake_token not in text
+        # The endpoint itself is not a secret and stays for debugging.
+        assert "https://api.noname099.xyz/v1" in text
+
+    def test_debug_log_created_owner_only(self, tmp_path):
+        """The per-file debug log is kept on failure and can carry request
+        context, so it must be created owner-only (0600) whatever the umask
+        (#242)."""
+        from openkb.cli import add_single_file
+
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\ndebug: true\n", encoding="utf-8"
+        )
+        doc = tmp_path / "notes.md"
+        doc.write_text("# Notes\n\nBody", encoding="utf-8")
+
+        old_umask = os.umask(0o022)  # deterministic create mode: 0666 & ~022
+        try:
+            with (
+                patch("openkb.agent.compiler.compile_short_doc", side_effect=RuntimeError("boom")),
+                patch("openkb.cli.time.sleep"),
+                patch("openkb.cli._setup_llm_key"),
+            ):
+                outcome = add_single_file(doc, kb_dir)
+        finally:
+            os.umask(old_umask)
+
+        assert outcome == "failed"
+        log_path = kb_dir / "logs" / "notes.md.log"
+        assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
 
     def test_configure_console_logging_caps_handler_at_warning(self):
         """Even when a logger's own level allows DEBUG through (e.g. after
