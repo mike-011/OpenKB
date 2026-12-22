@@ -443,8 +443,12 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     return path
 
 
-async def _run_add(arg: str, kb_dir: Path, style: Style) -> None:
-    """Add a document or directory to the knowledge base from the chat REPL."""
+async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
+    """Add a document or directory to the knowledge base from the chat REPL.
+
+    Returns True when at least one document was ingested (the KB catalog
+    changed and the caller should rebuild the agent).
+    """
     from openkb.cli import SUPPORTED_EXTENSIONS, add_single_file
 
     target = Path(arg).expanduser()
@@ -454,7 +458,7 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> None:
 
     if not target.exists():
         _fmt(style, ("class:error", f"Path does not exist: {arg}\n"))
-        return
+        return False
 
     if target.is_dir():
         files = [
@@ -464,17 +468,19 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> None:
         ]
         if not files:
             _fmt(style, ("class:error", f"No supported files found in {arg}.\n"))
-            return
+            return False
         total = len(files)
         _fmt(style, ("class:slash.help", f"Found {total} supported file(s) in {arg}.\n"))
         for i, f in enumerate(files, 1):
             _fmt(style, ("class:slash.help", f"\n[{i}/{total}] "))
             await asyncio.to_thread(add_single_file, f, kb_dir)
+        return True
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             _fmt(style, ("class:error", f"Unsupported file type: {target.suffix}\n"))
-            return
+            return False
         await asyncio.to_thread(add_single_file, target, kb_dir)
+        return True
 
 
 async def _handle_slash_skill(arg: str, kb_dir: Path, style: Style) -> None:
@@ -715,7 +721,8 @@ async def _handle_slash(
     style: Style,
 ) -> str | None:
     """Return ``"exit"`` to end the REPL, ``"new_session"`` to swap sessions,
-    or ``None`` to continue with the current session."""
+    ``"rebuild_agent"`` to rebuild the agent with a fresh catalog (after a
+    successful ``/add``), or ``None`` to continue with the current session."""
     parts = cmd.split(maxsplit=1)
     head = parts[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
@@ -778,8 +785,8 @@ async def _handle_slash(
         if not arg:
             _fmt(style, ("class:error", "Usage: /add <path>\n"))
             return None
-        await _run_add(arg, kb_dir, style)
-        return None
+        added = await _run_add(arg, kb_dir, style)
+        return "rebuild_agent" if added else None
 
     if head == "/skill":
         await _handle_slash_skill(arg, kb_dir, style)
@@ -1019,6 +1026,13 @@ async def run_chat(
                     kb_dir, session.model, language=language, generation_params=generation_params
                 )
                 prompt_session = _make_prompt_session(session, style, use_color, kb_dir)
+            elif action == "rebuild_agent":
+                # /add changed the wiki: rebuild so the pre-loaded catalog in
+                # the system prompt is not stale (#199). Session history lives
+                # in ``session``, so the conversation continues seamlessly.
+                agent = build_chat_agent(
+                    kb_dir, session.model, language=language, generation_params=generation_params
+                )
             continue
 
         from openkb.locks import kb_ingest_lock

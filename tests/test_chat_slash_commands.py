@@ -220,6 +220,57 @@ async def test_slash_clear(tmp_path):
     assert result == "new_session"
 
 
+# --- /add must refresh the agent's pre-loaded catalog (#199) ---
+
+
+@pytest.mark.asyncio
+async def test_slash_add_success_requests_agent_rebuild(tmp_path):
+    """Regression (#199): after a successful /add the REPL must rebuild the
+    chat agent so its pre-loaded index.md catalog reflects the new document."""
+    kb_dir = _setup_kb(tmp_path)
+    session = _make_session(kb_dir)
+    doc = tmp_path / "test.md"
+    doc.write_text("# Hello")
+    p, _collected = _collect_fmt()
+    with p, patch("openkb.cli.add_single_file"):
+        result = await _handle_slash(f"/add {doc}", kb_dir, session, _STYLE)
+    assert result == "rebuild_agent"
+
+
+@pytest.mark.asyncio
+async def test_run_chat_rebuilds_agent_after_add(tmp_path):
+    """Regression (#199): the REPL's long-lived agent carried a stale catalog
+    after an in-chat /add. The agent must be rebuilt right after the add."""
+    kb_dir = _setup_kb(tmp_path)
+    session = _make_session(kb_dir)
+    doc = tmp_path / "doc.md"
+    doc.write_text("# Doc")
+
+    class _FakePromptSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def prompt_async(self) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                return f"/add {doc}"
+            raise EOFError
+
+    prompt = _FakePromptSession()
+    p, _collected = _collect_fmt()
+    with (
+        p,
+        patch("openkb.agent.chat.build_chat_agent", return_value=object()) as mock_build,
+        patch("openkb.agent.chat._print_header"),
+        patch("openkb.agent.chat._make_prompt_session", return_value=prompt),
+        patch("openkb.cli.add_single_file"),
+    ):
+        await run_chat(kb_dir, session, no_color=True)
+
+    # Initial build + one rebuild after the successful /add.
+    assert mock_build.call_count == 2
+
+
 def test_save_transcript_strips_ghost_wikilinks(tmp_path):
     """`/save` writes the chat transcript to wiki/explorations/. Assistant
     responses may contain [[wikilinks]] to pages that don't exist on disk
