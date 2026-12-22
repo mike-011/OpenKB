@@ -42,6 +42,10 @@ ONEDRIVE_GRAPH_SCOPE = "https://graph.microsoft.com/Files.Read"
 ONEDRIVE_REDIRECT_URI = f"http://localhost:{LOOPBACK_PORT}/callback"
 GRAPH_ROOT = "https://graph.microsoft.com/v1.0/me/drive/root:/"
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
+# One streamed read is bounded by the chunk; the running total is bounded by
+# the cap. A remote file larger than the cap is rejected, never buffered whole.
+DOWNLOAD_CHUNK_BYTES = 64 * 1024
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 
 Announce = Callable[[str], None]
 RefreshFn = Callable[[str], tuple[str, str | None]]
@@ -126,6 +130,34 @@ def _request_json(url: str, token: str) -> dict[str, Any]:
     return body
 
 
+def _stream_capped(response: Any, dest: Path) -> None:
+    """Stream ``response`` into ``dest`` in chunks; a body over the cap fails.
+
+    The cap is enforced twice: an honest ``Content-Length`` is rejected before
+    anything is read, and the running total is checked per chunk for bodies
+    that omit or lie about their length. A rejected download leaves no file.
+    """
+    cap = MAX_DOWNLOAD_BYTES
+    oversize = f"OneDrive file exceeds the {cap}-byte download cap."
+    declared = response.headers.get("Content-Length")
+    if isinstance(declared, str) and declared.isdigit() and int(declared) > cap:
+        raise ProviderError(oversize)
+    written = 0
+    try:
+        with dest.open("wb") as handle:
+            while True:
+                chunk = response.read(DOWNLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > cap:
+                    raise ProviderError(oversize)
+                handle.write(chunk)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+
+
 def download_graph_file(url: str, token: str, dest: Path) -> None:
     """Download one Graph ``/content`` URL, without sending the bearer token off Graph."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -133,7 +165,7 @@ def download_graph_file(url: str, token: str, dest: Path) -> None:
     opener = urllib.request.build_opener(_StripAuthOnCrossHost)
     try:
         with opener.open(request, timeout=60) as response:
-            dest.write_bytes(response.read())
+            _stream_capped(response, dest)
     except urllib.error.HTTPError as exc:
         _translate(exc)
     except urllib.error.URLError as exc:
