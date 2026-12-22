@@ -552,6 +552,28 @@ class TestIndexLongDocument:
             else:
                 raise AssertionError("expected RuntimeError")
 
+    def test_dedup_hit_doc_is_not_deleted_on_post_add_failure(self, kb_dir, sample_tree, tmp_path):
+        """PageIndex content-hash dedup: ``col.add()`` returns the EXISTING
+        doc_id for byte-identical content and creates no new blob (#209). When
+        a later step then fails, the error-path cleanup must NOT delete that
+        earlier document — only a doc this call actually created may be
+        deleted."""
+        doc_id = "abc-123"
+        col = self._make_fake_collection(doc_id, sample_tree)
+        col.list_documents.return_value = [{"doc_id": doc_id, "doc_name": "sample"}]
+        col.get_document.side_effect = RuntimeError("get_document blew up")
+
+        fake_client = MagicMock()
+        fake_client.collection.return_value = col
+        pdf_path = tmp_path / "sample.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 fake")
+
+        with patch("openkb.indexer.PageIndexClient", return_value=fake_client):
+            with pytest.raises(RuntimeError, match="get_document blew up"):
+                index_long_document(pdf_path, kb_dir)
+
+        col.delete_document.assert_not_called()
+
 
 def test_index_long_document_uses_explicit_doc_name(kb_dir, monkeypatch):
     monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
@@ -748,3 +770,37 @@ def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeyp
     for r in ranges:
         a, b = (int(x) for x in r.split("-"))
         assert b - a + 1 <= 1000
+
+
+class TestWriteLongDocArtifactsAtomicWrites:
+    """Golden principle: all wiki writes go through ``locks.py``/
+    ``mutation.py``'s atomic helpers (#209) — ``Path.write_text`` can leave a
+    torn file behind if the process dies mid-write."""
+
+    def test_artifacts_are_written_through_the_atomic_writer(
+        self, kb_dir, sample_tree, monkeypatch
+    ):
+        import openkb.indexer as indexer_mod
+        from openkb.indexer import _write_long_doc_artifacts
+        from openkb.locks import atomic_write_text as real_atomic_write_text
+
+        written: list = []
+
+        def spy(path, content, *, encoding="utf-8"):
+            written.append(path)
+            real_atomic_write_text(path, content, encoding=encoding)
+
+        # raising=False: against the unpatched tree the module has no such
+        # name — the assertion below must fail (red), not the patch itself.
+        monkeypatch.setattr(indexer_mod, "atomic_write_text", spy, raising=False)
+
+        pages = [{"page": 1, "content": "Hello.", "images": []}]
+        summary_path = _write_long_doc_artifacts(sample_tree, pages, "my-doc", "doc-1", kb_dir)
+
+        assert written == [
+            kb_dir / "wiki" / "sources" / "my-doc.json",
+            kb_dir / "wiki" / "summaries" / "my-doc.md",
+        ]
+        json_file = kb_dir / "wiki" / "sources" / "my-doc.json"
+        assert '"content": "Hello."' in json_file.read_text(encoding="utf-8")
+        assert summary_path.read_text(encoding="utf-8").startswith("---")

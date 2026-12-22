@@ -12,6 +12,7 @@ from typing import Any
 from pageindex import IndexConfig, PageIndexClient
 
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
 logger = logging.getLogger(__name__)
@@ -136,19 +137,24 @@ def _write_long_doc_artifacts(
     and :func:`import_cloud_document` (cloud) so both produce identical
     artifacts. Page images, when present, are written separately by the
     caller's page extractor — this helper only persists page text + summary.
+
+    Both artifacts go through ``locks.atomic_write_text`` — no ad-hoc writes
+    to the wiki tree (golden principles: a plain ``write_text`` can leave a
+    torn file behind if the process dies mid-write).
     """
     sources_dir = kb_dir / "wiki" / "sources"
     sources_dir.mkdir(parents=True, exist_ok=True)
-    (sources_dir / f"{doc_name}.json").write_text(
+    atomic_write_text(
+        sources_dir / f"{doc_name}.json",
         json_mod.dumps(pages, ensure_ascii=False, indent=2),
-        encoding="utf-8",
     )
 
     summaries_dir = kb_dir / "wiki" / "summaries"
     summaries_dir.mkdir(parents=True, exist_ok=True)
     summary_path = summaries_dir / f"{doc_name}.md"
-    summary_path.write_text(
-        render_summary_md(tree, doc_name, doc_id, description=description), encoding="utf-8"
+    atomic_write_text(
+        summary_path,
+        render_summary_md(tree, doc_name, doc_id, description=description),
     )
     return summary_path
 
@@ -236,6 +242,26 @@ def _close_pageindex_client(client: PageIndexClient) -> None:
             logger.debug("Failed to close PageIndex's local storage", exc_info=True)
 
 
+def _preexisting_doc_ids(col) -> set[str] | None:
+    """The collection's doc ids before this call's ``col.add``.
+
+    PageIndex content-hash dedups — re-adding byte-identical content returns
+    the EXISTING doc_id and writes no new blob — so a returned doc_id is not
+    necessarily a document this call created. ``None`` means the listing
+    failed; the caller then falls back to its delete-on-failure behavior.
+    """
+    try:
+        ids: set[str] = set()
+        for doc in col.list_documents():
+            doc_id = doc.get("doc_id") if isinstance(doc, dict) else getattr(doc, "doc_id", None)
+            if isinstance(doc_id, str) and doc_id:
+                ids.add(doc_id)
+        return ids
+    except Exception:
+        logger.debug("Could not list pre-existing PageIndex docs", exc_info=True)
+        return None
+
+
 def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = None) -> IndexResult:
     """Index a long PDF document using PageIndex and write wiki pages.
 
@@ -262,6 +288,13 @@ def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = Non
     # rollback can always unlink/rename pageindex.db on Windows — see #249.
     try:
         col = client.collection()
+
+        # PageIndex content-dedups: if the same content is already indexed,
+        # col.add() returns the EXISTING doc_id and writes no new blob. Snapshot
+        # the collection's doc ids before the add so the failure cleanup below
+        # only ever deletes a document THIS call created — never an earlier
+        # document's blob (#209).
+        preexisting_doc_ids = _preexisting_doc_ids(col)
 
         # Add PDF (retry up to 3 times — PageIndex TOC accuracy is stochastic)
         max_retries = 3
@@ -344,12 +377,23 @@ def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = Non
             )
             return IndexResult(doc_id=doc_id, description=description, tree=tree)
         except BaseException:
-            # Best-effort: remove the blob this add created. A failure here (e.g. a
-            # second interrupt) only means the blob may stay orphaned — the original
-            # error still propagates so the caller (mutation coordinator) rolls back
-            # everything else it snapshotted.
+            # Best-effort: remove the blob this add created — but only when it
+            # DID create one. On a content-hash dedup hit doc_id belongs to an
+            # earlier document and deleting it would destroy that document's
+            # blob (#209). When the pre-add doc listing failed (None), fall
+            # back to deleting: a fresh add's orphaned blob is the more likely
+            # case and no reaper reclaims it. A failure here (e.g. a second
+            # interrupt) only means the blob may stay orphaned — the original
+            # error still propagates so the caller (mutation coordinator) rolls
+            # back everything else it snapshotted.
             try:
-                col.delete_document(doc_id)
+                if preexisting_doc_ids is not None and doc_id in preexisting_doc_ids:
+                    logger.warning(
+                        "PageIndex doc %s already existed (content dedup); keeping it",
+                        doc_id,
+                    )
+                else:
+                    col.delete_document(doc_id)
             except Exception:
                 logger.warning(
                     "PageIndex cleanup of %s failed after error; blob may be orphaned", doc_id
