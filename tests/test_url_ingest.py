@@ -562,7 +562,9 @@ def test_add_single_file_returns_failed_on_pipeline_error(tmp_path):
     )
 
     async def fail_compile(*args, **kwargs):
-        raise RuntimeError("LLM 503")
+        # A transient provider failure: the one retry policy retries the
+        # compile once wholesale, so both attempts must fail here (#223).
+        raise TimeoutError("LLM gateway timeout")
 
     # Make both compile attempts raise to drive the failure path.
     with (
@@ -672,7 +674,9 @@ def test_url_ingest_keeps_raw_file_on_pipeline_failure(tmp_path):
     )
 
     async def fail_compile(*args, **kwargs):
-        raise RuntimeError("LLM 503")
+        # A transient provider failure: the one retry policy retries the
+        # compile once wholesale, so both attempts must fail here (#223).
+        raise TimeoutError("LLM gateway timeout")
 
     runner = CliRunner()
     with (
@@ -714,7 +718,9 @@ def test_url_ingest_pipeline_failure_rolls_back_converted_source_but_keeps_downl
     fetched_path.write_text("# Paper\n\nBody", encoding="utf-8")
 
     async def fail_compile(*args, **kwargs):
-        raise RuntimeError("LLM 503")
+        # A transient provider failure: the one retry policy retries the
+        # compile once wholesale, so both attempts must fail here (#223).
+        raise TimeoutError("LLM gateway timeout")
 
     runner = CliRunner()
     with (

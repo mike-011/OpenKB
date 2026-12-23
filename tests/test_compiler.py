@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import litellm
 import pytest
@@ -2285,7 +2285,10 @@ class TestCompileConceptsPlan:
             mock_resp.usage.prompt_tokens_details = None
             return [mock_resp]  # stream-shaped (single final chunk)
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with (
+            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("asyncio.sleep", new_callable=AsyncMock) as sleep,
+        ):
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=flaky_acompletion)
             result = await _compile_concepts(
@@ -2309,6 +2312,9 @@ class TestCompileConceptsPlan:
         assert "Recovered on retry." in (wiki / "concepts" / "alpha.md").read_text()
         # alpha (fails) + beta (ok) + alpha retry (ok) = 3 acompletion calls.
         assert call_count["n"] == 3
+        # The deferred sweep waits via the one backoff schedule (#223) before
+        # re-running the failed items.
+        assert sleep.call_args_list == [call(2.0)]
 
     @pytest.mark.asyncio
     async def test_compile_concepts_reports_partial_when_retry_also_fails(self, tmp_path):
@@ -2321,9 +2327,14 @@ class TestCompileConceptsPlan:
         )
 
         async def always_fails(*args, **kwargs):
-            raise RuntimeError("simulated persistent gateway timeout")
+            # A transient timeout (persistent gateway failure) so the failure
+            # survives the call-level attempt floor and reaches the sweep.
+            raise TimeoutError("simulated persistent gateway timeout")
 
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        with (
+            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
             mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
             mock_litellm.acompletion = AsyncMock(side_effect=always_fails)
             result = await _compile_concepts(
@@ -3254,10 +3265,14 @@ class TestLLMStreamTimingDebugLogging:
         from openkb.agent.compiler import _llm_call
 
         caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
-        error = RuntimeError("stream exploded")
+        # A transient transport failure mid-stream keeps the 3-attempt
+        # resilience floor under the one retry policy (#223) — an unknown
+        # (non-transient) error would fail fast on the first attempt.
+        error = ConnectionError("stream exploded")
         with (
             patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
             patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("time.sleep"),
         ):
             # Fresh generator per call: _llm_call now retries 3 times total
             # (fixed resilience floor), and a real litellm.completion() call
@@ -3267,7 +3282,7 @@ class TestLLMStreamTimingDebugLogging:
                 side_effect=lambda *a, **k: _stream_then_raise(["chunk-1", "chunk-2"], error)
             )
 
-            with pytest.raises(RuntimeError, match="stream exploded"):
+            with pytest.raises(ConnectionError, match="stream exploded"):
                 _llm_call("m", [{"role": "user", "content": "hi"}], "sync-fail-step")
 
         messages = [record.getMessage() for record in caplog.records]
@@ -3288,8 +3303,12 @@ class TestLLMStreamTimingDebugLogging:
         from openkb.agent.compiler import _llm_call_async
 
         caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
-        error = RuntimeError("stream exploded")
-        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+        # Transient transport failure mid-stream (see the sync test above).
+        error = ConnectionError("stream exploded")
+        with (
+            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
             # Fresh _AsyncStream per call (see the sync test above for why):
             # _llm_call_async now retries 3 times total.
             mock_litellm.acompletion = AsyncMock(
@@ -3300,7 +3319,7 @@ class TestLLMStreamTimingDebugLogging:
                 )
             )
 
-            with pytest.raises(RuntimeError, match="stream exploded"):
+            with pytest.raises(ConnectionError, match="stream exploded"):
                 await _llm_call_async("m", [{"role": "user", "content": "hi"}], "async-fail-step")
 
         messages = [record.getMessage() for record in caplog.records]
@@ -3321,10 +3340,12 @@ class TestLLMStreamTimingDebugLogging:
         from openkb.agent.compiler import _llm_call
 
         caplog.set_level(logging.DEBUG, logger="openkb.agent.compiler")
-        error = RuntimeError("connect timeout")
+        # A transient timeout before any chunk keeps the 3-attempt floor.
+        error = TimeoutError("connect timeout")
         with (
             patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
             patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("time.sleep"),
         ):
             # Fresh generator per call (see test_llm_call_logs_interruption_before_reraising):
             # _llm_call now retries 3 times total.
@@ -3332,7 +3353,7 @@ class TestLLMStreamTimingDebugLogging:
                 side_effect=lambda *a, **k: _stream_then_raise([], error)
             )
 
-            with pytest.raises(RuntimeError, match="connect timeout"):
+            with pytest.raises(TimeoutError, match="connect timeout"):
                 _llm_call("m", [{"role": "user", "content": "hi"}], "sync-no-chunk-step")
 
         messages = [record.getMessage() for record in caplog.records]

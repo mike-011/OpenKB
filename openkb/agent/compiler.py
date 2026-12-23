@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 import litellm
 
 from openkb import frontmatter
+from openkb.agent import retry_policy
 from openkb.agent.ollama_adapter import is_ollama_backend
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
@@ -290,104 +291,9 @@ Return ONLY the Markdown content (no frontmatter, no code fences).
 # LLM helpers
 # ---------------------------------------------------------------------------
 
-
-def _should_retry_exception(exc: Exception, *, stream_phase: bool = False) -> bool:
-    """Determine whether an exception is retryable (transient error).
-
-    This classifier drives the retry loops in ``_llm_call`` /
-    ``_llm_call_async`` (#195): a ``False`` here means the error is raised on
-    the first attempt, not just logged differently.
-
-    ``stream_phase`` marks a failure that surfaced while the response stream
-    was being consumed — the request was accepted and answered, and the
-    stream then died mid-flight or arrived empty. Whatever its type name,
-    that is a transport hiccup — except for the known-permanent errors below,
-    which keep their verdict.
-
-    Returns True for temporary API/network errors that may succeed on retry:
-    - Timeout (client-side or server-side)
-    - APIError 5xx (server errors)
-    - RateLimitError (429)
-    - ConnectionError / ServiceUnavailableError
-    - stream-consumption failures (see ``stream_phase``)
-
-    Returns False for permanent errors that won't be fixed by retry:
-    - TruncatedResponseError (model hit max_tokens)
-    - ValueError, TypeError (malformed input/output)
-    - AuthenticationError (credentials issue)
-    - BadRequestError (invalid parameters)
-    - Unknown error types (conservative approach)
-    """
-    exc_type_name = type(exc).__name__
-
-    # ===== NOT RETRYABLE (permanent errors) =====
-    # Checked first so they keep their verdict even in the stream phase.
-
-    # Model hit max_tokens limit
-    if isinstance(exc, TruncatedResponseError):
-        return False
-
-    # Content validation failures
-    if "ValueError" in exc_type_name or "TypeError" in exc_type_name:
-        return False
-
-    # Authentication failures
-    if "Auth" in exc_type_name or "Permission" in exc_type_name:
-        return False
-
-    # Bad parameters/requests
-    if "BadRequest" in exc_type_name or "Invalid" in exc_type_name:
-        return False
-
-    # ===== RETRYABLE (transient errors) =====
-
-    # Stream transport failure: the provider call succeeded and the stream
-    # then died mid-flight or arrived empty — a transient hiccup whatever the
-    # exception type is.
-    if stream_phase:
-        return True
-
-    # Timeout (network/gateway timeout)
-    if "Timeout" in exc_type_name:
-        return True
-
-    # Generic API errors (5xx range, but not 4xx)
-    if "APIError" in exc_type_name:
-        # Don't retry if it's a BadRequest/Invalid error (4xx)
-        if "Invalid" not in exc_type_name and "BadRequest" not in exc_type_name:
-            return True
-
-    # Rate limiting (429)
-    if "RateLimitError" in exc_type_name or "Rate" in exc_type_name:
-        return True
-
-    # Connection errors
-    if "ConnectionError" in exc_type_name:
-        return True
-
-    # Service unavailable
-    if "ServiceUnavailable" in exc_type_name:
-        return True
-
-    # ===== UNKNOWN: Conservative approach =====
-    # Don't retry errors we don't recognize
-    return False
-
-
-# Exponential backoff schedule for stream re-attempts (see
-# _retry_backoff_seconds): base * 2 ** failed_attempt, capped.
-_RETRY_BACKOFF_BASE_SECONDS = 2.0
-_RETRY_BACKOFF_MAX_SECONDS = 30.0
-
-
-def _retry_backoff_seconds(attempt: int) -> float:
-    """Seconds to wait after failed attempt ``attempt`` (0-based) before the
-    next one: 2s, 4s, 8s, ... capped at 30s.
-
-    Used by the retry loops in ``_llm_call`` / ``_llm_call_async`` so a
-    transient provider hiccup gets real wall-clock time to clear (#195).
-    """
-    return min(_RETRY_BACKOFF_BASE_SECONDS * (2**attempt), _RETRY_BACKOFF_MAX_SECONDS)
+# Retry decisions, the wait between attempts and the provider-call budget are
+# all defined by the one retry policy: openkb/agent/retry_policy.py (and
+# docs/llm-retry-policy.md for the full pipeline budget).
 
 
 def _cached_text(text: str) -> list[dict]:
@@ -525,13 +431,6 @@ def _fmt_messages(messages: list[dict], max_content: int = 200) -> str:
 class TruncatedResponseError(Exception):
     """Raised when an LLM response hit the length cap and the caller asked to
     treat truncation as a failure (so a partial page is skipped, not written)."""
-
-
-# Exceptions that are guaranteed to fail again on an identical retry (e.g. a
-# prompt that already exceeds the model's context window) — retrying wastes
-# whole attempts (and, for a stream, the connection time to discover the
-# failure again) for zero chance of success.
-_NON_RETRYABLE_LLM_ERRORS: tuple[type[Exception], ...] = (litellm.ContextWindowExceededError,)
 
 
 def _max_input_tokens(model: str) -> int | None:
@@ -700,12 +599,13 @@ def _llm_call(
     chunks are merged back into a single response via
     :func:`_merge_stream_chunks` so callers see the same shape as before.
 
-    Transient errors (Timeout, 5xx, 429) are retried with a bounded budget
-    (LiteLLM ``num_retries`` + 2 stream re-attempts) and exponential backoff
-    between the stream re-attempts; permanent errors (4xx, truncation,
-    validation) are raised immediately. The retry decision comes from
-    :func:`_should_retry_exception` and drives this loop (#195) — it is not
-    just log wording.
+    Transient errors (Timeout, 5xx, 429) are retried under the one retry
+    policy (``openkb/agent/retry_policy.py``): at most ``MAX_LLM_ATTEMPTS``
+    provider calls per LLM call, the one classifier decides, the one backoff
+    separates attempts. The classifier drives this loop (#195); a failure
+    while consuming the stream is a transport hiccup. Permanent errors
+    (4xx, truncation, validation) are
+    raised immediately.
     """
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
@@ -728,13 +628,14 @@ def _llm_call(
         if _api_base:
             kwargs.setdefault("api_base", _api_base)
 
-    # Retry configuration for transient errors (fixed: 2 retries). Uses
-    # LiteLLM's recognized ``num_retries`` kwarg — NOT ``retries``, which
-    # LiteLLM does not treat as an internal control parameter. An
-    # unrecognized kwarg falls through as a provider request-body field,
-    # which strict-mode proxies reject with e.g. "retries: Extra inputs
-    # are not permitted" (#233).
-    kwargs.setdefault("num_retries", 2)
+    # LiteLLM's internal retry tier is switched off under the one retry
+    # policy (openkb/agent/retry_policy.py): the attempt loop below is the
+    # only retry engine and the only backoff. The kwarg is LiteLLM's
+    # recognized ``num_retries`` — NOT ``retries``, which LiteLLM does not
+    # treat as an internal control parameter. An unrecognized kwarg falls
+    # through as a provider request-body field, which strict-mode proxies
+    # reject with e.g. "retries: Extra inputs are not permitted" (#233).
+    kwargs.setdefault("num_retries", 0)
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
     if kwargs:
@@ -744,10 +645,12 @@ def _llm_call(
     spinner.start()
     t0 = time.time()
 
-    # Fixed 2 extra attempts for transient stream/LLM errors — not a tunable
-    # knob, just a resilience floor. The concept/entity sweep in
-    # _compile_concepts is the next retry tier above this one.
-    attempts = 3
+    # One retry policy (openkb/agent/retry_policy.py): transient errors get
+    # at most retry_policy.MAX_LLM_ATTEMPTS provider calls here, separated by
+    # the one backoff — a resilience floor, not a tunable knob. The
+    # regeneration sweep in _compile_concepts is the bounded tier above this
+    # one (see docs/llm-retry-policy.md for the full provider-call budget).
+    attempts = retry_policy.MAX_LLM_ATTEMPTS
     for attempt in range(attempts):
         stream_phase = False
         try:
@@ -757,18 +660,20 @@ def _llm_call(
             stream_phase = True
             chunks = _consume_stream(stream, step_name, t0)
             if not chunks:
-                raise RuntimeError(f"LLM [{step_name}] stream produced no chunks")
+                raise retry_policy.TransientStreamError(
+                    f"LLM [{step_name}] stream produced no chunks"
+                )
             response = _merge_stream_chunks(chunks, messages)
             break
         except Exception as exc:
             # The classifier drives the loop (#195): permanent errors (auth,
             # bad request, truncation, unknown types) fail fast on the first
             # attempt; only transient ones — including stream-transport
-            # failures — are retried. _NON_RETRYABLE_LLM_ERRORS stays a hard
-            # block on top of the classifier's decision.
-            retryable = _should_retry_exception(exc, stream_phase=stream_phase) and not isinstance(
-                exc, _NON_RETRYABLE_LLM_ERRORS
-            )
+            # failures — are retried. Truncation stays a hard block on
+            # top of the classifier's decision.
+            retryable = retry_policy.is_retryable(
+                exc, stream_phase=stream_phase
+            ) and not isinstance(exc, TruncatedResponseError)
             if attempt == attempts - 1 or not retryable:
                 if retryable:
                     logger.warning(
@@ -787,7 +692,7 @@ def _llm_call(
                     )
                 spinner.stop("failed")
                 raise
-            delay = _retry_backoff_seconds(attempt)
+            delay = retry_policy.backoff_seconds(attempt + 1)
             logger.warning(
                 "LLM [%s] attempt %d/%d failed: %s; retrying in %.1fs...",
                 step_name,
@@ -824,9 +729,8 @@ async def _llm_call_async(
 
     See ``_llm_call`` for why ``stream=True`` is used.
 
-    Transient errors are retried with the same bounded budget and exponential
-    backoff; permanent errors are raised immediately — the classifier drives
-    this loop exactly as in ``_llm_call`` (#195).
+    Transient errors are retried under the same one retry policy; permanent
+    errors are raised immediately — exactly as in ``_llm_call`` (#195).
     """
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
@@ -849,13 +753,14 @@ async def _llm_call_async(
         if _api_base:
             kwargs.setdefault("api_base", _api_base)
 
-    # Retry configuration for transient errors (fixed: 2 retries). Uses
-    # LiteLLM's recognized ``num_retries`` kwarg — NOT ``retries``, which
-    # LiteLLM does not treat as an internal control parameter. An
-    # unrecognized kwarg falls through as a provider request-body field,
-    # which strict-mode proxies reject with e.g. "retries: Extra inputs
-    # are not permitted" (#233).
-    kwargs.setdefault("num_retries", 2)
+    # LiteLLM's internal retry tier is switched off under the one retry
+    # policy (openkb/agent/retry_policy.py): the attempt loop below is the
+    # only retry engine and the only backoff. The kwarg is LiteLLM's
+    # recognized ``num_retries`` — NOT ``retries``, which LiteLLM does not
+    # treat as an internal control parameter. An unrecognized kwarg falls
+    # through as a provider request-body field, which strict-mode proxies
+    # reject with e.g. "retries: Extra inputs are not permitted" (#233).
+    kwargs.setdefault("num_retries", 0)
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
     if kwargs:
@@ -863,10 +768,12 @@ async def _llm_call_async(
 
     t0 = time.time()
 
-    # Fixed 2 extra attempts for transient stream/LLM errors — not a tunable
-    # knob, just a resilience floor. The concept/entity sweep in
-    # _compile_concepts is the next retry tier above this one.
-    attempts = 3
+    # One retry policy (openkb/agent/retry_policy.py): transient errors get
+    # at most retry_policy.MAX_LLM_ATTEMPTS provider calls here, separated by
+    # the one backoff — a resilience floor, not a tunable knob. The
+    # regeneration sweep in _compile_concepts is the bounded tier above this
+    # one (see docs/llm-retry-policy.md for the full provider-call budget).
+    attempts = retry_policy.MAX_LLM_ATTEMPTS
     for attempt in range(attempts):
         stream_phase = False
         try:
@@ -881,18 +788,20 @@ async def _llm_call_async(
             else:
                 chunks = _consume_stream(stream, step_name, t0)
             if not chunks:
-                raise RuntimeError(f"LLM [{step_name}] stream produced no chunks")
+                raise retry_policy.TransientStreamError(
+                    f"LLM [{step_name}] stream produced no chunks"
+                )
             response = _merge_stream_chunks(chunks, messages)
             break
         except Exception as exc:
             # The classifier drives the loop (#195): permanent errors (auth,
             # bad request, truncation, unknown types) fail fast on the first
             # attempt; only transient ones — including stream-transport
-            # failures — are retried. _NON_RETRYABLE_LLM_ERRORS stays a hard
-            # block on top of the classifier's decision.
-            retryable = _should_retry_exception(exc, stream_phase=stream_phase) and not isinstance(
-                exc, _NON_RETRYABLE_LLM_ERRORS
-            )
+            # failures — are retried. Truncation stays a hard block on
+            # top of the classifier's decision.
+            retryable = retry_policy.is_retryable(
+                exc, stream_phase=stream_phase
+            ) and not isinstance(exc, TruncatedResponseError)
             if attempt == attempts - 1 or not retryable:
                 if retryable:
                     logger.warning(
@@ -910,7 +819,7 @@ async def _llm_call_async(
                         exc_info=True,
                     )
                 raise
-            delay = _retry_backoff_seconds(attempt)
+            delay = retry_policy.backoff_seconds(attempt + 1)
             logger.warning(
                 "LLM [%s] attempt %d/%d failed: %s; retrying in %.1fs...",
                 step_name,
@@ -2150,7 +2059,7 @@ async def _compile_concepts(
             response_format=_JSON_RESPONSE_FORMAT,
             bundle=bundle,
         )
-    except _NON_RETRYABLE_LLM_ERRORS as exc:
+    except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
         # The existing concept/entity index grows with the KB (see
         # _read_concept_briefs/_read_entity_briefs) and is added on top of the
         # already-cached document — a doc that was fine for the summary call
@@ -2177,7 +2086,7 @@ async def _compile_concepts(
                 response_format=_JSON_RESPONSE_FORMAT,
                 bundle=bundle,
             )
-        except _NON_RETRYABLE_LLM_ERRORS as retry_exc:
+        except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as retry_exc:
             # Still too large even with just the summary (e.g. the existing
             # concept/entity index alone is huge) — the summary itself
             # already exists (unlike the doc-too-large case above), so it's
@@ -2494,7 +2403,7 @@ async def _compile_concepts(
     # Kept alongside the coroutine lists below (in the same create-then-update
     # order) so a failed item can be identified and retried by calling the
     # same generator function again with its original plan dict — see the
-    # deferred retry sweep after the first gather.
+    # deferred regeneration sweep after the first gather.
     concept_task_items: list[tuple[str, dict]] = [("create", c) for c in create_items] + [
         ("update", c) for c in update_items
     ]
@@ -2545,16 +2454,17 @@ async def _compile_concepts(
             asyncio.gather(*entity_tasks, return_exceptions=True),
         )
 
-    # --- Deferred retry sweep -------------------------------------------------
-    # LiteLLM's own ``num_retries`` already retries a failing call, but those
-    # retries fire back-to-back against the very same transient provider hiccup
-    # (e.g. an Anthropic gateway timeout). Once every item in the batch has had
-    # its first attempt, retry only the ones that failed: by now real wall-clock
-    # time has passed (the rest of the batch ran in the meantime), giving a
-    # transient failure a real chance to have cleared, while Anthropic's prompt
-    # cache (~5 min TTL) is still warm from the sibling calls — so the retry is
-    # nearly as cheap as the original attempt. Bounded to a single extra sweep
-    # (not unbounded retries).
+    # --- Deferred regeneration sweep ------------------------------------------
+    # Not another tier of identical-call retries (that budget is spent inside
+    # _llm_call_async under the one retry policy, openkb/agent/retry_policy.py):
+    # a failed item is re-generated once — a fresh sample can succeed where an
+    # identical retry cannot (e.g. empty or unparseable output). Once every
+    # item in the batch has had its first attempt, re-run only the ones that
+    # failed: by now real wall-clock time has passed (the rest of the batch ran
+    # in the meantime), giving a transient failure a real chance to have
+    # cleared, while Anthropic's prompt cache (~5 min TTL) is still warm from
+    # the sibling calls — so the re-run is nearly as cheap as the original
+    # attempt. Bounded to a single extra sweep (not unbounded retries).
     failed_concepts = [
         (kind, item)
         for (kind, item), r in zip(concept_task_items, results)
@@ -2571,6 +2481,10 @@ async def _compile_concepts(
             "entity(ies) that failed on the first attempt...\n"
         )
         sys.stdout.flush()
+        # The one retry policy's backoff on top of the batch's own elapsed
+        # time (#223) — every wait between retry attempts comes from
+        # ``retry_policy.backoff_seconds``.
+        await asyncio.sleep(retry_policy.backoff_seconds(1))
         retry_results, retry_entity_results = await asyncio.gather(
             asyncio.gather(
                 *(_run_concept(kind, item) for kind, item in failed_concepts),
@@ -2696,7 +2610,7 @@ async def _compile_concepts(
                     "summary-rewrite",
                     bundle=bundle,
                 )
-            except _NON_RETRYABLE_LLM_ERRORS as exc:
+            except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
                 # known_targets_msg grows with the KB just like the
                 # concepts-plan index (#226) — a doc whose earlier calls fit
                 # can still blow the window here once the whitelist gets
@@ -2925,7 +2839,7 @@ async def compile_short_doc(
             response_format=_JSON_RESPONSE_FORMAT,
             bundle=bundle,
         )
-    except _NON_RETRYABLE_LLM_ERRORS as exc:
+    except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
         # The preflight check above is best-effort (unmapped model, or
         # litellm's token_counter estimate came in under the real one) — this
         # is the safety net for when it still slips through.
