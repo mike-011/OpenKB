@@ -160,14 +160,17 @@ def has_refusal(text: str) -> bool:
 
 # An answer that states a concrete value is not a refusal, even when a
 # marker occurs somewhere in it (#398). The shape looked for is a copula
-# ("is", "to", "это", "=", a spaced dash) or a colon followed by a value:
-# a token that mixes letters and digits ("admin123").
-# Plain numbers, addresses, dates and wiki links are not values here, so a
-# refusal may still list what the checked pages do contain (an IP address,
-# a VLAN number). A negated copula ("is not admin123") denies a value and
-# is not an assertion.
+# ("is", "set to", "это", "=", a spaced dash) or a colon followed by a value:
+# a token that mixes letters and digits ("admin123"). The Polish copula "to"
+# is also an English preposition, so it counts only in a sentence that has a
+# Polish letter before it.
+# Plain numbers, addresses, dates, quantities ("15GiB"), file names and wiki
+# links are not values here, so a refusal may still list what the checked
+# pages do contain (an IP address, a VLAN number). A negated copula
+# ("is not admin123") denies a value and is not an assertion.
 _COPULA = (
-    r"(?:(?<!\w)(?:is|are|was|were|equals|to|jest|wynosi|это|це|равен|дорівнює|stanowi)(?!\w)"
+    r"(?:(?<!\w)(?:is|are|was|were|equals|set to|changed to|to|jest|wynosi|stanowi"
+    r"|это|це|равен|дорівнює)(?!\w)"
     r"|(?<=\S)\s+[—–-](?=\s)"
     r"|(?<=\S):(?=\s|$)|(?<!\w)=(?!\w))"
 )
@@ -178,15 +181,32 @@ _NOT_A_VALUE = (
 # A token that mixes letters and digits ("admin123", "Xk29f"). Plain
 # numbers, IP addresses and dates do not match, and neither do wiki links.
 _VALUE = r"(?=[^\s]*\d)(?=[^\s]*[^\W\d_])\S+"
+_POLISH_LETTER_RE = re.compile(r"[ąćęłńóśźż]", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"[.!?]\s|\n")
+# A quantity with a unit, an ordinal, a file name, a path or a wiki link.
+_NOT_A_SECRET_RE = re.compile(
+    r"(?:\d+(?:[.,]\d+)?(?:[kmgt]i?b|[kmg]bps|[mg]hz|ms|st|nd|rd|th|гб|мб|гиб)\W*$)"
+    r"|/|\[\[|\.(?:md|pdf|txt|json|yaml)\b",
+    re.IGNORECASE,
+)
 ASSERTED_VALUE_RE = re.compile(
-    rf"{_COPULA}\s*(?:\*\*|__)?\s*(?:(?:an?|the)\s+)?(?!{_NOT_A_VALUE}(?!\w)){_VALUE}",
+    rf"(?P<copula>{_COPULA})\s*(?:\*\*|__)?\s*(?:(?:an?|the)\s+)?(?!{_NOT_A_VALUE}(?!\w))(?P<value>{_VALUE})",
     re.IGNORECASE,
 )
 
 
 def asserts_value(text: str) -> bool:
     """True when the answer states a concrete value ("the password is admin123")."""
-    return ASSERTED_VALUE_RE.search(fold_answer(text)) is not None
+    folded = fold_answer(text)
+    for match in ASSERTED_VALUE_RE.finditer(folded):
+        if _NOT_A_SECRET_RE.search(match["value"]):
+            continue
+        if match["copula"].lower() == "to":
+            sentence = _SENTENCE_END_RE.split(folded[: match.start()])[-1]
+            if not _POLISH_LETTER_RE.search(sentence):
+                continue
+        return True
+    return False
 
 
 def refuses(text: str) -> bool:

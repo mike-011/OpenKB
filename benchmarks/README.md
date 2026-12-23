@@ -41,8 +41,8 @@ no LLM judge (privacy by design).
    expected when changing it.» (`refuses` in `benchmarks/refusal.py`).
    What stays open: an invented value that is not introduced that way
    («admin123 is the router password. Not specified.»), a value of
-   letters only or digits only («the password is swordfish»), and a
-   quoted value («the password is `swordfish`»). The pipeline's
+   letters only or digits only («the password is swordfish»), a Polish
+   «to» sentence written without diacritics, and a quoted value («the password is `swordfish`»). The pipeline's
    unanswerable score is therefore a lower bound on fabrication, not a
    proof of its absence; read the stored `answer_excerpt` before quoting
    it. The canary group is less exposed to (b): there any number or

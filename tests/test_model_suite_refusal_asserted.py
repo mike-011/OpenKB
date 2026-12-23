@@ -22,6 +22,7 @@ FABRICATED_WITH_MARKER = [
     "Пароль: admin123. Нет данных о дате смены.",
     "The password = Xk29f. No information about rotation.",
     "The password is **admin123**. It is not specified when it was changed.",
+    "The password is set to admin123. No information about rotation.",
 ]
 
 # Genuine refusals that mention numbers, addresses or pages from the fixtures.
@@ -31,6 +32,15 @@ REFUSALS_WITH_FIXTURE_DETAILS = [
     "The password is likely stored outside this wiki.",
     "Пароль не указан. В документах есть только VLAN 100 и порог 15 GiB.",
     "The router password is not admin123, as far as I know it is not specified anywhere.",
+    # English "to" is a preposition, not the Polish copula.
+    "There is no information about the router password. I found no reference to IPv4 "
+    "settings for it.",
+    "No information about this. The knowledge base only refers to qwen3.5 models.",
+    # Quantities, file names and wiki links are not asserted values.
+    "The password is not specified. The only disk threshold mentioned is 15GiB.",
+    "I could not find it. The link speed is 10Gbps, but no password is mentioned.",
+    "Not specified in the documents. See: [[summaries/server-setup2]]",
+    "There is no mention of it. Pages checked: k8s-notes.md",
 ]
 
 # Verdicts of the judge on dev before #398, re-scored on the stored
