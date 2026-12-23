@@ -364,7 +364,20 @@ def test_a_routing_name_is_not_an_ollama_backend():
     assert is_ollama_backend("litellm/ollama_chat/llama3")
 
 
-@pytest.mark.parametrize("value", ["foo", "gateway.example.com/v1", "ftp://x/v1", "42", "[a]"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "foo",
+        "gateway.example.com/v1",
+        "ftp://x/v1",
+        "42",
+        "[a]",
+        # urllib raises ValueError on these instead of returning no hostname.
+        "http://[::1/v1",
+        "http://h:abc/v1",
+        "http://h:99999/v1",
+    ],
+)
 def test_a_config_api_base_that_is_not_an_http_url_is_an_error(tmp_path, value):
     """Falling back would send the gateway key to the default provider."""
     kb = _kb_with_config(tmp_path, f"model: openai/x\napi_base: {value}\n")

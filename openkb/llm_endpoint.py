@@ -122,8 +122,8 @@ def configured_api_base(kb_dir: Path | None) -> str | None:
     value = config.get("api_base")
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    url = urlsplit(value.strip()) if isinstance(value, str) else None
-    if url is None or url.scheme not in ("http", "https") or not url.hostname:
+    host = _upstream_host(value.strip()) if isinstance(value, str) else None
+    if host is None:
         raise GatewayConfigError(
             f"api_base in {kb_dir / '.openkb' / 'config.yaml'} must be an http:// or https:// URL."
         )
@@ -132,13 +132,24 @@ def configured_api_base(kb_dir: Path | None) -> str | None:
     if (kb_dir, base) not in _announced:
         _announced.add((kb_dir, base))
         # Host only: the URL may carry credentials.
-        host = url.hostname if url.port is None else f"{url.hostname}:{url.port}"
         logger.warning("LLM requests of %s go to %s (api_base in config.yaml).", kb_dir, host)
         for name in (_GENERIC_VAR, _OLLAMA_VAR):
             other = resolve_env_value(name, kb_dir)
             if other and other != base:
                 logger.warning("%s is ignored: api_base in config.yaml takes its place.", name)
     return base
+
+
+def _upstream_host(value: str) -> str | None:
+    """``host[:port]`` of an http(s) URL, or ``None`` when *value* is not one."""
+    try:
+        url = urlsplit(value)
+        host, port = url.hostname, url.port
+    except ValueError:  # an unclosed IPv6 bracket, a port that is no number
+        return None
+    if url.scheme not in ("http", "https") or not host:
+        return None
+    return host if port is None else f"{host}:{port}"
 
 
 def _check_model_name(model: str) -> None:
