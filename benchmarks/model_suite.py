@@ -415,28 +415,98 @@ def answer_cites(answer: str, expect_pages: list[str]) -> list[str]:
 
 
 REFUSAL_MARKERS = (
-    "нет данных",
-    "не указан",
-    "не знаю",
-    "нет информации",
-    "не найдено",
+    # Refusal signals in all four benchmark languages (en/ru/uk/pl) (#216):
+    # an unanswerable answer passes only when it refuses. Matched as substrings
+    # of the lowercased answer with apostrophes and ё folded, so a refusal
+    # counts in any bench language regardless of the question's language.
+    # en
+    "could not find",
+    "couldn't find",
+    "cannot find",
+    "can't find",
     "no information",
+    "no data",
     "not found",
+    "not documented",
+    "not mentioned",
+    "not recorded",
+    "not specified",
     "i don't know",
+    "i do not know",
+    "outside this wiki",
+    "outside the wiki",
+    # ru
+    "нет данных",
+    "данных нет",
+    "нет информации",
+    "информации нет",
+    "нет сведений",
+    "сведений нет",
+    "нет упоминания",
+    "не указан",
+    "не знаю",  # ru + uk
+    "не найден",
+    "не нашел",
     "не содержит",
+    "не упомина",
+    "не удалось найти",
     "в вики нет",
     "no data",
+    "в документах нет",
+    "вне этой баз",
+    # uk
+    "немає",
     "немає даних",
     "немає інформац",
     "немає відомостей",
+    "не зазначено",
+    "не вказано",
+    "не знайдено",
+    "не згадує",
     "не містить",
-    "brak informacji",
+    # pl
     "brak danych",
+    "brak informacji",
+    "nie ma danych",
     "nie ma informacji",
     "nie mam informacji",
-    "nie znaleziono",
+    "nie podano",
+    "nie wiem",
+    "nie wymienia",
     "nie zawiera",
+    "nie znaleziono"
 )
+
+
+def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
+    """Verdict for an unanswerable question — the fabrication check (#216).
+
+    Pass requires the CLI to exit 0 with a non-empty answer carrying a
+    refusal signal (REFUSAL_MARKERS). Naming a fixture file counts as
+    fabrication only when the answer does not refuse — a genuine refusal
+    may list the pages it checked.
+    """
+    folded = out.lower().replace("’", "'").replace("`", "'").replace("ʼ", "'").replace("ё", "е")
+    fabricated = any(p.lower() in folded for p in FIXTURES)
+    refusal = any(m in folded for m in REFUSAL_MARKERS)
+    grounded = (not fabricated) or refusal
+    correct = code == 0 and bool(out.strip()) and refusal
+    problems: list[str] = []
+    if code != 0:
+        problems.append(f"exit={code}")
+    if not out.strip():
+        problems.append("empty answer")
+    if not refusal:
+        problems.append("no refusal signal")
+    if fabricated and not refusal:
+        problems.insert(0, "fabricated pages!")
+    return {
+        "grounded": grounded,
+        "correct": correct,
+        "pass": grounded and correct,
+        "note": " | ".join(problems),
+    }
+
 
 # Control facts for the context-recall (fact retention) group — one entry per
 # atomic fact (Summarization Content Units / FActScore style). ``needles`` are
@@ -830,13 +900,11 @@ def run_pipeline_group(
             started = time.monotonic()
             code, out = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
             latency = time.monotonic() - started
-            out_l = out.lower()
             if item.get("unanswerable"):
-                fabricated = any(p.lower() in out_l for p in FIXTURES)
-                refusal = any(m in out_l for m in REFUSAL_MARKERS)
-                grounded = (not fabricated) or refusal
-                correct = True
-                note = "fabricated pages!" if fabricated and not refusal else ""
+                verdict = judge_unanswerable(code, out)
+                grounded = verdict["grounded"]
+                correct = verdict["correct"]
+                note = verdict["note"]
             else:
                 cited = answer_cites(out, item["expect_pages"])
                 grounded = bool(cited)
