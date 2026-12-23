@@ -42,8 +42,9 @@ Judge rules (deterministic): NFKC + lowercase; unit synonyms (15 GiB = 15 ГБ
 = 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026), times
 (02:00 = 2:00); a fact matches when its tokens sit inside ONE sentence;
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
-tokens like «щопʼятниці»). Sabotage-proven: inverting the matcher fails the
-judge tests.
+tokens like «щопʼятниці»); dotted-quad addresses stay ONE token and match
+exactly, like numbers (192.168.0.137 ≠ 192.168.0.1). Sabotage-proven:
+inverting the matcher fails the judge tests.
 
 Hallucination judge (deterministic, #79): a *detail* is any number token or
 any capitalized non-sentence-initial word (wiki-link spans stripped first).
@@ -77,5 +78,7 @@ the leaderboard table is `docs/local-llm/README.md` — including the
 **Hallucination** column (canary N/M, 0 best; `--groups` defaults to
 `tools,pipeline,context-recall,canary`).
 
-Harness self-tests: `tests/test_model_suite.py` (mocked transport),
-`tests/test_canary.py` (hallucination judge).
+Harness self-tests: `tests/test_model_suite.py` (mocked transport) — including
+one fixture self-check per control fact: a fact that cannot match its own
+source fixture can never be retained (#217) — and `tests/test_canary.py`
+(hallucination judge).
