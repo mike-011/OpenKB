@@ -31,6 +31,9 @@ metrics) and `results.json` (raw data).
 | qwen3-14b | Ollama | 13 | 22\* | 9 | — | second only to the cloud model on answers | [report](ollama/qwen3-14b-ctx32768/report.md) |
 | qwen3.5-9b | Ollama | 13 | 6\* | 6 | — | tools fine, answers weak | [report](ollama/qwen3.5-9b-ctx32768/report.md) |
 
+| _матрица v2 (EN/RU/UK/PL) — прогон 2026-12-24, harness `b901265`_ | | | | | | |
+| ornith-9b | Ollama | 13 | 9 | 9 | ctx 262144 ✓ (первый рунг лестницы, 28 ток/с); факты ок, цитаты слабые | [report](ollama/ornith-9b-ctx32768/report.md) |
+
 **The scores were counted again on 2026-12-26 (#773, #806)** by the present
 rules, as far as the stored `results.json` files allow. No model was run again, and those
 files are unchanged. To repeat it: `python -m benchmarks.recount docs/local-llm`.
