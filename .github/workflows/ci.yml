@@ -84,6 +84,33 @@ jobs:
       - name: Pytest
         run: uv run --no-sync pytest
 
+  # Contract tests against the REAL pinned dependency surface (tests/contract,
+  # #227). The `check` job's dev+api install has no connector SDKs, so the
+  # gdrive/onedrive halves of test_connector_sdk_contract.py importorskip
+  # there. This job installs the connector extras so those contract tests
+  # EXECUTE instead of silently skipping; the required-extras flag turns a
+  # missing SDK into a red test (contract_utils.require_sdk) so the boundary
+  # cannot quietly revert to mock-only coverage.
+  contract-extras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+        with:
+          version: "0.10.2"
+          enable-cache: true
+
+      - name: Install (locked, dev + api + connector extras)
+        run: uv sync --locked --extra dev --extra api --extra gdrive --extra onedrive --python 3.12
+
+      - name: Contract tests (real pinned dependencies)
+        env:
+          OPENKB_CONTRACT_EXTRAS_REQUIRED: "1"
+        run: uv run --no-sync pytest -m contract
+
   # Build the Workbench SPA so a broken frontend (vite/config error, stale
   # package-lock, JS error) is caught here at PR time rather than only in
   # publish.yml after a release tag is pushed. Mirrors the release build step.
