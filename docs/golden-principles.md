@@ -19,6 +19,21 @@ Bench report output masks LAN endpoints automatically
 values too — enforced by `tests/test_lan_pool.py`, where a deliberate negative
 input carries a `lan-pool-exempt` marker comment on its line.
 
+### Known-fictional values — do not re-flag
+The repository owner (@mike-011) ruled on the leak-audit findings in #393. For
+the exact values below, and only these, the ruling overrides a literal reading
+of #77: an audit that meets one stops here and does not report it again.
+
+| Value | Ruling |
+| --- | --- |
+| `192.168.100.0/24`, including `192.168.100.109` and `192.168.100.165` <!-- lan-pool-exempt: ruled fictional (#393) --> | Invented for benchmark fixtures; the subnet does not exist. |
+| `192.168.77.x` | Invented test value (for example in `tests/test_model_suite.py`). |
+| `mike@mike.od.ua` | The owner's public address, which does not exist; used deliberately in commit metadata. Not personal data. |
+| `-1003577324021`, `-1005935743852` | Telegram chat ids found in history. They point at the owner's private alerts group; the owner accepts the disclosure as non-sensitive. No history rewrite for them. |
+| `-1001234567890` | Placeholder made of sequence digits, not an account. |
+
+This list does not widen the pools above: new examples still use pool values.
+
 ## Public repo, private planning board
 The repository is public; the project board
 (github.com/users/mike-011/projects/6) is PRIVATE planning tooling — outside
