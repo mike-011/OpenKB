@@ -9,6 +9,9 @@ from typing import Protocol, TypeVar
 
 T = TypeVar("T")
 
+# Largest remote file a connector writes to disk; a bigger one is rejected.
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+
 
 class TransientError(Exception):
     """A retryable HTTP failure (throttle, timeout, 5xx)."""

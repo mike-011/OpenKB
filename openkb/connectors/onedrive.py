@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, NoReturn, Protocol, cast
 
 from openkb.connectors.backend import (
+    MAX_DOWNLOAD_BYTES,
     AuthExpired,
     ProviderError,
     RemoteObject,
@@ -51,7 +52,6 @@ _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 # One streamed read is bounded by the chunk; the running total is bounded by
 # the cap. A remote file larger than the cap is rejected, never buffered whole.
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
-MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 
 Announce = Callable[[str], None]
 RefreshFn = Callable[[str], tuple[str, str | None]]
