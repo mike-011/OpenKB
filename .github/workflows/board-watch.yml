@@ -21,7 +21,7 @@ name: Board watch
 #
 #   ⚠️ Repo idle 45+ days
 #   Scheduled workflows auto-disable at 60 days of inactivity!
-#   Notifications will stop on <today + 15 days>
+#   Notifications will stop on <last activity + 60 days>
 #
 # State lives in the PRIVATE state repository (see the two state steps
 # below; scripts/state_repo.py) -- never actions/cache: a cache on `main` is

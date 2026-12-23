@@ -181,9 +181,11 @@ more recent of `pushedAt` / `updatedAt`):
 - idle **>= 45 days** → post the warning above, **at most once per 24 h**
   (deduped through the same state file); it repeats daily until activity
   resumes;
-- the stop date is **today + 15 days** (the owner's formula
-  "idle_day + 15 days from today": the guard fires at idle day 45 and the
-  auto-disable lands at idle day 60, i.e. a 15-day warning window);
+- the stop date is the **auto-disable day: last activity + 60 days**,
+  computed from the last activity rather than from the warning day
+  (#205). The owner's "idle_day + 15 days from today" holds when the
+  guard fires at idle day 45; a later warning promises only the days that
+  remain (on idle day 59 the stop date is the next day);
 - under 45 days → silent.
 
 ## Configuration and secrets
