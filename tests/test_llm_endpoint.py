@@ -41,7 +41,9 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     import openkb.config as config_mod
 
     monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_DIR", tmp_path / "no-global")
-    for key in ("LLM_API_KEY", "OPENAI_API_BASE", "OLLAMA_API_BASE"):
+    # The #238 probe gate reads every *_API_KEY, so drop leaked ones too.
+    keys = [k for k in os.environ if k.endswith("_API_KEY")]
+    for key in ("LLM_API_KEY", "OPENAI_API_BASE", "OLLAMA_API_BASE", *keys):
         monkeypatch.delenv(key, raising=False)
 
 
