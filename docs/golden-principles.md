@@ -14,10 +14,12 @@ approved fake pools instead — and must not be a calque of real infra:
 - DNS examples: public resolvers (`8.8.8.8`, `1.1.1.1`)
 - person names: mixes of footballers / Harry Potter characters
 - site addresses: fictional domains (`noname099.xyz`, `denegv2030.net`)
-Bench report output masks LAN endpoints automatically
-(`benchmarks.model_suite.mask_endpoint`). Examples in tests must use pool
-values too — enforced by `tests/test_lan_pool.py`, where a deliberate negative
-input carries a `lan-pool-exempt` marker comment on its line.
+Bench report output masks endpoint identifiers automatically — URL
+credentials are dropped, hosts and IP literals are rewritten to the
+placeholder (`benchmarks.model_suite.mask_endpoint` / `mask_stored`, applied
+to every stored string). Examples in tests must use pool values too —
+enforced by `tests/test_lan_pool.py`, where a deliberate negative input
+carries a `lan-pool-exempt` marker comment on its line.
 
 ## Public repo, private planning board
 The repository is public; the project board

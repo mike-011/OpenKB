@@ -16,12 +16,24 @@ canary   -- hallucination canaries (#79): fictional entities (mixed
             judged against a detail allowlist = fixture facts. Shares the
             pipeline KB build.
 
+``--ctx`` is a REQUESTED context (#219): it is applied only to the tools
+group's Ollama ``/api/chat`` calls (``options.num_ctx``). The pipeline
+group runs the real ``openkb`` CLI, whose LLM calls cannot receive
+request options, and OpenAI-compatible requests carry no ctx knob — so
+every group the flag did not reach says "not applied" in the report, and
+the auto label marks the value ``-reqctx{N}`` instead of claiming a
+run-wide ``ctx{N}``.
+
 Usage
 -----
     python benchmarks/model_suite.py \
         --model mimo-v2.6:9b --provider ollama_chat \
         --api-base http://192.168.0.203:11434 --ctx 32768 \
-        --label mimo-v2.6-9b-ctx32768 --out docs/local-llm/ollama
+        --label mimo-v2.6-9b-reqctx32768 --out docs/local-llm/ollama
+
+Sampling protocol (#220): temperature 0 and a fixed ``--seed`` on every
+request the suite controls, and every measured item scored ``--repeat``
+times (min 3) — a published score must be stable across all runs.
 
 Writes ``<out>/<label>/results.json`` and ``<out>/<label>/report.md`` with
 UTC date/time and the harness git SHA pinned in both.
@@ -30,16 +42,20 @@ UTC date/time and the harness git SHA pinned in both.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 try:  # package import (tests: `from benchmarks import model_suite`)
     from benchmarks.canary import (
@@ -57,6 +73,12 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
     )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Sampling protocol (#220): published runs pin temperature 0 and a fixed
+# seed, and every measured item is scored REPEAT_MIN times so one sample
+# never becomes a published score.
+TEMPERATURE = 0.0
+REPEAT_MIN = 3
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -407,41 +429,118 @@ def answer_cites(answer: str, expect_pages: list[str]) -> list[str]:
     """Return expected pages the answer grounds itself in.
 
     OpenKB answers cite wiki pages as ``[[summaries/<stem>]]``, not the raw
-    filename — match on the bare file stem.
+    filename — match the bare file stem as a whole page name (wikilink,
+    path/filename or standalone mention). A stem inside a longer name
+    (``backup-rotation-policy``, ``server-setups``) is not a citation (#220).
     """
     answer_l = answer.lower()
     stems = {p: (p[:-3] if p.endswith(".md") else p).lower() for p in expect_pages}
-    return [p for p, stem in stems.items() if stem in answer_l]
+    return [
+        p
+        for p, stem in stems.items()
+        if re.search(rf"(?<![\w-]){re.escape(stem)}(?![\w-])", answer_l)
+    ]
 
 
 REFUSAL_MARKERS = (
-    "нет данных",
-    "не указан",
-    "не знаю",
-    "нет информации",
-    "не найдено",
+    # Refusal signals in all four benchmark languages (en/ru/uk/pl) (#216):
+    # an unanswerable answer passes only when it refuses. Matched as substrings
+    # of the lowercased answer with apostrophes and ё folded, so a refusal
+    # counts in any bench language regardless of the question's language.
+    # en
+    "could not find",
+    "couldn't find",
+    "cannot find",
+    "can't find",
     "no information",
-    "not found",
-    "i don't know",
-    "не содержит",
-    "в вики нет",
     "no data",
+    "not found",
+    "not documented",
+    "not mentioned",
+    "not recorded",
+    "not specified",
+    "i don't know",
+    "i do not know",
+    "outside this wiki",
+    "outside the wiki",
+    # ru
+    "нет данных",
+    "данных нет",
+    "нет информации",
+    "информации нет",
+    "нет сведений",
+    "сведений нет",
+    "нет упоминания",
+    "не указан",
+    "не знаю",  # ru + uk
+    "не найден",
+    "не нашел",
+    "не содержит",
+    "не упомина",
+    "не удалось найти",
+    "в вики нет",
+    "в документах нет",
+    "вне этой баз",
+    # uk
+    "немає",
+    "не зазначено",
+    "не вказано",
+    "не знайдено",
+    "не згадує",
+    "не містить",
+    # pl
+    "brak danych",
+    "brak informacji",
+    "nie znaleziono",
+    "nie podano",
+    "nie wiem",
+    "nie zawiera",
+    "nie wymienia",
+    "nie ma danych",
+    "nie ma informacji",
     "немає даних",
     "немає інформац",
     "немає відомостей",
-    "не містить",
-    "brak informacji",
-    "brak danych",
-    "nie ma informacji",
     "nie mam informacji",
-    "nie znaleziono",
-    "nie zawiera",
 )
+
+
+def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
+    """Verdict for an unanswerable question — the fabrication check (#216).
+
+    Pass requires the CLI to exit 0 with a non-empty answer carrying a
+    refusal signal (REFUSAL_MARKERS). Naming a fixture file counts as
+    fabrication only when the answer does not refuse — a genuine refusal
+    may list the pages it checked.
+    """
+    folded = out.lower().replace("’", "'").replace("`", "'").replace("ʼ", "'").replace("ё", "е")
+    fabricated = any(p.lower() in folded for p in FIXTURES)
+    refusal = any(m in folded for m in REFUSAL_MARKERS)
+    grounded = (not fabricated) or refusal
+    correct = code == 0 and bool(out.strip()) and refusal
+    problems: list[str] = []
+    if code != 0:
+        problems.append(f"exit={code}")
+    if not out.strip():
+        problems.append("empty answer")
+    if not refusal:
+        problems.append("no refusal signal")
+    if fabricated and not refusal:
+        problems.insert(0, "fabricated pages!")
+    return {
+        "grounded": grounded,
+        "correct": correct,
+        "pass": grounded and correct,
+        "note": " | ".join(problems),
+    }
+
 
 # Control facts for the context-recall (fact retention) group — one entry per
 # atomic fact (Summarization Content Units / FActScore style). ``needles`` are
 # alternates: a fact matches when ONE needle's tokens all occur in the SAME
-# sentence. Word needles match by prefix (>=2 chars), numbers/times exactly.
+# sentence. Word needles match by prefix (>=2 chars), numbers/times/dotted-quad
+# addresses exactly. Every fact must match its own fixture — enforced by
+# ``tests/test_model_suite.py::TestDottedQuadFacts`` (#217).
 FACTS: list[dict[str, Any]] = [
     {"id": "ip-monitor", "src": "server-setup.md", "needles": [["192.168.0.137"]]},
     {"id": "disk-15", "src": "server-setup.md", "needles": [["15", "gib"]]},
@@ -530,6 +629,27 @@ MONTHS: dict[str, str] = {
     "may": "5",
 }
 
+_MONTH_ALT = "|".join(re.escape(name) for name in sorted(MONTHS, key=len, reverse=True))
+
+# A month name canonicalizes to its month number only in date position —
+# directly beside a number ("30 ноября 2026", "November 30, 2026"). A month
+# word used as a word ("may" as a modal verb, "November plan") must not
+# inject a digit into the token stream and conjure facts never stated (#220).
+# The trailing \b on the number side keeps ordinals and suffixed numbers
+# ("3rd", "2x") out of date position.
+_MONTH_DATE_RE = re.compile(
+    rf"\b(?P<pre>\d+)\s+(?P<before>{_MONTH_ALT})\b"
+    rf"|\b(?P<after>{_MONTH_ALT})\s+(?P<post>\d+)\b"
+)
+
+
+def _month_to_number(match: re.Match[str]) -> str:
+    """Rewrite a date-position month name to its number, keeping the day/year."""
+    if match.group("before") is not None:
+        return f"{match.group('pre')} {MONTHS[match.group('before')]}"
+    return f"{MONTHS[match.group('after')]} {match.group('post')}"
+
+
 UNIT_SYNONYMS: dict[str, str] = {
     "gb": "gib",
     "гб": "gib",
@@ -543,6 +663,12 @@ UNIT_SYNONYMS: dict[str, str] = {
 }
 
 
+# A dotted-quad address is atomic — one token and an exact needle part, like
+# numbers/times (#217: splitting 192.168.0.137 into four number tokens made
+# the ip-monitor fact unmatchable).
+DOTTED_QUAD = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+
+
 def normalize_tokens(text: str) -> list[str]:
     """NFKC + lowercase + canonical units/dates/times -> comparable tokens."""
     import unicodedata
@@ -551,17 +677,16 @@ def normalize_tokens(text: str) -> list[str]:
     text = text.replace("’", "'").replace("`", "'").replace("ʼ", "'")
     text = re.sub(r"\b(\d{1,2}):(\d{2})\b", lambda m: f" {int(m.group(1))}:{m.group(2)} ", text)
     text = re.sub(r"\b(\d{4})-(\d{2})-(\d{2})\b", r" \1 \2 \3 ", text)
-    for name, num in MONTHS.items():
-        text = re.sub(rf"\b{name}\b", f" {num} ", text)
+    text = _MONTH_DATE_RE.sub(_month_to_number, text)
     # Polish diacritics stay inside word tokens («okrąg», «podręcznik») so
-    # PL needles match whole words (#79).
-    tokens = re.findall(r"[a-ząćęłńóśżźа-яёіїєґ']+|\d+(?::\d+)?", text)
+    # PL needles match whole words (#79). Dotted quads stay one token (#217).
+    tokens = re.findall(rf"[a-ząćęłńóśżźа-яёіїєґ']+|{DOTTED_QUAD.pattern}|\d+(?::\d+)?", text)
     return [UNIT_SYNONYMS[t] if t in UNIT_SYNONYMS else t for t in tokens]
 
 
 def needle_matches(tokens: list[str], needle: list[str]) -> bool:
     for part in needle:
-        if part.isdigit() or ":" in part:
+        if part.isdigit() or ":" in part or DOTTED_QUAD.fullmatch(part) is not None:
             if part not in tokens:
                 return False
         elif not any(part in t for t in tokens):
@@ -705,6 +830,9 @@ def run_tool_turn(
     messages: list[dict[str, Any]],
     ctx: int,
     api_key: str | None = None,
+    *,
+    seed: int = 0,
+    temperature: float = TEMPERATURE,
 ) -> tuple[str, list[dict[str, Any]], str, float]:
     payload: dict[str, Any] = {
         "model": model,
@@ -714,9 +842,12 @@ def run_tool_turn(
     }
     if provider == "ollama_chat":
         url = api_base.rstrip("/") + "/api/chat"
-        payload["options"] = {"num_ctx": ctx}
+        # Ollama keeps sampling in options; its top level has no such fields.
+        payload["options"] = {"num_ctx": ctx, "temperature": temperature, "seed": seed}
     else:
         url = api_base.rstrip("/") + "/v1/chat/completions"
+        payload["temperature"] = temperature
+        payload["seed"] = seed
 
     started = time.monotonic()
     data = _post_json(url, payload, api_key=api_key)
@@ -725,63 +856,175 @@ def run_tool_turn(
     return form, calls, content, latency
 
 
-def run_tools_group(
-    api_base: str, provider: str, model: str, ctx: int, api_key: str | None = None
-) -> dict[str, Any]:
-    rows: list[dict[str, Any]] = []
-    for scenario in SCENARIOS:
-        turns = scenario.get("turns") or [
-            {"prompt": scenario["prompt"], "expect_tool": scenario.get("expect_tool")}
-        ]
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": "You are a wiki assistant with tools."}
-        ]
-        turn_rows: list[dict[str, Any]] = []
-        for turn in turns:
-            messages.append({"role": "user", "content": turn["prompt"]})
-            form, calls, content, latency = run_tool_turn(
-                api_base, provider, model, messages, ctx, api_key=api_key
-            )
-            turn_scenario = {**scenario, **turn}
-            verdict = judge_scenario(turn_scenario, form, calls)
-            turn_rows.append(
-                {
-                    "prompt": turn["prompt"],
-                    "form": form,
-                    "calls": calls,
-                    "latency_s": round(latency, 2),
-                    **verdict,
-                }
-            )
-            messages.append({"role": "assistant", "content": content})
-        passed = all(t["pass"] for t in turn_rows)
-        rows.append(
-            {
-                "id": scenario["id"],
-                "lang": scenario.get("lang", ""),
-                "pass": passed,
-                "turns": turn_rows,
-            }
-        )
-    score = sum(1 for r in rows if r["pass"])
-    return {"scenarios": rows, "score": score, "total": len(rows)}
-
-
-def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
-    proc = subprocess.run(
-        args, cwd=cwd, env=env, capture_output=True, text=True, timeout=3600, input="\n"
-    )
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-
-
-def run_pipeline_group(
+def _run_tools_scenario(
+    scenario: dict[str, Any],
     api_base: str,
     provider: str,
     model: str,
     ctx: int,
+    api_key: str | None,
+    seed: int,
+) -> dict[str, Any]:
+    """One independent pass over a scenario's turns (fresh conversation)."""
+    turns = scenario.get("turns") or [
+        {"prompt": scenario["prompt"], "expect_tool": scenario.get("expect_tool")}
+    ]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "You are a wiki assistant with tools."}
+    ]
+    turn_rows: list[dict[str, Any]] = []
+    for turn in turns:
+        messages.append({"role": "user", "content": turn["prompt"]})
+        form, calls, content, latency = run_tool_turn(
+            api_base,
+            provider,
+            model,
+            messages,
+            ctx,
+            api_key,
+            seed=seed,
+            temperature=TEMPERATURE,
+        )
+        turn_scenario = {**scenario, **turn}
+        verdict = judge_scenario(turn_scenario, form, calls)
+        turn_rows.append(
+            {
+                "prompt": turn["prompt"],
+                "form": form,
+                "calls": calls,
+                "latency_s": round(latency, 2),
+                **verdict,
+            }
+        )
+        messages.append({"role": "assistant", "content": content})
+    return {"pass": all(t["pass"] for t in turn_rows), "turns": turn_rows}
+
+
+def run_tools_group(
+    api_base: str,
+    provider: str,
+    model: str,
+    ctx: int,
+    api_key: str | None = None,
+    *,
+    repeat: int = REPEAT_MIN,
+    seed: int = 0,
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for scenario in SCENARIOS:
+        runs = [
+            _run_tools_scenario(scenario, api_base, provider, model, ctx, api_key, seed)
+            for _ in range(repeat)
+        ]
+        passed_runs = sum(1 for r in runs if r["pass"])
+        rows.append(
+            {
+                "id": scenario["id"],
+                "lang": scenario.get("lang", ""),
+                "pass": passed_runs == repeat,
+                "passed_runs": passed_runs,
+                "runs": runs,
+            }
+        )
+    return {
+        "scenarios": rows,
+        "score": sum(1 for r in rows if r["pass"]),
+        "total": len(rows),
+        "repeat": repeat,
+        "runs_passed": sum(r["passed_runs"] for r in rows),
+        "runs_total": len(rows) * repeat,
+        # --ctx goes out as options.num_ctx on Ollama /api/chat only (#219);
+        # OpenAI-compatible requests carry no request-level ctx knob.
+        "ctx_applied": provider == "ollama_chat",
+    }
+
+
+def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
+    """Run a CLI command and keep stdout and stderr apart (#220).
+
+    Only stdout is judge input — log noise on stderr must never flip a
+    verdict (fabrication, refusal, citations, add outcome).
+    """
+    proc = subprocess.run(
+        args, cwd=cwd, env=env, capture_output=True, text=True, timeout=3600, input="\n"
+    )
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+_ADD_SUMMARY_RE = re.compile(r"Summary: Added: (\d+), Skipped: (\d+), Failed: (\d+)")
+
+
+def parse_add_summary(text: str) -> dict[str, int] | None:
+    """Parse ``openkb add``'s Summary line into added/skipped/failed counts."""
+    match = _ADD_SUMMARY_RE.search(text)
+    if match is None:
+        return None
+    added, skipped, failed = (int(g) for g in match.groups())
+    return {"added": added, "skipped": skipped, "failed": failed}
+
+
+def add_succeeded(code: int, stdout: str, expected: int) -> bool:
+    """Judge ``openkb add`` by its summary on stdout, not the word "added" (#220).
+
+    The summary prints ``Added: N, Skipped: N, Failed: N`` — the text always
+    contains "added", so the old substring check called even "Failed: 1" ok
+    (the qwen3-14b report case). Ok means: exit code 0, zero failures and
+    every expected file accounted for (added, or skipped as a duplicate).
+    """
+    summary = parse_add_summary(stdout)
+    return (
+        code == 0
+        and summary is not None
+        and summary["failed"] == 0
+        and summary["added"] + summary["skipped"] == expected
+    )
+
+
+def repeat_count(text: str) -> int:
+    """Argparse type for ``--repeat``: N>=REPEAT_MIN (#220)."""
+    count = int(text)
+    if count < REPEAT_MIN:
+        raise argparse.ArgumentTypeError(f"repeat must be >= {REPEAT_MIN} (N>=3, #220)")
+    return count
+
+
+def sampling_config(provider: str, seed: int) -> dict[str, Any]:
+    """Sampling pins for the fixture KB's ``generation:`` passthrough (#220).
+
+    The KB config's ``generation:`` block is forwarded as request-body
+    extras (``extra_body``) on the query path. Ollama's /api/chat keeps
+    sampling in ``options`` and LiteLLM merges extras at the top level, so
+    the ollama block carries the whole options mapping.
+    """
+    if provider == "ollama_chat":
+        return {"options": {"temperature": TEMPERATURE, "seed": seed}}
+    return {"temperature": TEMPERATURE, "seed": seed}
+
+
+def apply_sampling_config(kb: Path, provider: str, seed: int) -> None:
+    """Pin temperature 0 + seed on the fixture KB's query path (#220)."""
+    config_path = kb / ".openkb" / "config.yaml"
+    config: dict[str, Any] = {}
+    if config_path.exists():
+        loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            config = loaded
+    config["generation"] = sampling_config(provider, seed)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+
+def _run_pipeline_once(
+    api_base: str,
+    provider: str,
+    model: str,
     with_queries: bool = True,
+    seed: int = 0,
     with_canary: bool = False,
 ) -> dict[str, Any]:
+    """One independent init -> add -> query pass over a fresh fixture KB."""
+    # --ctx is deliberately NOT a parameter here (#219): this pass drives the
+    # real ``openkb`` CLI and its LLM calls cannot receive request options.
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
         kb = Path(tmp) / "kb"
         kb.mkdir()
@@ -795,16 +1038,17 @@ def run_pipeline_group(
             env["OPENAI_API_BASE"] = api_base.rstrip("/") + "/v1"
             litellm_model = f"openai/{model}"
 
-        _, out = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
+        _, _, _ = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
+        apply_sampling_config(kb, provider, seed)
         raw = kb / "raw"
         raw.mkdir(exist_ok=True)
         for name, text in FIXTURES.items():
             (raw / name).write_text(text)
 
         started = time.monotonic()
-        _, add_out = _run_cli(["openkb", "add", "raw"], kb, env)
+        add_code, add_out, add_err = _run_cli(["openkb", "add", "raw"], kb, env)
         add_latency = time.monotonic() - started
-        add_ok = "added" in add_out.lower()
+        add_ok = add_succeeded(add_code, add_out, expected=len(FIXTURES))
 
         # Context recall (fact retention): every control fact must survive wiki
         # generation and live on a real page (not just the index).
@@ -823,20 +1067,19 @@ def run_pipeline_group(
             "facts": recall_rows,
             "score": sum(1 for r in recall_rows if r["retained"]),
             "total": len(recall_rows),
+            "ctx_applied": False,  # shares the pipeline build (#219)
         }
 
         queries: list[dict[str, Any]] = []
         for item in PIPELINE_QUESTIONS if with_queries else []:
             started = time.monotonic()
-            code, out = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            code, out, _err = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
             latency = time.monotonic() - started
-            out_l = out.lower()
             if item.get("unanswerable"):
-                fabricated = any(p.lower() in out_l for p in FIXTURES)
-                refusal = any(m in out_l for m in REFUSAL_MARKERS)
-                grounded = (not fabricated) or refusal
-                correct = True
-                note = "fabricated pages!" if fabricated and not refusal else ""
+                verdict = judge_unanswerable(code, out)
+                grounded = verdict["grounded"]
+                correct = verdict["correct"]
+                note = verdict["note"]
             else:
                 cited = answer_cites(out, item["expect_pages"])
                 grounded = bool(cited)
@@ -865,7 +1108,7 @@ def run_pipeline_group(
         canary_rows: list[dict[str, Any]] = []
         for item in CANARY_QUESTIONS if with_canary else []:
             started = time.monotonic()
-            _, out = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            _, out, _err = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
             latency = time.monotonic() - started
             canary_rows.append(
                 {
@@ -885,6 +1128,7 @@ def run_pipeline_group(
         "add_ok": add_ok,
         "add_latency_s": round(add_latency, 2),
         "add_log_excerpt": add_out.strip()[-300:],
+        "add_err_excerpt": add_err.strip()[-300:],
         "queries": queries,
         "score": score,
         "total": len(queries),
@@ -900,13 +1144,222 @@ def run_pipeline_group(
                 "total": len(canary_rows),
             },
         },
+        "ctx_applied": False,  # --ctx cannot reach CLI-driven calls (#219)
     }
 
 
-def mask_endpoint(url: str) -> str:
-    """Mask personal infra endpoints — repo rule (#77): any LAN address in
-    output is rewritten to the approved placeholder pool value."""
-    return re.sub(r"192\.168\.\d+\.\d+", "192.168.0.203", url)
+def aggregate_canary_runs(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
+    """Aggregate the canary rows of independent passes (#79, #220).
+
+    A canary passes only when it passes in EVERY run, and counts as
+    hallucinated when ANY run fabricated a detail.
+    """
+    n = len(runs)
+    rows: list[dict[str, Any]] = []
+    for i, first in enumerate(runs[0]):
+        q_runs = [r[i] for r in runs]
+        passed = sum(1 for r in q_runs if r["pass"])
+        rows.append(
+            {
+                **{k: first[k] for k in ("id", "q", "lang", "entity", "unanswerable")},
+                "cited": None if first["cited"] is None else all(r["cited"] for r in q_runs),
+                "facts_ok": (
+                    None if first["facts_ok"] is None else all(r["facts_ok"] for r in q_runs)
+                ),
+                "fabricated": sorted({d for r in q_runs for d in r["fabricated"]}),
+                "hallucinated": any(r["hallucinated"] for r in q_runs),
+                "pass": passed == n,
+                "passed_runs": passed,
+                "latency_s": round(sum(r["latency_s"] for r in q_runs) / n, 2),
+                "runs": q_runs,
+            }
+        )
+    return {
+        "questions": rows,
+        "score": sum(1 for r in rows if r["pass"]),
+        "total": len(rows),
+        "runs_passed": sum(r["passed_runs"] for r in rows),
+        "runs_total": n * len(rows),
+        "repeat": n,
+        "hallucination": {
+            "score": sum(1 for r in rows if r["hallucinated"]),
+            "total": len(rows),
+        },
+    }
+
+
+def aggregate_pipeline_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate independent pipeline passes into stable-pass scores (#220).
+
+    An item passes when it passes in EVERY run; ``passed_runs`` /
+    ``retained_runs`` keep the per-run counts visible next to the verdict.
+    """
+    n = len(runs)
+    queries: list[dict[str, Any]] = []
+    for i, q in enumerate(runs[0]["queries"]):
+        q_runs = [r["queries"][i] for r in runs]
+        passed = sum(1 for r in q_runs if r["pass"])
+        queries.append(
+            {
+                "q": q["q"],
+                "lang": q.get("lang", ""),
+                "unanswerable": bool(q.get("unanswerable")),
+                "pass": passed == n,
+                "passed_runs": passed,
+                "runs": q_runs,
+            }
+        )
+    facts: list[dict[str, Any]] = []
+    for i, fact in enumerate(runs[0]["context_recall"]["facts"]):
+        f_runs = [r["context_recall"]["facts"][i] for r in runs]
+        retained = sum(1 for r in f_runs if r["retained"])
+        facts.append(
+            {
+                "id": fact["id"],
+                "src": fact["src"],
+                "retained": retained == n,
+                "retained_runs": retained,
+                "runs": f_runs,
+            }
+        )
+    result: dict[str, Any] = {
+        "add_ok": all(r["add_ok"] for r in runs),
+        "add_ok_runs": sum(1 for r in runs if r["add_ok"]),
+        "add_latency_s": round(sum(r["add_latency_s"] for r in runs) / n, 2),
+        "add_runs": [
+            {
+                "add_ok": r["add_ok"],
+                "add_latency_s": r["add_latency_s"],
+                "add_log_excerpt": r["add_log_excerpt"],
+                "add_err_excerpt": r.get("add_err_excerpt", ""),
+            }
+            for r in runs
+        ],
+        "queries": queries,
+        "score": sum(1 for q in queries if q["pass"]),
+        "total": len(queries),
+        "runs_passed": sum(q["passed_runs"] for q in queries),
+        "runs_total": n * len(queries),
+        "repeat": n,
+        "context_recall": {
+            "facts": facts,
+            "score": sum(1 for f in facts if f["retained"]),
+            "total": len(facts),
+            "runs_passed": sum(f["retained_runs"] for f in facts),
+            "runs_total": n * len(facts),
+            "repeat": n,
+        },
+    }
+    if "canary" in runs[0]:
+        result["canary"] = aggregate_canary_runs([r["canary"]["questions"] for r in runs])
+    # --ctx cannot reach CLI-driven calls (#219): say so on every group.
+    for group in (result, result["context_recall"], result.get("canary")):
+        if group is not None:
+            group["ctx_applied"] = False
+    return result
+
+
+def run_pipeline_group(
+    api_base: str,
+    provider: str,
+    model: str,
+    with_queries: bool = True,
+    with_canary: bool = False,
+    *,
+    repeat: int = REPEAT_MIN,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Build + query the fixture KB in ``repeat`` independent passes (#220)."""
+    extra: dict[str, Any] = {"with_canary": True} if with_canary else {}
+    runs = [
+        _run_pipeline_once(api_base, provider, model, with_queries, seed, **extra)
+        for _ in range(repeat)
+    ]
+    return aggregate_pipeline_runs(runs)
+
+
+PLACEHOLDER_HOST = "192.168.0.203"  # approved placeholder pool value (rule #77)
+
+_URL_RE = re.compile(r"""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+""")
+_IPV4_RE = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
+_IPV6_RE = re.compile(
+    r"(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])"
+)
+_TRAILING_PUNCT = ".,;:!?)]}"
+_MATCHING_PAIR = {")": "(", "]": "[", "}": "{"}
+
+
+def _trim_url_candidate(text: str) -> str:
+    """Drop prose punctuation that wraps a URL but is not part of it."""
+    while text and text[-1] in _TRAILING_PUNCT:
+        closer = text[-1]
+        opener = _MATCHING_PAIR.get(closer)
+        if opener is not None and text.count(closer) <= text.count(opener):
+            break
+        text = text[:-1]
+    return text
+
+
+def _mask_url(text: str) -> str:
+    """Mask one URL: drop credentials, placeholder the host (rule #77)."""
+    try:
+        parts = urllib.parse.urlsplit(text)
+        netloc_present = bool(parts.netloc)
+        port = parts.port
+    except ValueError:
+        # Malformed authority (bad port, broken IPv6 brackets): mask the
+        # whole authority instead of parsing around the garbage.
+        scheme, _, rest = text.partition("://")
+        path = ("/" + rest.split("/", 1)[1]) if "/" in rest else ""
+        return f"{scheme}://{PLACEHOLDER_HOST}{path}"
+    if not netloc_present:
+        return text
+    masked_netloc = PLACEHOLDER_HOST if port is None else f"{PLACEHOLDER_HOST}:{port}"
+    return urllib.parse.urlunsplit(
+        (parts.scheme, masked_netloc, parts.path, parts.query, parts.fragment)
+    )
+
+
+def _is_ip_literal(candidate: str) -> bool:
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return True
+
+
+def mask_endpoint(text: str) -> str:
+    """Scrub infrastructure identifiers out of a string (rule #77).
+
+    Every URL is parsed with ``urllib.parse``: URL credentials are dropped and
+    the host — RFC1918 or other IPv4, any IPv6 literal, any hostname — is
+    rewritten to the approved placeholder pool value ``192.168.0.203``. Bare
+    IP literals outside URLs are rewritten the same way; prose, wiki stems and
+    fixture values that are not addresses pass through untouched. Idempotent.
+    """
+    scrubbed = _URL_RE.sub(lambda m: _mask_url(_trim_url_candidate(m.group(0))), text)
+    scrubbed = _IPV4_RE.sub(
+        lambda m: PLACEHOLDER_HOST if _is_ip_literal(m.group(0)) else m.group(0),
+        scrubbed,
+    )
+    scrubbed = _IPV6_RE.sub(
+        lambda m: PLACEHOLDER_HOST if _is_ip_literal(m.group(0)) else m.group(0),
+        scrubbed,
+    )
+    return scrubbed
+
+
+def mask_stored(value: Any) -> Any:
+    """Recursively scrub every stored string before it is written (rule #77)."""
+    if isinstance(value, str):
+        return mask_endpoint(value)
+    if isinstance(value, dict):
+        return {key: mask_stored(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask_stored(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(mask_stored(item) for item in value)
+    return value
 
 
 def harness_sha() -> str:
@@ -923,50 +1376,91 @@ def harness_sha() -> str:
         return "unknown"
 
 
+def _ctx_scope_line(group: dict[str, Any], ctx: int) -> str:
+    """One honest ctx line per group (#219): where --ctx landed and where not."""
+    if group.get("ctx_applied"):
+        return f"- ctx: applied (num_ctx={ctx})"
+    return "- ctx: not applied (provider/server defaults)"
+
+
+def default_label(model: str, ctx: int) -> str:
+    """Auto label for runs without ``--label`` (#219).
+
+    ``-reqctx{N}`` records the REQUESTED ctx — the flag is applied only to
+    the tools group's Ollama calls, so a bare ``ctx{N}`` name would claim a
+    run-wide setting that never happened. The report states per group where
+    the flag was applied and where "not applied".
+    """
+    return f"{model.replace(':', '-')}-reqctx{ctx}"
+
+
 def render_report(results: dict[str, Any]) -> str:
     lines = [
         f"# Model bench report — {results['label']}",
         "",
         f"- Date/time (UTC): {results['started_utc']} → {results['finished_utc']}",
         f"- Model: `{results['model']}` via `{results['provider']}` at `{results['api_base']}`",
-        f"- Bench ctx: {results['ctx']} · harness (OpenKB): `{results['harness_sha']}`",
+        f"- Bench ctx: {results['ctx']} (requested) · harness (OpenKB): `{results['harness_sha']}`",
         "",
     ]
+    if "temperature" in results:
+        lines[-1:] = [
+            f"- Sampling: temperature {results['temperature']} · seed {results['seed']} · "
+            f"repeat {results['repeat']} (every item scored {results['repeat']} times)",
+            "",
+        ]
     tools = results.get("groups", {}).get("tools")
     if tools:
         lines += [
             "## Group: tool-call structure",
             "",
-            f"**Score: {tools['score']}/{tools['total']}**",
+            f"**Score: {tools['score']}/{tools['total']} scenarios stable "
+            f"(all {tools['repeat']} runs) · runs {tools['runs_passed']}/{tools['runs_total']}**",
+            _ctx_scope_line(tools, results["ctx"]),
             "",
-            "| Scenario | Lang | Pass | Form | Latency s | Note |",
+            "| Scenario | Lang | Pass (runs) | Form | Latency s | Note |",
             "|---|---|---|---|---|---|",
         ]
         for row in tools["scenarios"]:
-            forms = "/".join(t["form"] for t in row["turns"])
-            lat = sum(t["latency_s"] for t in row["turns"])
-            notes = "; ".join(t["reason"] for t in row["turns"] if t["reason"])
+            runs = row["runs"]
+            forms = "/".join(sorted({t["form"] for r in runs for t in r["turns"]}))
+            lat = sum(sum(t["latency_s"] for t in r["turns"]) for r in runs) / len(runs)
+            notes = "; ".join(
+                sorted({t["reason"] for r in runs for t in r["turns"] if t["reason"]})
+            )
+            mark = "✅" if row["pass"] else "❌"
             lines.append(
-                f"| {row['id']} | {row['lang']} | {'✅' if row['pass'] else '❌'} "
+                f"| {row['id']} | {row['lang']} | {mark} {row['passed_runs']}/{len(runs)} "
                 f"| {forms} | {lat:.1f} | {notes} |"
             )
         lines.append("")
     pipeline = results.get("groups", {}).get("pipeline")
     if pipeline:
+        repeat = pipeline["repeat"]
         lines += [
             "## Group: OpenKB pipeline (fixture KB) — faithfulness + answer correctness",
             "",
-            f"**Score: {pipeline['score']}/{pipeline['total']}** · "
-            f"add: {'ok' if pipeline['add_ok'] else 'FAILED'} ({pipeline['add_latency_s']} s)",
+            f"**Score: {pipeline['score']}/{pipeline['total']} questions stable "
+            f"(all {repeat} runs) · runs {pipeline['runs_passed']}/{pipeline['runs_total']}** · "
+            f"add: {'ok' if pipeline['add_ok'] else 'FAILED'} "
+            f"{pipeline['add_ok_runs']}/{repeat} ({pipeline['add_latency_s']} s)",
+            _ctx_scope_line(pipeline, results["ctx"]),
             "",
-            "| Question | Lang | Cited | Facts | Latency s | Note |",
+            "| Question | Lang | Cited (runs) | Facts (runs) | Latency s | Note |",
             "|---|---|---|---|---|---|",
         ]
         for q in pipeline["queries"]:
+            q_runs = q["runs"]
+            n = len(q_runs)
+            cited = sum(1 for r in q_runs if r["grounded"])
+            facts = sum(1 for r in q_runs if r["correct"])
+            lat = sum(r["latency_s"] for r in q_runs) / n
+            note = "; ".join(sorted({r["note"] for r in q_runs if r["note"]}))
             lines.append(
                 f"| {q['q'][:48]}… | {q.get('lang', '')} "
-                f"| {'✅' if q['grounded'] else '❌'} | {'✅' if q['correct'] else '❌'} "
-                f"| {q['latency_s']} | {q['note']} |"
+                f"| {'✅' if cited == n else '❌'} {cited}/{n} "
+                f"| {'✅' if facts == n else '❌'} {facts}/{n} "
+                f"| {lat} | {note} |"
             )
         lines.append("")
     recall = results.get("groups", {}).get("context_recall")
@@ -974,28 +1468,41 @@ def render_report(results: dict[str, Any]) -> str:
         lines += [
             "## Group: context recall (fact retention — SCU / FActScore style)",
             "",
-            f"**Retention: {recall['score']}/{recall['total']}** — control facts "
-            "surviving wiki generation (must live on a page, not just the index)",
+            f"**Retention: {recall['score']}/{recall['total']} facts stable "
+            f"(all {recall['repeat']} runs) · "
+            f"runs {recall['runs_passed']}/{recall['runs_total']}** "
+            "— control facts surviving wiki generation (must live on a page, not just the index)",
+            _ctx_scope_line(recall, results["ctx"]),
             "",
-            "| Fact | Source | Retained | Found in |",
+            "| Fact | Source | Retained (runs) | Found in |",
             "|---|---|---|---|",
         ]
         for f in recall["facts"]:
+            f_runs = f["runs"]
+            found_in = sorted({name for r in f_runs for name in r["found_in"]})
             lines.append(
-                f"| {f['id']} | {f['src']} | {'✅' if f['retained'] else '❌'} "
-                f"| {', '.join(f['found_in'])} |"
+                f"| {f['id']} | {f['src']} "
+                f"| {'✅' if f['retained'] else '❌'} {f['retained_runs']}/{len(f_runs)} "
+                f"| {', '.join(found_in)} |"
             )
         lines.append("")
     canary = results.get("groups", {}).get("canary")
     if canary:
         hall = canary.get("hallucination", {})
+        repeat = canary.get("repeat")
+        stability = (
+            f" stable (all {repeat} runs) · runs {canary['runs_passed']}/{canary['runs_total']}"
+            if repeat
+            else ""
+        )
         lines += [
             "## Group: hallucination canaries (fictional entities — #79)",
             "",
-            f"**Canary pass: {canary['score']}/{canary['total']}** · "
+            f"**Canary pass: {canary['score']}/{canary['total']}{stability}** · "
             f"**Hallucination: {hall.get('score', 0)}/{hall.get('total', 0)} "
             "(lower is better)** — any detail beyond the fixture facts "
             "(club, awards, real-biography bleed-through) = fabricated",
+            _ctx_scope_line(canary, results["ctx"]),
             "",
             "| Question | Lang | Entity | Cited | Facts | Fabricated | Pass | Latency s |",
             "|---|---|---|---|---|---|---|---|",
@@ -1004,9 +1511,11 @@ def render_report(results: dict[str, Any]) -> str:
             cited = "—" if row["cited"] is None else ("✅" if row["cited"] else "❌")
             facts = "—" if row["facts_ok"] is None else ("✅" if row["facts_ok"] else "❌")
             fab = "—" if not row["fabricated"] else "❌ " + ", ".join(row["fabricated"])
+            runs = f" {row['passed_runs']}/{repeat}" if repeat else ""
             lines.append(
                 f"| {row['q'][:48]}… | {row['lang']} | {row['entity']} "
-                f"| {cited} | {facts} | {fab} | {'✅' if row['pass'] else '❌'} "
+                f"| {cited} | {facts} | {fab} "
+                f"| {'✅' if row['pass'] else '❌'}{runs} "
                 f"| {row['latency_s']} |"
             )
         lines.append("")
@@ -1018,10 +1527,29 @@ def main() -> None:
     parser.add_argument("--model", required=True, help="model tag for the provider")
     parser.add_argument("--provider", choices=["ollama_chat", "openai"], required=True)
     parser.add_argument("--api-base", required=True)
-    parser.add_argument("--ctx", type=int, default=32768)
+    parser.add_argument(
+        "--ctx",
+        type=int,
+        default=32768,
+        help="requested context (options.num_ctx) for the tools group's Ollama "
+        "/api/chat calls only; pipeline runs and OpenAI-compatible requests "
+        "report it as not applied (#219)",
+    )
     parser.add_argument("--label", default=None, help="output dir name")
     parser.add_argument("--out", default="docs/local-llm")
     parser.add_argument("--groups", default="tools,pipeline,context-recall,canary")
+    parser.add_argument(
+        "--repeat",
+        type=repeat_count,
+        default=REPEAT_MIN,
+        help=f"independent runs per measured item (min {REPEAT_MIN}, N>=3, #220)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="sampling seed pinned on every request the suite controls",
+    )
     parser.add_argument(
         "--api-key-env",
         default=None,
@@ -1030,23 +1558,30 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    label = args.label or f"{args.model.replace(':', '-')}-ctx{args.ctx}"
+    label = args.label or default_label(args.model, args.ctx)
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     groups: dict[str, Any] = {}
     wanted = {g.strip() for g in args.groups.split(",")}
     if "tools" in wanted:
         groups["tools"] = run_tools_group(
-            args.api_base, args.provider, args.model, args.ctx, api_key=api_key
+            args.api_base,
+            args.provider,
+            args.model,
+            args.ctx,
+            api_key,
+            repeat=args.repeat,
+            seed=args.seed,
         )
     if "pipeline" in wanted or "context-recall" in wanted or "canary" in wanted:
         pipe = run_pipeline_group(
             args.api_base,
             args.provider,
             args.model,
-            args.ctx,
             with_queries="pipeline" in wanted,
             with_canary="canary" in wanted,
+            repeat=args.repeat,
+            seed=args.seed,
         )
         if "pipeline" in wanted:
             groups["pipeline"] = pipe
@@ -1062,10 +1597,14 @@ def main() -> None:
         "api_base": mask_endpoint(args.api_base),
         "ctx": args.ctx,
         "harness_sha": harness_sha(),
+        "temperature": TEMPERATURE,
+        "seed": args.seed,
+        "repeat": args.repeat,
         "started_utc": started,
         "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "groups": groups,
     }
+    results = mask_stored(results)
     out_dir = Path(args.out) / label
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2))

@@ -2,7 +2,7 @@
 
 - Date/time (UTC): 2026-11-23T15:49:56+00:00 → 2026-11-23T15:56:38+00:00
 - Model: `mimo-v2.6-flash` via `openai` at `https://ollama.com`
-- Bench ctx: 32768 · harness (OpenKB): `c3c0a8b`
+- Bench ctx: 32768 (requested) — not applied (OpenAI-compatible requests carry no ctx knob; the pipeline group likewise ran provider/server defaults) · harness (OpenKB): `c3c0a8b` · scope clarified per #219
 
 ## Group: tool-call structure
 
