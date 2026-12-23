@@ -2,7 +2,7 @@
 
 - Date/time (UTC): 2026-11-23T16:19:16+00:00 → 2026-11-23T16:50:47+00:00
 - Model: `mimo-v2.6-9b` via `openai` at `http://192.168.0.203:8081`
-- Bench ctx: 32768 · harness (OpenKB): `02a4eb0`
+- Bench ctx: 32768 (requested) — not applied (OpenAI-compatible requests carry no ctx knob; the pipeline group likewise ran provider/server defaults) · harness (OpenKB): `02a4eb0` · scope clarified per #219
 
 ## Group: tool-call structure
 
