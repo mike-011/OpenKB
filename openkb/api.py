@@ -97,7 +97,11 @@ from openkb.api_models import (
 )
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
-from openkb.api_security import configure_trusted_hosts, ensure_safe_bind
+from openkb.api_security import (
+    RejectForeignOriginMiddleware,
+    configure_trusted_hosts,
+    ensure_safe_bind,
+)
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -165,6 +169,10 @@ def create_app() -> FastAPI:
     app = FastAPI(title="OpenKB API", lifespan=lifespan)
 
     _configure_cors(app)
+    # CSRF guard (#244): refuses foreign-Origin mutations early.
+    app.add_middleware(RejectForeignOriginMiddleware)
+    # Added last, so outermost: the Host allow-list (#241) is checked before the
+    # CSRF guard compares Origin against that Host.
     configure_trusted_hosts(app)
     app.include_router(graph_router)
     app.include_router(output_router)
