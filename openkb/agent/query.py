@@ -531,7 +531,6 @@ async def run_query(
     model: str,
     stream: bool = False,
     *,
-    raw: bool = False,
     run_config: Any = None,
     bundle: LlmCredentialBundle | None = None,
 ) -> str:
@@ -542,8 +541,6 @@ async def run_query(
         kb_dir: Root of the knowledge base.
         model: LLM model name.
         stream: If True, print response tokens to stdout as they arrive.
-        raw: If True, write raw markdown source instead of rendering it
-            (still keeps tool-call line styling).
 
     Returns:
         The agent's final answer as a string.
