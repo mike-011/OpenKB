@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator
 from agents import Agent, Runner, ToolOutputImage, ToolOutputText, function_tool
 
 from openkb.agent.ollama_adapter import (
+    AttemptResetEvent,
     arun_with_retry,
     is_ollama_backend,
     rewrite_ollama_model,
@@ -25,6 +26,11 @@ from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
+
+# Printed on its own line when a streamed attempt fails and is retried (#194).
+# Text already written to the terminal cannot be unsent, so the fragment above
+# the notice is marked as discarded; the returned answer never contains it.
+STREAM_RETRY_NOTICE = "[retrying - the partial text above is discarded]"
 
 # Cap for wiki files pre-loaded into the system prompt (the catalog). The
 # prompt rides on EVERY request, so an index.md of a large KB must not balloon
@@ -318,7 +324,11 @@ async def iter_agent_response_events(
     each response-text delta, ``{"event": "tool_call", "data": {...}}`` for
     tool invocations, and a final ``{"event": "final", "data": {"answer": ...,
     "history": [...]}}`` carrying the complete answer and reusable Agents SDK
-    history.
+    history. When a streamed attempt fails and is retried (Ollama tool-name
+    hallucination), ``{"event": "reset", "data": {"attempt": N, "reason":
+    "retry"}}`` is yielded: every ``delta``/``tool_call`` before it belongs to
+    the failed attempt and must be discarded by the receiver. The ``final``
+    answer holds only the attempt that finished (#194).
     """
     from agents import RawResponsesStreamEvent, RunItemStreamEvent
     from openai.types.responses import ResponseTextDeltaEvent
@@ -341,7 +351,11 @@ async def iter_agent_response_events(
     pending_calls: dict[str, tuple[str, str]] = {}
 
     async for event in result.stream_events():
-        if isinstance(event, RawResponsesStreamEvent):
+        if isinstance(event, AttemptResetEvent):
+            collected.clear()
+            pending_calls.clear()
+            yield {"event": "reset", "data": {"attempt": event.attempt, "reason": "retry"}}
+        elif isinstance(event, RawResponsesStreamEvent):
             if isinstance(event.data, ResponseTextDeltaEvent):
                 text = event.data.delta
                 if text:
@@ -531,7 +545,6 @@ async def run_query(
     model: str,
     stream: bool = False,
     *,
-    raw: bool = False,
     run_config: Any = None,
     bundle: LlmCredentialBundle | None = None,
 ) -> str:
@@ -542,8 +555,6 @@ async def run_query(
         kb_dir: Root of the knowledge base.
         model: LLM model name.
         stream: If True, print response tokens to stdout as they arrive.
-        raw: If True, write raw markdown source instead of rendering it
-            (still keeps tool-call line styling).
 
     Returns:
         The agent's final answer as a string.
@@ -613,7 +624,15 @@ async def run_query(
     collected: list[str] = []
     try:
         async for event in result.stream_events():
-            if isinstance(event, RawResponsesStreamEvent):
+            if isinstance(event, AttemptResetEvent):
+                # The failed attempt's text is already on the terminal: mark
+                # it as discarded and keep it out of the returned answer.
+                collected.clear()
+                sys.stdout.write(("\n" if last_was_text else "") + STREAM_RETRY_NOTICE + "\n")
+                sys.stdout.flush()
+                last_was_text = False
+                need_blank_before_text = False
+            elif isinstance(event, RawResponsesStreamEvent):
                 if isinstance(event.data, ResponseTextDeltaEvent):
                     text = event.data.delta
                     if text:

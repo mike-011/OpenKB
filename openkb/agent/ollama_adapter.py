@@ -32,27 +32,17 @@ the original bare-Runner behaviour unchanged.
 
 from __future__ import annotations
 
+import json
 import logging
-import os
-from typing import Any
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable
 
 from agents import Runner
 from agents.exceptions import ModelBehaviorError
 from agents.items import ToolCallItem
 
 logger = logging.getLogger(__name__)
-
-# Propagate OPENAI_API_BASE → OLLAMA_API_BASE at import time so the
-# ``ollama_chat`` LiteLLM provider picks up the correct endpoint even
-# for code paths that rely on LiteLLM's own env resolution (e.g. the
-# chat/query agent path). LiteLLM's ollama_chat provider reads
-# OLLAMA_API_BASE, not OPENAI_API_BASE. The Ollama-scoped env var is the
-# only global we set here: the process-global ``litellm.api_base`` would
-# reroute every provider's requests whenever OPENAI_API_BASE is exported,
-# so it must never be written (#243).
-_openai_base = os.environ.get("OPENAI_API_BASE")
-if _openai_base and not os.environ.get("OLLAMA_API_BASE"):
-    os.environ["OLLAMA_API_BASE"] = _openai_base
 
 # Maximum retry attempts for tool-call hallucination errors.
 DEFAULT_MAX_RETRIES = 3
@@ -222,13 +212,93 @@ def _append_nudge(
     return input_data
 
 
-def _sanitize_ungrounded_output(result: Any) -> Any:
+# Keys a leaked tool call is made of. An object carrying anything else is
+# data the user asked for, not a call (#197).
+_TOOL_CALL_KEYS = frozenset(
+    {"name", "function", "arguments", "parameters", "type", "id", "call_id", "index", "tool_calls"}
+)
+_TOOL_CALL_TAG = "<tool_call>"
+_FENCE_RE = re.compile(r"\A```[A-Za-z_]*[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
+
+
+def _is_tool_call(obj: Any, tool_names: frozenset[str], *, wrapped: bool = False) -> bool:
+    """Return True if a parsed JSON value has the shape of a tool call.
+
+    Shapes local models leak into ``content``: ``{"name": T, "arguments":
+    {...}}`` (LiteLLM's prompt-injection fallback), ``{"name": T,
+    "parameters": {...}}``, ``{"function": T, "arguments": ...}``, the OpenAI
+    form ``{"type": "function", "function": {"name": T, ...}}``, and
+    ``{"tool_calls": [...]}``. A call names its tool with a string and either
+    that tool is registered or the object carries ``arguments`` /
+    ``parameters`` (a hallucinated tool name is still a call). Inside an
+    explicit wrapper -- a ``<tool_call>`` tag (*wrapped*) or the OpenAI
+    ``function`` object -- the name alone is enough. The flat form ``{"tool":
+    T, "path": ...}`` counts only when ``T`` is a registered tool.
+    """
+    if not isinstance(obj, dict) or not obj:
+        return False
+    flat = obj.get("tool", obj.get("tool_name"))
+    if isinstance(flat, str) and flat in tool_names:
+        return True
+    if not set(obj) <= _TOOL_CALL_KEYS:
+        return False
+    calls = obj.get("tool_calls")
+    if calls is not None:
+        return _all_tool_calls(calls, tool_names, wrapped=wrapped)
+    function = obj.get("function")
+    if isinstance(function, dict):
+        return _is_tool_call(function, tool_names, wrapped=True)
+    name = obj.get("name") if isinstance(obj.get("name"), str) else function
+    if not isinstance(name, str) or not name:
+        return False
+    return wrapped or name in tool_names or "arguments" in obj or "parameters" in obj
+
+
+def _all_tool_calls(parsed: Any, tool_names: frozenset[str], *, wrapped: bool = False) -> bool:
+    """True for one tool-call object or a non-empty list of nothing else."""
+    if isinstance(parsed, list):
+        return bool(parsed) and all(_is_tool_call(i, tool_names, wrapped=wrapped) for i in parsed)
+    return _is_tool_call(parsed, tool_names, wrapped=wrapped)
+
+
+def _looks_like_tool_call_json(text: str, tool_names: Iterable[str] = ()) -> bool:
+    """Return True if *text* is a tool call leaked into the answer (#197).
+
+    Recognised, and nothing else: the whole text is tool-call JSON (see
+    :func:`_is_tool_call`); the same inside one fenced code block; a
+    ``<tool_call>`` wrapper around it (closed or not); or a leading tool-call
+    JSON value followed by prose (``{"name": "read_file", "arguments": {}}``
+    then "Let me read that."). Any other JSON -- ``{"capital": "Paris"}``,
+    a list of records -- and prose that merely starts with ``[`` or ``{``
+    (a ``[[wikilink]]``, a ``[1]`` citation) is a real answer.
+    """
+    names = frozenset(tool_names)
+    text = text.strip()
+    wrapped = text.startswith(_TOOL_CALL_TAG)
+    if wrapped:
+        text = text[len(_TOOL_CALL_TAG) :].lstrip()
+    else:
+        fenced = _FENCE_RE.match(text)
+        if fenced:
+            text = fenced.group(1).strip()
+    try:
+        # raw_decode stops at the end of the first JSON value, so a call
+        # followed by prose (or by a closing tag) is still recognised.
+        parsed, _end = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return False
+    return _all_tool_calls(parsed, names, wrapped=wrapped)
+
+
+def _sanitize_ungrounded_output(result: Any, tool_names: Iterable[str] = ()) -> Any:
     """When retries are exhausted and the model never called tools, wrap
     its raw output in a clear message so the user sees an explanation
     instead of raw tool-call JSON or an unhelpful empty string.
 
-    Returns a new RunResult-like object with a modified final_output.
-    If the output is already reasonable text, returns it unchanged.
+    *tool_names* are the agent's registered tools: an object that names one
+    of them is a call even without arguments. Returns the result with a
+    modified final_output; any other output -- prose or JSON the user asked
+    for -- is returned unchanged.
     """
     raw = getattr(result, "final_output", None)
     if raw is None:
@@ -236,9 +306,10 @@ def _sanitize_ungrounded_output(result: Any) -> Any:
 
     text = str(raw).strip() if raw is not None else ""
 
-    # If output looks like raw tool-call JSON (starts with { or [),
-    # or is empty, replace with a clear message.
-    if not text or text.startswith("{") or text.startswith("["):
+    # If output is empty or is a leaked tool call, replace with a clear
+    # message.  Any other JSON, and text that merely starts with { or [
+    # (a [[wikilink]], a [1] citation), is a real answer and is kept (#197).
+    if not text or _looks_like_tool_call_json(text, tool_names):
         logger.warning(
             "Ollama no-tools-called: sanitizing ungrounded output (raw=%r, len=%d)",
             text[:80],
@@ -318,12 +389,12 @@ def _ensure_ollama_settings(
     - Set ``litellm.drop_params = True`` process-wide so LiteLLM drops
       unsupported params (e.g. ``parallel_tool_calls`` for ``ollama_chat``)
       instead of raising ``UnsupportedParamsError``.
-    - Propagate ``OPENAI_API_BASE`` to ``OLLAMA_API_BASE`` so the
-      ``ollama_chat`` LiteLLM provider picks up the correct endpoint
-      (it reads ``OLLAMA_API_BASE``, not ``OPENAI_API_BASE``).
-    """
-    import os
 
+    The endpoint is NOT decided here (#222): it comes from the one pure
+    resolver ``openkb.llm_endpoint.resolve_llm_endpoint`` — applied by
+    ``cli._setup_llm_key`` (CLI) or threaded through the credential bundle
+    (REST) — so this adapter never mutates ``os.environ``.
+    """
     # drop_params is critical for ollama_chat — it rejects parallel_tool_calls
     try:
         import litellm
@@ -331,12 +402,6 @@ def _ensure_ollama_settings(
         litellm.drop_params = True
     except ImportError:
         pass
-
-    # ollama_chat reads OLLAMA_API_BASE, not OPENAI_API_BASE.
-    # If OPENAI_API_BASE is set but OLLAMA_API_BASE is not, propagate it.
-    openai_base = os.environ.get("OPENAI_API_BASE")
-    if openai_base and not os.environ.get("OLLAMA_API_BASE"):
-        os.environ["OLLAMA_API_BASE"] = openai_base
 
     if timeout is None:
         return
@@ -349,84 +414,6 @@ def _ensure_ollama_settings(
         ms.extra_args = extra_args
 
 
-def run_with_retry(
-    agent: Any,
-    input_data: str | list[dict[str, Any]],
-    *,
-    max_turns: int = 50,
-    run_config: Any = None,
-    max_retries: int | None = None,
-    timeout: float | None = None,
-    config: dict | None = None,
-) -> Any:
-    """Run ``Runner.run_sync`` with retry on ``ModelBehaviorError`` for Ollama.
-
-    If *max_retries* or *timeout* are ``None``, they are resolved from the
-    ``ollama:`` block of *config* (the KB config passed by the caller; or
-    process-wide / default fallbacks).
-    """
-    if max_retries is None or timeout is None:
-        try:
-            cfg_max_retries, cfg_timeout = resolve_ollama_settings(config or {})
-        except Exception:
-            cfg_max_retries, cfg_timeout = DEFAULT_MAX_RETRIES, DEFAULT_OLLAMA_TIMEOUT
-        if max_retries is None:
-            max_retries = cfg_max_retries
-        if timeout is None:
-            timeout = cfg_timeout
-    _ensure_ollama_settings(agent, timeout)
-    available_tools = _extract_tool_names(agent)
-    current_input: str | list[dict[str, Any]] = input_data
-
-    for attempt in range(1, max_retries + 2):  # 1..max_retries+1 (first + retries)
-        try:
-            if run_config:
-                result = Runner.run_sync(
-                    agent,
-                    current_input,
-                    max_turns=max_turns,
-                    run_config=run_config,
-                )
-            else:
-                result = Runner.run_sync(agent, current_input, max_turns=max_turns)
-        except ModelBehaviorError as exc:
-            if attempt > max_retries:
-                raise
-            bad_name = _extract_bad_tool_name(exc)
-            logger.warning(
-                "Ollama tool-call retry %d/%d: model called '%s', available: %s",
-                attempt,
-                max_retries,
-                bad_name,
-                available_tools,
-            )
-            correction = _build_correction_message(bad_name, available_tools, attempt)
-            current_input = _append_correction(current_input, correction)
-            continue
-
-        # Run succeeded — check if tools were actually called.
-        if available_tools and not _has_tool_calls(result):
-            if attempt > max_retries:
-                logger.warning(
-                    "Ollama no-tools-called: retries exhausted (%d), returning ungrounded answer",
-                    max_retries,
-                )
-                return _sanitize_ungrounded_output(result)
-            logger.warning(
-                "Ollama no-tools-called retry %d/%d: model answered without "
-                "calling any tools, nudging",
-                attempt,
-                max_retries,
-            )
-            nudge = _build_nudge_message(available_tools, attempt)
-            current_input = _append_nudge(current_input, nudge)
-            continue
-
-        return result
-
-    return _sanitize_ungrounded_output(result)  # type: ignore[possibly-undefined]
-
-
 async def arun_with_retry(
     agent: Any,
     input_data: str | list[dict[str, Any]],
@@ -437,7 +424,7 @@ async def arun_with_retry(
     timeout: float | None = None,
     config: dict | None = None,
 ) -> Any:
-    """Async version of :func:`run_with_retry` using ``await Runner.run``.
+    """Run ``Runner.run`` with retry on ``ModelBehaviorError`` for Ollama.
 
     If *max_retries* or *timeout* are ``None``, they are resolved from the
     ``ollama:`` block of *config* (the KB config passed by the caller; or
@@ -492,7 +479,7 @@ async def arun_with_retry(
                     "Ollama no-tools-called: retries exhausted (%d), returning ungrounded answer",
                     max_retries,
                 )
-                return _sanitize_ungrounded_output(result)
+                return _sanitize_ungrounded_output(result, available_tools)
             logger.warning(
                 "Ollama no-tools-called retry %d/%d: model answered without "
                 "calling any tools, nudging",
@@ -506,7 +493,7 @@ async def arun_with_retry(
         return result
 
     # Should not reach here, but return last result if we do
-    return _sanitize_ungrounded_output(result)  # type: ignore[possibly-undefined]
+    return _sanitize_ungrounded_output(result, available_tools)  # type: ignore[possibly-undefined]
 
 
 def run_streamed_with_retry(
@@ -566,8 +553,28 @@ def run_streamed_with_retry(
     return result  # type: ignore[possibly-undefined]
 
 
+@dataclass(frozen=True)
+class AttemptResetEvent:
+    """Marker yielded by ``_RetryableStreamResult.stream_events()`` on retry.
+
+    Events yielded before this marker belong to a failed attempt whose text
+    must not survive into the answer: consumers accumulating streamed text
+    discard their accumulation when the marker arrives. ``attempt`` is the
+    number of the fresh attempt that follows the boundary.
+    """
+
+    attempt: int
+
+
 class _RetryableStreamResult:
-    """Wrapper around a streamed RunResult that retries on ModelBehaviorError."""
+    """Wrapper around a streamed RunResult that retries on ModelBehaviorError.
+
+    On every retry the wrapper re-points at the fresh run, so ``final_output``
+    and ``to_input_list()`` always come from the attempt that actually
+    finished. The stream itself carries an :class:`AttemptResetEvent` at each
+    retry boundary: events before the marker belong to a failed attempt whose
+    text consumers must discard.
+    """
 
     def __init__(
         self,
@@ -598,7 +605,13 @@ class _RetryableStreamResult:
         return self._result.to_input_list()
 
     async def stream_events(self) -> Any:
-        """Yield events, retrying on ModelBehaviorError."""
+        """Yield events, retrying on ModelBehaviorError.
+
+        Before each retried attempt's events, yield an
+        :class:`AttemptResetEvent` marking where the failed attempt's events
+        end; the wrapper state is reassigned to the fresh run so
+        ``final_output`` / ``to_input_list()`` never report a failed attempt.
+        """
         result = self._result
         current_input = self._current_input
 
@@ -636,6 +649,12 @@ class _RetryableStreamResult:
                         current_input,
                         max_turns=self._max_turns,
                     )
+                # Reassign so final_output / to_input_list() track the run
+                # that actually finishes (#194), and mark the boundary so
+                # consumers can drop the failed attempt's text.
+                self._result = result
+                self._current_input = current_input
+                yield AttemptResetEvent(attempt=attempt + 1)
 
 
 def _append_correction(

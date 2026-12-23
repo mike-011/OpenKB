@@ -14,6 +14,7 @@
 !local-llm/**/
 !local-llm/**/*.md
 !local-llm/**/*.json
+!llm-retry-policy.md
 !telegram-ci-notifications.md
 !task-events-notify.md
 !dependency-pins.md
@@ -21,3 +22,4 @@
 !e2e-responsive.md
 !connectors-sync.md
 !onedrive-smoke-test.md
+!contract-tests.md

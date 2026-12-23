@@ -1,13 +1,14 @@
-"""Tests for Ollama api_base propagation (commit 9f1e1013, re-scoped by #243).
-
+"""Tests for Ollama api_base resolution (#222).
 The ``ollama_chat`` LiteLLM provider does not read ``OPENAI_API_BASE``, so
-``compiler._llm_call`` / ``_llm_call_async`` pass ``api_base`` explicitly
-from the environment when no credential bundle is set — but only for Ollama
-models (``is_ollama_backend``): every other provider must keep its own
-endpoint resolution even when ``OPENAI_API_BASE`` / ``OLLAMA_API_BASE`` are
-exported.  Importing ``openkb.agent.ollama_adapter`` still propagates
-``OPENAI_API_BASE`` to ``OLLAMA_API_BASE`` as a module-level side effect, but
-must never set the process-global ``litellm.api_base``.
+``compiler._llm_call`` / ``_llm_call_async`` must pass ``api_base`` explicitly
+when no credential bundle is set -- but only for Ollama models
+(``is_ollama_backend``): every other provider keeps its own endpoint
+resolution (#243). Since #222 the value comes from the one pure
+resolver ``openkb.llm_endpoint.resolve_llm_endpoint`` (KB ``.env`` -> process
+env -> global ``.env`` -> local-server probe) and importing
+``openkb.agent.ollama_adapter`` has NO endpoint side effects: the CLI applies
+the resolved endpoint in ``cli._setup_llm_key``, REST threads it through
+``config.LlmCredentialBundle``.
 """
 
 from __future__ import annotations
@@ -32,6 +33,18 @@ def _fake_response(text: str = "ok") -> MagicMock:
 
 
 MESSAGES = [{"role": "user", "content": "hi"}]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_endpoint_sources(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Deterministic endpoint sources: no dev-machine env or global ``.env``,
+    and a probe stub that finds nothing (override per test when needed)."""
+    import openkb.config as config_mod
+
+    monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_DIR", tmp_path / "no-global")
+    for key in ("LLM_API_KEY", "OPENAI_API_BASE", "OLLAMA_API_BASE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("openkb.local_server.detect_local_api_base", lambda **_: None)
 
 
 class TestLlmCallApiBase:
@@ -61,6 +74,8 @@ class TestLlmCallApiBase:
         assert kwargs["api_base"] == "http://ollama-only:11434"
 
     def test_no_env_no_api_base(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No configured source and no local server (the autouse probe stub
+        returns None) -> nothing is forced onto the call."""
         from openkb.agent.compiler import _llm_call
 
         monkeypatch.delenv("OPENAI_API_BASE", raising=False)
@@ -188,15 +203,17 @@ class TestNonOllamaModelsKeepOwnRouting:
         assert "api_base" not in mock_litellm.acompletion.call_args.kwargs
 
 
-class TestModuleImportSideEffect:
-    """Importing the adapter propagates OPENAI_API_BASE -> OLLAMA_API_BASE
-    (the add path relies on this) but must NOT set the process-global
-    ``litellm.api_base``, which would reroute every provider's requests
-    (#243).  Verified in a clean subprocess so module-level state can't
+class TestModuleImportPurity:
+    """Importing the adapter must have NO endpoint side effects (#222).
+
+    The old contract propagated OPENAI_API_BASE -> OLLAMA_API_BASE +
+    litellm.api_base at *import* time (the add path relied on it), which made
+    the answer depend on module import order. The decision now lives in
+    ``openkb.llm_endpoint.resolve_llm_endpoint`` and ``cli._setup_llm_key``
+    applies it. Verified in a clean subprocess so module-level state can't
     leak between tests."""
 
-    @staticmethod
-    def _import_probe() -> dict:
+    def test_import_has_no_endpoint_side_effects(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         code = (
             "import json, litellm, os; "
@@ -216,12 +233,6 @@ class TestModuleImportSideEffect:
             env=env,
         )
         assert proc.returncode == 0, proc.stderr
-        return json.loads(proc.stdout.strip().splitlines()[-1])
-
-    def test_import_propagates_openai_api_base_to_env(self) -> None:
-        data = self._import_probe()
-        assert data["ollama"] == "http://import-test:11434"
-
-    def test_import_does_not_set_litellm_global(self) -> None:
-        data = self._import_probe()
-        assert not data["litellm"]
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert data["ollama"] is None
+        assert data["litellm"] is None

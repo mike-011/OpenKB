@@ -15,7 +15,7 @@ anywhere once a KB is initialized.
 | Command | Purpose | Key flags |
 | --- | --- | --- |
 | `add <path\|dir\|URL>` | Ingest documents | `--from-pageindex-cloud` |
-| `query <question>` | One-off question | `--save`, `--raw` |
+| `query <question>` | One-off question | `--save` |
 | `remove <id>` | Delete a document | `--keep-raw`, `--keep-empty`, `--dry-run`, `--yes` |
 | `recompile [doc]` | Re-run the compile pipeline | `--all`, `--dry-run`, `--yes`, `--refresh-schema` |
 | `lint` | Check wiki integrity | `--fix` |
@@ -44,6 +44,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
+- **Exit code:** `0` when every file was added or skipped; `1` when any file
+  failed or was left partial (`Failed:` in the batch summary) — and when a URL
+  could not be fetched.
 
 Compiling [`../docs/attention-is-all-you-need.pdf`](../docs/attention-is-all-you-need.pdf)
 is what produced [`sample-wiki/`](sample-wiki/) in this folder.
@@ -55,14 +58,13 @@ is what produced [`sample-wiki/`](sample-wiki/) in this folder.
 ```bash
 openkb query "What are the main contributions of this paper?"
 openkb query "Compare the two training objectives" --save
-openkb query "How does this KB work?" --raw | less
+openkb query "How does this KB work?" | less
 ```
 
 - `--save` writes the answer to `wiki/explorations/<slug>.md` with a `query:`
   frontmatter field, so good answers become part of the wiki.
-- `--raw` prints raw Markdown (no rich rendering) — useful for piping.
 - Output streams in a terminal and switches to a plain final answer when piped or
-  redirected, so it's safe in scripts.
+  redirected, so it's safe in scripts. The answer is plain Markdown either way.
 
 > **See it:** a real `--save` result is in
 > [`sample-wiki/explorations/`](sample-wiki/explorations/).

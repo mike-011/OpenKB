@@ -35,6 +35,12 @@ Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it
 
 A right-pane **Inspector** timeline shows the vectorless retrieval & reasoning steps for every streamed operation. Creating a new KB from the Workbench inherits the project-root `config.yaml` and LLM credentials (`.env`) so it runs queries out of the box. The UI is responsive — on narrow screens the three panes collapse to a single column with a hamburger nav.
 
+SPA routing: an unknown path without a file extension (deep link, browser
+refresh) serves the app shell so client-side routes survive a reload, while a
+missing asset URL (a final path segment with a file extension) returns `404`
+and `/api` paths never resolve to the shell — a broken build or a missing
+endpoint surfaces as an error, not an HTML 200.
+
 
 ## REST API
 
@@ -105,12 +111,96 @@ Common status codes across all endpoints:
   (missing `.openkb/` or `wiki/`), or a `Host` header outside
   `OPENKB_ALLOWED_HOSTS` (see [Host-header validation](#host-header-validation)).
 - `401` — missing or wrong bearer token (only when `OPENKB_API_TOKEN` is set).
+- `403` — state-changing request carrying a foreign `Origin` header (see
+  [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
+- `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
 All JSON endpoints use `Content-Type: application/json`. `/api/v1/add` is the
 only `multipart/form-data` endpoint.
+
+### Cross-site request forgery (Origin check)
+
+A `multipart/form-data` POST is a browser *simple* request: a foreign web
+page can send one with no CORS preflight, so the request executes even
+though the response is unreadable — any website could plant a document and
+trigger a compile. To close that hole, every state-changing request
+(`POST`/`PUT`/`PATCH`/`DELETE`) whose `Origin` header is foreign is refused
+with `403` before any handler runs:
+
+- requests with **no** `Origin` header (curl, scripts, server-to-server) pass
+  — there is nothing ambient for a browser to forge;
+- **same-origin** requests pass (the `Origin` host and port match the
+  request `Host`; the default port of the `Origin` scheme is implied, so
+  `Host: kb.noname099.xyz:443` matches `https://kb.noname099.xyz`), so the
+  bundled Workbench keeps working;
+- origins listed **explicitly** in `OPENKB_CORS_ORIGINS` pass — a remote
+  front end must be listed there by its exact origin (letter case, a
+  trailing slash and an explicit default port are normalised away);
+- a `*` wildcard does **not** count: CORS `*` widens response reading only
+  and grants no state-changing trust. A deployment that really does serve a
+  cross-origin front end lists its exact origin(s) instead.
+
+`GET`/`HEAD`/`OPTIONS` and WebSocket traffic are not affected.
+
+The guards' own error responses (this `403`, and the upload `413`) carry the
+same CORS headers as any other response, so a front end listed in
+`OPENKB_CORS_ORIGINS` can read them; an unlisted origin gets none.
+
+Setting `OPENKB_CORS_ORIGINS` **replaces** the built-in development origins
+(`http://localhost:5173`, `http://127.0.0.1:5173`, `http://localhost:7566`,
+`http://127.0.0.1:7566`) — it does not extend them. Keep the ones you still
+need in the list.
+
+#### Behind a reverse proxy
+
+The same-origin rule compares the browser's `Origin` with the `Host` header
+the API receives, so the proxy decides whether the Workbench keeps working.
+`X-Forwarded-Host` is not consulted. Pick one of:
+
+1. **Forward the original `Host`** (recommended) and allow-list the public
+   host name:
+
+   ```nginx
+   location / {
+       proxy_pass http://127.0.0.1:7566;
+       proxy_set_header Host $host;
+   }
+   ```
+
+   ```bash
+   OPENKB_ALLOWED_HOSTS=kb.noname099.xyz openkb-web
+   ```
+
+2. **Leave `Host` rewritten to the upstream** (the nginx default) and list
+   the exact public origin — scheme, host and any non-default port:
+
+   ```bash
+   OPENKB_CORS_ORIGINS=https://kb.noname099.xyz openkb-web
+   ```
+
+Without either, reads work but every `POST`/`PUT`/`PATCH`/`DELETE` from the
+browser answers `403`.
+
+#### Frontend dev server
+
+`npm run dev` (Vite) proxies `/api` to the API and forwards the browser's own
+`Host` header (`changeOrigin: false` in `frontend/vite.config.ts`), so the
+dev server is same-origin on any port — including the next free port Vite
+picks when 5173 is taken. Do not switch the proxy to `changeOrigin: true`:
+the API would then see `Host: 127.0.0.1:7566`, and only the default
+`localhost:5173` origin would still be accepted.
+
+When the dev server is opened from another machine (`vite --host`), the
+forwarded `Host` is that machine's view of the address, which Host
+validation refuses (`400 Invalid host header`) until it is allow-listed. The
+variable replaces the default list, so keep the loopback names:
+
+```bash
+OPENKB_ALLOWED_HOSTS=localhost,127.0.0.1,192.168.0.17 openkb-web
+```
 
 ### Streaming (SSE)
 
@@ -128,6 +218,11 @@ SSE event names:
 - `start` — stream opened; `data` includes the `endpoint`.
 - `delta` — incremental answer text (query/chat), `{"text": "..."}`.
 - `tool_call` — agent tool invocation (query/chat), with the call details.
+- `reset` — a streamed attempt failed and is being retried (query/chat, local
+  Ollama models that call a non-existent tool), `{"attempt": 2, "reason":
+  "retry"}`. Every `delta` and `tool_call` received before it belongs to the
+  failed attempt: discard them. The `final` answer (and what `save: true` or
+  the chat session stores) never contains that text.
 - `uploaded` / `file_start` / `file_done` — per-file progress (add).
 - `plan` — execution plan (remove: full plan; recompile: target list).
 - `progress` — stage progress (remove: `wiki_cleanup`).
@@ -210,6 +305,17 @@ Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
 SSE events (`uploaded`, `file_start`, `file_done`, `final`); `stream: false`
 returns one JSON body. `400` if no files are uploaded.
 
+Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
+MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)
+caps the whole request. A request whose declared `Content-Length` already
+exceeds the request limit is rejected before its body is read; requests
+without a `Content-Length` (chunked) are enforced while streaming: the body
+is counted as it arrives and the server stops reading and answers `413` at
+the chunk that crosses the request limit, so an oversized upload is never
+spooled in full. The request limit applies to every form body
+(`multipart/form-data` and `application/x-www-form-urlencoded`), on any
+route. The per-file cap is checked once the upload has been received.
+
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`
 (already indexed), `failed_count`.
@@ -233,7 +339,7 @@ Request (`QueryRequest`):
 
 Non-streaming response (`QueryResponse`, `200`): `answer` (string), `saved_path`
 (string\|null, set when `save: true`). Stream events: `start`, `delta`,
-`tool_call`, `final` (`{answer, saved_path}`), `error`, `done`. `500` on failure.
+`tool_call`, `reset`, `final` (`{answer, saved_path}`), `error`, `done`. `500` on failure.
 
 #### Chat
 
@@ -254,7 +360,8 @@ Request (`ChatRequest`):
 
 Non-streaming response (`ChatResponse`, `200`): `session_id` (pass back to
 continue), `answer`, `turn_count` (total turns in the session). Stream events:
-`start` (includes `session_id`), `delta`, `tool_call`, `final`, `error`, `done`.
+`start` (includes `session_id`), `delta`, `tool_call`, `reset`, `final`, `error`,
+`done`.
 
 #### Chat Sessions
 

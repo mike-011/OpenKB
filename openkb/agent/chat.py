@@ -329,12 +329,6 @@ def _make_rich_console() -> Any:
     return Console()
 
 
-def _make_markdown(text: str) -> Any:
-    from openkb.agent._markdown import render
-
-    return render(text)
-
-
 async def _run_turn(
     agent: Any,
     session: ChatSession,
@@ -342,7 +336,6 @@ async def _run_turn(
     style: Style,
     *,
     use_color: bool = True,
-    raw: bool = False,
 ) -> None:
     """Run one agent turn with streaming output and persist the new history."""
     from agents import (
@@ -897,8 +890,8 @@ async def iter_chat_turn_events(
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield non-TTY events for one chat turn and persist the final turn.
 
-    Used by the REST ``/chat`` SSE stream: forwards delta/tool_call events from
-    ``iter_agent_response_events`` unchanged, and on the final event records
+    Used by the REST ``/chat`` SSE stream: forwards delta/tool_call/reset events
+    from ``iter_agent_response_events`` unchanged, and on the final event records
     the turn into the session (history + counts) before re-emitting it with
     ``session_id``/``turn_count``.
     """
@@ -939,6 +932,10 @@ async def iter_chat_turn_events(
                 )
             yield event
             continue
+        if kind == "reset":
+            # A streamed attempt failed and is being retried (#194): nothing
+            # it narrated or read belongs to the turn that gets persisted.
+            trace.clear()
         if kind != "final":
             yield event
             continue
@@ -969,7 +966,6 @@ async def run_chat(
     session: ChatSession,
     *,
     no_color: bool = False,
-    raw: bool = False,
 ) -> None:
     """Run the chat REPL against ``session`` until the user exits."""
     from openkb.config import resolve_effective_config
@@ -1040,7 +1036,7 @@ async def run_chat(
         with kb_ingest_lock(kb_dir / ".openkb"):
             append_log(kb_dir / "wiki", "query", user_input)
         try:
-            await _run_turn(agent, session, user_input, style, use_color=use_color, raw=raw)
+            await _run_turn(agent, session, user_input, style, use_color=use_color)
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:

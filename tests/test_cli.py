@@ -515,10 +515,16 @@ class TestSetupLlmKey:
         from openkb.cli import _KNOWN_PROVIDER_KEYS
 
         monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_DIR", tmp_path / "no-global")
+        # litellm.api_base is isolated too: _setup_llm_key applies the resolved
+        # endpoint (#222) and a local-server probe hit would otherwise leak the
+        # dev machine's endpoint into later tests.
+        monkeypatch.setattr("litellm.api_base", None)
         for key in (
             "LLM_API_KEY",
             "GITHUB_COPILOT_API_KEY",
             "CHATGPT_API_KEY",
+            "OPENAI_API_BASE",
+            "OLLAMA_API_BASE",
             *_KNOWN_PROVIDER_KEYS,
         ):
             monkeypatch.delenv(key, raising=False)
@@ -612,3 +618,62 @@ class TestSetupLlmKey:
 
         _setup_llm_key(tmp_path)
         assert "No LLM API key found" not in capsys.readouterr().out
+
+
+class TestVerboseLogging:
+    """`-v` must be observable outside the add pipeline (#208).
+
+    `-v` raises the console handler to DEBUG so ``openkb.*`` debug records
+    print for every command. ``add`` deliberately re-pins the console to
+    WARNING even under `-v`: its DEBUG detail goes to the per-file
+    ``logs/<file>.log`` instead, because a batch add's LLM request dump
+    would drown the console.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_openkb_logger(self):
+        import logging
+
+        yield
+        logging.getLogger("openkb").setLevel(logging.NOTSET)
+
+    @staticmethod
+    def _probe(marker: str) -> None:
+        import logging
+
+        logging.getLogger("openkb.test-probe").debug(marker)
+
+    def test_verbose_surfaces_debug_records_on_the_console(self, caplog):
+        import logging
+
+        caplog.set_level(logging.DEBUG)
+        with patch("openkb.cli._find_kb_dir", return_value=None):
+            result = CliRunner().invoke(cli, ["-v", "fts", "search", "zzz"])
+        assert result.exit_code == 0, result.output
+        self._probe("probe-verbose-42")
+        assert "probe-verbose-42" in caplog.text
+
+    def test_without_verbose_debug_records_stay_off_the_console(self, caplog):
+        import logging
+
+        caplog.set_level(logging.DEBUG)
+        with patch("openkb.cli._find_kb_dir", return_value=None):
+            result = CliRunner().invoke(cli, ["fts", "search", "zzz"])
+        assert result.exit_code == 0, result.output
+        self._probe("probe-quiet-42")
+        assert "probe-quiet-42" not in caplog.text
+
+    def test_add_keeps_the_console_quiet_even_with_verbose(self, caplog, kb_dir):
+        import logging
+
+        caplog.set_level(logging.DEBUG)
+        doc = kb_dir / "notes.md"
+        doc.write_text("# Notes", encoding="utf-8")
+        with (
+            patch("openkb.cli.add_single_file", return_value="added"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["-v", "add", str(doc)])
+        assert result.exit_code == 0, result.output
+        self._probe("probe-add-quiet-42")
+        assert "probe-add-quiet-42" not in caplog.text

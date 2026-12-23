@@ -49,9 +49,13 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_URL: ${{ github.event.issue.html_url }}
-          # Read-only board lookup for the single status line (owner request):
-          # the message shows the item's column at send time or "no status".
-          OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
+          # NO board token here on purpose (#249): this job runs code from
+          # the default branch and anyone can trigger it by opening an issue,
+          # so the board token (it reads the board AND writes the private
+          # state repository) stays in board-watch.yml only. The
+          # board lookup behind the single status line is also dead until its
+          # own fix (#203); meanwhile the status line honestly reads
+          # "no status" and the notification never blocks on it.
         run: |
           set -euo pipefail
           python3 scripts/task_events.py new-issue

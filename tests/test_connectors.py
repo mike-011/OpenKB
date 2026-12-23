@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -309,14 +311,16 @@ def test_s3_lists_pages_and_empty_prefix_is_the_bucket_root(tmp_path):
     assert client.downloaded == ["acme/notes.txt"]
 
 
-def test_missing_boto3_names_the_extra():
-    try:
-        import boto3  # noqa: F401
-    except ImportError:
-        with pytest.raises(ProviderError, match=r"openkb\[s3\]"):
-            _load_boto3()
-    else:
-        pytest.skip("boto3 is installed in this environment")
+def test_missing_boto3_names_the_extra(monkeypatch):
+    """Always assert the extras hint, with or without boto3 installed.
+
+    ``boto3`` arrives transitively in CI (via litellm), so the naive
+    import-or-skip form was dead there (Refs #212). Forcing ``None`` into
+    ``sys.modules`` blocks the import in every environment.
+    """
+    monkeypatch.setitem(sys.modules, "boto3", None)
+    with pytest.raises(ProviderError, match=r"openkb\[s3\]"):
+        _load_boto3()
 
 
 # ---------------------------------------------------------------------------
@@ -493,3 +497,187 @@ def test_versions_survive_a_failed_listing(tmp_path, monkeypatch):
     assert outcome.reports[0].ok is False
     assert "listing gone" in (outcome.reports[0].error or "")
     assert read_state(kb)["papers"]["versions"] == {identity: "etag-1"}
+
+
+def _fake_boto3(monkeypatch, client_factory) -> None:
+    """Put a stub ``boto3`` module into ``sys.modules`` (Refs #212)."""
+    stub = types.ModuleType("boto3")
+    stub.client = client_factory
+    monkeypatch.setitem(sys.modules, "boto3", stub)
+
+
+def _fake_botocore(monkeypatch) -> types.ModuleType:
+    """Put a stub ``botocore.exceptions`` module into ``sys.modules``."""
+    exceptions = types.ModuleType("botocore.exceptions")
+
+    class BotoCoreError(Exception):
+        pass
+
+    class ClientError(Exception):
+        def __init__(self, code: str, status: int) -> None:
+            super().__init__(code)
+            self.response = {
+                "Error": {"Code": code},
+                "ResponseMetadata": {"HTTPStatusCode": status},
+            }
+
+    exceptions.BotoCoreError = BotoCoreError
+    exceptions.ClientError = ClientError
+    botocore = types.ModuleType("botocore")
+    botocore.__path__ = []
+    botocore.exceptions = exceptions
+    monkeypatch.setitem(sys.modules, "botocore", botocore)
+    monkeypatch.setitem(sys.modules, "botocore.exceptions", exceptions)
+    return exceptions
+
+
+def test_s3_stub_boto3_runs_the_sdk_client_path(tmp_path, monkeypatch):
+    """Refs #212: build ``S3Backend`` with NO injected client and a stub
+    ``boto3`` in ``sys.modules``, so the boto3 branch of ``S3Backend._s3``
+    constructs the SDK client with the bound credentials, paginates the
+    listing, and downloads to ``dest``."""
+    calls: dict = {}
+
+    class _Paginator:
+        def paginate(self, **kwargs):
+            calls["paginate"] = kwargs
+            yield {"Contents": [{"Key": "docs/notes.txt"}, {"Key": "docs/dir/"}]}
+            yield {"Contents": [{"Key": "docs/sub/paper.pdf"}]}
+
+    class _Client:
+        def get_paginator(self, name: str):
+            calls["operation"] = name
+            return _Paginator()
+
+        def download_file(self, bucket: str, key: str, dest: str) -> None:
+            calls["download"] = (bucket, key, dest)
+            Path(dest).write_text(key, encoding="utf-8")
+
+    def client_factory(service_name: str, **kwargs):
+        constructions = calls.setdefault("constructions", [])
+        constructions.append((service_name, dict(kwargs)))
+        return _Client()
+
+    _fake_boto3(monkeypatch, client_factory)
+    backend = S3Backend(_binding(prefix="docs/"), "AKIA_TEST", "secret-test")
+    found = backend.list_objects()
+
+    assert calls["operation"] == "list_objects_v2"
+    assert calls["paginate"] == {"Bucket": "acme", "Prefix": "docs/"}
+    service_name, kwargs = calls["constructions"][0]
+    assert service_name == "s3"
+    assert kwargs.get("region_name") == "us-east-1"
+    assert kwargs.get("aws_access_key_id") == "AKIA_TEST"
+    assert kwargs.get("aws_secret_access_key") == "secret-test"
+    assert [item.identity for item in found] == [
+        "s3://acme/docs/notes.txt",
+        "s3://acme/docs/sub/paper.pdf",
+    ]
+
+    out = tmp_path / "notes.txt"
+    backend.download(found[0], out)
+    assert calls["download"] == ("acme", "docs/notes.txt", str(out))
+    assert out.read_text(encoding="utf-8") == "docs/notes.txt"
+    # every _s3() call takes the boto3 branch — the client is not cached
+    assert len(calls["constructions"]) == 2
+
+
+def test_s3_stub_boto3_translates_sdk_errors(tmp_path, monkeypatch):
+    """Refs #212: throttling/5xx codes and timeout-ish names map to
+    ``TransientError``; everything else maps to ``ProviderError``."""
+    exceptions = _fake_botocore(monkeypatch)
+
+    class _ConnectTimeout(exceptions.BotoCoreError):
+        pass
+
+    boom: list[BaseException] = []
+
+    class _Client:
+        def download_file(self, bucket: str, key: str, dest: str) -> None:
+            raise boom[0]
+
+    _fake_boto3(monkeypatch, lambda *args, **kwargs: _Client())
+    backend = S3Backend(_binding(), "AKIA_TEST", "secret-test")
+    obj = RemoteObject(identity="s3://acme/docs/a.txt", name="a.txt")
+    out = tmp_path / "a.txt"
+    cases = [
+        (exceptions.ClientError("SlowDown", 503), TransientError, "SlowDown"),
+        (exceptions.ClientError("NoSuchBucket", 500), TransientError, "transient error"),
+        # The error code alone decides when the HTTP status is not a 5xx/429
+        # (real S3 answers RequestTimeout with 400). Without these a mutant
+        # dropping any name from _TRANSIENT_CODES survived (#389).
+        (exceptions.ClientError("SlowDown", 400), TransientError, "SlowDown"),
+        (exceptions.ClientError("RequestTimeout", 400), TransientError, "RequestTimeout"),
+        (exceptions.ClientError("Throttling", 400), TransientError, "Throttling"),
+        (
+            exceptions.ClientError("RequestTimeoutException", 400),
+            TransientError,
+            "RequestTimeoutException",
+        ),
+        (exceptions.ClientError("InvalidRequest", 400), ProviderError, "InvalidRequest"),
+        (_ConnectTimeout(), TransientError, "transient error"),
+        (exceptions.ClientError("AccessDenied", 403), ProviderError, "AccessDenied"),
+        (exceptions.BotoCoreError(), ProviderError, "BotoCoreError"),
+    ]
+    for exc, expected, match in cases:
+        boom[:] = [exc]
+        with pytest.raises(expected, match=match):
+            backend.download(obj, out)
+
+
+def test_sync_end_to_end_ingests_through_the_real_add_pipeline(tmp_path, monkeypatch):
+    """Refs #212: no ``add=`` and no backend hooks — sync downloads through the
+    stub SDK and runs the real ``sync._add_file`` -> ``add_single_file``
+    pipeline. Only the LLM compile and the key bootstrap are patched; the
+    conversion, locks, state entry and hash registry write stay real."""
+
+    async def compile_noop(*args, **kwargs):
+        return None
+
+    kb = _kb(tmp_path)
+    for extra in ("sources", "concepts", "reports"):
+        (kb / "wiki" / extra).mkdir(exist_ok=True)
+    (kb / "wiki" / "sources" / "images").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o-mini\n", encoding="utf-8")
+    (kb / ".openkb" / "hashes.json").write_text("{}", encoding="utf-8")
+    _creds(kb)
+    monkeypatch.delenv("OPENKB_S3_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("OPENKB_S3_SECRET_ACCESS_KEY", raising=False)
+    upsert_binding(kb, _binding(prefix="docs/"))
+
+    class _Paginator:
+        def paginate(self, **kwargs):
+            yield {"Contents": [{"Key": "docs/notes.md"}]}
+
+    class _Client:
+        def get_paginator(self, name: str):
+            return _Paginator()
+
+        def download_file(self, bucket: str, key: str, dest: str) -> None:
+            Path(dest).write_text("# Notes\n\nBody", encoding="utf-8")
+
+    _fake_boto3(monkeypatch, lambda *args, **kwargs: _Client())
+    monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", compile_noop)
+    monkeypatch.setattr("openkb.cli._setup_llm_key", lambda *args, **kwargs: None)
+
+    outcome = sync_bindings(kb)
+
+    report = outcome.reports[0]
+    assert (report.ok, report.added, report.skipped, report.updated, report.failed) == (
+        True,
+        1,
+        0,
+        0,
+        0,
+    )
+    assert outcome.exit_code == 0
+    state = read_state(kb)["papers"]
+    assert state["added"] == 1
+    assert state["skipped"] == 0
+    assert state["failed"] == 0
+    assert state["error"] is None
+    assert state["last_sync_at"]
+    entry = HashRegistry(kb / ".openkb" / "hashes.json").get_by_path("s3://acme/docs/notes.md")
+    assert entry is not None
+    assert entry["name"] == "notes.md"
+    assert entry["doc_name"] == "notes"

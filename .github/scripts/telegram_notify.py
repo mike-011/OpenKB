@@ -29,8 +29,12 @@ push events onto protected branches -- see ``commit_trailer_allowed`` (#248).
 Env line = the environment label, a colon and the address (the old literal
 ``URL`` label is gone). Two labels exist: ``DEV`` for dev builds and ``PROD``
 for release builds (``PROD: http://ip.ad.dr.es:7566`` shape). ``PROD`` is
-double-gated by ``resolve_environment`` -- BOTH a release build (version tag
-ref starting with ``v``) AND a non-empty prod URL secret are required -- so
+double-gated by ``resolve_environment`` -- BOTH a release build (a version
+tag ref, fully qualified ``refs/tags/v…`` -- bare names never count, #251)
+AND a non-empty prod URL secret are required. A ``workflow_run`` payload
+carries only the BARE tag name (``head_branch``), so ``resolve_release_ref``
+first proves it against the repository -- the tag exists, points at the
+run's head commit, and no branch has that name (#389) -- so
 with ``TELEGRAM_PROD_URL`` deliberately absent from the repo no run can select
 it yet: every build reports ``DEV`` with ``secrets.TELEGRAM_DEV_URL``, and an
 empty dev secret falls back to the run URL.
@@ -40,6 +44,9 @@ subject or the ``title`` input) with ONE named exception -- GitHub's
 squash-merge suffix, a trailing " (#<digits>)" token at the END of the title
 is removed repeatedly until none remain (``strip_pr_suffix``): no other
 prefix or substring is ever touched, and never by a fixed character count.
+A separate delivery limit (#253) shortens an over-long message at the
+4096-char Telegram cap -- the context line yields first, then the title --
+see ``TELEGRAM_MESSAGE_LIMIT`` / ``fit_escaped``.
 The trailing token of line 2 itself is " (#<run number>)" in GitHub's own
 style, and that number must be the run number OF THE VERY RUN the URL points
 to -- ``html_url`` and ``run_number`` are always read from one payload
@@ -62,7 +69,8 @@ logged, committed or put in the repo. The environment URL is a private LAN
 address: it may exist ONLY in the secret value and in the Telegram message
 text sent to the private chat, never in repo files, issue/PR bodies or
 comments, commit messages or CI logs. Every printed byte (preview, dry-run
-payload) therefore masks it via ``redact`` -- see
+payload) therefore masks it via ``redact`` -- raw AND HTML-escaped forms
+(#253) -- see
 ``test_printed_output_masks_env_url_while_payload_carries_it``.
 """
 
@@ -70,6 +78,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import http.client
 import json
 import os
 import re
@@ -78,6 +87,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+# The shared bounded-retry sender lives in scripts/ (#389). The notify
+# workflow checks the whole repository out (no sparse checkout -- pinned by
+# test_notify_workflow_checkout_ships_the_shared_send_helper), so the sibling
+# tree is always there at the same revision as this file.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+from telegram_send import send_message  # noqa: E402
 
 TELEGRAM_API = "https://api.telegram.org"
 GITHUB_API = "https://api.github.com"
@@ -99,15 +117,29 @@ PULLS_ACCEPT = "application/vnd.github+json"
 
 REDACTED = "<ENV URL masked: real infra identifiers never appear in logs>"
 
+# Telegram's sendMessage hard limit: a message over 4096 characters is
+# rejected ("message is too long") and the notify job fails on a long commit
+# line. An over-long composed message is therefore shortened BEFORE send
+# (#253) -- see fit_escaped() and build_text().
+TELEGRAM_MESSAGE_LIMIT = 4096
+
 # Env-line environment labels. DEV = every build; PROD = release builds only,
 # and only when a prod URL secret exists (see resolve_environment).
 DEV_LABEL = "DEV"
 PROD_LABEL = "PROD"
 
-# A release build = the ref is a version tag: "refs/tags/v0.6.0" (Actions'
-# GITHUB_REF form) or the bare tag name "v0.6.0". Everything else -- branches,
-# pull refs, non-version tags -- is a dev build.
-RELEASE_REF_RE = re.compile(r"^(?:refs/tags/)?v\d")
+# A release build = the ref is a version tag ref: "refs/tags/v0.6.0"
+# (Actions' GITHUB_REF form), fully qualified ONLY (#251). A bare name is
+# never accepted: "v0-fix" / "v0.6.0" cannot prove they came from a tag --
+# a branch named v<digit>... would pass the PROD gate. Everything else --
+# branches, pull refs, bare names, non-version tags -- is a dev build.
+RELEASE_REF_RE = re.compile(r"^refs/tags/v\d")
+# A bare name worth verifying as a tag (resolve_release_ref, #389): the same
+# v<digit> shape. Anything else is never a release, so no lookup is spent.
+BARE_VERSION_RE = re.compile(r"^v\d")
+# Events whose head_branch can be a pushed/dispatched/released TAG. For
+# pull_request runs head_branch is the PR author's branch (forks included).
+RELEASE_EVENTS = frozenset({"push", "workflow_dispatch", "release"})
 
 # Conclusion -> text glyph, mirroring GitHub's own status octicons (Telegram
 # cannot render SVG icons, so the closest Unicode equivalent of each octicon is
@@ -146,6 +178,28 @@ def escape_html(text: str) -> str:
     return html.escape(text or "", quote=True)
 
 
+def fit_escaped(raw: str, budget: int) -> str:
+    """``raw`` shortened so its ESCAPED form fits ``budget`` characters.
+
+    The cut lands in the raw text and never inside an HTML entity (entities
+    are produced afterwards), a trailing "…" marks it honestly, and the kept
+    part is always a raw prefix of the input. ``budget <= 0`` yields "".
+    """
+    if budget <= 0:
+        return ""
+    if len(escape_html(raw)) <= budget:
+        return raw
+    keep = budget - 1  # one character for the ellipsis marker
+    low, high = 0, len(raw)
+    while low < high:  # binary-search the longest prefix that fits `keep`
+        mid = (low + high + 1) // 2
+        if len(escape_html(raw[:mid])) <= keep:
+            low = mid
+        else:
+            high = mid - 1
+    return raw[:low] + "\u2026"
+
+
 def first_line(text: str | None) -> str:
     """First non-empty line of a commit message (the run title)."""
     for line in (text or "").splitlines():
@@ -182,8 +236,93 @@ def context_from_commit(message: str | None) -> str:
 
 
 def is_release_ref(ref: str | None) -> bool:
-    """True only for a version tag ref (``refs/tags/v…`` / bare ``v…``)."""
+    """True only for a version tag ref (``refs/tags/v…``, fully qualified).
+
+    Bare names never match (#251): a branch named ``v0-fix`` is
+    indistinguishable from a bare tag name, and ``BUILD_REF`` carries
+    ``head_branch`` -- a bare name -- for ordinary runs. A bare name becomes
+    a qualified tag ref only through ``resolve_release_ref``, which proves
+    it against the repository first (#389).
+    """
     return bool(RELEASE_REF_RE.match((ref or "").strip()))
+
+
+def _release_unverified(reason: str, warn: bool = False) -> None:
+    """One log line for a version-shaped name that is NOT labelled PROD.
+
+    The name itself is never printed (it is free text chosen by whoever
+    pushed the ref, and this line starts with a workflow command).
+    """
+    level = "warning" if warn else "notice"
+    print(f"::{level}::release check: {reason}; labelling DEV")
+
+
+def resolve_release_ref(ref: str | None, head_sha: str | None, event: str | None, repo: str, fetch):
+    """``refs/tags/<name>`` when a bare ``v<digit>...`` name is PROVEN a tag.
+
+    ``telegram-notify.yml`` can only pass ``workflow_run.head_branch`` -- for
+    a run on a tag that is the BARE tag name, and the payload does not say
+    whether it was a tag or a branch. ``is_release_ref`` rightly refuses bare
+    names (#251), so without this step a real release run is labelled DEV
+    (#389). The proof, all three required:
+
+    1. ``GET /repos/{repo}/git/ref/tags/{name}`` returns exactly that tag;
+    2. it points at the run's head commit (an annotated tag is peeled via
+       ``GET /repos/{repo}/git/tags/{sha}``);
+    3. ``GET /repos/{repo}/git/ref/heads/{name}`` is 404 -- no branch of the
+       same name exists, so the run cannot have come from one.
+
+    Plus the event gate (``RELEASE_EVENTS``). Anything else -- no tag, tag
+    elsewhere, a same-named branch, any lookup error -- returns ``ref``
+    unchanged, which ``is_release_ref`` then rejects: DEV, with one log line.
+    Fail closed, never guess. ``fetch(path) -> (status, body)`` is injected
+    (production: ``github_status_json`` with the job's read-only token;
+    ``contents: read`` is enough). Refs that are not a bare ``v<digit>...``
+    name are returned untouched without any lookup.
+    """
+    name = (ref or "").strip()
+    sha = (head_sha or "").strip().lower()
+    if not BARE_VERSION_RE.match(name):
+        return ref
+    if (event or "").strip().lower() not in RELEASE_EVENTS:
+        return ref
+    if not (sha and repo):
+        _release_unverified("no head commit to compare the tag with")
+        return ref
+    quoted = urllib.parse.quote(name, safe="/")
+    status, body = fetch(f"/repos/{repo}/git/ref/tags/{quoted}")
+    if status == 404:
+        _release_unverified("the version-shaped ref is not a tag")
+        return ref
+    if status != 200:
+        _release_unverified(f"tag lookup failed (status {status})", warn=True)
+        return ref
+    if not isinstance(body, dict) or body.get("ref") != f"refs/tags/{name}":
+        _release_unverified("tag lookup returned no exact match", warn=True)
+        return ref
+    target = body.get("object")
+    for _ in range(3):  # peel annotated tag objects down to the commit
+        if not isinstance(target, dict) or target.get("type") != "tag":
+            break
+        status, peeled = fetch(f"/repos/{repo}/git/tags/{target.get('sha')}")
+        if status != 200 or not isinstance(peeled, dict):
+            _release_unverified(f"annotated tag lookup failed (status {status})", warn=True)
+            return ref
+        target = peeled.get("object")
+    if not isinstance(target, dict) or target.get("type") != "commit":
+        _release_unverified("the tag does not resolve to a commit", warn=True)
+        return ref
+    if str(target.get("sha") or "").lower() != sha:
+        _release_unverified("the tag points at another commit than this run")
+        return ref
+    status, _body = fetch(f"/repos/{repo}/git/ref/heads/{quoted}")
+    if status == 200:
+        _release_unverified("a branch of the same name exists (ambiguous)")
+        return ref
+    if status != 404:
+        _release_unverified(f"branch lookup failed (status {status})", warn=True)
+        return ref
+    return f"refs/tags/{name}"
 
 
 def branch_name(ref: str | None) -> str:
@@ -223,11 +362,19 @@ def resolve_environment(
 
 
 def redact(text: str, *secret_values: str) -> str:
-    """Mask every environment URL in anything that gets printed or logged."""
+    """Mask every environment URL in anything that gets printed or logged.
+
+    Both the raw value and its HTML-escaped form are masked (#253): the
+    message text is escaped for Telegram's HTML parse mode, so a URL carrying
+    ``&`` reaches the preview as ``&amp;``-text -- masking only the raw form
+    would leak it into the CI logs. The escaped form is replaced first so the
+    two replacements cannot interfere with each other.
+    """
     for secret_value in secret_values:
         value = (secret_value or "").strip()
         if value:
-            text = text.replace(value, REDACTED)
+            for form in (escape_html(value), value):
+                text = text.replace(form, REDACTED)
     return text
 
 
@@ -282,25 +429,48 @@ def build_text(
     ``resolve_environment`` (never the old literal ``URL``; a missing label
     still defaults to ``DEV``), the address from ``env_url`` with the run URL
     as fallback when the secret is empty.
+
+    Delivery cap (#253): the result never exceeds ``TELEGRAM_MESSAGE_LIMIT``
+    (4096) characters -- Telegram rejects longer messages and the notify job
+    must never fail on a long commit line. Over budget, the optional context
+    line is shortened first, then the title (each via ``fit_escaped``, marked
+    with "…"); everything else survives.
     """
     run = run or {}
     run_url = str(run.get("html_url") or "")
     number = str(run.get("run_number") or "").strip()
-    link = f'<a href="{escape_html(run_url)}">{escape_html(strip_pr_suffix(title))}</a>'
-    line2 = link + (f" (#{escape_html(number)})" if number.isdigit() else "")
+    title_text = strip_pr_suffix(title)
     label = (env_label or "").strip() or DEV_LABEL
     target = (env_url or "").strip() or run_url
-    lines = [status_line(conclusion), line2, ""]
     # PR block (round 4): normalized here too (deduped, ascending) so the
     # printed order never depends on the API's response order.
     block = sorted({int(pr) for pr in prs or ()})
-    if block:
-        lines.extend(f"PR #{pr}" for pr in block)
-        lines.append("")
-    lines.append(f"{label}: {escape_html(target)}")
-    if context:
-        lines.append(escape_html(context))
-    return "\n".join(lines)
+
+    def compose(name: str, note: str) -> str:
+        link = f'<a href="{escape_html(run_url)}">{escape_html(name)}</a>'
+        line2 = link + (f" (#{escape_html(number)})" if number.isdigit() else "")
+        parts = [status_line(conclusion), line2, ""]
+        if block:
+            parts.extend(f"PR #{pr}" for pr in block)
+            parts.append("")
+        parts.append(f"{label}: {escape_html(target)}")
+        if note:
+            parts.append(escape_html(note))
+        return "\n".join(parts)
+
+    text = compose(title_text, context)
+    # Delivery cap (#253): never hand Telegram more than it accepts. The
+    # optional context line yields first, then the title; each element gives
+    # at most its own escaped length and every cut is marked with "…".
+    over = len(text) - TELEGRAM_MESSAGE_LIMIT
+    if over > 0:
+        context = fit_escaped(context, max(0, len(escape_html(context)) - over))
+        text = compose(title_text, context)
+        over = len(text) - TELEGRAM_MESSAGE_LIMIT
+        if over > 0:
+            title_text = fit_escaped(title_text, max(0, len(escape_html(title_text)) - over))
+            text = compose(title_text, context)
+    return text
 
 
 def build_payload(chat_id: str, thread_id: str, text: str) -> dict:
@@ -316,25 +486,20 @@ def build_payload(chat_id: str, thread_id: str, text: str) -> dict:
 
 
 def send(payload: dict, token: str) -> dict:
-    """POST to Telegram sendMessage; return the response JSON (has message_id)."""
-    request = urllib.request.Request(
-        f"{TELEGRAM_API}/bot{token}/sendMessage",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        # Never echo the request URL: it contains the bot token.
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise SystemExit(f"sendMessage failed: HTTP {exc.code} {detail}") from None
-    except urllib.error.URLError as exc:
-        raise SystemExit(f"sendMessage failed: {exc.reason}") from None
-    if not body.get("ok"):
-        raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
-    return body
+    """POST to Telegram sendMessage; return the response JSON (has message_id).
+
+    Goes through the shared bounded-retry sender (``scripts/telegram_send.py``,
+    #389) -- the policy the board alerts already use. A CI alert used to get
+    ONE attempt, so an HTTP 429 while the bot was rate limited lost it. Now:
+    429 waits the server's ``retry_after`` (capped at 120 s), 5xx / network
+    errors / read timeouts wait 2 s, three attempts in all -- at most ~4 min
+    of waiting, so the job cannot hang. Exhausted or permanent failures raise
+    ``SystemExit`` (red run) with the HTTP status and Telegram's own error
+    text; the request URL (it carries the bot token) and the message text are
+    never part of a retry or failure line. A retry after a timeout can
+    duplicate the alert -- accepted: a duplicate is fine, a loss is not.
+    """
+    return send_message(token, payload)
 
 
 def fetch_run(repo: str, run_id: str, token: str) -> dict:
@@ -406,6 +571,30 @@ def github_json(path: str, token: str) -> object:
     except (urllib.error.HTTPError, urllib.error.URLError, ValueError) as exc:
         print(f"::warning::GitHub lookup failed ({exc.__class__.__name__}); continuing without it")
         return []
+
+
+def github_status_json(path: str, token: str) -> tuple[int, object]:
+    """GET a GitHub API path; ``(HTTP status, parsed JSON or None)``.
+
+    Unlike ``github_json`` the status survives, so a caller can tell "not
+    there" (404) from "could not ask" (any other code; 0 = no answer at
+    all). Never raises; the token travels in the header only.
+    """
+    request = urllib.request.Request(
+        f"{GITHUB_API}{path}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": PULLS_ACCEPT,
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return int(response.status), json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), None
+    except (OSError, ValueError, http.client.HTTPException):
+        return 0, None
 
 
 def fetch_branch_protected(repo: str, branch: str, token: str) -> bool:
@@ -558,8 +747,20 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     # Label + address for the env line, from ONE decision point (double gate).
+    # A bare v<digit> name (workflow_run.head_branch of a tag run) is first
+    # proven to be a tag at this run's head commit (#389); unproven -> DEV.
     run_url = str(run.get("html_url") or "")
-    env_label, env_address = resolve_environment(build_ref, dev_url, prod_url, run_url)
+    head_sha = str(run.get("head_sha") or env.get("HEAD_SHA") or "").strip()
+    release_ref = build_ref
+    if prod_url and github_token:  # no prod URL -> PROD is unreachable anyway
+        release_ref = resolve_release_ref(
+            build_ref,
+            head_sha,
+            event_name,
+            repo,
+            lambda path: github_status_json(path, github_token),
+        )
+    env_label, env_address = resolve_environment(release_ref, dev_url, prod_url, run_url)
     text = build_text(
         conclusion,
         title,

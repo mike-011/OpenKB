@@ -37,8 +37,7 @@ all 12 model-resolution sites in `cli.py`.
 
 ### 2. Retry on tool-name hallucination
 
-`run_with_retry()`, `arun_with_retry()` and `run_streamed_with_retry()`
-wrap the SDK Runner
+`arun_with_retry()` and `run_streamed_with_retry()` wrap the SDK Runner
 in try/except for `ModelBehaviorError`. On error, a corrective message is
 appended:
 
@@ -57,14 +56,29 @@ shows the query/chat agent's current set). Up to `tool_call_retries` times (conf
 `_ensure_ollama_settings()` injects the resolved timeout into the agent's
 `ModelSettings.extra_args` if none is already set.
 
-### 4. `drop_params` and `api_base` propagation
+### 4. `drop_params` and endpoint wiring
 
 For `ollama_chat`, LiteLLM rejects `parallel_tool_calls` and does not read
-`OPENAI_API_BASE`. The adapter sets:
-- `litellm.drop_params = True` (drop unsupported params)
-- `OLLAMA_API_BASE` from `OPENAI_API_BASE` (env var only — never the
-  process-global `litellm.api_base`, which would reroute every provider)
-- `api_base` in compiler LLM calls (Ollama models only, for the `add` path)
+`OPENAI_API_BASE`. The adapter sets `litellm.drop_params = True` (drop
+unsupported params) and touches nothing else: since #222 the endpoint is
+decided in ONE pure resolver, `openkb/llm_endpoint.py`
+(`resolve_llm_endpoint`), honoring `OPENAI_API_BASE` (and, for Ollama models
+only, `OLLAMA_API_BASE`, which wins over it for them) plus the #49
+local-server probe (gated per #238) when nothing is configured. The layers are
+ranked in the one order of the calling process (#389): the CLI passes
+`PROCESS_FIRST` — shell environment → KB `.env` → global `.env`, the
+documented user contract and the order of `load_dotenv(override=False)` in
+`cli._setup_llm_key` — and a REST request resolves its
+`config.LlmCredentialBundle` with `KB_FIRST` — KB `.env` → server environment
+→ global `.env`, because the server process is shared by every KB. The CLI
+applies the result to `OLLAMA_API_BASE` in `cli._setup_llm_key`, REST threads
+it through the bundle, and bare LLM calls in `agent/compiler.py` pass
+`api_base` explicitly for Ollama models, in the CLI order when there is no
+bundle. `tests/test_endpoint_single_process.py` drives the real `litellm` and
+Agents SDK against two fake servers and asserts that every request of one
+process reaches the same one. The process-global `litellm.api_base` is never written — it
+would reroute every provider (#243) — and the adapter no longer mutates
+`os.environ` or `litellm` at import time.
 
 ## Configuration
 
@@ -119,7 +133,27 @@ LLM_API_KEY=dummy
 OPENAI_API_BASE=http://your-ollama-host:11434
 ```
 
-The adapter automatically propagates `OPENAI_API_BASE` → `OLLAMA_API_BASE`.
+The CLI applies the resolved endpoint to `OLLAMA_API_BASE` automatically
+(`cli._setup_llm_key`, #222); an explicit `OLLAMA_API_BASE` is never
+overwritten.
+
+With an `ollama/*` (or `ollama_chat/*`) model and no key or base configured,
+OpenKB auto-detects a local server on `127.0.0.1` (Ollama `:11434`, then
+OpenAI-compatible facades `:8081`/`:8080`), taking the first that answers
+with a valid service body. Detection is conservative (#238): it is skipped
+— with one warning naming the variable — whenever a cloud credential is
+configured (any `*_API_KEY` except `PAGEINDEX_API_KEY`/`OLLAMA_API_KEY`, and
+well-known cloud secrets; see `examples/configuration/README.md`), and for
+non-local models it needs the `OPENKB_LOCAL_AUTODETECT=1` opt-in. Setting `OPENAI_API_BASE` explicitly, as
+above, bypasses detection entirely.
+
+With an `ollama/*` (or `ollama_chat/*`) model and no key or base configured,
+OpenKB auto-detects a local server on `127.0.0.1` (Ollama `:11434`, then
+OpenAI-compatible facades `:8081`/`:8080`), taking the first that answers
+with a valid service body. Detection is conservative (#238): it is skipped
+whenever any `*_API_KEY` is configured, and for non-local models it needs the
+`OPENKB_LOCAL_AUTODETECT=1` opt-in. Setting `OPENAI_API_BASE` explicitly, as
+above, bypasses detection entirely.
 
 ## How It Works
 
@@ -148,7 +182,30 @@ The adapter automatically propagates `OPENAI_API_BASE` → `OLLAMA_API_BASE`.
 
 `_RetryableStreamResult` wraps `RunResult.stream_events()`. If a
 `ModelBehaviorError` occurs mid-stream, the wrapper re-creates the stream
-with a corrective message and continues yielding events seamlessly.
+with a corrective message and keeps yielding events. Two rules keep a
+retried stream coherent (issue #194):
+
+- the wrapper re-points at the fresh run on every retry, so `final_output`
+  and `to_input_list()` always report the attempt that actually finished;
+- each retry first yields an `AttemptResetEvent(attempt=N)` marker — the
+  events before it belong to the failed attempt, and consumers accumulating
+  text must discard that text when the marker arrives.
+
+Every consumer honours the marker (`tests/test_stream_retry_consumers.py`):
+
+| Consumer | On the marker |
+|---|---|
+| `iter_agent_response_events` (REST `/query`, `/chat`) | drops the collected text, yields `{"event": "reset", "data": {"attempt": N, "reason": "retry"}}`; `final.answer` holds only the finished attempt |
+| `iter_chat_turn_events` (chat session) | clears the turn trace, so history and the restored turn hold only the finished attempt |
+| `run_query(stream=True)` (`openkb query`) | drops the collected text and prints `[retrying - the partial text above is discarded]` on its own line; the returned (and `--save`d) answer holds only the finished attempt |
+
+Text that already reached a terminal or an SSE client cannot be unsent; the
+notice line and the `reset` event are the explicit signal for it. The
+Workbench (`frontend/src/api/chat.ts`, `foldSseEvent`) ignores unknown event
+types, so until it handles `reset` the live view of a retried turn still shows
+the failed fragment above the answer; the stored answer and a reloaded session
+are correct. The interactive `openkb chat` REPL does not use the retry wrapper
+and never sees the marker.
 
 ## Files
 
@@ -156,11 +213,12 @@ with a corrective message and continues yielding events seamlessly.
 |---|---|
 | `openkb/agent/ollama_adapter.py` | Adapter module (rewrite + retry + timeout + config) |
 | `openkb/agent/query.py` | Uses adapter for Ollama models in query/chat |
-| `openkb/agent/compiler.py` | Passes `api_base` from env for CLI path |
-| `openkb/cli.py` | `rewrite_ollama_model` on all model resolutions |
-| `openkb/add_coordinator.py` | Imports adapter for side effects |
-| `tests/test_ollama_adapter.py` | 97 unit tests (rewrite, retry, sanitize, streaming, config→behaviour) |
-| `tests/test_ollama_api_base.py` | api_base propagation tests (compiler + import side effect) |
+| `openkb/agent/compiler.py` | Passes `api_base` from the resolver for Ollama models on the CLI path |
+| `openkb/llm_endpoint.py` | One pure endpoint resolver shared by CLI and REST (#222) |
+| `openkb/cli.py` | `rewrite_ollama_model` on all model resolutions; applies the resolved endpoint |
+| `tests/test_ollama_adapter.py` | Adapter tests (rewrite, retry, sanitize, streaming, config→behaviour) |
+| `tests/test_ollama_api_base.py` | api_base resolution tests (compiler + import purity) |
+| `tests/test_llm_endpoint.py` | Endpoint-resolver contract tests (#222) |
 | `tests/test_ollama_wiring.py` | query routing / model rewrite tests |
 | `docs/ollama_tool_call_adapter.md` | This documentation |
 
@@ -168,10 +226,10 @@ with a corrective message and continues yielding events seamlessly.
 
 ```bash
 # Run adapter tests
-python -m pytest tests/test_ollama_adapter.py -v  # 97 passed
+python -m pytest tests/test_ollama_adapter.py -v
 
 # Run full test suite (non-Ollama path unchanged)
-python -m pytest tests/ -q  # 1643 passed, 1 skipped
+python -m pytest tests/ -q
 ```
 
 ## Minimum Model Requirements

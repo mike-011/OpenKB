@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
 
 #: Replacement text for every redacted value.
 REDACTED = "***"
@@ -104,3 +105,43 @@ class SecretRedactingFilter(logging.Filter):
             record.msg = redacted
             record.args = ()
         return True
+
+
+# Key-name fragments that mark a credential in a request mapping.
+_SECRET_KEY_PARTS = ("key", "token", "secret", "authorization", "password")
+# Mappings whose VALUES are all credentials-or-routing, whatever the name:
+# a gateway header such as ``X-Gateway-Auth`` has no secret-looking word.
+_HEADER_KEYS = frozenset({"headers", "extra_headers", "default_headers"})
+
+
+def redact_mapping(value: Any, *, _all: bool = False) -> Any:
+    """Return a copy of *value* that is safe to log (#389).
+
+    For LLM request kwargs, redacted as data before formatting: every value
+    under ``extra_headers`` / ``headers``, and the value of any key whose
+    name contains ``key``, ``token``, ``secret``, ``authorization`` or
+    ``password`` (case-insensitive), at any depth of nested dicts and lists.
+    Numbers, booleans and ``None`` are kept even under such a name
+    (``max_tokens: 4096`` is a limit, not a credential). Remaining strings
+    pass through :func:`redact_secrets`, which drops URL passwords and bearer
+    tokens. Key names always stay; the input is never mutated.
+    """
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            name = str(key).lower()
+            secret = _all or any(part in name for part in _SECRET_KEY_PARTS)
+            if isinstance(item, (dict, list, tuple)):
+                out[key] = redact_mapping(item, _all=secret or name in _HEADER_KEYS)
+            elif secret and item is not None and not isinstance(item, (bool, int, float)):
+                out[key] = REDACTED
+            else:
+                out[key] = redact_mapping(item)
+        return out
+    if isinstance(value, (list, tuple)):
+        return type(value)(redact_mapping(item, _all=_all) for item in value)
+    if isinstance(value, str):
+        return REDACTED if _all else redact_secrets(value)
+    if _all and value is not None and not isinstance(value, (bool, int, float)):
+        return REDACTED
+    return value

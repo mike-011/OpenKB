@@ -646,7 +646,7 @@ class TestAddCommand:
         ):
             result = runner.invoke(cli, ["add", str(doc)])
 
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output  # partial is a failed exit (#278)
         import json as json_mod
 
         hashes = json_mod.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
@@ -792,7 +792,7 @@ class TestAddCommand:
         ):
             result = runner.invoke(cli, ["add", str(doc)])
 
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output  # partial is a failed exit (#278)
         assert "still has concept/entity updates missing" in result.output
 
         from openkb.state import HashRegistry as FreshRegistry
@@ -1755,3 +1755,108 @@ class TestAddMutationCoordinator:
         # The journal is retained on disk for next-run recovery.
         assert exc_info.value.journal_path.exists()
         assert exc_info.value.journal_path.is_file()
+
+
+class TestAddExitCodes:
+    """`openkb add` must exit non-zero when files fail (#208).
+
+    The exit code has to agree with what the run reports: outcomes counted
+    under "Failed:" in the batch summary (hard ``failed`` and
+    ``added_partial`` leftovers the next run must retry) exit 1; clean runs
+    exit 0.
+    """
+
+    def test_single_file_hard_failure_exits_nonzero(self, kb_dir):
+        doc = kb_dir / "notes.md"
+        doc.write_text("# Notes", encoding="utf-8")
+
+        with (
+            patch("openkb.cli.add_single_file", return_value="failed"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", str(doc)])
+        assert result.exit_code == 1, result.output
+
+    def test_single_file_added_partial_exits_nonzero(self, kb_dir):
+        doc = kb_dir / "notes.md"
+        doc.write_text("# Notes", encoding="utf-8")
+
+        with (
+            patch("openkb.cli.add_single_file", return_value="added_partial"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", str(doc)])
+        assert result.exit_code == 1, result.output
+
+    def test_single_file_success_exits_zero(self, kb_dir):
+        doc = kb_dir / "notes.md"
+        doc.write_text("# Notes", encoding="utf-8")
+
+        with (
+            patch("openkb.cli.add_single_file", return_value="added"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", str(doc)])
+        assert result.exit_code == 0, result.output
+
+    def test_batch_with_a_failure_exits_nonzero(self, kb_dir):
+        (kb_dir / "raw" / "a.md").write_text("# A", encoding="utf-8")
+        (kb_dir / "raw" / "b.md").write_text("# B", encoding="utf-8")
+
+        with (
+            patch("openkb.cli.add_single_file", side_effect=["added", "failed"]),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", str(kb_dir / "raw")])
+        assert result.exit_code == 1, result.output
+        assert "Failed: 1" in result.output
+
+    def test_batch_without_failures_exits_zero(self, kb_dir):
+        (kb_dir / "raw" / "a.md").write_text("# A", encoding="utf-8")
+        (kb_dir / "raw" / "b.md").write_text("# B", encoding="utf-8")
+
+        with (
+            patch("openkb.cli.add_single_file", side_effect=["added", "skipped"]),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", str(kb_dir / "raw")])
+        assert result.exit_code == 0, result.output
+        assert "Failed: 0" in result.output
+
+    def test_url_fetch_failure_exits_nonzero(self, kb_dir):
+        with (
+            patch("openkb.url_ingest.looks_like_url", return_value=True),
+            patch("openkb.url_ingest.fetch_url_to_raw", return_value=None),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", "https://noname099.xyz/doc.md"])
+        assert result.exit_code == 1, result.output
+
+    def test_url_add_hard_failure_exits_nonzero(self, kb_dir):
+        fetched = kb_dir / "raw" / "doc.md"
+        fetched.write_text("# Doc", encoding="utf-8")
+
+        with (
+            patch("openkb.url_ingest.looks_like_url", return_value=True),
+            patch("openkb.url_ingest.fetch_url_to_raw", return_value=fetched),
+            patch("openkb.cli.add_single_file", return_value="failed"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", "https://noname099.xyz/doc.md"])
+        assert result.exit_code == 1, result.output
+
+    def test_cloud_import_hard_failure_exits_nonzero(self, kb_dir):
+        with (
+            patch("openkb.cli.import_from_pageindex_cloud", return_value="failed"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", "--from-pageindex-cloud", "DOC-42"])
+        assert result.exit_code == 1, result.output
+
+    def test_cloud_import_added_partial_exits_nonzero(self, kb_dir):
+        with (
+            patch("openkb.cli.import_from_pageindex_cloud", return_value="added_partial"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = CliRunner().invoke(cli, ["add", "--from-pageindex-cloud", "DOC-42"])
+        assert result.exit_code == 1, result.output

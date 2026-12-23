@@ -23,7 +23,6 @@ from openkb.agent.ollama_adapter import (
     is_ollama_backend,
     resolve_ollama_settings,
     rewrite_ollama_model,
-    run_with_retry,
 )
 
 
@@ -211,75 +210,8 @@ class TestEnsureOllamaTimeout:
         _ensure_ollama_settings(agent, 300)  # should not raise
 
 
-class TestRunWithRetry:
-    """Tests for run_with_retry() and arun_with_retry()."""
-
-    def test_succeeds_first_try(self) -> None:
-        """If Runner.run_sync succeeds, no retry needed."""
-        from agents.items import ToolCallItem
-
-        mock_result = MagicMock()
-        mock_result.final_output = "answer"
-        mock_result.new_items = [MagicMock(spec=ToolCallItem)]  # has tool calls
-
-        ms = MagicMock()
-        ms.extra_args = {}
-        agent = MagicMock()
-        agent.tools = [MagicMock(name="read_file")]
-        agent.model_settings = ms
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", return_value=mock_result):
-            result = run_with_retry(agent, "question", max_turns=5)
-        assert result == mock_result
-
-    def test_retries_on_model_behavior_error(self) -> None:
-        """If Runner.run_sync raises ModelBehaviorError, retry."""
-        from agents.exceptions import ModelBehaviorError
-        from agents.items import ToolCallItem
-
-        mock_result = MagicMock()
-        mock_result.final_output = "recovered answer"
-        mock_result.new_items = [MagicMock(spec=ToolCallItem)]  # has tool calls
-
-        ms = MagicMock()
-        ms.extra_args = {}
-        tool = MagicMock()
-        tool.name = "read_file"
-        agent = MagicMock()
-        agent.tools = [tool]
-        agent.model_settings = ms
-
-        call_count = [0]
-
-        def mock_run(*args: Any, **kwargs: Any) -> Any:
-            call_count[0] += 1
-            if call_count[0] == 1:
-                raise ModelBehaviorError("Tool get_topics not found in agent wiki-query")
-            return mock_result
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            result = run_with_retry(agent, "question", max_turns=5, max_retries=3)
-        assert call_count[0] == 2
-        assert result == mock_result
-
-    def test_raises_after_max_retries(self) -> None:
-        """If retries exhausted, the last error is re-raised."""
-        from agents.exceptions import ModelBehaviorError
-
-        ms = MagicMock()
-        ms.extra_args = {}
-        tool = MagicMock()
-        tool.name = "read_file"
-        agent = MagicMock()
-        agent.tools = [tool]
-        agent.model_settings = ms
-
-        with patch(
-            "openkb.agent.ollama_adapter.Runner.run_sync",
-            side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
-        ):
-            with pytest.raises(ModelBehaviorError, match="Tool bad not found"):
-                run_with_retry(agent, "question", max_turns=5, max_retries=2)
+class TestArunWithRetry:
+    """Tests for arun_with_retry()."""
 
     @pytest.mark.asyncio
     async def test_arun_succeeds_first_try(self) -> None:
@@ -336,7 +268,28 @@ class TestRunWithRetry:
         assert call_count[0] == 2
         assert result == mock_result
 
-    def test_correction_appended_to_input(self) -> None:
+    @pytest.mark.asyncio
+    async def test_arun_raises_after_max_retries(self) -> None:
+        """If retries exhausted, the last error is re-raised."""
+        from agents.exceptions import ModelBehaviorError
+
+        ms = MagicMock()
+        ms.extra_args = {}
+        tool = MagicMock()
+        tool.name = "read_file"
+        agent = MagicMock()
+        agent.tools = [tool]
+        agent.model_settings = ms
+
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run",
+            side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
+        ):
+            with pytest.raises(ModelBehaviorError, match="Tool bad not found"):
+                await arun_with_retry(agent, "question", max_turns=5, max_retries=2)
+
+    @pytest.mark.asyncio
+    async def test_arun_correction_appended_to_input(self) -> None:
         """Verify that the correction message is added to the input on retry."""
         from agents.exceptions import ModelBehaviorError
         from agents.items import ToolCallItem
@@ -353,14 +306,14 @@ class TestRunWithRetry:
 
         captured_inputs: list[Any] = []
 
-        def mock_run(agent: Any, input_data: Any, **kwargs: Any) -> Any:
+        async def mock_run(agent: Any, input_data: Any, **kwargs: Any) -> Any:
             captured_inputs.append(input_data)
             if len(captured_inputs) == 1:
                 raise ModelBehaviorError("Tool hallucinated not found in agent wiki-query")
             return mock_result
 
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            run_with_retry(agent, "original question", max_turns=5, max_retries=3)
+        with patch("openkb.agent.ollama_adapter.Runner.run", side_effect=mock_run):
+            await arun_with_retry(agent, "original question", max_turns=5, max_retries=3)
 
         # First call gets the string, second gets a list with correction
         assert captured_inputs[0] == "original question"
@@ -369,7 +322,8 @@ class TestRunWithRetry:
         assert "hallucinated" in captured_inputs[1][1]["content"]
         assert "read_file" in captured_inputs[1][1]["content"]
 
-    def test_timeout_injected(self) -> None:
+    @pytest.mark.asyncio
+    async def test_arun_timeout_injected(self) -> None:
         """Verify that timeout is injected into model_settings.extra_args."""
         from agents.items import ToolCallItem
 
@@ -383,8 +337,12 @@ class TestRunWithRetry:
 
         mock_result = MagicMock()
         mock_result.new_items = [MagicMock(spec=ToolCallItem)]
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", return_value=mock_result):
-            run_with_retry(agent, "question", max_turns=5, timeout=600)
+
+        async def mock_run(*args: Any, **kwargs: Any) -> Any:
+            return mock_result
+
+        with patch("openkb.agent.ollama_adapter.Runner.run", side_effect=mock_run):
+            await arun_with_retry(agent, "question", max_turns=5, timeout=600)
 
         assert ms.extra_args["timeout"] == 600
 
@@ -505,24 +463,26 @@ class TestConfigToBehaviour:
         agent.model_settings = ms
         return agent
 
-    def test_config_tool_call_retries_drives_sync_budget(self) -> None:
-        """``ollama.tool_call_retries`` in config bounds run_with_retry()."""
+    @pytest.mark.asyncio
+    async def test_config_tool_call_retries_bounds_single_retry(self) -> None:
+        """``ollama.tool_call_retries: 1`` allows exactly one retry."""
         from agents.exceptions import ModelBehaviorError
 
         agent = self._make_agent()
         with patch(
-            "openkb.agent.ollama_adapter.Runner.run_sync",
+            "openkb.agent.ollama_adapter.Runner.run",
+            new_callable=AsyncMock,
             side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
         ) as mock_run:
             with pytest.raises(ModelBehaviorError):
-                run_with_retry(
+                await arun_with_retry(
                     agent,
                     "question",
                     max_turns=5,
                     config={"ollama": {"tool_call_retries": 1}},
                 )
         # 1 initial attempt + exactly the 1 configured retry.
-        assert mock_run.call_count == 2
+        assert mock_run.await_count == 2
 
     @pytest.mark.asyncio
     async def test_config_tool_call_retries_drives_async_budget(self) -> None:
@@ -545,15 +505,22 @@ class TestConfigToBehaviour:
         # 1 initial attempt + exactly the 2 configured retries.
         assert mock_run.await_count == 3
 
-    def test_config_kwarg_timeout_injected(self) -> None:
+    @pytest.mark.asyncio
+    async def test_config_kwarg_timeout_injected(self) -> None:
         """``ollama.timeout`` in config reaches the agent's model settings."""
         from agents.items import ToolCallItem
 
         mock_result = MagicMock()
         mock_result.new_items = [MagicMock(spec=ToolCallItem)]
         agent = self._make_agent()
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", return_value=mock_result):
-            run_with_retry(agent, "question", max_turns=5, config={"ollama": {"timeout": 600}})
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run",
+            new_callable=AsyncMock,
+            return_value=mock_result,
+        ):
+            await arun_with_retry(
+                agent, "question", max_turns=5, config={"ollama": {"timeout": 600}}
+            )
         assert agent.model_settings.extra_args["timeout"] == 600
 
     def test_streamed_config_timeout_injected(self) -> None:
@@ -918,9 +885,9 @@ class TestRunStreamedWithRetry:
     """Tests for run_streamed_with_retry() / _RetryableStreamResult.
 
     The streamed path retries only on ModelBehaviorError (hallucinated tool
-    names). The no-tools-called nudge lives in run_with_retry() /
-    arun_with_retry() only — matching docs/ollama_no_tools_retry.md "Files"
-    ("no-tools retry loop in arun_with_retry() / run_with_retry()").
+    names). The no-tools-called nudge lives in arun_with_retry() only —
+    matching docs/ollama_no_tools_retry.md "Files"
+    ("no-tools retry loop in arun_with_retry()").
     """
 
     @staticmethod
@@ -935,10 +902,18 @@ class TestRunStreamedWithRetry:
         return agent
 
     @staticmethod
-    def _stream_result(events: list, error: Exception | None = None) -> Any:
+    def _stream_result(
+        events: list,
+        error: Exception | None = None,
+        *,
+        final_output: str = "final answer",
+        history: list[dict[str, Any]] | None = None,
+    ) -> Any:
         result = MagicMock()
-        result.final_output = "final answer"
-        result.to_input_list.return_value = [{"role": "user", "content": "q"}]
+        result.final_output = final_output
+        result.to_input_list.return_value = (
+            history if history is not None else [{"role": "user", "content": "q"}]
+        )
 
         async def _gen() -> Any:
             for event in events:
@@ -970,13 +945,14 @@ class TestRunStreamedWithRetry:
     async def test_retries_on_stream_model_behavior_error(self) -> None:
         from agents.exceptions import ModelBehaviorError
 
-        from openkb.agent.ollama_adapter import run_streamed_with_retry
+        from openkb.agent.ollama_adapter import AttemptResetEvent, run_streamed_with_retry
 
         first = self._stream_result(
             ["partial"],
             error=ModelBehaviorError("Tool get_topics not found in agent wiki-query"),
+            final_output="failed final",
         )
-        second = self._stream_result(["r1", "r2"])
+        second = self._stream_result(["r1", "r2"], final_output="retried final")
         captured_inputs: list[Any] = []
 
         def fake_run_streamed(agent: Any, input_data: Any, **kwargs: Any) -> Any:
@@ -995,14 +971,122 @@ class TestRunStreamedWithRetry:
             )
             collected = [event async for event in wrapper.stream_events()]
 
-        # Events yielded before the error are kept; the retried stream
-        # continues seamlessly after them.
-        assert collected == ["partial", "r1", "r2"]
+        # The reset marker delimits the attempts: events before it belong to
+        # the failed attempt (consumers discard their text on the marker),
+        # the retried attempt's events follow. Regression test for #194 —
+        # the boundary used to be invisible and the failed text silently
+        # concatenated into the answer.
+        assert collected == ["partial", AttemptResetEvent(attempt=2), "r1", "r2"]
+        assert wrapper.final_output == "retried final"
         assert mock_streamed.call_count == 2
         retry_input = captured_inputs[1]
         assert isinstance(retry_input, list)
         assert "get_topics" in retry_input[-1]["content"]
         assert "read_file" in retry_input[-1]["content"]
+
+    @pytest.mark.asyncio
+    async def test_retry_reassigns_result_for_final_output_and_history(self) -> None:
+        """After a retry the wrapper reports the RETRIED run's result state.
+
+        Regression test for #194: ``self._result`` was never reassigned, so
+        ``final_output`` and ``to_input_list()`` came from the failed run.
+        """
+        from agents.exceptions import ModelBehaviorError
+
+        from openkb.agent.ollama_adapter import run_streamed_with_retry
+
+        first = self._stream_result(
+            ["partial"],
+            error=ModelBehaviorError("Tool get_topics not found in agent wiki-query"),
+            final_output="failed final",
+            history=[{"role": "user", "content": "failed history"}],
+        )
+        second = self._stream_result(
+            ["r1"],
+            final_output="retried final",
+            history=[{"role": "user", "content": "retried history"}],
+        )
+        captured_inputs: list[Any] = []
+
+        def fake_run_streamed(agent: Any, input_data: Any, **kwargs: Any) -> Any:
+            captured_inputs.append(input_data)
+            return first if len(captured_inputs) == 1 else second
+
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run_streamed",
+            side_effect=fake_run_streamed,
+        ):
+            wrapper = run_streamed_with_retry(
+                self._make_agent(),
+                "original question",
+                max_turns=5,
+                max_retries=3,
+            )
+            _ = [event async for event in wrapper.stream_events()]
+
+        assert wrapper.final_output == "retried final"
+        assert wrapper.to_input_list() == [{"role": "user", "content": "retried history"}]
+
+    @pytest.mark.asyncio
+    async def test_each_retry_emits_reset_and_tracks_latest_result(self) -> None:
+        """Every retry re-points the wrapper and marks the attempt boundary.
+
+        Two failures mean three runs: reset markers carrying attempt=2 and
+        attempt=3, and result state from the third (successful) run.
+        """
+        from agents.exceptions import ModelBehaviorError
+
+        from openkb.agent.ollama_adapter import AttemptResetEvent, run_streamed_with_retry
+
+        runs = [
+            self._stream_result(
+                ["p1"],
+                error=ModelBehaviorError("Tool alpha not found in agent wiki-query"),
+                final_output="failed 1",
+                history=[{"role": "user", "content": "h1"}],
+            ),
+            self._stream_result(
+                ["p2"],
+                error=ModelBehaviorError("Tool beta not found in agent wiki-query"),
+                final_output="failed 2",
+                history=[{"role": "user", "content": "h2"}],
+            ),
+            self._stream_result(
+                ["ok"],
+                final_output="final 3",
+                history=[{"role": "user", "content": "h3"}],
+            ),
+        ]
+        run_count = 0
+
+        def fake_run_streamed(agent: Any, input_data: Any, **kwargs: Any) -> Any:
+            nonlocal run_count
+            result = runs[run_count]
+            run_count += 1
+            return result
+
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run_streamed",
+            side_effect=fake_run_streamed,
+        ) as mock_streamed:
+            wrapper = run_streamed_with_retry(
+                self._make_agent(),
+                "q",
+                max_turns=5,
+                max_retries=3,
+            )
+            collected = [event async for event in wrapper.stream_events()]
+
+        assert collected == [
+            "p1",
+            AttemptResetEvent(attempt=2),
+            "p2",
+            AttemptResetEvent(attempt=3),
+            "ok",
+        ]
+        assert mock_streamed.call_count == 3
+        assert wrapper.final_output == "final 3"
+        assert wrapper.to_input_list() == [{"role": "user", "content": "h3"}]
 
     @pytest.mark.asyncio
     async def test_raises_after_stream_retries_exhausted(self) -> None:
@@ -1050,76 +1134,6 @@ class TestRunStreamedWithRetry:
         assert mock_streamed.call_count == 1
 
 
-class TestSyncNoToolsCalledRetry:
-    """run_with_retry() (sync twin of arun_with_retry) nudge behavior."""
-
-    @staticmethod
-    def _make_agent() -> Any:
-        ms = MagicMock()
-        ms.extra_args = {}
-        tool = MagicMock()
-        tool.name = "read_file"
-        agent = MagicMock()
-        agent.tools = [tool]
-        agent.model_settings = ms
-        return agent
-
-    def test_sync_nudge_when_no_tools_called(self) -> None:
-        from agents.items import ToolCallItem
-
-        result_no_tools = MagicMock()
-        result_no_tools.new_items = []
-        result_no_tools.final_output = "I cannot find relevant information"
-
-        result_with_tools = MagicMock()
-        result_with_tools.new_items = [MagicMock(spec=ToolCallItem)]
-        result_with_tools.final_output = "grounded answer"
-
-        call_count = [0]
-
-        def mock_run(*args: Any, **kwargs: Any) -> Any:
-            call_count[0] += 1
-            return result_no_tools if call_count[0] == 1 else result_with_tools
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            result = run_with_retry(self._make_agent(), "question", max_turns=5, max_retries=3)
-
-        assert call_count[0] == 2
-        assert result == result_with_tools
-
-    def test_sync_sanitized_when_retries_exhausted(self) -> None:
-        result_no_tools = MagicMock()
-        result_no_tools.new_items = []
-        result_no_tools.final_output = '{"name": "read_file", "arguments": {}}'
-
-        with patch(
-            "openkb.agent.ollama_adapter.Runner.run_sync",
-            return_value=result_no_tools,
-        ) as mock_run:
-            result = run_with_retry(self._make_agent(), "question", max_turns=5, max_retries=2)
-
-        assert mock_run.call_count == 3  # 1 + 2 retries
-        output = str(result.final_output)
-        assert "{" not in output
-        assert "could not find" in output.lower()
-
-    def test_sync_nudge_message_appended(self) -> None:
-        result_no_tools = MagicMock()
-        result_no_tools.new_items = []
-        result_no_tools.final_output = "no info"
-        captured_inputs: list[Any] = []
-
-        def mock_run(agent: Any, input_data: Any, **kwargs: Any) -> Any:
-            captured_inputs.append(input_data)
-            return result_no_tools
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            run_with_retry(self._make_agent(), "question", max_turns=5, max_retries=1)
-
-        assert len(captured_inputs) == 2
-        assert "summaries/index.md" in captured_inputs[1][-1]["content"]
-
-
 class TestSharedRetryBudget:
     """ModelBehaviorError retries and no-tools nudges share one budget
     (docs/ollama_no_tools_retry.md: 'Interaction with ModelBehaviorError retry')."""
@@ -1130,7 +1144,7 @@ class TestSharedRetryBudget:
 
         result_no_tools = MagicMock()
         result_no_tools.new_items = []
-        result_no_tools.final_output = '{"raw": "json"}'
+        result_no_tools.final_output = '{"name": "read_file", "arguments": {}}'
 
         ms = MagicMock()
         ms.extra_args = {}
@@ -1161,8 +1175,9 @@ class TestSharedRetryBudget:
 
 
 class TestEnsureOllamaSideEffects:
-    """Process-wide side effects of _ensure_ollama_settings() (drop_params,
-    OPENAI_API_BASE -> OLLAMA_API_BASE propagation)."""
+    """Process-wide side effects of _ensure_ollama_settings() (drop_params
+    only — the endpoint is resolved by openkb.llm_endpoint and applied by
+    cli._setup_llm_key since #222)."""
 
     def test_sets_litellm_drop_params(self) -> None:
         import litellm
@@ -1178,7 +1193,12 @@ class TestEnsureOllamaSideEffects:
         finally:
             litellm.drop_params = previous
 
-    def test_propagates_openai_api_base(self, monkeypatch: Any) -> None:
+    def test_makes_no_env_writes(self, monkeypatch: Any) -> None:
+        """Endpoint propagation no longer happens here (#222): the resolver
+        decides and cli._setup_llm_key applies. The adapter must not mutate
+        os.environ — the old write was import-order dependent and unsafe for
+        the multi-KB REST server. (The propagation intent itself is pinned at
+        its new home in tests/test_llm_endpoint.py::TestCliAppliesEndpoint.)"""
         import os
 
         monkeypatch.setenv("OPENAI_API_BASE", "http://env-test:11434")
@@ -1188,19 +1208,7 @@ class TestEnsureOllamaSideEffects:
         agent = MagicMock()
         agent.model_settings = ms
         _ensure_ollama_settings(agent, None)
-        assert os.environ["OLLAMA_API_BASE"] == "http://env-test:11434"
-
-    def test_keeps_existing_ollama_api_base(self, monkeypatch: Any) -> None:
-        import os
-
-        monkeypatch.setenv("OLLAMA_API_BASE", "http://existing:1")
-        monkeypatch.setenv("OPENAI_API_BASE", "http://other:2")
-        ms = MagicMock()
-        ms.extra_args = {}
-        agent = MagicMock()
-        agent.model_settings = ms
-        _ensure_ollama_settings(agent, None)
-        assert os.environ["OLLAMA_API_BASE"] == "http://existing:1"
+        assert "OLLAMA_API_BASE" not in os.environ
 
 
 class TestSanitizeEdgeCases:
@@ -1227,3 +1235,128 @@ class TestSanitizeEdgeCases:
         frozen = _Frozen()
         returned = _sanitize_ungrounded_output(frozen)
         assert returned is frozen
+
+
+class TestSanitizePreservesBracketProse:
+    """Regression tests for #197: an answer that merely *starts* with ``[``
+    or ``{`` must not be treated as raw tool-call JSON.  Only output that
+    parses as tool-call JSON (a JSON object, or a JSON array of objects)
+    is replaced."""
+
+    @staticmethod
+    def _result(final_output: Any) -> Any:
+        from unittest.mock import MagicMock
+
+        result = MagicMock()
+        result.final_output = final_output
+        return result
+
+    def test_preserves_answer_starting_with_wikilink(self) -> None:
+        """An answer starting with a [[wikilink]] is real text (#197)."""
+        answer = "[[Infrastructure]] covers networking and storage."
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_preserves_answer_starting_with_citation_marker(self) -> None:
+        """An answer starting with a [1] citation is real text (#197)."""
+        answer = "[1] The study shows improved throughput."
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_preserves_bare_citation_marker(self) -> None:
+        """A bare [1] is a citation, not a tool-call JSON array (#197)."""
+        sanitized = _sanitize_ungrounded_output(self._result("[1]"))
+        assert sanitized.final_output == "[1]"
+
+    def test_preserves_json_array_of_scalars(self) -> None:
+        """[1, 2, 3] parses as JSON but is not tool-call JSON (#197)."""
+        answer = "[1, 2, 3]"
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_preserves_brace_prose_that_is_not_json(self) -> None:
+        """Prose wrapped in braces that does not parse as JSON is kept."""
+        answer = "{see below} The timeout is 300 seconds."
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert sanitized.final_output == answer
+
+    def test_replaces_list_of_tool_call_objects(self) -> None:
+        """A JSON array of tool-call objects is still replaced (#197)."""
+        answer = '[{"name": "read_file", "arguments": {}}]'
+        sanitized = _sanitize_ungrounded_output(self._result(answer))
+        assert "could not find" in str(sanitized.final_output).lower()
+
+
+class TestSanitizeRequiresToolCallShape:
+    """#197 / #389: only tool-call-shaped output is replaced on the
+    no-tools-called, retries-exhausted path. A JSON answer the user asked
+    for is an answer; a leaked call is replaced in every form it leaks in."""
+
+    TOOLS = ["read_file", "get_page_content"]
+
+    @staticmethod
+    def _result(final_output: Any) -> Any:
+        result = MagicMock()
+        result.final_output = final_output
+        return result
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            '{"capital": "Paris", "population": 2100000}',
+            '[{"term": "widget", "year": 1900}]',
+            '{"name": "Harry Kane", "club": "Gryffindor"}',
+            '{"name": "read_file", "description": "reads a wiki file", "since": "0.4"}',
+            '```json\n{"capital": "Paris"}\n```',
+            '{"capital": "Paris"}\nParis has been the capital since 987.',
+            "<tool_call> is the tag some models wrap their calls in.",
+            '[{"name": "read_file", "arguments": {}}, {"term": "widget"}]',
+            '{"tool": "hammer", "path": "garage/shelf"}',  # "tool" is data here
+        ],
+    )
+    def test_keeps_legitimate_json_answer(self, answer: str) -> None:
+        sanitized = _sanitize_ungrounded_output(self._result(answer), self.TOOLS)
+        assert sanitized.final_output == answer
+
+    @pytest.mark.parametrize(
+        "leak",
+        [
+            '{"name": "read_file", "arguments": {"path": "index.md"}}',
+            '{"name": "read_file"}',  # registered tool, no arguments
+            '{"name": "get_topics", "arguments": {}}',  # hallucinated tool
+            '{"name": "read_file", "parameters": {"path": "index.md"}}',
+            '{"function": "read_file", "arguments": {"path": "index.md"}}',
+            '{"type": "function", "function": {"name": "read_file", "arguments": "{}"}}',
+            '[{"type": "function", "function": {"name": "read_file"}}]',
+            '{"tool_calls": [{"name": "read_file", "arguments": {}}]}',
+            '{"tool": "read_file", "path": "index.md"}',  # flat form, registered tool
+            # the regression against the previous revision: a call, then prose
+            '{"name": "read_file", "arguments": {}}\nLet me read that.',
+            '```json\n{"name": "read_file", "arguments": {}}\n```',
+            '```\n{"name": "read_file", "arguments": {}}\n```',
+            '<tool_call>{"name":"read_file"}</tool_call>',
+            '<tool_call>\n{"name": "get_topics", "arguments": {}}\n</tool_call>',
+            '<tool_call>{"name": "read_file", "arguments": {}}',  # never closed
+        ],
+    )
+    def test_replaces_leaked_tool_call(self, leak: str) -> None:
+        sanitized = _sanitize_ungrounded_output(self._result(leak), self.TOOLS)
+        assert "could not find" in str(sanitized.final_output).lower()
+
+    @pytest.mark.asyncio
+    async def test_arun_keeps_json_answer_when_retries_exhausted(self) -> None:
+        from openkb.agent.ollama_adapter import arun_with_retry
+
+        answer = '{"capital": "Paris", "population": 2100000}'
+        result = self._result(answer)
+        result.new_items = []
+        tool = MagicMock()
+        tool.name = "read_file"
+        agent = MagicMock()
+        agent.tools = [tool]
+        agent.model_settings.extra_args = {}
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run", new_callable=AsyncMock, return_value=result
+        ):
+            out = await arun_with_retry(agent, "q", max_retries=1, timeout=5)
+        assert out.final_output == answer

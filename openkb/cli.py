@@ -49,6 +49,7 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
+from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
 from openkb.config import (
@@ -97,18 +98,21 @@ logger = logging.getLogger(__name__)
 DEBUG_LOGS_DIRNAME = "logs"
 
 
-def _configure_console_logging() -> None:
-    """Set up root logging so the console only ever shows WARNING+ messages.
+def _configure_console_logging(console_level: int = logging.WARNING) -> None:
+    """Set up root logging with the console handler pinned to ``console_level``.
 
-    Historically ``-v``/``--verbose`` raised the ``openkb`` logger to DEBUG
-    *and* let that flow straight to the console via the root handler
+    The default (WARNING) means the console only ever shows WARNING+
+    messages. Historically ``-v``/``--verbose`` raised the ``openkb`` logger
+    to DEBUG *and* let that flow straight to the console via the root handler
     ``logging.basicConfig`` installs, which is unusable for a batch ``add``
     over many files (the request/response dump for every LLM call would
-    scroll past). DEBUG detail is instead captured per file by
-    ``_per_file_debug_log`` into ``logs/<file>.log`` — this function just
-    pins the console handler's own level to WARNING so it can never emit
-    DEBUG/INFO records regardless of what level a logger further up allows
-    through (``-v`` still controls whether those records are created at all).
+    scroll past). DEBUG detail for ``add`` is instead captured per file by
+    ``_per_file_debug_log`` into ``logs/<file>.log`` — and the ``add`` command
+    keeps the console at the WARNING default even under ``-v``. Every other
+    command passes ``console_level=logging.DEBUG`` under ``-v`` so verbose
+    logging is actually visible on the console. The root logger itself always
+    stays at WARNING, so third-party DEBUG/INFO noise (LiteLLM & co.) is
+    filtered before it reaches any handler regardless of ``console_level``.
     """
     root_logger = logging.getLogger()
     if not root_logger.handlers:
@@ -116,7 +120,7 @@ def _configure_console_logging() -> None:
         handler.setFormatter(logging.Formatter("%(name)s %(levelname)s: %(message)s"))
         root_logger.addHandler(handler)
     for existing_handler in root_logger.handlers:
-        existing_handler.setLevel(logging.WARNING)
+        existing_handler.setLevel(console_level)
     root_logger.setLevel(logging.WARNING)
 
 
@@ -314,6 +318,21 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         for env_var in _KNOWN_PROVIDER_KEYS:
             if not os.environ.get(env_var):
                 os.environ[env_var] = api_key
+
+    # The endpoint is decided in one pure place (#222) and applied here: a CLI
+    # run serves a single KB, so process-wide state is the contract. This
+    # replaces the old import-time mutation in agent.ollama_adapter, whose
+    # effect depended on whether the adapter happened to be imported before or
+    # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
+    # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
+    from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
+
+    endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
+    if endpoint:
+        # Ollama-scoped only: a process-global ``litellm.api_base`` would
+        # reroute every provider's requests, so it is never written (#243).
+        if not os.environ.get("OLLAMA_API_BASE"):
+            os.environ["OLLAMA_API_BASE"] = endpoint
 
 
 # Supported document extensions for the `add` command
@@ -529,19 +548,23 @@ def _snapshot_add_paths(
 
 
 def _run_compile_with_retry(coro_factory, label: str) -> "CompileOutcome":
-    """Run a compile coroutine factory, retrying once on a hard exception.
+    """Run a compile coroutine factory, retrying once on a transient exception.
 
     Returns the normalized :class:`CompileOutcome` of the compile coroutine
     (``complete=True`` = every planned concept/entity update was written,
     ``False`` = partial — see ``compile_short_doc``/``compile_long_doc``).
     A ``None`` result (e.g. from a test double that predates this contract,
     or the unprocessable-stub paths) is treated as full success, matching the
-    old implicit "no exception raised = done" behavior. This is orthogonal to
-    the retry-on-exception loop below: a *raised* exception here means the
-    whole compile step blew up (plan call failed, etc.) and is retried
-    wholesale; an incomplete outcome means the compile finished but some
-    individual concept/entity generations were unrecoverable even after their
-    own in-process retry sweep.
+    old implicit "no exception raised = done" behavior.
+
+    This is the wholesale tier of the one retry policy
+    (``openkb/agent/retry_policy.py``): a *raised* exception here means the
+    whole compile step blew up (plan call failed after its own attempt
+    budget, etc.) and is retried once — only when the policy's isinstance
+    classifier marks it transient, and after the one backoff. An incomplete
+    outcome means the compile finished but some individual concept/entity
+    generations were unrecoverable even after their own deferred
+    regeneration sweep.
     """
     click.echo(f"  {label}...")
     for attempt in range(2):
@@ -549,9 +572,10 @@ def _run_compile_with_retry(coro_factory, label: str) -> "CompileOutcome":
             result = asyncio.run(coro_factory())
             return _normalize_compile_outcome(result)
         except Exception as exc:
-            if attempt == 0:
-                click.echo("  Retrying compilation in 2s...")
-                time.sleep(2)
+            if attempt == 0 and retry_policy.is_retryable(exc):
+                delay = retry_policy.backoff_seconds(1)
+                click.echo(f"  Retrying compilation in {delay:.0f}s...")
+                time.sleep(delay)
             else:
                 click.echo(f"  [ERROR] Compilation failed: {exc}")
                 logger.debug("Compilation traceback:", exc_info=True)
@@ -1335,7 +1359,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
 @click.pass_context
 def cli(ctx, verbose, kb_dir_override):
     """OpenKB — Karpathy's LLM Knowledge Base workflow, powered by PageIndex."""
-    _configure_console_logging()
+    _configure_console_logging(logging.DEBUG if verbose else logging.WARNING)
     if verbose:
         logging.getLogger("openkb").setLevel(logging.DEBUG)
     ctx.ensure_object(dict)
@@ -1611,7 +1635,15 @@ def add(ctx, path, from_pageindex_cloud):
     partial or failed outcomes, never outside ``raw/``, and never the
     registered raw artifact (#192). Empty directories are pruned under
     ``raw/`` only; hidden ones are spared.
+
+    Exit code is 0 when every file was added or skipped, and 1 when any file
+    failed or was left ``added_partial`` (both count under "Failed:" in the
+    batch summary) — and when a URL could not be fetched.
     """
+    # Keep the batch console quiet even under `-v`: DEBUG detail goes to the
+    # per-file `logs/<file>.log` instead (see `_per_file_debug_log`), and the
+    # LLM request/response dump per file would drown the status lines.
+    _configure_console_logging()
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
@@ -1623,7 +1655,7 @@ def add(ctx, path, from_pageindex_cloud):
             click.echo("Provide either PATH or --from-pageindex-cloud, not both.")
             return
         outcome = import_from_pageindex_cloud(from_pageindex_cloud, kb_dir)
-        if outcome == "failed":
+        if outcome in ("failed", "added_partial"):
             ctx.exit(1)
         return
 
@@ -1646,7 +1678,8 @@ def add(ctx, path, from_pageindex_cloud):
         if looks_like_url(path):
             fetched = fetch_url_to_raw(path, kb_dir)
             if fetched is None:
-                return
+                ctx.exit(1)
+                return  # unreachable — narrows `fetched` for type checkers
             outcome = add_single_file(fetched, kb_dir)
             # Only clean up on dedup-skip. On "failed" we keep the file so
             # the user can retry (e.g. transient LLM error during compile)
@@ -1659,6 +1692,8 @@ def add(ctx, path, from_pageindex_cloud):
                     fetched.unlink(missing_ok=True)
             else:
                 _delete_if_auto_cleanup_enabled(fetched, outcome, config, kb_dir)
+            if outcome in ("failed", "added_partial"):
+                ctx.exit(1)
             return
 
         target = Path(path)
@@ -1700,6 +1735,11 @@ def add(ctx, path, from_pageindex_cloud):
         if dirs_deleted > 0:
             summary += f", Empty dirs cleaned: {dirs_deleted}"
         click.echo(f"\n\nSummary: {summary}")
+        # The exit code must agree with the printed summary: anything counted
+        # under "Failed:" (hard failures and added_partial leftovers) is a
+        # non-zero run.
+        if failed:
+            ctx.exit(1)
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             click.echo(
@@ -1709,6 +1749,8 @@ def add(ctx, path, from_pageindex_cloud):
             return
         outcome = add_single_file(target, kb_dir)
         _delete_if_auto_cleanup_enabled(target, outcome, config, kb_dir)
+        if outcome in ("failed", "added_partial"):
+            ctx.exit(1)
 
 
 def _stream_to_tty() -> bool:
@@ -1814,15 +1856,8 @@ def fts_search_cmd(ctx, fts_query, limit):
 @cli.command()
 @click.argument("question")
 @click.option("--save", is_flag=True, default=False, help="Save the answer to wiki/explorations/.")
-@click.option(
-    "--raw",
-    "raw",
-    is_flag=True,
-    default=False,
-    help="Show raw markdown source instead of rendered output (keeps tool-call colors).",
-)
 @click.pass_context
-def query(ctx, question, save, raw):
+def query(ctx, question, save):
     """Query the knowledge base with QUESTION."""
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -1837,7 +1872,7 @@ def query(ctx, question, save, raw):
 
     stream = _stream_to_tty()
     try:
-        answer = asyncio.run(run_query(question, kb_dir, model, stream=stream, raw=raw))
+        answer = asyncio.run(run_query(question, kb_dir, model, stream=stream))
         if not stream and answer:
             click.echo(answer)
     except Exception as exc:
@@ -2962,15 +2997,8 @@ async def iter_recompile(
     default=False,
     help="Disable colored output.",
 )
-@click.option(
-    "--raw",
-    "raw",
-    is_flag=True,
-    default=False,
-    help="Show raw markdown source instead of rendered output (keeps prompt and tool-call colors).",
-)
 @click.pass_context
-def chat(ctx, resume, list_sessions_flag, delete_id, no_color, raw):
+def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
     """Start an interactive chat with the knowledge base."""
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -3039,7 +3067,7 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color, raw):
     from openkb.agent.chat import run_chat
 
     try:
-        asyncio.run(run_chat(kb_dir, session, no_color=no_color, raw=raw))
+        asyncio.run(run_chat(kb_dir, session, no_color=no_color))
     except Exception as exc:
         click.echo(f"[ERROR] Chat failed: {exc}")
 

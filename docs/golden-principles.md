@@ -1,9 +1,13 @@
 # Golden Principles
 
 Opinionated, mechanical rules that keep this agent-generated codebase legible
-and consistent for future agent runs. Enforced by CI where possible; the rest
-are honored by convention and checked in review. When a rule proves valuable,
-promote it into a lint (see `tests/test_file_size.py` for the pattern).
+and consistent for future agent runs. Enforced by CI where possible - the
+repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dep_pins.py`,
+`tests/test_message_lint.py`, `tests/test_workflow_lint.py`,
+`tests/test_docs_workflow.py`) checks size, pins, commit/PR-title shape,
+workflow hygiene and docs-vs-CI claims on every run; the rest are honored by
+convention and checked in review. When a rule proves valuable, promote it
+into that suite (see `tests/test_file_size.py` for the pattern).
 
 ## Data hygiene (secrets & personal infra) — hard rule (#77)
 Real IPs, DNS names, hostnames, logins, passwords, tokens and any
@@ -14,10 +18,12 @@ approved fake pools instead — and must not be a calque of real infra:
 - DNS examples: public resolvers (`8.8.8.8`, `1.1.1.1`)
 - person names: mixes of footballers / Harry Potter characters
 - site addresses: fictional domains (`noname099.xyz`, `denegv2030.net`)
-Bench report output masks LAN endpoints automatically
-(`benchmarks.model_suite.mask_endpoint`). Examples in tests must use pool
-values too — enforced by `tests/test_lan_pool.py`, where a deliberate negative
-input carries a `lan-pool-exempt` marker comment on its line.
+Bench report output masks endpoint identifiers automatically — URL
+credentials are dropped, hosts and IP literals are rewritten to the
+placeholder (`benchmarks.model_suite.mask_endpoint` / `mask_stored`, applied
+to every stored string). Examples in tests must use pool values too —
+enforced by `tests/test_lan_pool.py`, where a deliberate negative input
+carries a `lan-pool-exempt` marker comment on its line.
 
 ### Known-fictional values — do not re-flag
 The repository owner (@mike-011) ruled on the leak-audit findings in #393. For
@@ -76,16 +82,21 @@ only in board fields or internal chat.
 - **Every change ships all five: ticket → tests → docs → commit → evidence.**
   1. **Ticket** — an issue describing the problem and acceptance criteria,
      opened BEFORE the code; branch and commits reference it
-     (`Fixes #N` / `Refs #N`). No ticket → no change (dependency pull
-     requests are the one exception — CONTRIBUTING.md "Dependency updates").
+     (`Fixes #N` / `Refs #N`). The pull request names it too: a `(#N)`
+     title suffix or `Fixes #N` / `Refs #N` in the description
+     (`tests/test_message_lint.py`, with the rules imported from
+     `scripts/commit_lint.py` — one rule set for both gates). No ticket →
+     no change (dependency pull requests are the one exception —
+     CONTRIBUTING.md "Dependency updates").
   2. **Tests** — automated tests for the new/expected behavior. A bug fix
      needs a regression test proven to FAIL without the fix (run it against
      the old behavior first). Never delete or weaken a test for a green run.
   3. **Docs** — update `docs/`, README, config examples, and test counts
      whenever behavior or interfaces change.
-  4. **Commit** — conventional message (`feat(agent):`, `fix(cli):`,
-     `test(agent):`, `docs:`, `style:`), one logical change per commit, the
-     ticket referenced in the body. Enforced in CI by
+  4. **Commit** — conventional message of one of the
+     [commit types](#commit-types), one logical change per commit, the
+     ticket referenced in the body ([placement](#ticket-reference)).
+     Enforced by the `check` job in CI:
      `scripts/commit_lint.py` (PR title + every commit of the PR; the
      ticket rule is skipped for dependency pull requests — the one
      documented exception, CONTRIBUTING.md "Dependency updates").
@@ -93,10 +104,27 @@ only in board fields or internal chat.
   5. **Evidence** — CI run link(s) and test counts from a real run, pasted
      into the PR (checklist: `.github/pull_request_template.md`). A claim
      without run output is not evidence.
-- **Branch naming**: `type/short-description`; branches that switch or tune
+- <a id="commit-types"></a>**Commit types** — this is the canonical list:
+  `feat`, `fix`, `docs`, `ci`, `test`, `chore`, `style`, `refactor`, `perf`,
+  `build`, `revert`, `sec`, `bench`, `release`. The subject reads
+  `type(scope)?: description`, with exactly one type: combined forms such as
+  `ci+fix:` are invalid.
+- <a id="ticket-reference"></a>**Ticket reference** — every commit body
+  carries `Refs #N` or `Fixes #N`. The squash commit body is assembled from
+  the commit messages, so keep those lines when editing it in the merge
+  dialog, and repeat the reference in the pull request description. The
+  `(#N)` suffix of a squash subject is the pull request number and does not
+  satisfy the rule.
+- **Branch naming**: `type/short-description`, where the prefix is the commit
+  type; branches that switch or tune
   an LLM model carry the model suffix (e.g. `feat/openkb-mimo-v2.6-flash`).
 - **Production first**: anything touching production (deployed KBs, configs,
   model endpoints) needs explicit owner approval before execution.
+
+## History
+Branch protection was enabled on 2026-12-13. Direct pushes made before that
+date (among them 85bc6b8, b3e7884, 572e57d, ef5763e, 6a64c05, 7b817b7) are
+accepted history and are not rewritten to satisfy these rules (#166).
 
 ## Docs
 - **`AGENTS.md` is a map, not a manual.** Keep it short; deep/local docs live

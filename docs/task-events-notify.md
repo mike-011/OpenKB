@@ -14,7 +14,7 @@ pinned down by `tests/test_task_events.py`.
 | Event | Trigger | Latency | Message |
 | --- | --- | --- | --- |
 | New issue (any assignee) | `.github/workflows/telegram-task-notify.yml`, native `issues: [opened]` | near-instant | `🆕 New issue:` |
-|| Board column move | `.github/workflows/board-watch.yml`, schedule `4,19,34,49 * * * *` (every 15 min, offset off the hourly boundary) + `workflow_dispatch` | ~15 min (offset ticks at :04/:19/:34/:49 UTC — GitHub drops schedule events at hourly boundaries), best effort (see below) | `🔀 Status change:` |
+|| Board column move | `.github/workflows/board-watch.yml`, external 15-min cron `workflow_dispatch` + `schedule` backup | ~15 min (offset ticks at :04/:19/:34/:49 UTC), external trigger primary (see below) | `🔀 Status change:` |
 | Repo idle 45+ days | same watcher job | daily (max 1 per 24 h) | `⚠️ Repo idle 45+ days` |
 
 ## Message formats (letter-exact, Telegram HTML — `parse_mode=HTML`)
@@ -43,21 +43,32 @@ before the status line):
 <old emoji> <old column> -> <new emoji> <new column>
 ```
 
-Inactivity guard (letter-exact, unchanged; the text carries no markup, so it
-rides the same HTML mode harmlessly):
+Inactivity guard (letter-exact; the text carries no markup, so it rides the
+same HTML mode harmlessly). Idle days 45–59, while the auto-disable day is
+still ahead:
 
 ```text
 ⚠️ Repo idle 45+ days
 Scheduled workflows auto-disable at 60 days of inactivity!
-Notifications will stop on <date>
+Scheduled ticks stop on <date>
+```
+
+From idle day 60 on (the auto-disable day is today or behind us, #389):
+
+```text
+⚠️ Repo idle 45+ days
+Scheduled workflows auto-disable at 60 days of inactivity!
+Scheduled ticks have been disabled since <date>
+Only externally dispatched ticks still run. Re-enable: gh workflow enable board-watch.yml
 ```
 
 HTML rules (owner-final):
 
 - the **title is the hyperlink itself** — the URL appears only inside
   `<a href="…">`, never in parens or on a line of its own;
-- the title is **user-controlled** and gets HTML-escaped (`&` first, then
-  `<` and `>`) before landing inside the `<a>` element;
+- the title **and the board column names** are user-controlled and get
+  HTML-escaped (`&` first, then `<` and `>`) before landing in the message
+  (#253: a column name like `R&D <b>x</b>` must never break or inject HTML);
 - all messages are sent with Telegram `parse_mode=HTML`.
 
 Status line emoji: one owner-approved circle per column, keyed on the Status
@@ -86,15 +97,20 @@ next one (HTML-escaped).
 - New-issue notifications are event-driven (Actions `issues: [opened]`) and
   arrive near-instantly — only runner startup (seconds to ~a minute) in
   between.
-- The board watcher runs **every 15 minutes** (owner decision). Scheduled
-  runs are **best effort on GitHub's side**: when the platform is busy,
-  a scheduled tick can be delayed by minutes (occasionally much longer), so
-  a board move may reach the topic up to ~15 min + queueing after it happens.
-  `workflow_dispatch` runs on demand for live checks and manual catch-up.
+- The board watcher runs **every 15 minutes** (owner decision). The tick is
+  driven by an **external trigger** — a 15-minute cron on an owner-side
+  machine dispatching the workflow (see "Tick reliability" below), so no
+  GitHub runner is held between ticks. The `schedule` trigger stays as a
+  **best-effort backup** (GitHub drops some scheduled ticks at high load),
+  so a board move may reach the topic up to ~20 min + queueing after it
+  happens. `workflow_dispatch` runs on demand for live checks and manual
+  catch-up.
 - Watcher runs never overlap and never pile up: a single `concurrency` group
   (`board-watch`) serializes them and GitHub keeps at most one pending tick.
-  An in-progress run is never cancelled (a cancelled run would skip a diff
-  window and every move inside it).
+  A run lasts one snapshot (seconds to ~2 min — no sleeping steps hold the
+  group), so a manual dispatch waits at most one short run. An in-progress
+  run is never cancelled (a cancelled run would skip a diff window and every
+  move inside it).
 
 ## Board scope (what counts as a move)
 
@@ -122,13 +138,16 @@ that repo's default branch) through `scripts/state_repo.py` (unit-tested by
 
 - **restore** (every run, dry runs included): `GET …/contents/…` of the state
   file. No file there = a **baseline** run (silent state initialization);
-- **save** (only on success, never on dry runs): `PUT …/contents/…` — create
+- **save** (whenever the job produced state and this is not a dry run,
+  **including after a failed notify step**): `PUT …/contents/…` — create
   or update (the blob `sha` of the current file rides along on updates), one
-  timestamped commit per tick as a free audit trail. A failed run keeps the
-  old state, so the next tick re-delivers its batch (at-least-once; a
-  duplicate message after a partial failure is preferred over a silently
-  dropped move). Dry runs (`workflow_dispatch` input `dry_run`) print
-  messages and never touch Telegram or state.
+  timestamped commit per tick as a free audit trail. The state file advances
+  **per delivered message** (#204): the script records each move the moment
+  its message lands, so a failure on message *k* leaves 1..*k*−1 recorded and
+  the next tick resumes at *k* — no duplicate re-sends, no dropped moves. Once
+  the whole batch is delivered the run records the full new snapshot. Dry runs
+  (`workflow_dispatch` input `dry_run`) print messages and never touch
+  Telegram or state.
 
 Why not `actions/cache`: cache entries created on `main` are **restorable by
 pull request workflows**, and the snapshot carries every board item's title
@@ -153,6 +172,28 @@ repository as well.
 notifications of any kind (including the idle warning); the run just records
 the current board.
 
+## Send retries (#204)
+
+One sender, `scripts/telegram_send.py`, serves both the task/board alerts
+and the CI alerts (`.github/scripts/telegram_notify.py`, #389). Each
+`sendMessage` is attempted up to **3 times** on transient failures:
+HTTP 429 waits exactly the server's `retry_after` (capped at 120 s so one
+flood wait cannot pin the job), HTTP 5xx and network errors wait 2 s between
+attempts. Permanent errors (other 4xx — bad chat id, parse error) fail
+immediately without retries. When the attempts run out, the run ends red
+with the per-message state already saved — the next tick (≤ 15 min later)
+resumes the batch at the first undelivered message.
+
+A **read timeout or a dropped connection** while waiting for Telegram's
+answer (`TimeoutError`, `ConnectionError`, `http.client.HTTPException` —
+raised raw, not as `URLError`) is transient under the same policy (#389):
+2 s, then the next attempt, three attempts in all. After such an error the
+message **may already have been delivered** and only the answer was lost, so
+the retry — or the next tick — can deliver it a second time. That duplicate
+is accepted on purpose: a repeated alert is harmless, a lost one is not. The
+reverse never happens — a message is recorded as delivered only after
+Telegram answered `ok: true`.
+
 ## Inactivity guard
 
 GitHub automatically disables **scheduled** workflows when a public repo sees
@@ -163,33 +204,53 @@ more recent of `pushedAt` / `updatedAt`):
 - idle **>= 45 days** → post the warning above, **at most once per 24 h**
   (deduped through the same state file); it repeats daily until activity
   resumes;
-- the stop date is **today + 15 days** (the owner's formula
-  "idle_day + 15 days from today": the guard fires at idle day 45 and the
-  auto-disable lands at idle day 60, i.e. a 15-day warning window);
+- the date in the message is the **auto-disable day: last activity + 60
+  days**, computed from the last activity rather than from the warning day
+  (#205). The owner's "idle_day + 15 days from today" holds when the
+  guard fires at idle day 45; a later warning promises only the days that
+  remain (on idle day 59 the date is the next day);
+- the 60-day rule stops **only the `schedule` trigger**. The external
+  `workflow_dispatch` ticks (see "Tick reliability") keep running, so the
+  watcher — and every notification — stays alive past that day and the
+  warning **keeps being sent daily**. From idle day 60 on it no longer
+  promises a date that is already behind us (#389): it says the scheduled
+  ticks have been disabled since that date and that only externally
+  dispatched ticks still run. The date is computed, not read back from
+  GitHub: it is the day the rule applies to the activity this script sees;
 - under 45 days → silent.
+
+**Re-enabling the scheduled backup.** Activity alone does not switch a
+disabled workflow back on. After the repository is active again (any push),
+run `gh workflow enable board-watch.yml -R mike-011/OpenKB` (or *Actions →
+Board watch → Enable workflow*). Until then the cadence depends entirely on
+the external trigger.
 
 ## Configuration and secrets
 
 - Bot: same `@sysadminodua_bot` as the CI alerts. `TELEGRAM_BOT_TOKEN` is
   referenced only through the `secrets` context — never committed, printed
   or logged.
-- Board auth: `OPENKB_COMMON_PAT` — classic PAT (scopes `repo`, `project`,
-  `write:packages`, `delete:packages`), used **only** as the Authorization
-  header for GitHub GraphQL/REST inside the watcher job — the board/activity
-  queries and the state-repository contents API (`scripts/state_repo.py`).
-  It is never printed
-  or written anywhere; `GITHUB_TOKEN` alone cannot read Projects v2 (no
-  `project` scope). **Rotation note: the token expires 2027-12-09** — rotate
-  it before expiry and update the `OPENKB_COMMON_PAT` repository secret.
+- Board auth: `OPENKB_COMMON_PAT` — a **single-purpose** token for the watcher
+  job only (#249): `read:project` for the board queries, plus read/write
+  `contents` on the private state repository (`scripts/state_repo.py`, #228) —
+  for a classic PAT that means the `repo` scope. No `project` write and no
+  package, workflow or admin scopes. It is **not a read-only token**: the
+  "Restore board state" step reads the state file and the "Save board state"
+  step writes it (`PUT …/contents/…`) on every tick. A token narrowed to
+  `read:project` alone fails both steps, and with them every status-change
+  alert (#389). It is used **only** as the Authorization header for GitHub
+  GraphQL/REST and is never printed or written anywhere; `GITHUB_TOKEN` alone
+  cannot read Projects v2. **Rotation note:** the token deployed before this
+  rule had wider, unverified scopes and expires **2027-12-09**; when the owner
+  replaces it, record the replacement's expiry date here and update the
+  `OPENKB_COMMON_PAT` repository secret.
 - Destination `chat_id` / `message_thread_id` come from repository secrets
   (`TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_TASKS` — the alerts group / TASKS
   topic) wired into both workflows' `env` blocks; the IDs live only in those
   secrets and are never committed (example placeholders in this doc:
   `-1001234567890`, thread `111`).
 - Both workflows run with top-level `permissions: contents: read` (checkout
-  only) — one carve-out: the board-watch `chain` job elevates to
-  `actions: write` (+ `contents: read`) so it can dispatch the next tick
-  (see the chain section below).
+  only).
 
 ## Verifying
 
@@ -200,6 +261,12 @@ uv run --no-sync pytest tests/test_task_events.py
 # unit: state transport (baseline semantics, create/update, workflow shape)
 uv run --no-sync pytest tests/test_state_repo.py
 
+# unit: workflow shape (no sleeping chain, one job per run, triggers)
+uv run --no-sync pytest tests/test_board_watch_workflow.py
+
+# secret-surface guard: the board token must stay in board-watch.yml only
+uv run --no-sync pytest tests/test_workflow_secrets.py
+
 # manual watcher run, no Telegram traffic, state untouched
 gh workflow run "Board watch" --ref main -f dry_run=true
 
@@ -207,28 +274,61 @@ gh workflow run "Board watch" --ref main -f dry_run=true
 gh workflow run "Board watch" --ref main
 ```
 
-A real run logs the message text and `message_id=… chat=… thread=…` per
-delivery — `message_id` is the arrival evidence. Live verification evidence
-(new issue + one real column move) is recorded on #122.
+A real run never logs message text — it logs `message_id=… chat=… thread=…`
+per delivery, and `message_id` is the arrival evidence. Bodies reach Telegram
+only: the Actions log is public and the board is private planning tooling
+(review #162, part 2, #250). Dry runs keep printing their preview on purpose
+(see State storage). Live verification evidence (new issue + one real column
+move) is recorded on #122.
 
-## Tick reliability: the self-perpetuating chain (Plan A)
+## Tick reliability: the external 15-minute trigger
 
-GitHub's `schedule` trigger chronically drops ticks (documented: "some queued
-jobs may be dropped" at high-load windows; community threads 213757/211258).
-Mitigation (owner-approved): every board-watch run ends with a `chain` job
-that waits 14 minutes and then dispatches the NEXT run via `workflow_dispatch`
-(the documented GITHUB_TOKEN exception that still creates runs) — one manual
-kick (`gh workflow run board-watch.yml`) and the chain rolls forever, cadence
-~15 minutes. `scripts/chain_next.py` (unit-tested) skips the dispatch when
-another board-watch run is already queued/running — no doubling when the
-backup `schedule` also fires. A missed tick still costs only DELAY: the diff
+GitHub's `schedule` trigger drops ticks (documented: "some queued jobs may be
+dropped" at high-load windows; community threads 213757/211258), so the
+15-minute cadence is driven by an **external trigger**: one cron entry on any
+always-on machine with `gh` authenticated and `actions: write` on the repo —
+it dispatches the workflow every 15 minutes and holds **no GitHub runner
+between ticks** (`crontab -e`):
+
+```cron
+6,21,36,51 * * * * gh run list -R mike-011/OpenKB --workflow board-watch.yml --limit 1 --json createdAt --jq 'if .[0] == null then true else (.[0].createdAt | fromdateiso8601) < (now - 600) end' | grep -q true && gh workflow run "Board watch" -R mike-011/OpenKB --ref main
+```
+
+The `gh run list` guard (fires two minutes after each schedule slot) skips
+the dispatch when any board-watch run happened in the last 10 minutes, so the
+external trigger and the backup `schedule` do not normally double a tick — a
+manual run counts as its tick, and the worst race (a schedule tick delayed
+past the guard's window) costs one extra short run whose diff stays silent.
+The `schedule` cron (offset ticks at :04/:19/:34/:49 UTC) stays as the
+best-effort backup igniter. A missed tick still costs only DELAY: the diff
 runs against the last snapshot, so moves are delivered on the first tick that
-runs. If the chain ever dies, any lucky `schedule` tick revives it; the manual re-kick is `gh workflow run board-watch.yml -R mike-011/OpenKB --ref main`.
+runs. Manual re-kick: `gh workflow run "Board watch" -R mike-011/OpenKB --ref main`
+(dry run: add `-f dry_run=true`).
+
+Earlier cadence was a self-perpetuating in-repo chain (Plan A, #122): every
+run slept 14 minutes on a runner (`sleep 840`) and then dispatched its
+successor. Review finding #184 measured what that cost — every run held a
+runner ~14 minutes (~48k runner-minutes per month, free only while the repo
+is public), the sleeping `chain` job held the shared concurrency group so
+manual dispatches waited behind it, and every tick stacked two check runs
+(watch + chain) on the head of `main` — while the schedule backup fired only
+twice between 2026-12-10 and 2026-12-14. The chain job, `scripts/chain_next.py`
+and its tests are removed; the workflow shape is pinned by
+`tests/test_board_watch_workflow.py` (7 tests).
 
 ## New-issue message: the single status line (owner request)
 
 The New issue message carries ONE status line (never a transition): the item's
 board column at send time with its color circle, or `⚪ no status` when the
 issue is not on the board yet or has no column yet (the owner: useful info
-too). The lookup is read-only (OPENKB_COMMON_PAT) and never blocks the
-notification: any lookup failure falls back to `⚪ no status`.
+too). The lookup is read-only and never blocks the notification: any lookup
+failure falls back to `⚪ no status`.
+
+**Dormant in the issues workflow for now (#249):** the `issues: [opened]` job
+is triggerable by anyone, so the board token is deliberately NOT injected
+there (least privilege), and the lookup code itself is currently dead — it
+always falls back to `⚪ no status` — with its own fix tracked separately
+(#203). Every new-issue notification therefore shows `⚪ no status` until
+both land. Whether a token goes back into that job is an owner decision: the
+token from "Configuration and secrets" can also write the state repository,
+so it must not be the one wired into a job anyone can trigger.

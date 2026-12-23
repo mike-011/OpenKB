@@ -6,7 +6,7 @@ owner's request — issue #120) — **for any conclusion**, never silently.
 Implemented by
 [`.github/workflows/telegram-notify.yml`](../.github/workflows/telegram-notify.yml)
 + [`../.github/scripts/telegram_notify.py`](../.github/scripts/telegram_notify.py);
-behaviour is pinned down by `tests/test_telegram_notify.py` (47 tests).
+behaviour is pinned down by `tests/test_telegram_notify.py` (54 tests).
 
 Task events (new issues, board column moves) travel a separate, LLM-free path — see [`task-events-notify.md`](task-events-notify.md) (#122).
 
@@ -61,7 +61,8 @@ both come from the same run payload.)
     removed **repeatedly until none remain** (`fix(test): something (#107)`
     → `fix(test): something`; `foo (#107) (#108)` → `foo`). This is a named
     pattern, not a character count: no other prefix, substring or interior
-    token is ever touched (`strip_pr_suffix()`);
+    token is ever touched (`strip_pr_suffix()`). The only other, length-based
+    cut is the 4096-char delivery limit below (#253);
   - the number is the run number **of the very run the URL points to**:
     `html_url` and `run_number` are always read from ONE payload
     (`workflow_run` event fields for trigger runs, the dispatch run's own
@@ -91,11 +92,26 @@ both come from the same run payload.)
     kind that exist today); if that secret is empty, the run URL is used
     instead;
   - `PROD: <secrets.TELEGRAM_PROD_URL>` — release builds **only**, and only
-    when BOTH conditions hold: the build ref is a version tag
-    (`refs/tags/v…` / bare `v…`) **and** the prod URL secret exists. The prod
-    secret was deliberately deleted (there is no v0.6.0 release yet), so the
-    PROD branch is currently impossible to trigger — every run prints `DEV`.
-    Gate lives in `resolve_environment()` / `is_release_ref()`.
+    when BOTH conditions hold: the build ref is a version tag ref
+    (`refs/tags/v…`, fully qualified — bare names never count, they cannot
+    prove they came from a tag; #251) **and** the prod URL secret exists. The
+    prod secret was deliberately deleted (there is no v0.6.0 release yet), so
+    the PROD branch is currently impossible to trigger — every run prints
+    `DEV`. Gate lives in `resolve_environment()` / `is_release_ref()`.
+    **Tag runs (#389):** for a `workflow_run` the workflow can only pass
+    `head_branch`, which is the *bare* tag name (`v0.6.0`) even for a run on
+    a tag, and the payload does not say whether it was a tag or a branch.
+    `resolve_release_ref()` therefore proves a bare `v<digit>…` name against
+    the repository before it counts — all three must hold: the tag exists
+    (`GET …/git/ref/tags/<name>`, exact match), it points at the run's head
+    commit (annotated tags are peeled), and **no branch of that name exists**
+    (`GET …/git/ref/heads/<name>` → 404). Only `push`, `workflow_dispatch`
+    and `release` runs are considered (a pull-request run's `head_branch` is
+    the author's branch name). Anything unproven — no tag, tag elsewhere, a
+    same-named branch, any lookup error — stays `DEV` with one
+    `release check: …; labelling DEV` log line. The lookups use the job's
+    read-only token (`contents: read`) and are skipped entirely for ordinary
+    branch names and while no prod URL secret exists;
   The addresses are private: never read into the repo, never printed —
   logs and dry-run output mask them as `<ENV URL masked …>`
   (`test_printed_output_masks_env_url_while_payload_carries_it` asserts that
@@ -115,6 +131,12 @@ both come from the same run payload.)
      `commit_trailer_allowed()` / `fetch_branch_protected()`). Fail closed:
      any other event, a tag or non-branch ref, a missing token or a failed
      lookup means no trailer.
+- **Delivery limit (#253)**: Telegram rejects messages over 4096 characters,
+  so an over-long composed message is shortened to fit — the optional context
+  line yields first, then the title, and every cut is marked with `…`
+  (`fit_escaped()` cuts the raw text, never an HTML entity in half). The
+  status line, run link, run number, PR block and env line always survive
+  intact; a message that fits is never touched (`TELEGRAM_MESSAGE_LIMIT`).
 
 ## Status mapping (all GitHub Actions conclusions)
 
@@ -153,6 +175,31 @@ or suppress a notification.
 The notify workflow does **not** list itself as a `workflow_run` source —
 otherwise each notification would trigger the next one forever.
 
+## Delivery retries (#389)
+
+The alert is sent through the same bounded-retry sender as the board alerts
+(`scripts/telegram_send.py`, see
+[`task-events-notify.md`](task-events-notify.md#send-retries-204)) — the
+notify job checks out the whole repository, so the helper is always present
+at the same revision as the script:
+
+- HTTP **429** waits exactly Telegram's `retry_after` (capped at 120 s);
+  HTTP 5xx, network errors and read timeouts wait 2 s;
+- **3 attempts** in all, so the worst case is about four minutes of waiting
+  — the job cannot hang;
+- other 4xx (bad chat id, parse error) fail immediately;
+- every retried attempt logs one line
+  (`sendMessage attempt 1/3 failed: HTTP 429; retrying in 35s`); when the
+  attempts run out the run ends **red** with the HTTP status and Telegram's
+  own error text. The bot token and the message text never appear in those
+  lines;
+- a retry after a timeout can deliver the alert twice (the first answer was
+  lost, not the message). Accepted on purpose: a duplicate is harmless, a
+  lost alert is not.
+
+Before this, a CI alert got one attempt — a merge-result alert answered with
+429 while the bot was rate limited was simply lost.
+
 ## Configuration
 
 - Bot: `@sysadminodua_bot`. Token is **only** in the repository secret
@@ -169,8 +216,8 @@ otherwise each notification would trigger the next one forever.
   3. Nowhere else: **not** in repo files, **not** in issue/PR bodies or
      comments, **not** in commit messages, **not** in CI logs. Logs are
      public, so every printed byte (preview, dry-run JSON, warnings) passes
-     through `redact()`, which masks the dev and prod values as
-     `<ENV URL masked …>`; the unit test
+     through `redact()`, which masks the dev and prod values — both raw and
+     HTML-escaped forms (#253) — as `<ENV URL masked …>`; the unit test
      `test_printed_output_masks_env_url_while_payload_carries_it` pins the
      split (payload carries it, stdout masks it).
 - Target `chat_id` / `message_thread_id` come from repository secrets

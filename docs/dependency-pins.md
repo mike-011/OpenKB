@@ -99,3 +99,68 @@ install-time requirement: each entry of `project.dependencies` and
 self-referential `openkb[web]` alias (the `api` extra pointing at the `web`
 extra) is the only exemption. A range or a bare name fails the gate before it
 can reach CI. `[build-system] requires` is outside the gate's scope.
+
+## Frontend (npm): pins and lock entries raised by hand
+
+`frontend/package.json` pins every direct dependency exactly
+(`tests/test_dependency_policy.py`), and CI fails on any production advisory
+(`npm audit --omit=dev` in the `web` job). The versions below were raised by a
+person, not by a resolver or a Dependabot pull request, so the reason is
+recorded here rather than only in a commit message. The advisory identifiers
+are the ones the pull request states; where it gives a count instead of
+identifiers, the count is repeated as is.
+
+### Production pins raised in #265 (commit `bc9476a`)
+
+That change is titled "exact-pin dependencies and add production audit gate".
+Sixty-seven of its pins only replace a range with the version the lockfile
+already resolved. Four move a version, each for an advisory that
+`npm audit --omit=dev` reported:
+
+| Package | From | To | Reason given in #265 |
+| --- | --- | --- | --- |
+| `katex` | 0.18.1 | 0.18.2 | GHSA-238p-pmpm-9mq7 |
+| `mermaid` | 11.16.0 | 11.17.2 | five advisories of its own, fixed in 11.16.1 and later (identifiers not listed in the pull request); 11.17.2 is the fix `npm audit` computed for the katex chain |
+| `react-router` | 7.18.1 | 7.18.5 | seven advisories (identifiers not listed in the pull request) |
+| `zod` | 4.4.3 | 4.6.6 | GHSA-mrhx-c7xc-m3w5 |
+
+The same change moved the transitive `dompurify` from 3.4.12 to 3.5.1
+(GHSA-hrxw-jjj6-2g2j).
+
+### The override: `overrides.mermaid.katex`
+
+`package.json` carries one `overrides` entry, `mermaid` -> `katex: "$katex"`.
+mermaid 11.x declares `katex: ^0.16.47`; the 0.16.x line ends at 0.16.47,
+which is vulnerable, and GHSA-238p-pmpm-9mq7 is patched only from 0.18.2. No
+mermaid 11.x can therefore resolve a clean katex on its own. The override
+points mermaid's nested katex at the application's own pin (`$katex`, 0.18.2
+today), which also leaves a single katex install. The alternative `npm audit`
+suggested was a breaking move to mermaid 12.
+
+#265 reports a clean `npm ci && npm run build` and a green browser suite, and
+states that KaTeX's `renderToString` API is unchanged across these lines. The
+independent re-review (#387) notes that rendering under the override was not
+tested: mermaid runs here on a katex major it does not declare. When either
+pin moves, render a diagram that contains a formula before merging. The
+override goes away when mermaid declares a katex range that contains a fixed
+version.
+
+`tests/test_dependency_policy.py` requires every `overrides` entry to be named
+in this file.
+
+### Lock-only: `es-toolkit` 1.49.0 -> 1.53.1 (commit `a7fbea0`)
+
+Advisory GHSA-mc5p-3gj7-h877 was published after #265 and turned the audit
+gate red. `es-toolkit` is not a direct dependency: mermaid asks for
+`^1.45.1`, so there is no pin in `package.json` to raise. 1.53.1 is the first
+fixed version and satisfies that range, so only the lock entry
+`node_modules/es-toolkit` in `frontend/package-lock.json` was changed - by
+hand, without running npm.
+
+Because no resolver wrote that entry, it was compared with the registry
+(#389): `version`, `resolved` and `integrity` match the published 1.53.1
+tarball (the sha512 of the downloaded tarball equals the lock's `integrity`),
+and `workspaces` - first left at the 1.49.0 value - now equals the 1.53.1
+manifest (`docs`, `benchmarks`, `tests/types`, `tests/browser-compat`). The
+next `npm install` that re-resolves this package replaces the entry anyway;
+until then it is a hand-made record and this paragraph is its provenance.

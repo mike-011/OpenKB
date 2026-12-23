@@ -122,6 +122,46 @@ def test_good_message_passes_every_rule():
     assert cl.lint_commit(subject, message) == []
 
 
+# ---------------------------------------------- pull-request title (#389)
+
+# The pull request as a whole must name its ticket too: either as the
+# "(#N)" suffix of the title (the squash subject carries it into history)
+# or as `Refs #N` / `Fixes #N` in the description. tests/test_message_lint.py
+# imports this rule instead of restating it - one rule set for both gates.
+
+
+def test_pr_title_with_ticket_suffix_passes():
+    assert cl.lint_pr_title("fix(bench): report --ctx scope honestly (#219)") == []
+
+
+def test_pr_title_with_ticket_in_the_description_passes():
+    title = "ci: lint the merge result on dev and main for the ticket reference"
+    assert cl.lint_pr_title(title, "## Change\n\nRefs #165\n") == []
+    assert cl.lint_pr_title(title, "fixes #165") == []
+
+
+def test_pr_title_with_no_reference_anywhere_is_rejected():
+    problems = cl.lint_pr_title("docs: mark non-reproducible benchmark runs", "No reference.")
+    assert len(problems) == 1 and "no ticket reference" in problems[0]
+
+
+def test_pr_title_parenthetical_in_the_middle_is_not_a_suffix():
+    problems = cl.lint_pr_title("fix: cleanup of (#208) correctness findings", "")
+    assert any("no ticket reference" in p for p in problems)
+
+
+def test_pr_title_breaking_change_marker_passes():
+    assert cl.lint_pr_title("feat(api)!: drop v0 routes (#1)") == []
+
+
+def test_dependency_pr_title_needs_no_ticket_but_a_conventional_subject():
+    title = "chore(deps): bump es-toolkit from 1.53.0 to 1.54.0 in /frontend"
+    assert cl.lint_pr_title(title, "Bumps es-toolkit.", require_ticket=False) == []
+    assert any("no ticket reference" in p for p in cl.lint_pr_title(title, "Bumps es-toolkit."))
+    problems = cl.lint_pr_title(_OFFENDER_SUBJECT_FORK, "", require_ticket=False)
+    assert problems and "conventional" in problems[0]
+
+
 # ------------------------------------------------------------------- parse
 
 

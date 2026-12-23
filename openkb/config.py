@@ -11,21 +11,11 @@ from typing import Any, Iterator
 
 import yaml
 
+from openkb.entity_types import DEFAULT_ENTITY_TYPES
+from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
 
 logger = logging.getLogger(__name__)
-
-# Default entity-type vocabulary. Overridable globally / per-KB via the optional
-# ``entity_types:`` config key (see ``resolve_entity_types``).
-DEFAULT_ENTITY_TYPES: tuple[str, ...] = (
-    "person",
-    "organization",
-    "place",
-    "product",
-    "work",
-    "event",
-    "other",
-)
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "model": "gpt-5.4",
@@ -100,53 +90,6 @@ def _load_global_config_unlocked() -> dict[str, Any]:
         if isinstance(data, dict):
             return data
     return {}
-
-
-def resolve_entity_types(config: dict, *, warn: bool = True) -> list[str]:
-    """Resolve the effective entity-type list from a loaded config dict.
-
-    If ``config["entity_types"]`` is a non-empty list, each string item is
-    cleaned (lowercased, trimmed, restricted to ``[a-z0-9 _-]`` so a stray
-    brace/punctuation can't leak into a prompt template or frontmatter value);
-    non-string items (YAML nulls, numbers) are skipped. The cleaned list is
-    de-duped (order preserving) and ``"other"`` is always appended when missing
-    (it is the coercion fallback). Otherwise — key absent, not a list, empty,
-    or fully malformed — :data:`DEFAULT_ENTITY_TYPES` is returned, so behavior
-    is byte-identical to the default.
-
-    ``warn`` logs a warning when ``entity_types`` is present-but-malformed. It is
-    ``True`` for the compile path (a real config problem the author should see)
-    and passed ``False`` by the config-READ endpoints, which run on every GET and
-    must not spam the log for a malformed value.
-    """
-    raw = config.get("entity_types")
-    if raw is None:
-        return list(DEFAULT_ENTITY_TYPES)
-    if not isinstance(raw, list):
-        if warn:
-            logger.warning(
-                "config: 'entity_types' must be a list of strings, got %s — "
-                "falling back to the default entity types.",
-                type(raw).__name__,
-            )
-        return list(DEFAULT_ENTITY_TYPES)
-    cleaned: list[str] = []
-    for x in raw:
-        if not isinstance(x, str):
-            continue  # skip YAML nulls/numbers (str(None) would become "none")
-        s = re.sub(r"[^a-z0-9 _-]+", "", x.strip().lower()).strip()
-        if s and s not in cleaned:
-            cleaned.append(s)
-    if not cleaned:
-        if warn:
-            logger.warning(
-                "config: 'entity_types' was present but yielded no usable values — "
-                "falling back to the default entity types.",
-            )
-        return list(DEFAULT_ENTITY_TYPES)
-    if "other" not in cleaned:
-        cleaned.append("other")
-    return cleaned
 
 
 def resolve_extra_headers(config: dict) -> dict[str, str]:
@@ -432,44 +375,24 @@ class LlmCredentialBundle:
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     """Build an :class:`LlmCredentialBundle` from a KB's config, purely.
 
-    Resolves ``LLM_API_KEY`` / ``OPENAI_API_BASE`` with per-KB precedence — the
-    KB's own ``.env`` first, then the process environment, then the global
-    ``~/.config/openkb/.env`` — and reads the KB's ``config.yaml`` for
+    Resolves ``LLM_API_KEY`` and the endpoint via :mod:`openkb.llm_endpoint`
+    (``OPENAI_API_BASE`` / ``OLLAMA_API_BASE``, per-KB precedence — the KB's
+    own ``.env`` first, then the process environment, then the global
+    ``~/.config/openkb/.env`` — with the #49 local-server probe only when
+    nothing is configured) and reads the KB's ``config.yaml`` for
     ``extra_headers`` / ``timeout`` / ``litellm``. This honors the same sources
     as ``cli._setup_llm_key`` (so a server configured via a process env var or
     the global ``.env`` keeps working) but is side-effect-free: ``os.environ``
     is never written, so concurrent requests for different KBs cannot see each
     other's key.
     """
-    kb_values: dict[str, str | None] = {}
-    kb_env = kb_dir / ".env"
-    if kb_env.exists():
-        from dotenv import dotenv_values
+    # One pure resolver for key + endpoint (#222) — the same decision the CLI
+    # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
+    # precedence and the #49 probe live in openkb.llm_endpoint only.
+    from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
 
-        kb_values = dict(dotenv_values(str(kb_env)))
-
-    global_values: dict[str, str | None] = {}
-    global_env = GLOBAL_CONFIG_DIR / ".env"
-    if global_env.exists():
-        from dotenv import dotenv_values
-
-        global_values = dict(dotenv_values(str(global_env)))
-
-    def _resolve_env(key: str) -> str | None:
-        # KB-local .env wins, then the process environment, then the global
-        # .env; empty values are treated as unset so they fall through.
-        return kb_values.get(key) or os.environ.get(key) or global_values.get(key) or None
-
-    api_key = _resolve_env("LLM_API_KEY")
-    base_url = _resolve_env("OPENAI_API_BASE")
-
-    # Local-first convenience (#49): when nothing is configured at all,
-    # probe once per process for a local LLM server. Cloud users (any key
-    # or base set) never pay the probe.
-    if api_key is None and base_url is None:
-        from openkb.local_server import detect_local_api_base
-
-        base_url = detect_local_api_base()
+    key = resolve_env_value("LLM_API_KEY", kb_dir)
+    base_url = resolve_llm_endpoint(kb_dir)
 
     extra_headers: dict[str, str] = {}
     timeout: float | None = None
@@ -486,7 +409,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         parallel_tool_calls, parallel_tool_calls_explicit = resolve_parallel_tool_calls(config)
 
     return LlmCredentialBundle(
-        api_key=api_key,
+        key,  # api_key field (first dataclass slot)
         base_url=base_url,
         extra_headers=extra_headers,
         timeout=timeout,
