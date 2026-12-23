@@ -35,6 +35,7 @@ from openkb.api_connectors_router import connectors_router
 from openkb.api_documents_router import documents_router
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
+    MAX_UPLOAD_REQUEST_BYTES,
     _configure_cors,
     _init_kb_for_api,
     _iter_deck,
@@ -97,7 +98,7 @@ from openkb.api_models import (
 )
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
-from openkb.api_security import configure_trusted_hosts, ensure_safe_bind
+from openkb.api_security import add_request_guards, ensure_safe_bind
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -165,7 +166,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="OpenKB API", lifespan=lifespan)
 
     _configure_cors(app)
-    configure_trusted_hosts(app)
+    add_request_guards(app, max_upload_bytes=MAX_UPLOAD_REQUEST_BYTES)
     app.include_router(graph_router)
     app.include_router(output_router)
     app.include_router(config_router)
@@ -784,8 +785,7 @@ def main() -> None:
 
     import uvicorn
 
-    # Use the factory so uvicorn can reload a fresh app instance and so the
-    # module can be imported without triggering global side effects.
+    # Factory form: reload gets a fresh app, and importing has no side effects.
     uvicorn.run(
         "openkb.api:create_app",
         host=args.host,

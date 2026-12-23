@@ -33,6 +33,7 @@ from openkb.api_models import (
     RemoveRequest,
     SkillRequest,
 )
+from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -60,17 +61,7 @@ MAX_UPLOAD_REQUEST_BYTES = int(
 
 def _configure_cors(app: FastAPI) -> None:
     """Allow browser frontends to call the API (configurable via env)."""
-    raw = os.environ.get("OPENKB_CORS_ORIGINS", "")
-    wildcard = raw.strip() == "*"
-    if wildcard:
-        origins = ["*"]
-    else:
-        origins = [o.strip() for o in raw.split(",") if o.strip()] or [
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:7566",
-            "http://127.0.0.1:7566",
-        ]
+    origins, wildcard = configured_cors_origins()
     # A wildcard origin with credentials is insecure: any site can issue
     # credentialed cross-origin requests. Reject this combination by forcing
     # credentials off for wildcards, which still allows unauthenticated
@@ -96,23 +87,7 @@ def _mount_web_ui(app: FastAPI) -> None:
     """
     web_dir = Path(__file__).resolve().parent / "web"
     if web_dir.is_dir():
-        from starlette.staticfiles import StaticFiles as _StaticFilesBase
-
-        class _SpaStaticFiles(_StaticFilesBase):
-            """StaticFiles with SPA fallback: unknown paths serve index.html.
-
-            Plain StaticFiles(html=True) 404s unknown deep links (#57); the
-            Studio is a single-page app and must answer with index.html so
-            refresh/deep links work.
-            """
-
-            def lookup_path(self, path: str) -> tuple[str, Any]:
-                found = super().lookup_path(path)
-                if found[0]:
-                    return found
-                return super().lookup_path("index.html")
-
-        app.mount("/", _SpaStaticFiles(directory=str(web_dir), html=True), name="web-ui")
+        app.mount("/", SpaStaticFiles(directory=str(web_dir), html=True), name="web-ui")
 
 
 def require_bearer_token(

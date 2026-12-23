@@ -249,6 +249,15 @@ LLM_API_KEY=your-key-here
                               # Write it as bare `null` — not `None` or "null".
   ```
 
+- **Local LLM auto-detect** (no key, no `OPENAI_API_BASE`): if the effective
+  `model` is explicitly local (`ollama/...`, `ollama_chat/...`) — or you opt
+  in with `OPENKB_LOCAL_AUTODETECT=1` — OpenKB probes `127.0.0.1` (Ollama
+  `:11434`, OpenAI-compatible `:8081`/`:8080`) and uses the first server that
+  answers with a valid service body. The probe never runs when any
+  `*_API_KEY` credential is set anywhere (a probed base is never paired with
+  a cloud key) or for cloud models without the opt-in; set `OPENAI_API_BASE`
+  to point at a local server explicitly instead (#238).
+
 **Where keys are read from** (first match wins, existing env always respected):
 
 1. your shell environment
