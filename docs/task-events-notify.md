@@ -233,9 +233,12 @@ gh workflow run "Board watch" --ref main -f dry_run=true
 gh workflow run "Board watch" --ref main
 ```
 
-A real run logs the message text and `message_id=… chat=… thread=…` per
-delivery — `message_id` is the arrival evidence. Live verification evidence
-(new issue + one real column move) is recorded on #122.
+A real run never logs message text — it logs `message_id=… chat=… thread=…`
+per delivery, and `message_id` is the arrival evidence. Bodies reach Telegram
+only: the Actions log is public and the board is private planning tooling
+(review #162, part 2, #250). Dry runs keep printing their preview on purpose
+(see State storage). Live verification evidence (new issue + one real column
+move) is recorded on #122.
 
 ## Tick reliability: the external 15-minute trigger
 
