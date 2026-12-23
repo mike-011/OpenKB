@@ -162,6 +162,17 @@ class RejectForeignOriginMiddleware:
         await response(scope, receive, send)
 
 
+def add_request_guards(app: FastAPI, *, max_upload_bytes: int) -> None:
+    """Install the request guards; the last one added is the outermost."""
+    # Reject oversized uploads on Content-Length before the multipart body is spooled (#247).
+    app.add_middleware(UploadBodyLimitMiddleware, max_request_bytes=max_upload_bytes)
+    # CSRF guard (#244): refuses foreign-Origin mutations early.
+    app.add_middleware(RejectForeignOriginMiddleware)
+    # Outermost: the Host allow-list (#241) is checked before the CSRF guard
+    # compares Origin against that Host.
+    configure_trusted_hosts(app)
+
+
 def spa_fallback_allowed(path: str) -> bool:
     """Whether a missing static ``path`` may fall back to the SPA shell.
 

@@ -210,7 +210,7 @@ def test_add_endpoint_rejects_oversized_content_length(monkeypatch, kb_dir):
 
     from openkb.api import create_app
 
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     response = client.post(
         "/api/v1/add",
         data={"kb": "test-kb", "stream": "false"},

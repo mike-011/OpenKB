@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import threading
@@ -471,12 +472,12 @@ def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "msal", types.ModuleType("msal"))
     seen: list = []
     pages = {
-        f"{GRAPH_ROOT}Documents/Papers:/children?$select=id,name,folder,file": {
+        f"{GRAPH_ROOT}Documents/Papers:/children?$select=id,name,folder,file,eTag": {
             "value": [{"name": "sub", "folder": {}}, {"name": "a.txt", "file": {}}],
             "@odata.nextLink": "https://example.invalid/next-page",
         },
         "https://example.invalid/next-page": {"value": [{"name": "c.bin", "file": {}}]},
-        f"{GRAPH_ROOT}Documents/Papers/sub:/children?$select=id,name,folder,file": {
+        f"{GRAPH_ROOT}Documents/Papers/sub:/children?$select=id,name,folder,file,eTag": {
             "value": [{"name": "b.pdf", "file": {}}]
         },
     }
@@ -498,20 +499,13 @@ def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
         seen.append((request.full_url, request.get_header("Authorization")))
         return _JsonResponse(pages[request.full_url])
 
-    class _BytesResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self):
-            return b"pdf-bytes"
+    class _BytesResponse(io.BytesIO):
+        headers: dict[str, str] = {}
 
     class _Opener:
         def open(self, request, timeout=None):
             seen.append((request.full_url, request.get_header("Authorization")))
-            return _BytesResponse()
+            return _BytesResponse(b"pdf-bytes")
 
     opener_handlers: list = []
 
@@ -530,10 +524,10 @@ def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
         "onedrive://Documents/Papers/a.txt",
         "onedrive://Documents/Papers/c.bin",
     ]
-    assert seen[0][0].endswith("Documents/Papers:/children?$select=id,name,folder,file")
+    assert seen[0][0].endswith("Documents/Papers:/children?$select=id,name,folder,file,eTag")
     assert seen[0][1] == "Bearer access-token"
     assert seen[1][0] == "https://example.invalid/next-page"
-    assert seen[2][0].endswith("Documents/Papers/sub:/children?$select=id,name,folder,file")
+    assert seen[2][0].endswith("Documents/Papers/sub:/children?$select=id,name,folder,file,eTag")
 
     out = tmp_path / "a.txt"
     backend.download(found[1], out)

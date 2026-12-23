@@ -25,7 +25,7 @@ def _client(monkeypatch, token: str | None = None) -> TestClient:
         monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://localhost")
 
 
 def _use_named_kb(monkeypatch, kb_dir, name: str = "test-kb") -> str:
@@ -86,7 +86,7 @@ def test_add_multipart_same_origin_passes_guard(monkeypatch, kb_dir):
     response = client.post(
         "/api/v1/add",
         files=_multipart(kb),
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "http://localhost"},
     )
 
     assert response.status_code == 400

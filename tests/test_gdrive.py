@@ -974,9 +974,9 @@ def test_google_stub_sdk_constructs_paginates_and_downloads(tmp_path, monkeypatc
 
     found = backend.list_objects()
     assert [item.identity for item in found] == [
-        "gdrive://root-folder/sub/deep.pdf",
-        "gdrive://root-folder/notes.txt",
-        "gdrive://root-folder/extra.txt",
+        "gdrive://root-folder/file-3",
+        "gdrive://root-folder/file-1",
+        "gdrive://root-folder/file-2",
     ]
     assert [item.locator for item in found] == ["file-3", "file-1", "file-2"]
     assert [call.get("pageToken") for call in service.list_calls] == [None, "t2", None]
