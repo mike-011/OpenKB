@@ -528,7 +528,9 @@ def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
 # Control facts for the context-recall (fact retention) group — one entry per
 # atomic fact (Summarization Content Units / FActScore style). ``needles`` are
 # alternates: a fact matches when ONE needle's tokens all occur in the SAME
-# sentence. Word needles match by prefix (>=2 chars), numbers/times exactly.
+# sentence. Word needles match by prefix (>=2 chars), numbers/times/dotted-quad
+# addresses exactly. Every fact must match its own fixture — enforced by
+# ``tests/test_model_suite.py::TestDottedQuadFacts`` (#217).
 FACTS: list[dict[str, Any]] = [
     {"id": "ip-monitor", "src": "server-setup.md", "needles": [["192.168.0.137"]]},
     {"id": "disk-15", "src": "server-setup.md", "needles": [["15", "gib"]]},
@@ -651,6 +653,12 @@ UNIT_SYNONYMS: dict[str, str] = {
 }
 
 
+# A dotted-quad address is atomic — one token and an exact needle part, like
+# numbers/times (#217: splitting 192.168.0.137 into four number tokens made
+# the ip-monitor fact unmatchable).
+DOTTED_QUAD = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+
+
 def normalize_tokens(text: str) -> list[str]:
     """NFKC + lowercase + canonical units/dates/times -> comparable tokens."""
     import unicodedata
@@ -661,14 +669,14 @@ def normalize_tokens(text: str) -> list[str]:
     text = re.sub(r"\b(\d{4})-(\d{2})-(\d{2})\b", r" \1 \2 \3 ", text)
     text = _MONTH_DATE_RE.sub(_month_to_number, text)
     # Polish diacritics stay inside word tokens («okrąg», «podręcznik») so
-    # PL needles match whole words (#79).
-    tokens = re.findall(r"[a-ząćęłńóśżźа-яёіїєґ']+|\d+(?::\d+)?", text)
+    # PL needles match whole words (#79). Dotted quads stay one token (#217).
+    tokens = re.findall(rf"[a-ząćęłńóśżźа-яёіїєґ']+|{DOTTED_QUAD.pattern}|\d+(?::\d+)?", text)
     return [UNIT_SYNONYMS[t] if t in UNIT_SYNONYMS else t for t in tokens]
 
 
 def needle_matches(tokens: list[str], needle: list[str]) -> bool:
     for part in needle:
-        if part.isdigit() or ":" in part:
+        if part.isdigit() or ":" in part or DOTTED_QUAD.fullmatch(part) is not None:
             if part not in tokens:
                 return False
         elif not any(part in t for t in tokens):

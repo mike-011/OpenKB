@@ -48,7 +48,8 @@ name counts only in date position, directly beside a number; the modal "may"
 never becomes a 5), times
 (02:00 = 2:00); a fact matches when its tokens sit inside ONE sentence;
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
-tokens like «щопʼятниці»); a page citation matches the file stem as a whole
+tokens like «щопʼятниці»); dotted-quad addresses stay ONE token and match
+exactly, like numbers (192.168.0.137 ≠ 192.168.0.1); a page citation matches the file stem as a whole
 page name (wikilink, path or bare mention) — a stem inside a longer name
 (`backup-rotation-policy`) is not a citation; scoring reads the CLI's stdout
 only — log noise on stderr never flips a verdict; the add step is judged by
@@ -97,5 +98,7 @@ the leaderboard table is `docs/local-llm/README.md` — including the
 **Hallucination** column (canary N/M, 0 best; `--groups` defaults to
 `tools,pipeline,context-recall,canary`).
 
-Harness self-tests: `tests/test_model_suite.py` (mocked transport),
-`tests/test_canary.py` (hallucination judge).
+Harness self-tests: `tests/test_model_suite.py` (mocked transport) — including
+one fixture self-check per control fact: a fact that cannot match its own
+source fixture can never be retained (#217) — and `tests/test_canary.py`
+(hallucination judge).
