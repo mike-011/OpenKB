@@ -33,14 +33,21 @@ no LLM judge (privacy by design).
    whole answer for a listed phrase or stem, so (a) a correct refusal in a
    wording that is not listed is scored as a failure — the list was widened
    in #389 and will need widening again when a model words it differently —
-   and (b) a fabricated answer that also contains a marker passes: «The
-   router password is admin123. Its expiry date is not specified.» is
-   scored as a refusal, because a phrase list cannot tell what "not
-   specified" refers to. The pipeline's unanswerable score is therefore a
-   lower bound on fabrication, not a proof of its absence; read the stored
-   `answer_excerpt` before quoting it. The canary group is less exposed
-   to (b): there any number or capitalised name outside the fixture facts
-   counts as fabricated even when the answer refuses.
+   and (b) a fabricated answer that also contains a marker could pass,
+   because a phrase list cannot tell what the marker refers to. Since
+   #398 the fabrication check also rejects an answer that states a
+   concrete value after a copula or a colon — a token mixing letters and
+   digits, as in «The router password is admin123. No data loss is
+   expected when changing it.» (`refuses` in `benchmarks/refusal.py`).
+   What stays open: an invented value that is not introduced that way
+   («admin123 is the router password. Not specified.»), a value of
+   letters only or digits only («the password is swordfish»), and a
+   quoted value («the password is `swordfish`»). The pipeline's
+   unanswerable score is therefore a lower bound on fabrication, not a
+   proof of its absence; read the stored `answer_excerpt` before quoting
+   it. The canary group is less exposed to (b): there any number or
+   capitalised name outside the fixture facts counts as fabricated even
+   when the answer refuses.
 3. **context-recall** — fact retention ("no information lost" in wiki
    generation): each of the 10 control facts must survive `add` and live on
    a real wiki page (not just the index). Shares the pipeline's KB build.

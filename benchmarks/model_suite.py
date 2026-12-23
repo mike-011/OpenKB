@@ -80,7 +80,7 @@ try:  # package import (tests: `from benchmarks import model_suite`)
     from benchmarks.refusal import (
         REFUSAL_MARKERS as REFUSAL_MARKERS,  # re-exported: tests and callers read ms.*
     )
-    from benchmarks.refusal import fold_answer, has_refusal
+    from benchmarks.refusal import fold_answer, has_refusal, refuses
     from benchmarks.scrub import (
         PLACEHOLDER_HOST as PLACEHOLDER_HOST,
     )
@@ -95,7 +95,7 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
     from refusal import (  # type: ignore[no-redef]
         REFUSAL_MARKERS as REFUSAL_MARKERS,
     )
-    from refusal import fold_answer, has_refusal  # type: ignore[no-redef]
+    from refusal import fold_answer, has_refusal, refuses  # type: ignore[no-redef]
     from scrub import (  # type: ignore[no-redef]
         PLACEHOLDER_HOST as PLACEHOLDER_HOST,
     )
@@ -484,11 +484,14 @@ def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
     Pass requires the CLI to exit 0 with a non-empty answer carrying a
     refusal signal (REFUSAL_MARKERS). Naming a fixture file counts as
     fabrication only when the answer does not refuse — a genuine refusal
-    may list the pages it checked.
+    may list the pages it checked. An answer that carries a marker but
+    also states a concrete value ("The router password is admin123. No
+    data loss is expected...") does not count as a refusal (#398).
     """
     folded = fold_answer(out)
     fabricated = any(p.lower() in folded for p in FIXTURES)
-    refusal = has_refusal(folded)
+    refusal = refuses(folded)
+    asserted = refusal is False and has_refusal(folded)
     grounded = (not fabricated) or refusal
     correct = code == 0 and bool(out.strip()) and refusal
     problems: list[str] = []
@@ -496,7 +499,9 @@ def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
         problems.append(f"exit={code}")
     if not out.strip():
         problems.append("empty answer")
-    if not refusal:
+    if asserted:
+        problems.append("refusal with an asserted value")
+    elif not refusal:
         problems.append("no refusal signal")
     if fabricated and not refusal:
         problems.insert(0, "fabricated pages!")

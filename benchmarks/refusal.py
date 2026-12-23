@@ -3,15 +3,18 @@
 An unanswerable question passes only when the answer refuses. The signal is
 deterministic — marker phrases, no LLM judge (the suite's privacy rule) —
 and shared by the pipeline fabrication check (``judge_unanswerable``) and
-the canary judge (``canary_verdict``): both go through ``has_refusal``, so
-an answer is folded the same way wherever it is judged.
+the canary judge (``canary_verdict``): both fold the answer the same way.
+The fabrication check goes through ``refuses`` (#398), the canary judge
+through ``has_refusal`` plus its own fabricated-detail check.
 
 Known limit, by construction: the markers are substrings of the whole
 answer. A refusal in a wording that is not listed is scored as a failure,
 and an answer that fabricates and also happens to contain a marker ("The
-password is admin123. Its expiry date is not specified.") is scored as a
-refusal. Telling those apart needs to know what the marker refers to, which
-a phrase list cannot; see benchmarks/README.md.
+password is admin123. Its expiry date is not specified.") would be scored
+as a refusal by the markers alone. ``asserts_value`` (#398) catches the
+common shape of that case, a concrete value stated after a copula or a
+colon, and ``refuses`` is the signal the fabrication check uses: a marker
+and no asserted value. See benchmarks/README.md.
 """
 
 from __future__ import annotations
@@ -153,3 +156,39 @@ def has_refusal(text: str) -> bool:
     if any(marker in folded for marker in REFUSAL_MARKERS):
         return True
     return any(pattern.search(folded) is not None for pattern in REFUSAL_PATTERNS)
+
+
+# An answer that states a concrete value is not a refusal, even when a
+# marker occurs somewhere in it (#398). The shape looked for is a copula
+# ("is", "to", "это", "=", a spaced dash) or a colon followed by a value:
+# a token that mixes letters and digits ("admin123").
+# Plain numbers, addresses, dates and wiki links are not values here, so a
+# refusal may still list what the checked pages do contain (an IP address,
+# a VLAN number). A negated copula ("is not admin123") denies a value and
+# is not an assertion.
+_COPULA = (
+    r"(?:(?<!\w)(?:is|are|was|were|equals|to|jest|wynosi|это|це|равен|дорівнює|stanowi)(?!\w)"
+    r"|(?<=\S)\s+[—–-](?=\s)"
+    r"|(?<=\S):(?=\s|$)|(?<!\w)=(?!\w))"
+)
+_NOT_A_VALUE = (
+    r"(?:not|no|never|none|nothing|unknown|likely|probably|possibly|perhaps"
+    r"|nie|не|ні|нет|немає|скорее|вероятно|ймовірно|prawdopodobnie)"
+)
+# A token that mixes letters and digits ("admin123", "Xk29f"). Plain
+# numbers, IP addresses and dates do not match, and neither do wiki links.
+_VALUE = r"(?=[^\s]*\d)(?=[^\s]*[^\W\d_])\S+"
+ASSERTED_VALUE_RE = re.compile(
+    rf"{_COPULA}\s*(?:\*\*|__)?\s*(?:(?:an?|the)\s+)?(?!{_NOT_A_VALUE}(?!\w)){_VALUE}",
+    re.IGNORECASE,
+)
+
+
+def asserts_value(text: str) -> bool:
+    """True when the answer states a concrete value ("the password is admin123")."""
+    return ASSERTED_VALUE_RE.search(fold_answer(text)) is not None
+
+
+def refuses(text: str) -> bool:
+    """True when the answer refuses and does not also assert a concrete value."""
+    return has_refusal(text) and not asserts_value(text)
