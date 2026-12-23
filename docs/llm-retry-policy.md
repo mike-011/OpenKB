@@ -66,7 +66,7 @@ above:
 ## Out of scope
 
 Retries that are not LLM provider calls keep their own budgets:
-the Ollama tool-call adapter (`ollama_adapter.run_with_retry`, behavioral
+the Ollama tool-call adapter (`ollama_adapter.arun_with_retry`, behavioral
 corrections over one shared attempt pool — see
 `docs/ollama_no_tools_retry.md`), connector sync (`connectors.TransientError`),
 crash-safe mutation (`mutation.py` rollback re-attempts) and the PageIndex
