@@ -6,12 +6,15 @@ OneDrive and a knowledge base with a working LLM (sync compiles the document).
 
 ## Secret handling — read first
 
-- The client secret and the refresh token live only in `<kb>/.env`.
+- The client secret and the refresh token live only in `<kb>/.env`. The same
+  file may hold your LLM API key.
 - Never commit that file, never paste its content into an issue, pull request,
   card, chat or log excerpt.
 - Do not type a secret as a command argument or `export` it: shell history and
   the process list would keep it. Enter it with a text editor.
-- When reporting, give the step number, pass/fail and the `AADSTS` code. Do not
+- When reporting, give the step number, pass/fail, the `Error:` line from the
+  terminal and, if Microsoft's error page shows one, the `AADSTS` code (OpenKB
+  itself does not print it). Do not
   copy the sign-in URL, the browser address bar, screenshots that show IDs, or
   the Directory (tenant) ID and Application (client) ID.
 
@@ -23,7 +26,7 @@ OneDrive and a knowledge base with a working LLM (sync compiles the document).
 | 1a | **checkpoint:** the portal accepts `http://localhost:7567/callback` under **Web** | accepted as typed / changed / refused |
 | 2 | client secret created, value copied | pass / fail |
 | 3 | `.env` in place, not tracked by git | pass / fail |
-| 4 | browser sign-in and consent | pass / fail, `AADSTS` code |
+| 4 | browser sign-in and consent | pass / fail, `Error:` line, `AADSTS` code |
 | 5 | first sync | the summary line |
 | 6 | second sync skips the unchanged file | the summary line |
 | 7 | cleanup done | pass / fail |
@@ -75,8 +78,19 @@ print `.env` before you continue.
 
 ## 4. Sign in
 
-In OneDrive, create `Documents/Papers` and put one small non-sensitive file in
-it. Then, from the knowledge base directory:
+In OneDrive, create a **new** folder `Documents/Papers` holding exactly one
+small non-sensitive `.md` or `.pdf` file and no subfolders: everything in it is
+downloaded and sent to the LLM. If the folder already exists, create another
+empty one and use its path in `--path`.
+
+Other settings can override `<kb>/.env`. Both commands must print nothing:
+
+```bash
+env | cut -d= -f1 | grep '^OPENKB_'
+grep -o 'OPENKB_ONEDRIVE_[A-Z_]*' ~/.config/openkb/.env 2>/dev/null
+```
+
+Then, from the knowledge base directory:
 
 ```bash
 openkb source add onedrive --name papers --path "Documents/Papers"
@@ -87,13 +101,17 @@ Expected, in order:
 1. `Open this URL to sign in:` followed by a URL, and a browser opens.
 2. Microsoft sign-in, then a consent screen asking to read your files.
 3. The browser is sent to `localhost:7567/callback` and shows
-   `OpenKB sign-in complete. You can close this window.`
-4. The command ends without `Error:`.
+   `OpenKB sign-in complete. You can close this window.` This page also appears
+   when consent is refused, so it proves only that the redirect arrived.
+4. The terminal prints
+   ``Binding `papers` saved (onedrive://Documents/Papers/).`` This line decides
+   the step.
 
 The browser must run on the same machine: OpenKB listens on `127.0.0.1` port
 7567 only, and waits 300 seconds. `Sign-in port 7567 is already in use` means
 another sign-in is still running. An error page from Microsoft instead of the
-consent screen carries an `AADSTS` code: record the code only.
+consent screen carries an `AADSTS` code: record the code only. If a network
+failure prints a traceback, report only its last line.
 
 ## 5. Sync
 
@@ -115,9 +133,11 @@ stored refresh token: no browser must open.
 3. Revoke the app's access to your account (personal account: account settings →
    apps with access; work account: **My Apps**).
 4. Delete `<kb>/.env`. It also holds the refresh token written by step 4.
+5. Remove any editor backup of `.env`, and clear the `localhost:7567/callback`
+   entry from the browser history.
 
 ## Reporting
 
 Post the record sheet as a comment on #174. On failure add the command, the
-`AADSTS` code and the last error line **after reading it**: remove anything that
+`AADSTS` code if Microsoft's page showed one, and the last error line **after reading it**: remove anything that
 looks like an ID, token, code or URL with a query string.
