@@ -6,10 +6,10 @@ tests: no network, no Telegram, no GitHub.
 
 Message shapes (letter-exact, Telegram HTML parse_mode):
 
-    🆕 New issue:                   🔀 Status change:
-    <a href="<url>">#<N> <title></a>   <a href="<url>">#<N> <title></a>
-                                    (empty line)
-                                    <emoji> <old column> -> <emoji> <new column>
+    🆕 New issue:                         🔀 Status change:
+    <a href="<url>">#<N> <title></a>      <a href="<url>">#<N> <title></a>
+    (empty line)                          (empty line)
+    ⚪ no status (or <emoji> <column>)    <emoji> <old column> -> <emoji> <new column>
 
     ⚠️ Repo idle 45+ days
     Scheduled workflows auto-disable at 60 days of inactivity!
