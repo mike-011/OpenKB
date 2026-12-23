@@ -127,13 +127,16 @@ that repo's default branch) through `scripts/state_repo.py` (unit-tested by
 
 - **restore** (every run, dry runs included): `GET …/contents/…` of the state
   file. No file there = a **baseline** run (silent state initialization);
-- **save** (only on success, never on dry runs): `PUT …/contents/…` — create
+- **save** (whenever the job produced state and this is not a dry run,
+  **including after a failed notify step**): `PUT …/contents/…` — create
   or update (the blob `sha` of the current file rides along on updates), one
-  timestamped commit per tick as a free audit trail. A failed run keeps the
-  old state, so the next tick re-delivers its batch (at-least-once; a
-  duplicate message after a partial failure is preferred over a silently
-  dropped move). Dry runs (`workflow_dispatch` input `dry_run`) print
-  messages and never touch Telegram or state.
+  timestamped commit per tick as a free audit trail. The state file advances
+  **per delivered message** (#204): the script records each move the moment
+  its message lands, so a failure on message *k* leaves 1..*k*−1 recorded and
+  the next tick resumes at *k* — no duplicate re-sends, no dropped moves. Once
+  the whole batch is delivered the run records the full new snapshot. Dry runs
+  (`workflow_dispatch` input `dry_run`) print messages and never touch
+  Telegram or state.
 
 Why not `actions/cache`: cache entries created on `main` are **restorable by
 pull request workflows**, and the snapshot carries every board item's title
@@ -157,6 +160,16 @@ repository as well.
 **First run without state = silent baseline initialization** — no
 notifications of any kind (including the idle warning); the run just records
 the current board.
+
+## Send retries (#204)
+
+Each `sendMessage` is attempted up to **3 times** on transient failures:
+HTTP 429 waits exactly the server's `retry_after` (capped at 120 s so one
+flood wait cannot pin the job), HTTP 5xx and network errors wait 2 s between
+attempts. Permanent errors (other 4xx — bad chat id, parse error) fail
+immediately without retries. When the attempts run out, the run ends red
+with the per-message state already saved — the next tick (≤ 15 min later)
+resumes the batch at the first undelivered message.
 
 ## Inactivity guard
 
