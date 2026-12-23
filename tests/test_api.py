@@ -5,18 +5,25 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
 from openkb.api import create_app
 
 
-def _client(monkeypatch, token: str | None = "secret") -> TestClient:
+def _client(
+    monkeypatch, token: str | None = "secret", *, raise_server_exceptions: bool = True
+) -> TestClient:
     if token is None:
         monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
-    return TestClient(create_app(), base_url="http://localhost")
+    return TestClient(
+        create_app(),
+        base_url="http://localhost",
+        raise_server_exceptions=raise_server_exceptions,
+    )
 
 
 def _auth(token: str = "secret") -> dict[str, str]:
@@ -830,6 +837,47 @@ def test_sessions_load_rejects_path_traversal_id(monkeypatch, kb_dir):
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    "session_id",
+    ["../../etc/passwd", "/abs/path", "a b", "a%2fb", "x" * 65, ""],
+)
+def test_chat_rejects_invalid_session_id(monkeypatch, kb_dir, stream, session_id):
+    """Regression (#239): POST /api/v1/chat must answer 422 for a session_id
+    that cannot name a session file, like sessions/load and sessions/delete,
+    instead of letting the ValueError from _session_file escape (500)."""
+    client = _client(monkeypatch, raise_server_exceptions=False)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    def no_agent(*args, **kwargs):
+        raise AssertionError("an invalid session_id must not reach the agent")
+
+    monkeypatch.setattr("openkb.api_helpers.build_chat_session_agent", no_agent)
+
+    response = client.post(
+        "/api/v1/chat",
+        json={"kb": kb, "message": "Hi", "session_id": session_id, "stream": stream},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 422
+
+
+def test_chat_null_session_id_starts_new_session(monkeypatch, kb_dir):
+    """A null session_id still means "new session" after the #239 validation."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    response = client.post(
+        "/api/v1/chat",
+        json={"kb": kb, "message": "Hi", "session_id": None, "stream": True},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert _events_from_sse(response.text)[0]["event"] == "start"
 
 
 def test_list_endpoint_returns_empty_inventory(monkeypatch, kb_dir):
