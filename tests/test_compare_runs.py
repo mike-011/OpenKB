@@ -165,6 +165,75 @@ class TestControlFacts:
         assert diff["flips"]["context_recall"] == {"gained": ["ip-monitor"], "lost": []}
 
 
+class TestCoverage:
+    def test_candidate_without_two_groups_fails_strict(self, tmp_path: Path) -> None:
+        """Review repro D4: tools 13 -> 0 and pipeline 22 -> 0 by not running them."""
+        after = _published()
+        del after["groups"]["pipeline"]
+        del after["groups"]["tools"]
+        diff = cr.compare(_published(), after)
+        assert diff["missing_groups"] == ["tools", "pipeline"]
+        assert diff["coverage"]["tools"] == {
+            "baseline": 14,
+            "candidate": 0,
+            "shared": 0,
+            "missing": 14,
+            "added": 0,
+        }
+        assert len(diff["missing_items"]["pipeline"]) == 26
+        assert diff["flips"]["pipeline"] == {"gained": [], "lost": []}
+        assert diff["verdict"] == "not-comparable"
+        cand = tmp_path / "cand.json"
+        cand.write_text(json.dumps(after), encoding="utf-8")
+        args = ["--baseline", str(PUBLISHED), "--candidate", str(cand), "--strict"]
+        assert cr.main(args) == 1
+
+    def test_dropping_the_failing_questions_is_named_not_skipped(self) -> None:
+        after = _published()
+        pipe = after["groups"]["pipeline"]
+        dropped = [q["q"] for q in pipe["queries"] if not q["pass"]]
+        assert len(dropped) == 4
+        pipe["queries"] = [q for q in pipe["queries"] if q["pass"]]
+        pipe["total"] = len(pipe["queries"])
+        diff = cr.compare(_published(), after)
+        assert diff["scores"]["pipeline"]["candidate"]["pct"] == 100.0
+        assert diff["flips"]["pipeline"] == {"gained": [], "lost": []}
+        assert len(diff["missing_items"]["pipeline"]) == 4
+        assert diff["verdict"] == "suspicious"
+        report = cr._render(diff)
+        for question in dropped:
+            assert question in report
+
+    def test_items_added_in_the_candidate_are_listed(self) -> None:
+        """A longer item set changes the denominator; it must not pass unnoticed."""
+        after = _published()
+        tools = after["groups"]["tools"]
+        tools["scenarios"].append({"id": "t99-en-extra", "lang": "en", "pass": True, "turns": []})
+        tools["score"] += 1
+        tools["total"] += 1
+        diff = cr.compare(_published(), after)
+        assert diff["added_items"] == {"tools": ["t99-en-extra"]}
+        assert diff["coverage"]["tools"]["added"] == 1
+        assert diff["flips"]["tools"] == {"gained": [], "lost": []}
+        assert diff["verdict"] == "suspicious"
+        assert "t99-en-extra" in cr._render(diff)
+
+    def test_group_added_in_the_candidate_is_reported_and_loses_nothing(self) -> None:
+        after = _published()
+        after["groups"]["canary"] = _canary_group([_canary_row("c01")])
+        diff = cr.compare(_published(), after)
+        assert diff["added_groups"] == ["canary"]
+        assert diff["missing_groups"] == []
+        assert diff["verdict"] == "comparable"
+        assert "only in the candidate" in cr._render(diff)
+
+    def test_identical_runs_report_full_coverage(self) -> None:
+        diff = cr.compare(_published(), _published())
+        assert diff["missing_items"] == {} and diff["added_items"] == {}
+        assert diff["coverage"]["pipeline"]["shared"] == 26
+        assert diff["coverage"]["context_recall"]["shared"] == 10
+
+
 def _canary_row(cid: str, *, unanswerable: bool = False, ok: bool = True, **over) -> dict:
     """One canary question as ``canary_verdict`` in model_suite.py writes it."""
     row = {

@@ -204,30 +204,60 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         }
         unexpected += details[CANARY]["gained"] + details[CANARY]["lost"] + newly
 
-    # An item that is in the baseline and absent from the candidate is not a
-    # flip — it is a hole. A shorter eval set, a group that failed to run and a
-    # dropped control fact all look the same here, and treating them as "no
-    # change" would let a run pass as comparable after losing evidence (#377).
+    # An item on one side only is not a flip — it is a hole in the coverage. A
+    # shorter eval set, a group that failed to run and a dropped control fact all
+    # look the same here, and treating them as "no change" would let a run pass
+    # as comparable after losing evidence (#377). An item only the candidate has
+    # changes the group's denominator, so it is named as well.
     holes: dict[str, list[str]] = {}
+    added: dict[str, list[str]] = {}
+    coverage: dict[str, dict[str, int]] = {}
+    groups_missing: list[str] = []
+    groups_added: list[str] = []
     for name, before, after in (
         ("tools", b_tools, c_tools),
         ("pipeline", b_pipe, c_pipe),
         ("context_recall", b_recall, c_recall),
         (CANARY, b_canary, c_canary),
     ):
+        if name not in group_names:
+            continue
         missing = sorted(set(before) - set(after))
+        extra = sorted(set(after) - set(before))
         if missing:
             holes[name] = missing
-    groups_missing = [
-        name
-        for name in group_names
-        if (bg.get(name) or {}).get("total") and not (cg.get(name) or {}).get("total")
-    ]
+        if extra:
+            added[name] = extra
+        coverage[name] = {
+            "baseline": len(before),
+            "candidate": len(after),
+            "shared": len(set(before) & set(after)),
+            "missing": len(missing),
+            "added": len(extra),
+        }
+        in_baseline = bool(before) or bool(_score(bg, name)[1])
+        in_candidate = bool(after) or bool(_score(cg, name)[1])
+        if in_baseline and not in_candidate:
+            groups_missing.append(name)
+        elif in_candidate and not in_baseline:
+            groups_added.append(name)
+
+    # Verdict for a changed item set. A group the baseline has and the candidate
+    # lacks is a different series (not-comparable). Single items missing or added
+    # inside a group both runs have leave the shared items comparable but make the
+    # group score a different fraction, so they are "suspicious". A group only the
+    # candidate has loses nothing and is reported without changing the verdict.
+    partial = {
+        group: items
+        for part in (holes, added)
+        for group, items in part.items()
+        if group not in groups_missing and group not in groups_added
+    }
 
     verdict = "comparable"
     if any(not m["same"] for m in meta.values()) or groups_missing:
         verdict = "not-comparable"
-    elif unexpected or holes:
+    elif unexpected or partial:
         verdict = "suspicious"
 
     return {
@@ -240,8 +270,11 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         "fabricated": {"before": fabricated_before, "after": fabricated_after},
         "canary": canary,
         "unexpected_changes": sorted(set(unexpected)),
+        "coverage": coverage,
         "missing_items": holes,
         "missing_groups": groups_missing,
+        "added_items": added,
+        "added_groups": groups_added,
         "latency_s_median": {"baseline": _latency(b_pipe), "candidate": _latency(c_pipe)},
         "verdict": verdict,
     }
@@ -322,20 +355,35 @@ def _render(diff: dict[str, Any]) -> str:
         ]
         lines += [f"- {item}" for item in diff["unexpected_changes"]]
 
-    if diff.get("missing_items") or diff.get("missing_groups"):
+    lines += ["", "## Coverage", ""]
+    for group, cov in diff["coverage"].items():
+        lines.append(
+            f"- **{group}** — baseline {cov['baseline']}, candidate {cov['candidate']}, "
+            f"in both {cov['shared']}"
+        )
+    if diff["missing_items"] or diff["missing_groups"]:
         lines += [
-            "",
-            "## Missing evidence",
             "",
             "Present in the baseline and absent from the candidate — a shorter eval set, "
             "a group that did not run, or a dropped control fact. None of these is 'no change':",
             "",
         ]
-        for group, items in (diff.get("missing_items") or {}).items():
+        for group in diff["missing_groups"]:
+            lines.append(f"- group **{group}** has no results at all in the candidate")
+        for group, items in diff["missing_items"].items():
             lines.append(f"- **{group}** — {len(items)} item(s) missing")
             lines += [f"  - {item}" for item in items]
-        for group in diff.get("missing_groups") or []:
-            lines.append(f"- group **{group}** has no results at all")
+    if diff["added_items"] or diff["added_groups"]:
+        lines += [
+            "",
+            "Present only in the candidate — the group score is a different fraction:",
+            "",
+        ]
+        for group in diff["added_groups"]:
+            lines.append(f"- group **{group}** is only in the candidate (nothing to compare)")
+        for group, items in diff["added_items"].items():
+            lines.append(f"- **{group}** — {len(items)} item(s) only in the candidate")
+            lines += [f"  - {item}" for item in items]
 
     lines += ["", "## Verdict", ""]
     verdict = diff["verdict"]
@@ -343,12 +391,13 @@ def _render(diff: dict[str, Any]) -> str:
         lines.append("Comparable: environment matches and every flip is explained by the judge.")
     elif verdict == "suspicious":
         lines.append(
-            "Suspicious: flips outside the judge's reach — attribute them before publishing."
+            "Suspicious: flips outside the judge's reach, or items present on one side "
+            "only — attribute them before publishing."
         )
     else:
         lines.append(
-            "Not comparable: model, context window or harness SHA differ; "
-            "this is a different series."
+            "Not comparable: model, context window or harness SHA differ, or a group "
+            "of the baseline has no results in the candidate; this is a different series."
         )
     return "\n".join(lines) + "\n"
 

@@ -103,6 +103,20 @@ a verdict:
 - **not-comparable** — a different model, context window or harness SHA; that
   is a new series, not a delta.
 
+Missing data is never "no change". The report has a **Coverage** section and
+`diff.json` carries `coverage`, `missing_items`, `missing_groups`, `added_items`
+and `added_groups`, each listing items by name:
+
+| what differs between the item sets | verdict |
+|---|---|
+| a group of the baseline has no results in the candidate | `not-comparable` |
+| single items missing from, or added to, a group both runs have | `suspicious` |
+| a group only the candidate has (e.g. `canary` was not run before) | reported, verdict unchanged |
+
+An item on one side only is never counted as a flip. The optional `canary`
+group is compared whenever either run carries it: score row, per-item flips and
+the hallucination count before and after.
+
 `--strict` turns "suspicious" and "not-comparable" into a non-zero exit, for CI.
 
 Tests: `tests/test_compare_runs.py`.
