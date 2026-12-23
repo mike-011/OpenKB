@@ -75,10 +75,14 @@ RUN_COUNT_FIELD = {
 }
 RUNS_FIELD = "runs"
 
-# Metadata that must match for a comparison to mean anything. A different model
-# or context window is a different series, not a delta. The harness SHA is not
-# in this list: it decides what a flip may be attributed to (see _harness).
-_STRICT_META = ("model", "ctx")
+# Metadata that must match for a comparison to mean anything. A different model,
+# context window, serving stack or sampling setup is a different series, not a
+# delta. ``temperature`` / ``seed`` / ``repeat`` arrived with the repeat protocol:
+# absent on both sides is a match (the published runs predate them), recorded on
+# one side only is a difference. Not gated: ``api_base`` (masked before it is
+# stored, so it says nothing), the label, and the harness SHA, which decides
+# what a flip may be attributed to instead (see _harness).
+_STRICT_META = ("model", "ctx", "provider", "temperature", "seed", "repeat")
 
 HARNESS_RULE = {
     "identical": "harness identical: no flip can be attributed to the judge",
@@ -260,7 +264,8 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         meta[key] = {
             "baseline": baseline.get(key),
             "candidate": candidate.get(key),
-            "same": baseline.get(key) == candidate.get(key),
+            "same": (key in baseline) == (key in candidate)
+            and baseline.get(key) == candidate.get(key),
             "gate": key in _STRICT_META,
         }
 
@@ -555,8 +560,8 @@ def _render(diff: dict[str, Any]) -> str:
     verdict = diff["verdict"]
     if verdict == "comparable":
         lines.append(
-            f"Comparable: model and settings match, the item sets match, and no change is "
-            f"left unexplained ({diff['attribution_rule']})."
+            "Comparable: model, provider and settings match, the item sets match, "
+            f"and no change is left unexplained ({diff['attribution_rule']})."
         )
     elif verdict == "suspicious":
         lines.append(
@@ -565,8 +570,9 @@ def _render(diff: dict[str, Any]) -> str:
         )
     else:
         lines.append(
-            "Not comparable: model or settings differ, or a group of the baseline has "
-            "no results in the candidate; this is a different series."
+            "Not comparable: model, context window, provider or sampling settings "
+            "(temperature, seed, repeat) differ, or a group of the baseline has no "
+            "results in the candidate; this is a different series."
         )
     return "\n".join(lines) + "\n"
 

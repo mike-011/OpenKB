@@ -96,12 +96,20 @@ It writes `diff.json` (machine-readable) and `report.md` (human-readable) with
 per-group score deltas, item flips, the fabrication check before and after, and
 a verdict:
 
-- **comparable** — model and context window match, the item sets match, and no
-  change is left unexplained;
+- **comparable** — model, context window, provider and sampling settings match,
+  the item sets match, and no change is left unexplained;
 - **suspicious** — something moved that the judge does not explain, or single
   items are present on one side only. Attribute it before publishing;
-- **not-comparable** — a different model or context window, or a group of the
-  baseline with no results in the candidate; that is a new series, not a delta.
+- **not-comparable** — a different model, context window, provider or sampling
+  setting, or a group of the baseline with no results in the candidate; that is
+  a new series, not a delta.
+
+The metadata that must match is `model`, `ctx`, `provider`, `temperature`,
+`seed` and `repeat`. The last three arrived with the repeat protocol: absent on
+both sides is a match (the published runs predate them); recorded on one side
+only is a difference — so a single-pass run against a `--repeat N` run is read
+and diffed correctly but is `not-comparable`. `api_base` is not compared (it is
+masked before it is stored) and neither is the label.
 
 What "explained" means depends on the harness, because the judge lives in it.
 `harness_sha` is reported and is **not** a gate:

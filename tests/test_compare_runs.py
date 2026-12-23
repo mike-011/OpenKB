@@ -441,6 +441,60 @@ class TestCoverage:
         assert diff["coverage"]["context_recall"]["shared"] == 10
 
 
+class TestComparabilityGate:
+    def test_different_provider_is_a_different_series(self) -> None:
+        after = _published()
+        after["provider"] = "openai"
+        diff = cr.compare(_published(), after)
+        assert diff["meta"]["provider"]["same"] is False
+        assert diff["verdict"] == "not-comparable"
+
+    @pytest.mark.parametrize(("key", "value"), [("temperature", 0.7), ("seed", 42), ("repeat", 5)])
+    def test_different_sampling_settings_are_a_different_series(
+        self, key: str, value: float
+    ) -> None:
+        after = _repeat_run()
+        after[key] = value
+        diff = cr.compare(_repeat_run(), after)
+        assert diff["meta"][key] == {
+            "baseline": _repeat_run()[key],
+            "candidate": value,
+            "same": False,
+            "gate": True,
+        }
+        assert diff["verdict"] == "not-comparable"
+        assert f"`{key}`" in cr._render(diff)
+
+    def test_settings_absent_on_both_sides_do_not_block(self) -> None:
+        """The published files predate temperature / seed / repeat."""
+        diff = cr.compare(_published(), _published())
+        for key in ("temperature", "seed", "repeat"):
+            assert diff["meta"][key]["same"] is True
+        assert diff["verdict"] == "comparable"
+
+    @pytest.mark.parametrize("repeat_side", ["baseline", "candidate"])
+    def test_setting_recorded_on_one_side_only_counts_as_different(self, repeat_side: str) -> None:
+        old, new = _published(), _repeat_run()
+        diff = cr.compare(*((new, old) if repeat_side == "baseline" else (old, new)))
+        for key in ("temperature", "seed", "repeat"):
+            assert diff["meta"][key]["same"] is False
+        assert diff["verdict"] == "not-comparable"
+
+    def test_explicit_null_is_not_the_same_as_a_recorded_value(self) -> None:
+        before, after = _repeat_run(), _repeat_run()
+        before["seed"] = None
+        del after["seed"]
+        assert cr.compare(before, after)["meta"]["seed"]["same"] is False
+
+    def test_masked_endpoint_and_label_are_not_gates(self) -> None:
+        after = _published()
+        after["api_base"] = "http://192.168.0.7:11434"
+        after["label"] = "rerun"
+        diff = cr.compare(_published(), after)
+        assert "api_base" not in diff["meta"]
+        assert diff["verdict"] == "comparable"
+
+
 def _fabricating(results: dict) -> list[str]:
     """Make the run fail every unanswerable question; return the item keys."""
     keys = []
