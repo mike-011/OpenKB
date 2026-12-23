@@ -74,6 +74,7 @@ only in board fields or internal chat.
      `scripts/commit_lint.py` (PR title + every commit of the PR; the
      ticket rule is skipped for dependency pull requests — the one
      documented exception, CONTRIBUTING.md "Dependency updates").
+     The merge result is linted again on push to `dev` and `main` (#165).
   5. **Evidence** — CI run link(s) and test counts from a real run, pasted
      into the PR (checklist: `.github/pull_request_template.md`). A claim
      without run output is not evidence.
