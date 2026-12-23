@@ -79,3 +79,30 @@ the leaderboard table is `docs/local-llm/README.md` — including the
 
 Harness self-tests: `tests/test_model_suite.py` (mocked transport),
 `tests/test_canary.py` (hallucination judge).
+
+## Comparing two runs
+
+A re-run only means something as a delta against the previous one. `compare_runs.py`
+reads two `results.json` files and reports what moved:
+
+```bash
+python benchmarks/compare_runs.py \
+    --baseline docs/local-llm/ollama/qwen3-14b-ctx32768/results.json \
+    --candidate runs/qwen3-14b-judge-fix/results.json \
+    --out runs/compare-qwen3-14b
+```
+
+It writes `diff.json` (machine-readable) and `report.md` (human-readable) with
+per-group score deltas, item flips, the fabrication check before and after, and
+a verdict:
+
+- **comparable** — model, context window and harness SHA match, and every flip
+  is explained by a judge change (the unanswerable question changing verdict);
+- **suspicious** — something moved that a judge fix cannot touch: a tool-call
+  scenario or a control fact. Attribute it before publishing;
+- **not-comparable** — a different model, context window or harness SHA; that
+  is a new series, not a delta.
+
+`--strict` turns "suspicious" and "not-comparable" into a non-zero exit, for CI.
+
+Tests: `tests/test_compare_runs.py`.
