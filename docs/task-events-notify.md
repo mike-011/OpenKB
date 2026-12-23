@@ -193,14 +193,16 @@ more recent of `pushedAt` / `updatedAt`):
 - Bot: same `@sysadminodua_bot` as the CI alerts. `TELEGRAM_BOT_TOKEN` is
   referenced only through the `secrets` context — never committed, printed
   or logged.
-- Board auth: `OPENKB_COMMON_PAT` — classic PAT (scopes `repo`, `project`,
-  `write:packages`, `delete:packages`), used **only** as the Authorization
-  header for GitHub GraphQL/REST inside the watcher job — the board/activity
-  queries and the state-repository contents API (`scripts/state_repo.py`).
-  It is never printed
-  or written anywhere; `GITHUB_TOKEN` alone cannot read Projects v2 (no
-  `project` scope). **Rotation note: the token expires 2027-12-09** — rotate
-  it before expiry and update the `OPENKB_COMMON_PAT` repository secret.
+- Board auth: `OPENKB_COMMON_PAT` — a **single-purpose** token for the watcher
+  job only (#249): `read:project` for the board queries, plus read/write
+  `contents` on the private state repository (`scripts/state_repo.py`, #228) —
+  for a classic PAT that means the `repo` scope. No `project` write and no
+  package scopes. It is used **only** as the Authorization header for GitHub
+  GraphQL/REST and is never printed or written anywhere; `GITHUB_TOKEN` alone
+  cannot read Projects v2. **Rotation note:** the token deployed before this
+  rule had wider, unverified scopes and expires **2027-12-09**; when the owner
+  replaces it, record the replacement's expiry date here and update the
+  `OPENKB_COMMON_PAT` repository secret.
 - Destination `chat_id` / `message_thread_id` come from repository secrets
   (`TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_TASKS` — the alerts group / TASKS
   topic) wired into both workflows' `env` blocks; the IDs live only in those
@@ -220,6 +222,9 @@ uv run --no-sync pytest tests/test_state_repo.py
 
 # unit: workflow shape (no sleeping chain, one job per run, triggers)
 uv run --no-sync pytest tests/test_board_watch_workflow.py
+
+# secret-surface guard: the board token must stay in board-watch.yml only
+uv run --no-sync pytest tests/test_workflow_secrets.py
 
 # manual watcher run, no Telegram traffic, state untouched
 gh workflow run "Board watch" --ref main -f dry_run=true
@@ -272,5 +277,13 @@ and its tests are removed; the workflow shape is pinned by
 The New issue message carries ONE status line (never a transition): the item's
 board column at send time with its color circle, or `⚪ no status` when the
 issue is not on the board yet or has no column yet (the owner: useful info
-too). The lookup is read-only (OPENKB_COMMON_PAT) and never blocks the
-notification: any lookup failure falls back to `⚪ no status`.
+too). The lookup is read-only and never blocks the notification: any lookup
+failure falls back to `⚪ no status`.
+
+**Dormant in the issues workflow for now (#249):** the `issues: [opened]` job
+is triggerable by anyone, so the board token is deliberately NOT injected
+there (least privilege), and the lookup code itself is currently dead — it
+always falls back to `⚪ no status` — with its own fix tracked separately
+(#203). Every new-issue notification therefore shows `⚪ no status` until
+both land; when the lookup works again, wire the single-purpose read-only
+token from "Configuration and secrets" back into that job's `env`.

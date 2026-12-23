@@ -77,9 +77,11 @@ jobs:
           set -euo pipefail
           python3 scripts/state_repo.py restore
 
-      # OPENKB_COMMON_PAT (classic PAT: repo + project scopes) authenticates
-      # GitHub GraphQL/REST in THIS job only -- never printed, never used
-      # elsewhere (owner rule). It expires 2027-12-09; rotate before that.
+      # OPENKB_COMMON_PAT (single-purpose token: `read:project` for the board
+      # and repo activity, plus contents read/write on the private state
+      # repository -- the restore/save steps) authenticates GitHub
+      # GraphQL/REST in THIS job only -- never printed, never used elsewhere
+      # (owner rule). Rotation/expiry notes: docs/task-events-notify.md.
       - name: Snapshot, diff and notify
         env:
           OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
