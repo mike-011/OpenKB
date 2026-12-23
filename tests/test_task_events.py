@@ -1060,9 +1060,9 @@ def test_main_new_issue_dry_run_reports_the_board_status(monkeypatch, capsys):
     )
     assert te.main(["new-issue", "--dry-run"]) == 0
     out = capsys.readouterr().out
-    assert f"\U0001f195 New issue:\n{ANCHOR_ONE}\n\n\U0001f7e2 Backlog" in out
-    assert "\u26aa no status" not in out
-    assert out.rstrip().endswith("\U0001f7e2 Backlog")
+    # A dry run prints the payload only; real runs never log bodies (#250).
+    payload = json.loads(out.split("dry-run payload:\n", 1)[1])
+    assert payload["text"] == f"\U0001f195 New issue:\n{ANCHOR_ONE}\n\n\U0001f7e2 Backlog"
 
 
 # --- entry points: main / send_message / graphql (#215) ---------------------

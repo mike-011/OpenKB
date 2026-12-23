@@ -108,6 +108,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from telegram_send import RETRY_AFTER_CAP as RETRY_AFTER_CAP  # noqa: E402
 from telegram_send import SEND_ATTEMPTS as SEND_ATTEMPTS  # noqa: E402
 from telegram_send import SEND_BACKOFF_SECONDS as SEND_BACKOFF_SECONDS  # noqa: E402
+from telegram_send import TELEGRAM_API as TELEGRAM_API  # noqa: E402
 from telegram_send import retry_delay as retry_delay  # noqa: E402
 from telegram_send import send_message as send_message  # noqa: E402
 
