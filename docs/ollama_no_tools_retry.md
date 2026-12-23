@@ -112,15 +112,19 @@ python -m pytest tests/ -q                          # 1643 passed, 1 skipped
 When all retries are exhausted and the model never called any tools, the
 adapter sanitizes the output before returning it to the user:
 
-- **Raw JSON** (e.g. `{"name": "read_file", ...}`) → replaced with a clear
-  message: *"I could not find relevant information in the knowledge base.
-  The available tools were not used successfully. Try rephrasing your
-  question or adding more documents."*
+- **Raw tool-call JSON** — output whose *whole* text parses as a JSON
+  object (e.g. `{"name": "read_file", ...}`) or a JSON array of tool-call
+  objects → replaced with a clear message: *"I could not find relevant
+  information in the knowledge base. The available tools were not used
+  successfully. Try rephrasing your question or adding more documents."*
 - **Empty output** (`""`) → same message
-- **Reasonable text** (e.g. "I cannot find relevant information") →
+- **Any other text** (e.g. "I cannot find relevant information") →
   returned as-is (it's a real answer, not raw JSON)
 
 This prevents users from seeing raw tool-call JSON in the query output.
+An answer is replaced only if it parses as tool-call JSON — text that
+merely *starts* with `[` or `{` (a `[[wikilink]]`, a `[1]` citation,
+brace-wrapped prose) is a real answer and is kept as-is (#197).
 
 ## Minimum Model Requirements
 
