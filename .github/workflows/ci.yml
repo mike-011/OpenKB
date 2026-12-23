@@ -31,6 +31,9 @@ jobs:
         with:
           persist-credentials: false
           # Full history: the commit lint below walks base..head (#164).
+          # tests/test_message_lint.py lints the PR's own commits
+          # (git log <base>..<head>), which needs the full history - the
+          # default shallow clone would make the commit lint vacuous.
           fetch-depth: 0
 
       # Commit discipline gate (#164): conventional subjects and a ticket
@@ -83,6 +86,12 @@ jobs:
 
       - name: Pytest
         run: uv run --no-sync pytest
+        env:
+          # tests/test_message_lint.py: on pull_request events lint the PR
+          # title and the PR's own commits. Both are empty outside PR events -
+          # the lint has already run at PR time, before anything can merge.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          COMMIT_RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
 
   # Contract tests against the REAL pinned dependency surface (tests/contract,
   # #227). The `check` job's dev+api install has no connector SDKs, so the
@@ -98,7 +107,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.10.2"
           enable-cache: true
