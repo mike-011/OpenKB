@@ -34,8 +34,13 @@ fictional domains, LAN 192.168.0.x) -- never this repo's real infrastructure.
 from __future__ import annotations
 
 import importlib.util
+import io
+import urllib.error
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "task_events.py"
 _spec = importlib.util.spec_from_file_location("task_events", _SCRIPT)
@@ -582,3 +587,171 @@ def test_state_roundtrip(tmp_path):
 
 def test_load_state_missing_file_is_baseline(tmp_path):
     assert te.load_state(tmp_path / "absent.json") is None
+
+
+# --- delivery resilience (#419): retries, pacing, incremental state ----------
+
+
+class _Resp:
+    """Minimal urlopen response stub (context manager + read)."""
+
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def read(self) -> bytes:
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _http_error(url: str, code: int, body: bytes) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(url, code, "err", {}, io.BytesIO(body))
+
+
+def test_send_message_retries_429_honoring_retry_after(monkeypatch):
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def fake_urlopen(request, timeout=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise _http_error(
+                request.full_url,
+                429,
+                b'{"ok":false,"error_code":429,"description":"Too Many '
+                b'Requests: retry after 7","parameters":{"retry_after":7}}',
+            )
+        return _Resp(b'{"ok":true,"result":{"message_id":42}}')
+
+    monkeypatch.setattr(te.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(te, "sleep", sleeps.append, raising=False)
+    body = te.send_message("fake-token", {"chat_id": "-1001234567890", "text": "x"})
+    assert body["result"]["message_id"] == 42
+    assert calls["n"] == 3
+    assert sleeps == [8, 8]  # retry_after + 1, twice
+
+
+def test_send_message_retries_connection_reset_then_succeeds(monkeypatch):
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def fake_urlopen(request, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+        return _Resp(b'{"ok":true,"result":{"message_id":7}}')
+
+    monkeypatch.setattr(te.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(te, "sleep", sleeps.append, raising=False)
+    body = te.send_message("fake-token", {"chat_id": "-1001234567890", "text": "x"})
+    assert body["result"]["message_id"] == 7
+    assert calls["n"] == 2
+    assert sleeps == [5.0]  # linear backoff: 5s * attempt 1
+
+
+def test_send_message_gives_up_after_bounded_attempts(monkeypatch):
+    calls = {"n": 0}
+
+    def fake_urlopen(request, timeout=None):
+        calls["n"] += 1
+        raise _http_error(
+            request.full_url,
+            429,
+            b'{"ok":false,"error_code":429,"parameters":{"retry_after":1}}',
+        )
+
+    monkeypatch.setattr(te.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(te, "sleep", lambda s: None, raising=False)
+    with pytest.raises(SystemExit):
+        te.send_message("fake-token", {"chat_id": "-1001234567890", "text": "x"})
+    assert calls["n"] == 5  # bounded, never an endless retry
+
+
+def _setup_watch_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    monkeypatch.setenv("TELEGRAM_THREAD_ID", "42")
+    monkeypatch.setenv("OPENKB_COMMON_PAT", "fake-pat")
+    monkeypatch.setenv("STATE_PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(te, "sleep", lambda s: None, raising=False)
+
+
+def test_midbatch_failure_delivers_each_message_at_least_once_without_dupes(tmp_path, monkeypatch):
+    """Regression #419: a mid-batch send failure must advance state for the
+    delivered prefix so the next tick resumes with ONLY the undelivered
+    remainder -- never re-sending the whole batch (the endless-loop bug)."""
+    _setup_watch_env(tmp_path, monkeypatch)
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(te, "fetch_repo_activity", lambda *a, **k: TODAY - timedelta(days=60))
+    items_old = {
+        KEY_ONE: _item(number=7, title=TITLE_ONE, url=URL_ONE, status=BOARD),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=BOARD),
+    }
+    items_new = {
+        KEY_ONE: _item(number=7, title=TITLE_ONE, url=URL_ONE, status=READY),
+        KEY_TWO: _item(number=8, title=TITLE_TWO, url=URL_TWO, status=READY),
+    }
+
+    # Baseline run: silent state initialization.
+    monkeypatch.setattr(te, "fetch_board_items", lambda *a, **k: (items_old, PALETTE))
+    sent: list[str] = []
+    monkeypatch.setattr(
+        te,
+        "send_message",
+        lambda token, payload, dry_run=False: (
+            sent.append(payload["text"]),
+            {"result": {"message_id": len(sent)}},
+        )[1],
+    )
+    assert te.main(["watch"]) == 0
+    assert sent == []
+
+    # Both items move + idle warning due; the SECOND send dies mid-batch.
+    monkeypatch.setattr(te, "fetch_board_items", lambda *a, **k: (items_new, PALETTE))
+
+    def failing_send(token, payload, dry_run=False):
+        if len(sent) == 1:
+            raise SystemExit("sendMessage failed: HTTP 429 (simulated)")
+        return (sent.append(payload["text"]), {"result": {"message_id": len(sent)}})[1]
+
+    monkeypatch.setattr(te, "send_message", failing_send)
+    with pytest.raises(SystemExit):
+        te.main(["watch"])
+    assert len(sent) == 1 and "#7" in sent[0]
+    assert state_path.exists(), "delivered progress must be persisted even on failure"
+    state = te.load_state(state_path)
+    assert state["items"][KEY_ONE]["status"] == READY  # delivered -> advanced
+    assert state["items"][KEY_TWO]["status"] == BOARD  # undelivered -> unchanged
+
+    # Next tick: ONLY the undelivered remainder (move #8 + the idle warning).
+    sent_run3: list[str] = []
+    monkeypatch.setattr(
+        te,
+        "send_message",
+        lambda token, payload, dry_run=False: (
+            sent_run3.append(payload["text"]),
+            {"result": {"message_id": len(sent_run3)}},
+        )[1],
+    )
+    assert te.main(["watch"]) == 0
+    assert len(sent_run3) == 2
+    assert "#8" in sent_run3[0]
+    assert "#7" not in "".join(sent_run3)  # the delivered message is never re-sent
+    assert sent_run3[1].startswith("\u26a0\ufe0f Repo idle")
+
+    # Following tick: nothing new, the idle warning is on 24h cooldown -> silent.
+    sent_run4: list[str] = []
+    monkeypatch.setattr(
+        te,
+        "send_message",
+        lambda token, payload, dry_run=False: (
+            sent_run4.append(payload["text"]),
+            {"result": {"message_id": len(sent_run4)}},
+        )[1],
+    )
+    assert te.main(["watch"]) == 0
+    assert sent_run4 == []

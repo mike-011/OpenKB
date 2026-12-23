@@ -68,6 +68,14 @@ State file (JSON, actions/cache ``board-state-*`` in CI):
 Dry runs (``--dry-run`` / ``DRY_RUN=1``) print the messages and NEVER touch
 Telegram or the state file.
 
+Delivery semantics (#419): messages are paced ``SEND_PACE_SECONDS`` apart and
+each send retries transient failures (HTTP 429 honoring ``retry_after``, 5xx,
+connection resets) up to ``SEND_MAX_ATTEMPTS`` times. State advances
+INCREMENTALLY after every delivered message (``advance_state``), so a run
+that dies mid-batch persists exactly what it delivered and the next tick
+resumes with only the undelivered remainder -- at-least-once per message,
+never a re-delivered batch.
+
 Secrets (never printed, never committed, never logged):
 - ``TELEGRAM_BOT_TOKEN`` -- Bot API auth (same bot as the CI alerts).
 - ``OPENKB_COMMON_PAT`` -- classic PAT, used ONLY as the Authorization header
@@ -87,6 +95,7 @@ import urllib.request
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import sleep
 
 TELEGRAM_API = "https://api.telegram.org"
 GITHUB_GRAPHQL = "https://api.github.com/graphql"
@@ -130,6 +139,13 @@ IDLE_STOP_OFFSET_DAYS = 15
 IDLE_WARNING_COOLDOWN = timedelta(hours=24)
 
 STATE_VERSION = 1
+
+# Delivery resilience (#419): sends are paced below Telegram's per-chat flood
+# limit and transient failures are retried instead of aborting the batch.
+SEND_MAX_ATTEMPTS = 5
+RETRYABLE_HTTP = frozenset({429, 500, 502, 503, 504})
+RETRY_BACKOFF_SECONDS = 5.0
+SEND_PACE_SECONDS = 3.0
 
 BOARD_ITEMS_QUERY = """
 query($owner: String!, $number: Int!, $cursor: String) {
@@ -329,12 +345,28 @@ def plan_run(
     ``status_colors`` maps Status option name -> option color (read from the
     board snapshot); unknown/missing colors render the gray circle.
     """
+    messages, new_state, _ = _plan_run(state, new_items, idle_days, now, status_colors)
+    return messages, new_state
+
+
+def _plan_run(
+    state: Mapping | None,
+    new_items: Mapping,
+    idle_days: int,
+    now: datetime,
+    status_colors: Mapping[str, str] | None = None,
+) -> tuple[list[str], dict, list[str | None]]:
+    """Like ``plan_run`` but also returns the board item key each message
+    advances (``None`` for the idle warning) -- the delivery loop needs it for
+    the incremental state saves (#419).
+    """
     baseline = state is None
     old_state = state or {}
     old_items = old_state.get("items") or {}
     colors = dict(status_colors or {})
     last_warning_at = parse_datetime(old_state.get("idle_warning_at"))
     messages: list[str] = []
+    message_keys: list[str | None] = []
     next_warning_at = last_warning_at
     if not baseline:
         for move in diff_status_moves(old_items, new_items):
@@ -352,15 +384,35 @@ def plan_run(
                     move["url"],
                 )
             )
+            message_keys.append(str(move["key"]))
         if idle_warning_due(idle_days, last_warning_at, now):
             messages.append(format_idle_warning(now.date()))
+            message_keys.append(None)
             next_warning_at = now
     new_state = {
         "version": STATE_VERSION,
         "items": dict(new_items),
         "idle_warning_at": format_datetime(next_warning_at),
     }
-    return messages, new_state
+    return messages, new_state, message_keys
+
+
+def advance_state(state: Mapping, new_state: Mapping, key: str | None) -> dict:
+    """Copy of ``state`` with exactly one delivered message's outcome applied.
+
+    ``key`` is the board item that message announced (its fresh record is
+    copied from ``new_state``), or ``None`` for the idle warning (which
+    advances ``idle_warning_at`` instead). Everything else in ``state`` stays
+    untouched, so undelivered moves still diff on the next tick (#419).
+    """
+    updated = dict(state)
+    if key is not None:
+        items = dict(state.get("items") or {})
+        items[key] = (new_state.get("items") or {})[key]
+        updated["items"] = items
+    else:
+        updated["idle_warning_at"] = new_state.get("idle_warning_at")
+    return updated
 
 
 # --- GraphQL payload parsing ------------------------------------------------
@@ -507,11 +559,27 @@ def save_state(path: str | Path, state: Mapping) -> None:
 # --- network (never called by the unit tests) -------------------------------
 
 
+def _retry_after_seconds(detail: str) -> float | None:
+    """Telegram's ``retry_after`` (plus one second) from a 429 body, else None."""
+    try:
+        body = json.loads(detail)
+    except (TypeError, ValueError):
+        return None
+    params = body.get("parameters") if isinstance(body, Mapping) else None
+    value = params.get("retry_after") if isinstance(params, Mapping) else None
+    return float(value) + 1 if isinstance(value, (int, float)) else None
+
+
 def send_message(token: str, payload: Mapping, dry_run: bool = False) -> dict | None:
     """POST to Telegram sendMessage; return the response JSON (has message_id).
 
     Dry run: print the payload, send nothing, return ``None``. The request URL
     carries the bot token -- never echo it on failure.
+
+    Transient failures (HTTP 429/5xx, connection resets, timeouts) are retried
+    up to ``SEND_MAX_ATTEMPTS`` times: 429 honors Telegram's ``retry_after``,
+    everything else backs off linearly (#419). Only persistent failures abort
+    the run.
     """
     if dry_run:
         print("dry-run payload:")
@@ -523,15 +591,24 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False) -> dict | 
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise SystemExit(f"sendMessage failed: HTTP {exc.code} {detail}") from None
-    except urllib.error.URLError as exc:
-        raise SystemExit(f"sendMessage failed: {exc.reason}") from None
-    if not body.get("ok"):
+    body: dict | None = None
+    for attempt in range(1, SEND_MAX_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            if exc.code in RETRYABLE_HTTP and attempt < SEND_MAX_ATTEMPTS:
+                sleep(_retry_after_seconds(detail) or RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise SystemExit(f"sendMessage failed: HTTP {exc.code} {detail}") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if attempt < SEND_MAX_ATTEMPTS:
+                sleep(RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise SystemExit(f"sendMessage failed: {exc}") from None
+    if not body or not body.get("ok"):
         raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
     return body
 
@@ -658,16 +735,21 @@ def main(argv: list[str] | None = None) -> int:
     new_items, status_colors = fetch_board_items(pat, owner, project_number)
     last_activity = fetch_repo_activity(pat, repository)
     idle_days = idle_days_between(last_activity, now.date()) if last_activity else 0
-    messages, new_state = plan_run(state, new_items, idle_days, now, status_colors)
+    messages, new_state, message_keys = _plan_run(state, new_items, idle_days, now, status_colors)
 
     prev = "baseline" if state is None else str(len(state.get("items") or {}))
     print(
         f"board items: {len(new_items)} (previous: {prev}); "
         f"idle days: {idle_days}; messages: {len(messages)}"
     )
-    for text in messages:
+    for index, text in enumerate(messages):
+        if index:
+            sleep(SEND_PACE_SECONDS)  # stay under Telegram's per-chat flood limit
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
         _report(text, body, chat_id, thread_id)
+        if not dry_run and state is not None:
+            state = advance_state(state, new_state, message_keys[index])
+            save_state(state_path, state)  # at-least-once per delivered message
     if dry_run:
         print("dry-run: nothing sent, state untouched")
         return 0

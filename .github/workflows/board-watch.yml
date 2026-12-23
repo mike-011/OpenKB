@@ -83,12 +83,14 @@ jobs:
           set -euo pipefail
           python3 scripts/task_events.py watch
 
-      # Save only on success and never on dry runs: a half-done run must not
-      # overwrite the state its messages were computed from, so a failed run
-      # re-delivers its batch on the next tick (at-least-once) instead of
-      # silently dropping moves. Dry runs leave state untouched by design.
+      # Save on every completion except cancellation, never on dry runs
+      # (#419): the script advances the state INCREMENTALLY after each
+      # delivered message, so the file on disk reflects exactly what was
+      # delivered and a failed run resumes with only the undelivered
+      # remainder (at-least-once per message, no re-delivered batch).
+      # Dry runs leave state untouched by design.
       - name: Save board state
-        if: ${{ success() && !inputs.dry_run }}
+        if: ${{ !cancelled() && !inputs.dry_run }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: board-state
