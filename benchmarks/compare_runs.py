@@ -21,6 +21,12 @@ structure), ``pipeline`` (grounded queries, one unanswerable per language) and
 ``context_recall`` (control facts that must survive wiki generation). The
 optional ``canary`` group (fictional entities; hallucination count) is compared
 whenever either run carries it.
+
+Two result schemas are read, in any combination. The single-pass schema keeps
+``correct`` / ``grounded`` / ``latency_s`` on the item. The repeat schema
+(``--repeat N``, #220) keeps only the stable verdict and a per-run count on the
+item and moves everything else into ``runs``; there a flag counts as true when
+it is true in every run and latency is the mean over runs.
 """
 
 from __future__ import annotations
@@ -37,6 +43,25 @@ GROUP_KEYS = ("tools", "pipeline", "context_recall")
 # The canary group is optional: the published runs predate it.
 CANARY = "canary"
 
+# Field names as model_suite.py writes them. The verdict of a control fact is
+# ``retained`` (never ``pass``); in the repeat schema the per-run count sits next
+# to the verdict and the single-pass rows sit in ``runs``. Pinned against the
+# suite's aggregation in tests/test_compare_runs.py (TestRepeatSchema).
+ITEM_LIST = {
+    "tools": "scenarios",
+    "pipeline": "queries",
+    "context_recall": "facts",
+    CANARY: "questions",
+}
+VERDICT_FIELD = {"tools": "pass", "pipeline": "pass", "context_recall": "retained", CANARY: "pass"}
+RUN_COUNT_FIELD = {
+    "tools": "passed_runs",
+    "pipeline": "passed_runs",
+    "context_recall": "retained_runs",
+    CANARY: "passed_runs",
+}
+RUNS_FIELD = "runs"
+
 # Metadata that must match for a comparison to mean anything. A different model,
 # context window or harness is a different series, not a delta.
 _STRICT_META = ("model", "ctx", "harness_sha")
@@ -49,54 +74,87 @@ def _load(path: Path) -> dict[str, Any]:
     return data
 
 
+def _rate(score: int, total: int) -> float:
+    return round(100.0 * score / total, 1) if total else 0.0
+
+
 def _score(groups: dict[str, Any], name: str) -> tuple[int, int]:
     group = groups.get(name) or {}
     return int(group.get("score") or 0), int(group.get("total") or 0)
 
 
-def _rate(score: int, total: int) -> float:
-    return round(100.0 * score / total, 1) if total else 0.0
+def _score_row(groups: dict[str, Any], name: str) -> dict[str, Any]:
+    score, total = _score(groups, name)
+    row: dict[str, Any] = {"score": score, "total": total, "pct": _rate(score, total)}
+    group = groups.get(name) or {}
+    if isinstance(group.get("runs_total"), int):
+        row["runs_passed"] = int(group.get("runs_passed") or 0)
+        row["runs_total"] = group["runs_total"]
+    return row
 
 
-def _tools_items(groups: dict[str, Any]) -> dict[str, bool]:
-    return {
-        s["id"]: bool(s.get("pass")) for s in (groups.get("tools") or {}).get("scenarios") or []
-    }
+def _runs(row: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r for r in row.get(RUNS_FIELD) or [] if isinstance(r, dict)]
 
 
-def _pipeline_items(groups: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _every_run(row: dict[str, Any], field: str) -> bool:
+    """The item's own value, else true only when true in every run."""
+    if field in row:
+        return bool(row[field])
+    runs = _runs(row)
+    return bool(runs) and all(bool(r.get(field)) for r in runs)
+
+
+def _any_run(row: dict[str, Any], field: str) -> bool:
+    if field in row:
+        return bool(row[field])
+    return any(bool(r.get(field)) for r in _runs(row))
+
+
+def _mean_latency(row: dict[str, Any]) -> float | None:
+    own = row.get("latency_s")
+    if isinstance(own, (int, float)):
+        return float(own)
+    values = [r["latency_s"] for r in _runs(row) if isinstance(r.get("latency_s"), (int, float))]
+    return statistics.fmean(values) if values else None
+
+
+def _run_count(row: dict[str, Any], group: str) -> list[int] | None:
+    """``[passed, repeat]`` for a repeat-schema item, ``None`` for a single pass."""
+    runs = _runs(row)
+    if not runs:
+        return None
+    passed = row.get(RUN_COUNT_FIELD[group])
+    if not isinstance(passed, int):
+        passed = sum(1 for r in runs if r.get(VERDICT_FIELD[group]))
+    return [passed, len(runs)]
+
+
+def _item_key(row: dict[str, Any], group: str, position: int) -> str:
+    if group == "pipeline":
+        return f"{row.get('lang', '??')}:{row.get('q', '')[:60]}"
+    if group == CANARY:
+        return str(row.get("id") or f"{row.get('lang', '??')}:{row.get('q', '')}")
+    return str(row.get("id") or position)
+
+
+def _items(groups: dict[str, Any], group: str) -> dict[str, dict[str, Any]]:
+    """Every item of one group as ``key -> {pass, runs, ...}``, for either schema."""
     out: dict[str, dict[str, Any]] = {}
-    for q in (groups.get("pipeline") or {}).get("queries") or []:
-        key = f"{q.get('lang', '??')}:{q.get('q', '')[:60]}"
-        out[key] = {
-            "pass": bool(q.get("pass")),
-            "correct": bool(q.get("correct")),
-            "grounded": bool(q.get("grounded")),
-            "unanswerable": bool(q.get("unanswerable")),
-            "latency_s": q.get("latency_s"),
+    for position, row in enumerate((groups.get(group) or {}).get(ITEM_LIST[group]) or []):
+        item: dict[str, Any] = {
+            "pass": _every_run(row, VERDICT_FIELD[group]),
+            "runs": _run_count(row, group),
         }
-    return out
-
-
-def _recall_items(groups: dict[str, Any]) -> dict[str, bool]:
-    facts = (groups.get("context_recall") or {}).get("facts") or []
-    out: dict[str, bool] = {}
-    for fact in facts:
-        key = str(fact.get("id") or fact.get("fact") or fact.get("value") or len(out))
-        # model_suite.py writes ``retained`` per control fact; no other field is a verdict.
-        out[key] = bool(fact.get("retained"))
-    return out
-
-
-def _canary_items(groups: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for row in (groups.get(CANARY) or {}).get("questions") or []:
-        key = str(row.get("id") or f"{row.get('lang', '??')}:{row.get('q', '')}")
-        out[key] = {
-            "pass": bool(row.get("pass")),
-            "hallucinated": bool(row.get("hallucinated")),
-            "unanswerable": bool(row.get("unanswerable")),
-        }
+        if group == "pipeline":
+            item["correct"] = _every_run(row, "correct")
+            item["grounded"] = _every_run(row, "grounded")
+            item["unanswerable"] = bool(row.get("unanswerable"))
+            item["latency_s"] = _mean_latency(row)
+        elif group == CANARY:
+            item["hallucinated"] = _any_run(row, "hallucinated")
+            item["unanswerable"] = bool(row.get("unanswerable"))
+        out[_item_key(row, group, position)] = item
     return out
 
 
@@ -107,20 +165,32 @@ def _hallucination(group: dict[str, Any] | None) -> dict[str, int] | None:
     return {"score": int(hall.get("score") or 0), "total": int(hall.get("total") or 0)}
 
 
-def _flips(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]:
-    """Items whose boolean verdict changed, split by direction."""
+def _flips(
+    before: dict[str, dict[str, Any]], after: dict[str, dict[str, Any]]
+) -> dict[str, list[str]]:
+    """Items on both sides whose verdict changed, split by direction."""
     gained: list[str] = []
     lost: list[str] = []
     for key, was in before.items():
         now = after.get(key)
-        if now is None:
+        if now is None or was["pass"] == now["pass"]:
             continue
-        if isinstance(was, dict):
-            was, now = was["pass"], now["pass"]
-        if was == now:
-            continue
-        (gained if now else lost).append(key)
+        (gained if now["pass"] else lost).append(key)
     return {"gained": sorted(gained), "lost": sorted(lost)}
+
+
+def _run_counts(
+    before: dict[str, dict[str, Any]], after: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, list[int] | None]]:
+    """Per-run counts of shared items that flipped or whose count moved."""
+    out: dict[str, dict[str, list[int] | None]] = {}
+    for key in sorted(set(before) & set(after)):
+        was, now = before[key], after[key]
+        if was["runs"] is None and now["runs"] is None:
+            continue
+        if was["pass"] != now["pass"] or was["runs"] != now["runs"]:
+            out[key] = {"baseline": was["runs"], "candidate": now["runs"]}
+    return out
 
 
 def _latency(items: dict[str, dict[str, Any]]) -> float | None:
@@ -145,18 +215,23 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     has_canary = bool(bg.get(CANARY) or cg.get(CANARY))
     group_names = (*GROUP_KEYS, CANARY) if has_canary else GROUP_KEYS
     for name in group_names:
-        bs, bt = _score(bg, name)
-        cs, ct = _score(cg, name)
+        base, cand = _score_row(bg, name), _score_row(cg, name)
         scores[name] = {
-            "baseline": {"score": bs, "total": bt, "pct": _rate(bs, bt)},
-            "candidate": {"score": cs, "total": ct, "pct": _rate(cs, ct)},
-            "delta_points": round(_rate(cs, ct) - _rate(bs, bt), 1),
+            "baseline": base,
+            "candidate": cand,
+            "delta_points": round(cand["pct"] - base["pct"], 1),
         }
 
-    b_tools, c_tools = _tools_items(bg), _tools_items(cg)
-    b_pipe, c_pipe = _pipeline_items(bg), _pipeline_items(cg)
-    b_recall, c_recall = _recall_items(bg), _recall_items(cg)
-    b_canary, c_canary = _canary_items(bg), _canary_items(cg)
+    b_tools, c_tools = _items(bg, "tools"), _items(cg, "tools")
+    b_pipe, c_pipe = _items(bg, "pipeline"), _items(cg, "pipeline")
+    b_recall, c_recall = _items(bg, "context_recall"), _items(cg, "context_recall")
+    b_canary, c_canary = _items(bg, CANARY), _items(cg, CANARY)
+    pairs = {
+        "tools": (b_tools, c_tools),
+        "pipeline": (b_pipe, c_pipe),
+        "context_recall": (b_recall, c_recall),
+        CANARY: (b_canary, c_canary),
+    }
 
     details = {
         "tools": _flips(b_tools, c_tools),
@@ -214,14 +289,8 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     coverage: dict[str, dict[str, int]] = {}
     groups_missing: list[str] = []
     groups_added: list[str] = []
-    for name, before, after in (
-        ("tools", b_tools, c_tools),
-        ("pipeline", b_pipe, c_pipe),
-        ("context_recall", b_recall, c_recall),
-        (CANARY, b_canary, c_canary),
-    ):
-        if name not in group_names:
-            continue
+    for name in group_names:
+        before, after = pairs[name]
         missing = sorted(set(before) - set(after))
         extra = sorted(set(after) - set(before))
         if missing:
@@ -268,6 +337,9 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         "scores": scores,
         "flips": details,
         "fabricated": {"before": fabricated_before, "after": fabricated_after},
+        "run_counts": {
+            name: counts for name in group_names if (counts := _run_counts(*pairs[name]))
+        },
         "canary": canary,
         "unexpected_changes": sorted(set(unexpected)),
         "coverage": coverage,
@@ -278,6 +350,24 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         "latency_s_median": {"baseline": _latency(b_pipe), "candidate": _latency(c_pipe)},
         "verdict": verdict,
     }
+
+
+def _cell(side: dict[str, Any]) -> str:
+    text = f"{side['score']}/{side['total']} ({side['pct']}%)"
+    if "runs_total" in side:
+        text += f", runs {side['runs_passed']}/{side['runs_total']}"
+    return text
+
+
+def _runs_note(counts: dict[str, list[int] | None] | None) -> str:
+    """`` (runs 3/3 -> 1/3)`` for an item that carries per-run counts."""
+    if not counts:
+        return ""
+
+    def one(side: list[int] | None) -> str:
+        return f"{side[0]}/{side[1]}" if side else "single pass"
+
+    return f" (runs {one(counts['baseline'])} -> {one(counts['candidate'])})"
 
 
 def _render(diff: dict[str, Any]) -> str:
@@ -298,19 +388,22 @@ def _render(diff: dict[str, Any]) -> str:
 
     lines += ["", "## Scores", "", "| group | baseline | candidate | delta |", "|---|---|---|---|"]
     for name, row in diff["scores"].items():
-        base, cand = row["baseline"], row["candidate"]
         lines.append(
-            f"| {name} | {base['score']}/{base['total']} ({base['pct']}%) "
-            f"| {cand['score']}/{cand['total']} ({cand['pct']}%) | {row['delta_points']:+} pp |"
+            f"| {name} | {_cell(row['baseline'])} | {_cell(row['candidate'])} "
+            f"| {row['delta_points']:+} pp |"
         )
 
     lines += ["", "## Item flips", ""]
     for group, flips in diff["flips"].items():
         lines.append(f"- **{group}** — gained: {len(flips['gained'])}, lost: {len(flips['lost'])}")
+        counts = diff["run_counts"].get(group, {})
         for item in flips["gained"]:
-            lines.append(f"  - + {item}")
+            lines.append(f"  - + {item}{_runs_note(counts.get(item))}")
         for item in flips["lost"]:
-            lines.append(f"  - - {item}")
+            lines.append(f"  - - {item}{_runs_note(counts.get(item))}")
+        moved = [k for k in counts if k not in flips["gained"] and k not in flips["lost"]]
+        for item in moved:
+            lines.append(f"  - no flip, run count moved: {item}{_runs_note(counts[item])}")
 
     fab = diff["fabricated"]
     lines += [

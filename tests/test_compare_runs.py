@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import statistics
 from pathlib import Path
 
 import pytest
@@ -163,6 +164,206 @@ class TestControlFacts:
         lost[0]["retained"] = True
         diff = cr.compare(before, after)
         assert diff["flips"]["context_recall"] == {"gained": ["ip-monitor"], "lost": []}
+
+
+# Field names of the repeat schema, as written by ``aggregate_pipeline_runs``
+# (queries, facts), ``run_tools_group`` (scenarios) and ``main`` (top level) in
+# benchmarks/model_suite.py once the repeat protocol (#220/#285) lands. That
+# module cannot be imported here yet, so the names are pinned: if one is renamed
+# there, update it here and in compare_runs.py together, or regressions in the
+# renamed field become invisible again.
+REPEAT_QUERY_FIELDS = ("q", "lang", "unanswerable", "pass", "passed_runs", "runs")
+REPEAT_FACT_FIELDS = ("id", "src", "retained", "retained_runs", "runs")
+REPEAT_SCENARIO_FIELDS = ("id", "lang", "pass", "passed_runs", "runs")
+REPEAT_TOP_LEVEL = ("temperature", "seed", "repeat")
+REPEAT_GROUP_FIELDS = ("repeat", "runs_passed", "runs_total")
+
+
+def _aggregate_pipeline_runs(runs: list[dict]) -> dict:
+    """Same output shape as ``aggregate_pipeline_runs`` in model_suite.py."""
+    n = len(runs)
+    queries = []
+    for i, q in enumerate(runs[0]["queries"]):
+        q_runs = [r["queries"][i] for r in runs]
+        passed = sum(1 for r in q_runs if r["pass"])
+        row = (q["q"], q["lang"], bool(q["unanswerable"]), passed == n, passed, q_runs)
+        queries.append(dict(zip(REPEAT_QUERY_FIELDS, row, strict=True)))
+    facts = []
+    for i, fact in enumerate(runs[0]["context_recall"]["facts"]):
+        f_runs = [r["context_recall"]["facts"][i] for r in runs]
+        kept = sum(1 for r in f_runs if r["retained"])
+        row = (fact["id"], fact["src"], kept == n, kept, f_runs)
+        facts.append(dict(zip(REPEAT_FACT_FIELDS, row, strict=True)))
+    return {
+        "add_ok": all(r["add_ok"] for r in runs),
+        "queries": queries,
+        "score": sum(1 for q in queries if q["pass"]),
+        "total": len(queries),
+        "runs_passed": sum(q["passed_runs"] for q in queries),
+        "runs_total": n * len(queries),
+        "repeat": n,
+        "context_recall": {
+            "facts": facts,
+            "score": sum(1 for f in facts if f["retained"]),
+            "total": len(facts),
+            "runs_passed": sum(f["retained_runs"] for f in facts),
+            "runs_total": n * len(facts),
+            "repeat": n,
+        },
+    }
+
+
+def _repeat_run(passes: list[dict] | None = None, *, repeat: int = 3) -> dict:
+    """A repeat-schema results.json built from single-pass runs of the published data.
+
+    ``passes`` are full old-schema results (default: ``repeat`` copies of the
+    published run); pass ``i`` supplies run ``i`` of every item.
+    """
+    passes = passes or [_published() for _ in range(repeat)]
+    n = len(passes)
+    pipeline = _aggregate_pipeline_runs([p["groups"]["pipeline"] for p in passes])
+    scenarios = []
+    for i, first in enumerate(passes[0]["groups"]["tools"]["scenarios"]):
+        s_runs = [
+            {"pass": p["groups"]["tools"]["scenarios"][i]["pass"], "turns": []} for p in passes
+        ]
+        passed = sum(1 for r in s_runs if r["pass"])
+        row = (first["id"], first["lang"], passed == n, passed, s_runs)
+        scenarios.append(dict(zip(REPEAT_SCENARIO_FIELDS, row, strict=True)))
+    out = {k: v for k, v in passes[0].items() if k != "groups"}
+    out.update(dict(zip(REPEAT_TOP_LEVEL, (0, 0, n), strict=True)))
+    out["groups"] = {
+        "tools": {
+            "scenarios": scenarios,
+            "score": sum(1 for r in scenarios if r["pass"]),
+            "total": len(scenarios),
+            "repeat": n,
+            "runs_passed": sum(r["passed_runs"] for r in scenarios),
+            "runs_total": n * len(scenarios),
+        },
+        "pipeline": pipeline,
+        "context_recall": pipeline["context_recall"],
+    }
+    return out
+
+
+def _unanswerable(results: dict) -> list[dict]:
+    return [q for q in results["groups"]["pipeline"]["queries"] if q["unanswerable"]]
+
+
+def _judge_rejects(row: dict) -> None:
+    """What a stricter unanswerable judge does to one single-pass row."""
+    row.update({"correct": False, "pass": False, "note": "no refusal signal"})
+
+
+class TestRepeatSchema:
+    def test_fixture_matches_the_pinned_field_names(self) -> None:
+        run = _repeat_run()
+        groups = run["groups"]
+        assert tuple(groups["pipeline"]["queries"][0]) == REPEAT_QUERY_FIELDS
+        assert tuple(groups["context_recall"]["facts"][0]) == REPEAT_FACT_FIELDS
+        assert tuple(groups["tools"]["scenarios"][0]) == REPEAT_SCENARIO_FIELDS
+        assert all(key in run for key in REPEAT_TOP_LEVEL)
+        for name in ("tools", "pipeline", "context_recall"):
+            assert all(key in groups[name] for key in REPEAT_GROUP_FIELDS)
+        # The names compare_runs.py reads must be the ones the suite writes.
+        assert cr.RUN_COUNT_FIELD["pipeline"] in REPEAT_QUERY_FIELDS
+        assert cr.RUN_COUNT_FIELD["tools"] in REPEAT_SCENARIO_FIELDS
+        assert cr.RUN_COUNT_FIELD["context_recall"] in REPEAT_FACT_FIELDS
+        assert cr.VERDICT_FIELD["context_recall"] in REPEAT_FACT_FIELDS
+        assert cr.VERDICT_FIELD["pipeline"] in REPEAT_QUERY_FIELDS
+        assert cr.RUNS_FIELD in REPEAT_QUERY_FIELDS
+        # correct / grounded / latency_s are NOT on the aggregated row.
+        assert not {"correct", "grounded", "latency_s"} & set(REPEAT_QUERY_FIELDS)
+
+    def test_aggregated_rows_score_like_the_single_pass_they_repeat(self) -> None:
+        """correct/grounded/latency live inside ``runs``: they used to read as 0 / None."""
+        old = cr.compare(_published(), _published())
+        new = cr.compare(_repeat_run(), _repeat_run())
+        assert len(old["fabricated"]["before"]) == 4
+        assert new["fabricated"] == old["fabricated"]
+        assert new["latency_s_median"] == old["latency_s_median"]
+        assert new["latency_s_median"]["baseline"] is not None
+        for name, row in old["scores"].items():
+            for side in ("baseline", "candidate"):
+                got, want = new["scores"][name][side], row[side]
+                assert (got["score"], got["total"]) == (want["score"], want["total"])
+                assert got["runs_passed"] == 3 * want["score"]
+                assert got["runs_total"] == 3 * want["total"]
+        assert new["flips"] == old["flips"]
+        assert new["verdict"] == "comparable"
+
+    def test_judge_fix_shows_in_the_fabrication_section(self) -> None:
+        """The one change a judge fix is supposed to make, in the repeat schema."""
+        fixed = [_published() for _ in range(3)]
+        for single in fixed:
+            for row in _unanswerable(single):
+                _judge_rejects(row)
+        diff = cr.compare(_repeat_run(), _repeat_run(fixed))
+        assert len(diff["fabricated"]["before"]) == 4
+        assert diff["fabricated"]["after"] == []
+        assert diff["flips"]["pipeline"]["lost"] == diff["fabricated"]["before"]
+        report = cr._render(diff)
+        assert "- scored correct before: 4" in report
+        assert "- scored correct after: 0" in report
+        assert "(runs 3/3 -> 0/3)" in report
+
+    def test_true_means_true_in_every_run(self) -> None:
+        passes = [_published() for _ in range(3)]
+        flaky = _unanswerable(passes[1])[0]
+        _judge_rejects(flaky)
+        diff = cr.compare(_repeat_run(), _repeat_run(passes))
+        key = f"{flaky['lang']}:{flaky['q']}"
+        assert set(diff["fabricated"]["before"]) - set(diff["fabricated"]["after"]) == {key}
+        assert diff["flips"]["pipeline"]["lost"] == [key]
+        assert diff["run_counts"]["pipeline"][key] == {"baseline": [3, 3], "candidate": [2, 3]}
+        assert "(runs 3/3 -> 2/3)" in cr._render(diff)
+
+    def test_latency_is_the_mean_over_runs(self) -> None:
+        passes = [_published() for _ in range(3)]
+        for offset, single in zip((-6.0, 0.0, 9.0), passes, strict=True):
+            for row in single["groups"]["pipeline"]["queries"]:
+                row["latency_s"] += offset
+        expected = statistics.median(
+            q["latency_s"] + 1.0 for q in _published()["groups"]["pipeline"]["queries"]
+        )
+        diff = cr.compare(_repeat_run(), _repeat_run(passes))
+        assert diff["latency_s_median"]["candidate"] == round(expected, 1)
+
+    def test_control_fact_and_tool_regressions_are_seen_in_the_repeat_schema(self) -> None:
+        passes = [_published() for _ in range(3)]
+        passes[2]["groups"]["pipeline"]["context_recall"]["facts"][1]["retained"] = False
+        passes[0]["groups"]["tools"]["scenarios"][0]["pass"] = False
+        diff = cr.compare(_repeat_run(), _repeat_run(passes))
+        assert diff["flips"]["context_recall"]["lost"] == ["disk-15"]
+        assert diff["flips"]["tools"]["lost"] == ["t01-en-read"]
+        assert diff["run_counts"]["context_recall"]["disk-15"]["candidate"] == [2, 3]
+        assert diff["verdict"] == "suspicious"
+
+    @pytest.mark.parametrize("repeat_side", ["baseline", "candidate"])
+    def test_single_pass_and_repeat_schema_compare_in_both_directions(
+        self, repeat_side: str
+    ) -> None:
+        old, new = _published(), _repeat_run()
+        pair = (new, old) if repeat_side == "baseline" else (old, new)
+        diff = cr.compare(*pair)
+        assert all(flips == {"gained": [], "lost": []} for flips in diff["flips"].values())
+        assert diff["fabricated"]["before"] == diff["fabricated"]["after"]
+        assert len(diff["fabricated"]["before"]) == 4
+        assert diff["latency_s_median"]["baseline"] == diff["latency_s_median"]["candidate"]
+        assert diff["missing_items"] == {} and diff["added_items"] == {}
+        assert diff["unexpected_changes"] == []
+
+    def test_a_real_regression_across_the_two_schemas_is_a_flip(self) -> None:
+        passes = [_published() for _ in range(3)]
+        target = passes[0]["groups"]["pipeline"]["queries"][0]
+        target.update({"correct": False, "pass": False})
+        diff = cr.compare(_published(), _repeat_run(passes))
+        key = f"{target['lang']}:{target['q']}"
+        assert diff["flips"]["pipeline"]["lost"] == [key]
+        assert key in diff["unexpected_changes"]
+        assert diff["run_counts"]["pipeline"][key] == {"baseline": None, "candidate": [2, 3]}
+        assert "(runs single pass -> 2/3)" in cr._render(diff)
 
 
 class TestCoverage:

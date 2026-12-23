@@ -117,6 +117,15 @@ An item on one side only is never counted as a flip. The optional `canary`
 group is compared whenever either run carries it: score row, per-item flips and
 the hallucination count before and after.
 
+Both result schemas are read, in either position. A single-pass `results.json`
+keeps `correct`, `grounded` and `latency_s` on the item. A `--repeat N` run
+keeps the stable verdict and `passed_runs` / `retained_runs` on the item and the
+single-pass rows under `runs`; for those the tool treats `correct` and `grounded`
+as true only when true in every run and takes latency as the mean over runs.
+Per-run counts appear next to each flip (`runs 3/3 -> 1/3`), in the score table
+(`runs 70/78`) and in `diff.json` under `run_counts`, including items whose
+count moved without flipping the stable verdict.
+
 `--strict` turns "suspicious" and "not-comparable" into a non-zero exit, for CI.
 
 Tests: `tests/test_compare_runs.py`.
