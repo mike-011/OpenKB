@@ -32,6 +32,11 @@ title repeatedly until none remain (``fix(test): something (#107)`` ->
 prefix, substring or character count is involved. The `` (#<run number>)``
 token appended at the END of line 2 stays as round 3.
 
+Delivery limit (#253): Telegram rejects messages longer than 4096 chars, so
+an over-long composed message is shortened to fit -- the optional context
+line yields first, then the title, and every cut is marked with an ellipsis;
+status line, run link, run number, PR block and env line always survive.
+
 PR block rules (round 4): one line per pull request associated with the
 run's commits, formatted exactly ``PR #N`` (hash, decimal, no link, no
 punctuation). Source: GitHub API ``GET /repos/{repo}/commits/{sha}/pulls``
@@ -41,13 +46,15 @@ deduped by number and sorted ascending. A second empty line always separates
 the block from the env line (mandatory while the block exists).
 
 Env-line rules (round 3, unchanged): the label is ``DEV`` or ``PROD`` (the old literal
-``URL`` label is gone). ``PROD`` is double-gated -- a release build (version
-tag ref starting with ``v``) AND a non-empty prod URL secret -- and with
+``URL`` label is gone). ``PROD`` is double-gated -- a release build (a
+fully-qualified version tag ref ``refs/tags/v…``, never a bare name -- #251)
+AND a non-empty prod URL secret -- and with
 ``TELEGRAM_PROD_URL`` deliberately deleted from the repo it is unreachable
 today: every build reports ``DEV``. The dev address is a private LAN value:
 it may live only in the repository secret and in the Telegram message to the
 private chat, never in repo files, ticket/PR text, commit messages or CI
-logs, so everything printed must mask it (see the ``main()`` masking test).
+logs, so everything printed must mask it (see the ``main()`` masking test;
+``redact`` masks the raw AND the HTML-escaped form of each value, #253).
 
 Context-line rule (#248): the ``CI-Context:`` commit trailer is attacker-
 controlled on pull-request runs (any PR author, forks included), so it is
@@ -208,7 +215,7 @@ def test_title_keeps_everything_that_is_not_a_trailing_pr_suffix():
         "release (#v1)",  # not digits
         "feat (#107) and a trailing word",  # not at the END
         "ci: Telegram notify (see #101)",  # not a bare (#digits) token
-        "x" * 400 + " tail",  # long titles are never truncated
+        "x" * 400 + " tail",  # the strip never cuts; only the 4096 cap does (#253)
     ]
     for raw in keep:
         line = tn.build_text("success", raw, RUN).splitlines()[1]
@@ -413,7 +420,10 @@ def test_prod_is_impossible_without_the_prod_secret():
 
 
 def test_release_ref_detection_is_version_tags_only():
-    release = ["refs/tags/v0.6.0", "refs/tags/v1", "v0.6.0", "v1.0.0-rc1"]
+    # Re-contracted for #251: only the fully-qualified refs/tags/v… form is
+    # a release ref. Bare names ("v0.6.0", "v1.0.0-rc1") were accepted before
+    # and are indistinguishable from branch names (see the regression test).
+    release = ["refs/tags/v0.6.0", "refs/tags/v1", "refs/tags/v1.0.0-rc1"]
     not_release = [
         "refs/heads/main",
         "refs/tags/0.6.0",
@@ -421,12 +431,31 @@ def test_release_ref_detection_is_version_tags_only():
         "refs/tags/v",
         "refs/tags/versioning",
         "refs/heads/v2-experiment",
+        "v0.6.0",
+        "v1.0.0-rc1",
+        "v0-fix",
+        "v2-experiment",
         "",
     ]
     for ref in release:
         assert tn.is_release_ref(ref), ref
     for ref in not_release:
         assert not tn.is_release_ref(ref), ref
+
+
+def test_branch_named_like_a_version_tag_never_selects_prod():
+    # Regression (#251): is_release_ref("v0-fix") returned True -- a branch
+    # named v<digit>... passed the PROD gate. BUILD_REF carries head_branch,
+    # a BARE name for ordinary runs, so a bare name must never be trusted:
+    # it cannot prove it came from a tag.
+    label, url = tn.resolve_environment("v0-fix", NEUTRAL_DEV_URL, NEUTRAL_PROD_URL)
+    assert (label, url) == ("DEV", NEUTRAL_DEV_URL)
+    assert not tn.is_release_ref("v0-fix")
+    # the qualified tag ref form is the only way to PROD
+    assert tn.resolve_environment("refs/tags/v0.6.0", NEUTRAL_DEV_URL, NEUTRAL_PROD_URL) == (
+        "PROD",
+        NEUTRAL_PROD_URL,
+    )
 
 
 def test_dev_secret_empty_falls_back_to_run_url_through_resolve():
@@ -540,6 +569,98 @@ def test_printed_output_masks_env_url_while_payload_carries_it(monkeypatch, caps
     assert env_url not in out
     assert tn.REDACTED in out
     assert f"DEV: {tn.REDACTED}" in out
+
+
+# ------------------------------- redaction of HTML-escaped URL forms (#253)
+
+
+def test_redact_masks_the_html_escaped_form_of_the_url():
+    secret = "http://192.168.0.77:7566/?a=1&b=2"
+    escaped = tn.escape_html(secret)
+    assert escaped != secret, "the fixture must exercise the escaping path"
+    # the message text is HTML-escaped, so the preview shows &amp;-forms --
+    # redact() must mask those too, not only the raw value
+    assert tn.redact(f"DEV: {escaped}", secret) == f"DEV: {tn.REDACTED}"
+    assert tn.redact(f"DEV: {secret}", secret) == f"DEV: {tn.REDACTED}"
+
+
+def test_printed_output_masks_the_escaped_env_url_form(monkeypatch, capsys):
+    """End-to-end #253: neither the raw nor the escaped address in CI logs."""
+    env_url = "http://192.168.0.77:7566/?a=1&b=2"
+    sent: list[dict] = []
+
+    def fake_send(payload: dict, token: str) -> dict:
+        sent.append(payload)
+        return {"result": {"message_id": 43}}
+
+    monkeypatch.setattr(tn, "send", fake_send)
+    for name in ("GITHUB_TOKEN", "DRY_RUN", "TELEGRAM_PROD_URL", "DISPATCH_CONTEXT", "TITLE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "000000:fake-token-for-tests")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    monkeypatch.setenv("TELEGRAM_THREAD_ID", "111")
+    monkeypatch.setenv("TELEGRAM_DEV_URL", env_url)
+    monkeypatch.setenv("BUILD_REF", "refs/heads/main")
+    monkeypatch.setenv("RUN_ID", "1234567890")
+    monkeypatch.setenv("RUN_URL", NEUTRAL_RUN_URL)
+    monkeypatch.setenv("RUN_NUMBER", "100")
+    monkeypatch.setenv("DISPATCH_CONCLUSION", "success")
+    monkeypatch.setenv("TITLE", "escaped-url masking test")
+
+    assert tn.main([]) == 0
+    out = capsys.readouterr().out
+
+    # the delivered payload carries the address (HTML-escaped as sent) ...
+    assert tn.escape_html(env_url) in sent[0]["text"]
+    # ... while stdout / CI logs show neither form of it
+    assert env_url not in out
+    assert tn.escape_html(env_url) not in out
+    assert tn.REDACTED in out
+
+
+# ------------------------------------------- 4096-char delivery cap (#253)
+
+
+def test_fit_escaped_cuts_raw_text_and_never_splits_html_entities():
+    raw = "a&b" * 200  # every triple escapes to 7 chars ("a&amp;b")
+    fitted = tn.fit_escaped(raw, 50)
+    assert raw.startswith(fitted[:-1]), "cut the RAW text, keep its prefix"
+    assert fitted.endswith("\u2026"), "every cut is honestly marked"
+    assert len(tn.escape_html(fitted)) <= 50  # the budget counts escaped chars
+    # a raw-text cut can never leave a half-written entity behind
+    escaped = tn.escape_html(fitted)
+    assert escaped.count("&") == escaped.count(";")
+
+
+def test_message_is_capped_at_the_telegram_limit_for_a_long_commit_line():
+    text = _text("success", title="x" * 10000)
+    assert len(text) <= 4096, "Telegram rejects longer messages -- the job must not"
+    lines = text.splitlines()
+    assert lines[0] == "\u2705 success"
+    assert lines[1].startswith(f'<a href="{NEUTRAL_RUN_URL}">x')
+    assert lines[1].endswith("\u2026</a> (#100)")  # marked cut, closed anchor
+    assert lines[2] == ""
+    assert lines[3] == f"DEV: {NEUTRAL_DEV_URL}"
+
+
+def test_message_is_capped_at_the_telegram_limit_for_a_long_context_line():
+    text = _text("success", title="t", context="y" * 10000)
+    assert len(text) <= 4096
+    lines = text.splitlines()
+    # the context line yields first: the title keeps its full wording
+    assert lines[1] == f'<a href="{NEUTRAL_RUN_URL}">t</a> (#100)'
+    assert lines[3] == f"DEV: {NEUTRAL_DEV_URL}"
+    assert lines[4].startswith("y")
+    assert lines[4].endswith("\u2026")
+
+
+def test_a_message_that_fits_the_limit_is_never_cut():
+    base = _text("success", title="")
+    room = 4096 - len(base)  # one escaped char per "x" inside the link
+    text = _text("success", title="x" * room)
+    assert len(text) == 4096
+    assert "\u2026" not in text
+    assert f">{'x' * room}</a>" in text
 
 
 # ----------------------------------------------------------- commit metadata

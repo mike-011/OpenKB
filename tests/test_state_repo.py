@@ -17,7 +17,7 @@ State now lives in a PRIVATE state repository and travels through
    first run, create vs. update (blob ``sha``), fail loudly on any surprise
    and never echo state content;
 3. the workflow shape -- no ``actions/cache`` anywhere, restore/save run
-   through the state-repo script, save only on success and never on dry runs.
+   through the state-repo script, save delivery progress and never on dry runs.
 """
 
 from __future__ import annotations
@@ -239,12 +239,17 @@ def test_state_flows_through_the_state_repo_script():
     assert any("scripts/state_repo.py save" in run for run in runs), "no state save step"
 
 
-def test_state_save_is_gated_on_success_and_no_dry_run():
-    """At-least-once delivery: save only on success, never on dry runs (#228)."""
+def test_state_save_keeps_delivery_progress_and_skips_dry_runs():
+    """At-least-once delivery (#228, #204): the state file advances only per
+    delivered message, so it is saved after a failed notify step too -- never
+    on cancelled runs, dry runs, or when no state file was produced."""
     for step in _steps(_workflow()):
         if "scripts/state_repo.py save" in str(step.get("run", "")):
             condition = str(step.get("if", ""))
-            assert "success()" in condition, f"save step not gated on success: {condition!r}"
-            assert "dry_run" in condition, f"save step runs on dry runs: {condition!r}"
+            assert "!cancelled()" in condition, f"progress lost on failure: {condition!r}"
+            assert "!inputs.dry_run" in condition, f"save step runs on dry runs: {condition!r}"
+            assert "hashFiles('board-state/**') != ''" in condition, (
+                f"save step runs without a state file: {condition!r}"
+            )
             return
     raise AssertionError("no state save step found")

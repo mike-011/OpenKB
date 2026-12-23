@@ -55,9 +55,11 @@ Diff rules (tight scope, owner spec):
 Inactivity guard rules:
 - Repo activity age = today (UTC) minus the most recent of ``pushedAt`` /
   ``updatedAt`` (repository GraphQL). Idle >= 45 days -> warn.
-- The stop date is "today + 15 days" (the owner's formula "idle_day + 15 days
-  from today": the guard fires at idle day 45 and scheduled workflows
-  auto-disable at idle day 60, so the warning window is 15 days).
+- The stop date is the auto-disable day: last activity + 60 days,
+  computed from the LAST ACTIVITY, never from the warning day (#205). The
+  owner's formula "idle_day + 15 days from today" holds when the guard
+  fires at idle day 45; later warnings shrink the window honestly (idle
+  day 59 -> one day left).
 - At most one warning per 24h, deduped through the SAME state file
   (``idle_warning_at``). Under 45 days: silent.
 
@@ -67,13 +69,23 @@ actions/cache):
     {"version": 1, "items": {<project item node id>: {number, title, url,
     "status"}}, "idle_warning_at": <ISO-8601 UTC or null>}
 
+Delivery is per-message (#204): ``watch`` persists the state right after
+EACH delivered message (that move's item advanced in ``items``), so a
+failure on message k never re-sends 1..k-1 -- the next run resumes at k.
+Sends are retried on transient failures (HTTP 429 honours Telegram's
+``retry_after``); a permanent failure still exits non-zero with the
+already-delivered messages recorded.
+
 Dry runs (``--dry-run`` / ``DRY_RUN=1``) print the messages and NEVER touch
 Telegram or the state file.
 
 Secrets (never printed, never committed, never logged):
 - ``TELEGRAM_BOT_TOKEN`` -- Bot API auth (same bot as the CI alerts).
-- ``OPENKB_COMMON_PAT`` -- classic PAT, used ONLY as the Authorization header
-  for GitHub GraphQL in ``watch`` (Projects v2 needs the ``project`` scope).
+- ``OPENKB_COMMON_PAT`` -- single-purpose board token, used ONLY as the
+  Authorization header. This script only reads with it (board snapshot and
+  repo activity); the same token also writes the private state repository
+  through ``scripts/state_repo.py``. Injected by the watcher workflow only
+  (#249).
 
 Message formats, cadence and storage details: ``docs/task-events-notify.md``.
 """
@@ -90,8 +102,17 @@ from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-TELEGRAM_API = "https://api.telegram.org"
+# Sibling module: make it importable when this file is loaded by path (tests).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from telegram_send import RETRY_AFTER_CAP as RETRY_AFTER_CAP  # noqa: E402
+from telegram_send import SEND_ATTEMPTS as SEND_ATTEMPTS  # noqa: E402
+from telegram_send import SEND_BACKOFF_SECONDS as SEND_BACKOFF_SECONDS  # noqa: E402
+from telegram_send import retry_delay as retry_delay  # noqa: E402
+from telegram_send import send_message as send_message  # noqa: E402
+
 GITHUB_GRAPHQL = "https://api.github.com/graphql"
+
 
 # Owner-mandated targets (#122): the watched Projects v2 board and repository.
 DEFAULT_PROJECT_OWNER = "mike-011"
@@ -126,9 +147,12 @@ IDLE_WARNING_STOP_PREFIX = "Notifications will stop on "
 
 # Inactivity guard thresholds (#122 owner additions): warn from idle day 45,
 # GitHub auto-disables scheduled workflows at idle day 60 -- the owner's
-# "idle_day + 15 days from today" window between the two.
+# "idle_day + 15 days from today" warning window at the threshold. The stop
+# date is the auto-disable day itself, computed from the last activity
+# (#205), so later warnings promise only the days that remain.
 IDLE_THRESHOLD_DAYS = 45
 IDLE_STOP_OFFSET_DAYS = 15
+IDLE_DISABLE_DAYS = IDLE_THRESHOLD_DAYS + IDLE_STOP_OFFSET_DAYS
 IDLE_WARNING_COOLDOWN = timedelta(hours=24)
 
 STATE_VERSION = 1
@@ -171,10 +195,11 @@ query($owner: String!, $name: String!) {
 
 
 def escape_html(text: str) -> str:
-    """HTML-escape a user-controlled title (&, <, >) for Telegram HTML mode.
+    """HTML-escape user-controlled text (&, <, >) for Telegram HTML mode.
 
-    & goes first so the later escapes are not re-escaped; the title lands in
-    anchor content (never in an attribute), so exactly those three suffice.
+    & goes first so the later escapes are not re-escaped; titles and board
+    column names land in message content (never in an attribute), so exactly
+    those three suffice (#253: column names need escaping too).
     """
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -197,7 +222,9 @@ def format_new_issue(
     ``{emoji} {status}`` when the item already has a column on the board,
     ``\u26aa no status`` otherwise (unset/absent -- the owner: useful info too).
     """
-    status_line = f"{color_emoji(status_color or '')} {status}" if status else "\u26aa no status"
+    status_line = (
+        f"{color_emoji(status_color or '')} {escape_html(status)}" if status else "\u26aa no status"
+    )
     return f'{NEW_ISSUE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>\n\n{status_line}'
 
 
@@ -234,23 +261,29 @@ def format_status_change(
     return (
         f'{STATUS_CHANGE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>\n'
         f"\n"
-        f"{color_emoji(old_color)} {old_status} -> {color_emoji(new_color)} {new_status}"
+        f"{color_emoji(old_color)} {escape_html(old_status)} -> "
+        f"{color_emoji(new_color)} {escape_html(new_status)}"
     )
 
 
-def warning_stop_date(today: date) -> date:
-    """The "Notifications will stop on" date: ``today + 15 days``.
+def warning_stop_date(last_activity: date) -> date:
+    """The "Notifications will stop on" date: the auto-disable day.
 
-    The owner's formula "idle_day + 15 days from today" (#122): the guard
-    fires at idle day 45 and the schedule auto-disables at idle day 60, so the
-    promised stop point is 15 days out from the warning day.
+    ``last_activity + 60 days`` -- the day GitHub disables scheduled
+    workflows for inactivity. A property of the LAST ACTIVITY, never of the
+    warning day (#205): the owner's "idle_day + 15 days from today" holds
+    when the guard fires at idle day 45, and the window shrinks honestly
+    for later warnings (idle day 59 -> one day left).
     """
-    return today + timedelta(days=IDLE_STOP_OFFSET_DAYS)
+    return last_activity + timedelta(days=IDLE_DISABLE_DAYS)
 
 
-def format_idle_warning(today: date) -> str:
-    """Letter-exact idle warning: header / auto-disable line / stop-date line."""
-    stop = warning_stop_date(today).isoformat()
+def format_idle_warning(last_activity: date) -> str:
+    """Letter-exact idle warning: header / auto-disable line / stop-date line.
+
+    ``last_activity`` (not the warning day) drives the stop date.
+    """
+    stop = warning_stop_date(last_activity).isoformat()
     return f"{IDLE_WARNING_LINE}\n{IDLE_WARNING_AUTO_DISABLE}\n{IDLE_WARNING_STOP_PREFIX}{stop}"
 
 
@@ -314,19 +347,34 @@ def idle_warning_due(idle_days: int, last_warning_at: datetime | None, now: date
     return (now - last_warning_at) >= IDLE_WARNING_COOLDOWN
 
 
-def plan_run(
+def _step_state(old_items: Mapping, advanced: Mapping, warning_at: datetime | None) -> dict:
+    """The state valid after one more delivered message (#204): the previous
+    items plus every so-far-delivered move advanced to the new snapshot."""
+    return {
+        "version": STATE_VERSION,
+        "items": {**old_items, **advanced},
+        "idle_warning_at": format_datetime(warning_at),
+    }
+
+
+def plan_delivery(
     state: Mapping | None,
     new_items: Mapping,
     idle_days: int,
     now: datetime,
     status_colors: Mapping[str, str] | None = None,
-) -> tuple[list[str], dict]:
-    """Pure decision core: ``(messages to send, new state to persist)``.
+) -> tuple[list[dict], dict]:
+    """Delivery-robust decision core: ``(steps, final_state)`` (fixes #204).
+
+    Each step is ``{"key", "text", "state"}``: the message to send and the
+    state to persist the moment THAT message is delivered -- per-message
+    progress, so a failure on message k never re-sends 1..k-1 on the next
+    run. ``final_state`` is what a fully delivered batch leaves behind.
 
     ``state`` is the previous state mapping, or ``None`` for a baseline run --
-    which is silent by definition: it only initializes the state, no
-    notifications of any kind. Messages = one per formattable move (board
-    drafts skipped), then at most one idle warning.
+    which is silent by definition: it produces no steps and only initializes
+    the final state. Steps run in the message order: one per formattable move
+    (board drafts skipped), then at most one idle warning.
 
     ``status_colors`` maps Status option name -> option color (read from the
     board snapshot); unknown/missing colors render the gray circle.
@@ -336,33 +384,67 @@ def plan_run(
     old_items = old_state.get("items") or {}
     colors = dict(status_colors or {})
     last_warning_at = parse_datetime(old_state.get("idle_warning_at"))
-    messages: list[str] = []
+    steps: list[dict] = []
+    advanced: dict = {}
     next_warning_at = last_warning_at
     if not baseline:
         for move in diff_status_moves(old_items, new_items):
             number = move.get("number")
             if not isinstance(number, int) or not move["title"] or not move["url"]:
                 continue  # board draft: tracked silently, no message shape fits
-            messages.append(
-                format_status_change(
-                    number,
-                    move["title"],
-                    move["old_status"],
-                    str(colors.get(move["old_status"]) or ""),
-                    move["new_status"],
-                    str(colors.get(move["new_status"]) or ""),
-                    move["url"],
-                )
+            key = str(move["key"])
+            advanced[key] = dict(new_items[key])
+            steps.append(
+                {
+                    "key": key,
+                    "text": format_status_change(
+                        number,
+                        move["title"],
+                        move["old_status"],
+                        str(colors.get(move["old_status"]) or ""),
+                        move["new_status"],
+                        str(colors.get(move["new_status"]) or ""),
+                        move["url"],
+                    ),
+                    "state": _step_state(old_items, advanced, last_warning_at),
+                }
             )
         if idle_warning_due(idle_days, last_warning_at, now):
-            messages.append(format_idle_warning(now.date()))
+            # Stop date from the last activity (#205): today minus idle
+            # days -- the exact inverse of idle_days_between.
+            last_activity = now.date() - timedelta(days=idle_days)
             next_warning_at = now
-    new_state = {
+            steps.append(
+                {
+                    "key": "idle-warning",
+                    "text": format_idle_warning(last_activity),
+                    "state": _step_state(old_items, advanced, next_warning_at),
+                }
+            )
+    final_state = {
         "version": STATE_VERSION,
         "items": dict(new_items),
         "idle_warning_at": format_datetime(next_warning_at),
     }
-    return messages, new_state
+    return steps, final_state
+
+
+def plan_run(
+    state: Mapping | None,
+    new_items: Mapping,
+    idle_days: int,
+    now: datetime,
+    status_colors: Mapping[str, str] | None = None,
+) -> tuple[list[str], dict]:
+    """Pure decision core: ``(messages to send, new state to persist)``.
+
+    Thin wrapper over :func:`plan_delivery` (#204) that keeps the original
+    all-or-nothing contract (message texts and the final state only) for
+    callers that plan without delivering. See ``plan_delivery`` for the
+    semantics of baseline runs, message order and ``status_colors``.
+    """
+    steps, final_state = plan_delivery(state, new_items, idle_days, now, status_colors)
+    return [step["text"] for step in steps], final_state
 
 
 # --- GraphQL payload parsing ------------------------------------------------
@@ -506,36 +588,9 @@ def save_state(path: str | Path, state: Mapping) -> None:
     tmp_path.replace(state_path)
 
 
-# --- network (never called by the unit tests) -------------------------------
-
-
-def send_message(token: str, payload: Mapping, dry_run: bool = False) -> dict | None:
-    """POST to Telegram sendMessage; return the response JSON (has message_id).
-
-    Dry run: print the payload, send nothing, return ``None``. The request URL
-    carries the bot token -- never echo it on failure.
-    """
-    if dry_run:
-        print("dry-run payload:")
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return None
-    request = urllib.request.Request(
-        f"{TELEGRAM_API}/bot{token}/sendMessage",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise SystemExit(f"sendMessage failed: HTTP {exc.code} {detail}") from None
-    except urllib.error.URLError as exc:
-        raise SystemExit(f"sendMessage failed: {exc.reason}") from None
-    if not body.get("ok"):
-        raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
-    return body
+# --- network (Telegram send retries live in telegram_send.py and are unit-
+# tested through injected seams -- no real traffic; the GraphQL helpers are
+# exercised in CI only) -----------------------------------------------------
 
 
 def graphql(token: str, query: str, variables: Mapping | None = None) -> dict:
@@ -596,12 +651,31 @@ def fetch_repo_activity(token: str, repository: str) -> date | None:
 # --- entry points -----------------------------------------------------------
 
 
-def _report(text: str, body: Mapping | None, chat_id: str, thread_id: str) -> None:
-    print("message:")
-    print(text)
+def _report(body: Mapping | None, chat_id: str, thread_id: str) -> None:
+    """Log delivery evidence only -- the message text is NEVER logged.
+
+    The Actions log is public and the board is private planning tooling, so
+    the body (title, URL, columns) reaches Telegram and nowhere else (review
+    #162 part 2, #250). ``message_id`` is the arrival evidence
+    (docs/task-events-notify.md).
+    """
     result = body.get("result") if isinstance(body, Mapping) else None
     if isinstance(result, Mapping):
         print(f"message_id={result.get('message_id')} chat={chat_id} thread={thread_id or '-'}")
+
+
+def deliver_messages(steps: list[dict], send, save) -> None:
+    """Deliver every planned step, persisting per-message progress (fixes #204).
+
+    ``send(text)`` delivers one message (reporting included) and ``save(state)``
+    persists that step's state -- called immediately after each success. A
+    failure inside ``send`` (after send_message's bounded retries) propagates
+    with every earlier message already recorded, so the next run resumes at
+    the first undelivered message instead of re-sending 1..k-1.
+    """
+    for step in steps:
+        send(step["text"])
+        save(step["state"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -644,7 +718,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"board status lookup skipped: {type(exc).__name__}")
         text = format_new_issue(int(number), title, url, status=status, status_color=status_color)
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
-        _report(text, body, chat_id, thread_id)
+        _report(body, chat_id, thread_id)
         return 0
 
     pat = env.get("OPENKB_COMMON_PAT", "").strip()
@@ -660,20 +734,27 @@ def main(argv: list[str] | None = None) -> int:
     new_items, status_colors = fetch_board_items(pat, owner, project_number)
     last_activity = fetch_repo_activity(pat, repository)
     idle_days = idle_days_between(last_activity, now.date()) if last_activity else 0
-    messages, new_state = plan_run(state, new_items, idle_days, now, status_colors)
+    steps, final_state = plan_delivery(state, new_items, idle_days, now, status_colors)
 
     prev = "baseline" if state is None else str(len(state.get("items") or {}))
     print(
         f"board items: {len(new_items)} (previous: {prev}); "
-        f"idle days: {idle_days}; messages: {len(messages)}"
+        f"idle days: {idle_days}; messages: {len(steps)}"
     )
-    for text in messages:
+
+    def send_one(text: str) -> None:
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
-        _report(text, body, chat_id, thread_id)
+        _report(body, chat_id, thread_id)
+
+    def persist_step(step_state: Mapping) -> None:
+        if not dry_run:  # dry runs leave state untouched, by design
+            save_state(state_path, step_state)
+
+    deliver_messages(steps, send_one, persist_step)
     if dry_run:
         print("dry-run: nothing sent, state untouched")
         return 0
-    save_state(state_path, new_state)
+    save_state(state_path, final_state)  # only reached when ALL messages landed
     return 0
 
 

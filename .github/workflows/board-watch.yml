@@ -2,10 +2,14 @@ name: Board watch
 
 # Deterministic watcher for the owner's Projects v2 board (user mike-011,
 # project #6) -- zero LLM (owner spec, #122). Every 15 minutes (owner
-# decision) plus manual workflow_dispatch runs it takes a GraphQL snapshot of
-# the board, diffs it against the previous snapshot and posts ONE Telegram
-# HTML message per moved item (the Status single-select only; title = the
-# hyperlink, one color emoji per column read from the board):
+# decision) an EXTERNAL trigger -- a 15-minute cron on an owner-side machine
+# running `gh workflow run` (details: docs/task-events-notify.md) --
+# dispatches one run through workflow_dispatch; the `schedule` below is only
+# the best-effort backup igniter (GitHub drops some scheduled ticks). Every
+# run takes a GraphQL snapshot of the board, diffs it against the previous
+# snapshot and posts ONE Telegram HTML message per moved item (the Status
+# single-select only; title = the hyperlink, one color emoji per column read
+# from the board):
 #
 #   🔀 Status change:
 #   <a href="<html_url>">#<N> <title></a>
@@ -17,7 +21,7 @@ name: Board watch
 #
 #   ⚠️ Repo idle 45+ days
 #   Scheduled workflows auto-disable at 60 days of inactivity!
-#   Notifications will stop on <today + 15 days>
+#   Notifications will stop on <last activity + 60 days>
 #
 # State lives in the PRIVATE state repository (see the two state steps
 # below; scripts/state_repo.py) -- never actions/cache: a cache on `main` is
@@ -45,9 +49,10 @@ permissions:
 
 # No overlapping runs and no queue pile-up (owner request): the single group
 # serializes every tick, and GitHub keeps at most one pending run per group
-# (a newer pending tick replaces the older pending one). Never cancel an
-# in-progress watcher -- a cancelled run would skip a diff window and every
-# move inside it.
+# (a newer pending tick replaces the older pending one). A tick is one short
+# snapshot job (no sleeping steps hold the group), so a manual dispatch waits
+# at most one short run. Never cancel an in-progress watcher -- a cancelled
+# run would skip a diff window and every move inside it.
 concurrency:
   group: board-watch
   cancel-in-progress: false
@@ -72,9 +77,11 @@ jobs:
           set -euo pipefail
           python3 scripts/state_repo.py restore
 
-      # OPENKB_COMMON_PAT (classic PAT: repo + project scopes) authenticates
-      # GitHub GraphQL/REST in THIS job only -- never printed, never used
-      # elsewhere (owner rule). It expires 2027-12-09; rotate before that.
+      # OPENKB_COMMON_PAT (single-purpose token: `read:project` for the board
+      # and repo activity, plus contents read/write on the private state
+      # repository -- the restore/save steps) authenticates GitHub
+      # GraphQL/REST in THIS job only -- never printed, never used elsewhere
+      # (owner rule). Rotation/expiry notes: docs/task-events-notify.md.
       - name: Snapshot, diff and notify
         env:
           OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
@@ -87,46 +94,16 @@ jobs:
           set -euo pipefail
           python3 scripts/task_events.py watch
 
-      # Save only on success and never on dry runs: a half-done run must not
-      # overwrite the state its messages were computed from, so a failed run
-      # re-delivers its batch on the next tick (at-least-once) instead of
-      # silently dropping moves. Dry runs leave state untouched by design.
+      # Save whenever the job produced state and this is not a dry run --
+      # INCLUDING after a failed notify step: the state file advances per
+      # delivered message (#204), so a half-done run must persist its
+      # progress and the next tick resumes at the first undelivered message
+      # (no duplicate re-sends, no dropped moves). Dry runs leave state
+      # untouched by design.
       - name: Save board state
-        if: ${{ success() && !inputs.dry_run }}
+        if: ${{ !cancelled() && !inputs.dry_run && hashFiles('board-state/**') != '' }}
         env:
           OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
         run: |
           set -euo pipefail
           python3 scripts/state_repo.py save
-
-  # Self-perpetuating tick chain (owner-approved Plan A, #122): GitHub's
-  # `schedule` trigger chronically drops ticks ("some queued jobs may be
-  # dropped"), so every run dispatches its successor ITSELF via
-  # workflow_dispatch (the GITHUB_TOKEN exception that still creates runs).
-  # scripts/chain_next.py skips the dispatch when another chain is already
-  # rolling (no doubling). `schedule` above stays as the best-effort backup
-  # igniter: if the chain ever dies, a dropped-but-lucky tick revives it.
-  chain:
-    name: Chain next tick
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4 (pinned)
-      - name: Wait for the next tick slot
-        run: sleep 840
-      - name: Dispatch the successor run unless another chain is rolling
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          set -o pipefail
-          gh run list -R "$GITHUB_REPOSITORY" --workflow board-watch.yml --limit 10 --json databaseId,status > /tmp/chain-runs.json
-          if python3 scripts/chain_next.py < /tmp/chain-runs.json; then
-            gh workflow run board-watch.yml -R "$GITHUB_REPOSITORY" --ref main
-            echo "successor dispatched"
-          else
-            echo "another board-watch run is active — skipping dispatch (no doubling)"
-          fi
