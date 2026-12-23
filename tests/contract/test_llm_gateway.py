@@ -150,3 +150,16 @@ def test_rest_add_query_and_chat_go_through_the_kb_gateway(
         assert response.status_code == 200, response.text
         assert len(_Gateway.seen) > before
     _assert_all_through_gateway(sent)
+
+
+def test_an_unusable_api_base_is_reported_to_cli_and_rest(tmp_path, monkeypatch):
+    kb = _make_kb(tmp_path, "openai/local/qwen3-8b", "gateway.example.com")
+    result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "query", "What restarts?"])
+    assert result.exit_code != 0
+    assert "api_base" in result.output and "http" in result.output
+
+    monkeypatch.setattr("openkb.api._resolve_kb", lambda name: kb)
+    client = TestClient(create_app(), base_url="http://localhost")
+    response = client.post("/api/v1/query", json={"kb": "k", "question": "?", "stream": False})
+    assert response.status_code == 400, response.text
+    assert "api_base" in response.json()["detail"]

@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -48,6 +49,7 @@ from openkb.config import (
     resolve_effective_config,
     resolve_kb_alias,
 )
+from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.watch_service import WatchRegistry
 
@@ -57,6 +59,20 @@ MAX_UPLOAD_FILE_BYTES = int(os.environ.get("OPENKB_MAX_UPLOAD_FILE_BYTES", str(1
 MAX_UPLOAD_REQUEST_BYTES = int(
     os.environ.get("OPENKB_MAX_UPLOAD_REQUEST_BYTES", str(500 * 1024 * 1024))
 )
+
+
+def _configure_http(app: FastAPI) -> None:
+    """App-wide HTTP behaviour: CORS and error handlers."""
+    _configure_cors(app)
+    _configure_error_handlers(app)
+
+
+def _configure_error_handlers(app: FastAPI) -> None:
+    """Report a KB's unusable ``api_base`` as the client-visible reason."""
+
+    @app.exception_handler(GatewayConfigError)
+    async def gateway_config_error(request: Request, exc: GatewayConfigError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": exc.message})
 
 
 def _configure_cors(app: FastAPI) -> None:

@@ -16,13 +16,14 @@ calls in ``agent.compiler``.
 
 from __future__ import annotations
 
+import logging
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from openkb.agent.ollama_adapter import is_ollama_backend
-from openkb.llm_endpoint import resolve_llm_endpoint
+from openkb.llm_endpoint import GatewayConfigError, resolve_llm_endpoint
 from openkb.local_server import CLOUD_CREDENTIAL_VARS
 
 
@@ -350,7 +351,7 @@ def test_config_api_base_wins_over_every_env_var(tmp_path, monkeypatch, model):
         assert resolve_llm_endpoint(kb, precedence=precedence) == "http://gateway.example.com/v1"
 
 
-@pytest.mark.parametrize("value", ["", "   ", "42", "[a]"])
+@pytest.mark.parametrize("value", ["", "   "])
 def test_an_unusable_config_api_base_is_ignored(tmp_path, monkeypatch, value):
     kb = _kb_with_config(tmp_path, f"model: openai/x\napi_base: {value}\n")
     monkeypatch.setenv("OPENAI_API_BASE", "http://env.example.com/v1")
@@ -361,3 +362,37 @@ def test_a_routing_name_is_not_an_ollama_backend():
     assert not is_ollama_backend("openai/ollama/llama3")
     assert not is_ollama_backend("litellm/openai/ollama/llama3")
     assert is_ollama_backend("litellm/ollama_chat/llama3")
+
+
+@pytest.mark.parametrize("value", ["foo", "gateway.example.com/v1", "ftp://x/v1", "42", "[a]"])
+def test_a_config_api_base_that_is_not_an_http_url_is_an_error(tmp_path, value):
+    """Falling back would send the gateway key to the default provider."""
+    kb = _kb_with_config(tmp_path, f"model: openai/x\napi_base: {value}\n")
+    with pytest.raises(GatewayConfigError, match="http"):
+        resolve_llm_endpoint(kb)
+
+
+def test_a_bare_routing_name_behind_a_gateway_is_explained(tmp_path):
+    kb = _kb_with_config(tmp_path, "model: local/qwen3-8b\napi_base: http://g.example.com/v1\n")
+    with pytest.raises(GatewayConfigError, match="openai/local/qwen3-8b"):
+        resolve_llm_endpoint(kb)
+
+
+@pytest.mark.parametrize("model", ["gpt-5.4", "openai/local/x", "litellm/ollama/x"])
+def test_names_litellm_understands_are_accepted(tmp_path, model):
+    kb = _kb_with_config(tmp_path, f"model: {model}\napi_base: http://g.example.com/v1\n")
+    assert resolve_llm_endpoint(kb) == "http://g.example.com/v1"
+
+
+def test_the_upstream_is_logged_once_and_without_credentials(tmp_path, monkeypatch, caplog):
+    kb = _kb_with_config(
+        tmp_path, "model: openai/x\napi_base: http://user:s3cret@once.example.com/v1\n"
+    )
+    monkeypatch.setenv("OPENAI_API_BASE", "http://saved.example.com/v1")
+    with caplog.at_level(logging.WARNING, logger="openkb"):
+        resolve_llm_endpoint(kb)
+        resolve_llm_endpoint(kb)
+    text = caplog.text
+    assert text.count("once.example.com") == 1
+    assert "OPENAI_API_BASE is ignored" in text
+    assert "s3cret" not in text and "saved.example.com" not in text

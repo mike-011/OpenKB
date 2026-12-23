@@ -72,7 +72,7 @@ language: en                     # Wiki output language
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
 # Optional: one OpenAI-compatible LLM gateway in front of every model of this
-# knowledge base. See examples/configuration/README.md.
+# knowledge base. See "Behind a unified LLM gateway" in examples/configuration/README.md.
 # api_base: https://gateway.example.com/v1
 
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and
@@ -253,6 +253,9 @@ LLM_API_KEY=your-gateway-key
 - `api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
+- `api_base` must be an `http://` or `https://` URL; anything else is an error.
+  The host is logged once per run, with a warning if a base from the
+  environment or the saved settings is being ignored.
 - Your key is sent to whatever `api_base` names. Read `config.yaml` before
   using a knowledge base that someone else gave you.
 

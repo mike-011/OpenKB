@@ -40,6 +40,9 @@ import logging
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
+
+import click
 
 logger = logging.getLogger(__name__)
 
@@ -95,23 +98,60 @@ def resolve_env_value(
     return kb_values.get(key) or os.environ.get(key) or global_values.get(key) or None
 
 
+class GatewayConfigError(click.ClickException):
+    """``api_base`` in a KB's config cannot be used as written."""
+
+
+_announced: set[tuple[Path, str]] = set()
+
+
 def configured_api_base(kb_dir: Path | None) -> str | None:
     """The upstream the KB's own ``config.yaml`` names in ``api_base`` (#423).
 
     It declares an OpenAI-compatible gateway in front of every model of that
     KB, so it wins over the environment and over the per-provider variables.
+    A value that cannot work raises :class:`GatewayConfigError`: falling back
+    would send the gateway's key to the default provider. The host is logged
+    once per process, because the key goes there.
     """
     if kb_dir is None:
         return None
     from openkb.config import resolve_effective_config
 
-    value = resolve_effective_config(kb_dir)[0].get("api_base")
-    if value is None:
+    config = resolve_effective_config(kb_dir)[0]
+    value = config.get("api_base")
+    if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    if not isinstance(value, str):
-        logger.warning("config: 'api_base' must be a URL string — ignoring it.")
-        return None
-    return value.strip() or None
+    url = urlsplit(value.strip()) if isinstance(value, str) else None
+    if url is None or url.scheme not in ("http", "https") or not url.hostname:
+        raise GatewayConfigError(
+            f"api_base in {kb_dir / '.openkb' / 'config.yaml'} must be an http:// or https:// URL."
+        )
+    _check_model_name(str(config.get("model") or ""))
+    base = value.strip()
+    if (kb_dir, base) not in _announced:
+        _announced.add((kb_dir, base))
+        # Host only: the URL may carry credentials.
+        host = url.hostname if url.port is None else f"{url.hostname}:{url.port}"
+        logger.warning("LLM requests of %s go to %s (api_base in config.yaml).", kb_dir, host)
+        for name in (_GENERIC_VAR, _OLLAMA_VAR):
+            other = resolve_env_value(name, kb_dir)
+            if other and other != base:
+                logger.warning("%s is ignored: api_base in config.yaml takes its place.", name)
+    return base
+
+
+def _check_model_name(model: str) -> None:
+    """Explain a bare gateway name before LiteLLM fails on it obscurely."""
+    prefix, slash, _ = model.removeprefix("litellm/").partition("/")
+    if not slash:
+        return
+    import litellm
+
+    if prefix not in {str(getattr(p, "value", p)) for p in litellm.provider_list}:
+        raise GatewayConfigError(
+            f"Model '{model}' names no provider. Behind api_base write it as 'openai/{model}'."
+        )
 
 
 def resolve_llm_endpoint(

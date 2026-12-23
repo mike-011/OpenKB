@@ -9,7 +9,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+- `api_base` in a knowledge base's `config.yaml` puts it behind one
+  OpenAI-compatible LLM gateway (#423).
+
+### Changed
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
+  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
+  in the name did (#423).
 
 ## [0.6.0-rc1] — 2026-12-23
 

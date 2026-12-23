@@ -36,7 +36,7 @@ from openkb.api_documents_router import documents_router
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
-    _configure_cors,
+    _configure_http,
     _init_kb_for_api,
     _iter_deck,
     _iter_skill,
@@ -165,7 +165,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="OpenKB API", lifespan=lifespan)
 
-    _configure_cors(app)
+    _configure_http(app)
     add_request_guards(app, max_upload_bytes=MAX_UPLOAD_REQUEST_BYTES)
     app.include_router(graph_router)
     app.include_router(output_router)
