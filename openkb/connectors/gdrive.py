@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn, Protocol, cast
+from typing import BinaryIO, NoReturn, Protocol, cast
 
 from openkb.connectors.backend import (
+    MAX_DOWNLOAD_BYTES,
     AuthExpired,
     ProviderError,
     RemoteObject,
@@ -74,6 +75,22 @@ def _translate(exc: Exception) -> NoReturn:
     raise ProviderError(f"Drive error ({name})") from exc
 
 
+class _CappedWriter:
+    """File handle for the media downloader that refuses to pass the size cap."""
+
+    def __init__(self, handle: BinaryIO) -> None:
+        self._handle = handle
+        self._written = 0
+
+    def write(self, chunk: bytes) -> int:
+        self._written += len(chunk)
+        if self._written > MAX_DOWNLOAD_BYTES:
+            raise ProviderError(
+                f"Google Drive file exceeds the {MAX_DOWNLOAD_BYTES}-byte download cap."
+            )
+        return self._handle.write(chunk)
+
+
 class _GoogleClient:
     def __init__(self, access_token: str) -> None:
         credentials_cls, build, self._download_cls = _load_google()
@@ -121,16 +138,20 @@ class _GoogleClient:
     def download(self, file_id: str, dest: Path) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         request = self._service.files().get_media(fileId=file_id)
-        with dest.open("wb") as handle:
-            downloader = self._download_cls(handle, request)
-            done = False
-            while not done:
-                try:
-                    _status, done = downloader.next_chunk()
-                except Exception as exc:
-                    if isinstance(exc, (ProviderError, TransientError)):
-                        raise
-                    _translate(exc)
+        try:
+            with dest.open("wb") as handle:
+                downloader = self._download_cls(_CappedWriter(handle), request)
+                done = False
+                while not done:
+                    try:
+                        _status, done = downloader.next_chunk()
+                    except Exception as exc:
+                        if isinstance(exc, (ProviderError, TransientError)):
+                            raise
+                        _translate(exc)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
 
 
 def _walk(client: DriveClient, root_id: str, folder_id: str) -> list[RemoteObject]:
