@@ -23,7 +23,6 @@ from openkb.agent.ollama_adapter import (
     is_ollama_backend,
     resolve_ollama_settings,
     rewrite_ollama_model,
-    run_with_retry,
 )
 
 
@@ -211,75 +210,8 @@ class TestEnsureOllamaTimeout:
         _ensure_ollama_settings(agent, 300)  # should not raise
 
 
-class TestRunWithRetry:
-    """Tests for run_with_retry() and arun_with_retry()."""
-
-    def test_succeeds_first_try(self) -> None:
-        """If Runner.run_sync succeeds, no retry needed."""
-        from agents.items import ToolCallItem
-
-        mock_result = MagicMock()
-        mock_result.final_output = "answer"
-        mock_result.new_items = [MagicMock(spec=ToolCallItem)]  # has tool calls
-
-        ms = MagicMock()
-        ms.extra_args = {}
-        agent = MagicMock()
-        agent.tools = [MagicMock(name="read_file")]
-        agent.model_settings = ms
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", return_value=mock_result):
-            result = run_with_retry(agent, "question", max_turns=5)
-        assert result == mock_result
-
-    def test_retries_on_model_behavior_error(self) -> None:
-        """If Runner.run_sync raises ModelBehaviorError, retry."""
-        from agents.exceptions import ModelBehaviorError
-        from agents.items import ToolCallItem
-
-        mock_result = MagicMock()
-        mock_result.final_output = "recovered answer"
-        mock_result.new_items = [MagicMock(spec=ToolCallItem)]  # has tool calls
-
-        ms = MagicMock()
-        ms.extra_args = {}
-        tool = MagicMock()
-        tool.name = "read_file"
-        agent = MagicMock()
-        agent.tools = [tool]
-        agent.model_settings = ms
-
-        call_count = [0]
-
-        def mock_run(*args: Any, **kwargs: Any) -> Any:
-            call_count[0] += 1
-            if call_count[0] == 1:
-                raise ModelBehaviorError("Tool get_topics not found in agent wiki-query")
-            return mock_result
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            result = run_with_retry(agent, "question", max_turns=5, max_retries=3)
-        assert call_count[0] == 2
-        assert result == mock_result
-
-    def test_raises_after_max_retries(self) -> None:
-        """If retries exhausted, the last error is re-raised."""
-        from agents.exceptions import ModelBehaviorError
-
-        ms = MagicMock()
-        ms.extra_args = {}
-        tool = MagicMock()
-        tool.name = "read_file"
-        agent = MagicMock()
-        agent.tools = [tool]
-        agent.model_settings = ms
-
-        with patch(
-            "openkb.agent.ollama_adapter.Runner.run_sync",
-            side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
-        ):
-            with pytest.raises(ModelBehaviorError, match="Tool bad not found"):
-                run_with_retry(agent, "question", max_turns=5, max_retries=2)
+class TestArunWithRetry:
+    """Tests for arun_with_retry()."""
 
     @pytest.mark.asyncio
     async def test_arun_succeeds_first_try(self) -> None:
@@ -336,7 +268,28 @@ class TestRunWithRetry:
         assert call_count[0] == 2
         assert result == mock_result
 
-    def test_correction_appended_to_input(self) -> None:
+    @pytest.mark.asyncio
+    async def test_arun_raises_after_max_retries(self) -> None:
+        """If retries exhausted, the last error is re-raised."""
+        from agents.exceptions import ModelBehaviorError
+
+        ms = MagicMock()
+        ms.extra_args = {}
+        tool = MagicMock()
+        tool.name = "read_file"
+        agent = MagicMock()
+        agent.tools = [tool]
+        agent.model_settings = ms
+
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run",
+            side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
+        ):
+            with pytest.raises(ModelBehaviorError, match="Tool bad not found"):
+                await arun_with_retry(agent, "question", max_turns=5, max_retries=2)
+
+    @pytest.mark.asyncio
+    async def test_arun_correction_appended_to_input(self) -> None:
         """Verify that the correction message is added to the input on retry."""
         from agents.exceptions import ModelBehaviorError
         from agents.items import ToolCallItem
@@ -353,14 +306,14 @@ class TestRunWithRetry:
 
         captured_inputs: list[Any] = []
 
-        def mock_run(agent: Any, input_data: Any, **kwargs: Any) -> Any:
+        async def mock_run(agent: Any, input_data: Any, **kwargs: Any) -> Any:
             captured_inputs.append(input_data)
             if len(captured_inputs) == 1:
                 raise ModelBehaviorError("Tool hallucinated not found in agent wiki-query")
             return mock_result
 
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            run_with_retry(agent, "original question", max_turns=5, max_retries=3)
+        with patch("openkb.agent.ollama_adapter.Runner.run", side_effect=mock_run):
+            await arun_with_retry(agent, "original question", max_turns=5, max_retries=3)
 
         # First call gets the string, second gets a list with correction
         assert captured_inputs[0] == "original question"
@@ -369,7 +322,8 @@ class TestRunWithRetry:
         assert "hallucinated" in captured_inputs[1][1]["content"]
         assert "read_file" in captured_inputs[1][1]["content"]
 
-    def test_timeout_injected(self) -> None:
+    @pytest.mark.asyncio
+    async def test_arun_timeout_injected(self) -> None:
         """Verify that timeout is injected into model_settings.extra_args."""
         from agents.items import ToolCallItem
 
@@ -383,8 +337,12 @@ class TestRunWithRetry:
 
         mock_result = MagicMock()
         mock_result.new_items = [MagicMock(spec=ToolCallItem)]
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", return_value=mock_result):
-            run_with_retry(agent, "question", max_turns=5, timeout=600)
+
+        async def mock_run(*args: Any, **kwargs: Any) -> Any:
+            return mock_result
+
+        with patch("openkb.agent.ollama_adapter.Runner.run", side_effect=mock_run):
+            await arun_with_retry(agent, "question", max_turns=5, timeout=600)
 
         assert ms.extra_args["timeout"] == 600
 
@@ -505,24 +463,26 @@ class TestConfigToBehaviour:
         agent.model_settings = ms
         return agent
 
-    def test_config_tool_call_retries_drives_sync_budget(self) -> None:
-        """``ollama.tool_call_retries`` in config bounds run_with_retry()."""
+    @pytest.mark.asyncio
+    async def test_config_tool_call_retries_bounds_single_retry(self) -> None:
+        """``ollama.tool_call_retries: 1`` allows exactly one retry."""
         from agents.exceptions import ModelBehaviorError
 
         agent = self._make_agent()
         with patch(
-            "openkb.agent.ollama_adapter.Runner.run_sync",
+            "openkb.agent.ollama_adapter.Runner.run",
+            new_callable=AsyncMock,
             side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
         ) as mock_run:
             with pytest.raises(ModelBehaviorError):
-                run_with_retry(
+                await arun_with_retry(
                     agent,
                     "question",
                     max_turns=5,
                     config={"ollama": {"tool_call_retries": 1}},
                 )
         # 1 initial attempt + exactly the 1 configured retry.
-        assert mock_run.call_count == 2
+        assert mock_run.await_count == 2
 
     @pytest.mark.asyncio
     async def test_config_tool_call_retries_drives_async_budget(self) -> None:
@@ -545,15 +505,22 @@ class TestConfigToBehaviour:
         # 1 initial attempt + exactly the 2 configured retries.
         assert mock_run.await_count == 3
 
-    def test_config_kwarg_timeout_injected(self) -> None:
+    @pytest.mark.asyncio
+    async def test_config_kwarg_timeout_injected(self) -> None:
         """``ollama.timeout`` in config reaches the agent's model settings."""
         from agents.items import ToolCallItem
 
         mock_result = MagicMock()
         mock_result.new_items = [MagicMock(spec=ToolCallItem)]
         agent = self._make_agent()
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", return_value=mock_result):
-            run_with_retry(agent, "question", max_turns=5, config={"ollama": {"timeout": 600}})
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run",
+            new_callable=AsyncMock,
+            return_value=mock_result,
+        ):
+            await arun_with_retry(
+                agent, "question", max_turns=5, config={"ollama": {"timeout": 600}}
+            )
         assert agent.model_settings.extra_args["timeout"] == 600
 
     def test_streamed_config_timeout_injected(self) -> None:
@@ -918,9 +885,9 @@ class TestRunStreamedWithRetry:
     """Tests for run_streamed_with_retry() / _RetryableStreamResult.
 
     The streamed path retries only on ModelBehaviorError (hallucinated tool
-    names). The no-tools-called nudge lives in run_with_retry() /
-    arun_with_retry() only — matching docs/ollama_no_tools_retry.md "Files"
-    ("no-tools retry loop in arun_with_retry() / run_with_retry()").
+    names). The no-tools-called nudge lives in arun_with_retry() only —
+    matching docs/ollama_no_tools_retry.md "Files"
+    ("no-tools retry loop in arun_with_retry()").
     """
 
     @staticmethod
@@ -1165,76 +1132,6 @@ class TestRunStreamedWithRetry:
 
         assert collected == ["text"]
         assert mock_streamed.call_count == 1
-
-
-class TestSyncNoToolsCalledRetry:
-    """run_with_retry() (sync twin of arun_with_retry) nudge behavior."""
-
-    @staticmethod
-    def _make_agent() -> Any:
-        ms = MagicMock()
-        ms.extra_args = {}
-        tool = MagicMock()
-        tool.name = "read_file"
-        agent = MagicMock()
-        agent.tools = [tool]
-        agent.model_settings = ms
-        return agent
-
-    def test_sync_nudge_when_no_tools_called(self) -> None:
-        from agents.items import ToolCallItem
-
-        result_no_tools = MagicMock()
-        result_no_tools.new_items = []
-        result_no_tools.final_output = "I cannot find relevant information"
-
-        result_with_tools = MagicMock()
-        result_with_tools.new_items = [MagicMock(spec=ToolCallItem)]
-        result_with_tools.final_output = "grounded answer"
-
-        call_count = [0]
-
-        def mock_run(*args: Any, **kwargs: Any) -> Any:
-            call_count[0] += 1
-            return result_no_tools if call_count[0] == 1 else result_with_tools
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            result = run_with_retry(self._make_agent(), "question", max_turns=5, max_retries=3)
-
-        assert call_count[0] == 2
-        assert result == result_with_tools
-
-    def test_sync_sanitized_when_retries_exhausted(self) -> None:
-        result_no_tools = MagicMock()
-        result_no_tools.new_items = []
-        result_no_tools.final_output = '{"name": "read_file", "arguments": {}}'
-
-        with patch(
-            "openkb.agent.ollama_adapter.Runner.run_sync",
-            return_value=result_no_tools,
-        ) as mock_run:
-            result = run_with_retry(self._make_agent(), "question", max_turns=5, max_retries=2)
-
-        assert mock_run.call_count == 3  # 1 + 2 retries
-        output = str(result.final_output)
-        assert "{" not in output
-        assert "could not find" in output.lower()
-
-    def test_sync_nudge_message_appended(self) -> None:
-        result_no_tools = MagicMock()
-        result_no_tools.new_items = []
-        result_no_tools.final_output = "no info"
-        captured_inputs: list[Any] = []
-
-        def mock_run(agent: Any, input_data: Any, **kwargs: Any) -> Any:
-            captured_inputs.append(input_data)
-            return result_no_tools
-
-        with patch("openkb.agent.ollama_adapter.Runner.run_sync", side_effect=mock_run):
-            run_with_retry(self._make_agent(), "question", max_turns=5, max_retries=1)
-
-        assert len(captured_inputs) == 2
-        assert "summaries/index.md" in captured_inputs[1][-1]["content"]
 
 
 class TestSharedRetryBudget:

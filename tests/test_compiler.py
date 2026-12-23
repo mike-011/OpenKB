@@ -1536,7 +1536,7 @@ class TestCompileShortDocFallbacks:
         with patch("openkb.agent.compiler.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(side_effect=side_effect)
             # Must not raise out of compile_short_doc.
-            await compile_short_doc("doc", source_path, tmp_path, "claude-sonnet-4-5")
+            result = await compile_short_doc("doc", source_path, tmp_path, "claude-sonnet-4-5")
             # summary + concepts-plan (full doc) + concepts-plan retry (summary
             # only) — both plan attempts are doomed here, no further retries.
             assert mock_litellm.completion.call_count == 3
@@ -1558,6 +1558,8 @@ class TestCompileShortDocFallbacks:
         index_text = (wiki / "index.md").read_text()
         assert "[[summaries/doc]]" in index_text
         assert not list((wiki / "concepts").glob("*.md"))
+        # A permanent skip compiles cleanly (complete), never None.
+        assert result is not None and result.complete is True
 
     @pytest.mark.asyncio
     async def test_concepts_plan_context_window_retry_succeeds_with_summary_only(self, tmp_path):
@@ -1742,7 +1744,7 @@ class TestOversizedDocumentSkip:
     """A document whose content can't fit an LLM call is treated like an
     unreadable image: kept in the KB as a plain reference, but skipped for
     LLM ingestion entirely rather than aborting the whole ``add`` or wasting
-    retries on a request that's guaranteed to fail again (#<TODO>)."""
+    retries on a request that's guaranteed to fail again."""
 
     @pytest.mark.asyncio
     async def test_skips_llm_call_when_preflight_detects_oversized_prompt(self, tmp_path):
@@ -1753,7 +1755,7 @@ class TestOversizedDocumentSkip:
             patch("openkb.agent.compiler.litellm") as mock_litellm,
         ):
             mock_litellm.token_counter = MagicMock(return_value=999_999)
-            await compile_short_doc("doc", source_path, tmp_path, "gpt-4o-mini")
+            result = await compile_short_doc("doc", source_path, tmp_path, "gpt-4o-mini")
             mock_litellm.completion.assert_not_called()
 
         summary_path = wiki / "summaries" / "doc.md"
@@ -1766,6 +1768,8 @@ class TestOversizedDocumentSkip:
         # otherwise it's an undiscoverable orphan (openkb lint's index-sync check).
         index_text = (wiki / "index.md").read_text()
         assert "[[summaries/doc]]" in index_text
+        # A permanent skip compiles cleanly (complete), never None.
+        assert result is not None and result.complete is True
 
     @pytest.mark.asyncio
     async def test_writes_stub_when_summary_call_raises_context_window_exceeded(self, tmp_path):
@@ -1782,7 +1786,7 @@ class TestOversizedDocumentSkip:
         ):
             mock_litellm.completion = MagicMock(side_effect=error)
             # Must not raise out of compile_short_doc.
-            await compile_short_doc("doc", source_path, tmp_path, "claude-sonnet-4-5")
+            result = await compile_short_doc("doc", source_path, tmp_path, "claude-sonnet-4-5")
             # Only the summary call was attempted — no retries wasted on a
             # deterministically doomed request, no concept-plan call either.
             assert mock_litellm.completion.call_count == 1
@@ -1795,6 +1799,8 @@ class TestOversizedDocumentSkip:
 
         index_text = (wiki / "index.md").read_text()
         assert "[[summaries/doc]]" in index_text
+        # A permanent skip compiles cleanly (complete), never None.
+        assert result is not None and result.complete is True
 
 
 class TestMaxInputTokens:
@@ -3212,7 +3218,7 @@ class TestLLMCallExtraHeaders:
 class TestLLMStreamTimingDebugLogging:
     """Chunk-phase debug logging should be visible when verbose logging is
     enabled: one line when the first chunk arrives, one more when the stream
-    ends cleanly or is interrupted — never one line per chunk (see #<TODO>)."""
+    ends cleanly or is interrupted — never one line per chunk."""
 
     def test_llm_call_logs_stream_start_and_end_at_debug(self, caplog):
         from openkb.agent.compiler import _llm_call

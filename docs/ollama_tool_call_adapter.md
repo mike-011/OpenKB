@@ -37,8 +37,7 @@ all 12 model-resolution sites in `cli.py`.
 
 ### 2. Retry on tool-name hallucination
 
-`run_with_retry()`, `arun_with_retry()` and `run_streamed_with_retry()`
-wrap the SDK Runner
+`arun_with_retry()` and `run_streamed_with_retry()` wrap the SDK Runner
 in try/except for `ModelBehaviorError`. On error, a corrective message is
 appended:
 

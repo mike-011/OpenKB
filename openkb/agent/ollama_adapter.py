@@ -353,84 +353,6 @@ def _ensure_ollama_settings(
         ms.extra_args = extra_args
 
 
-def run_with_retry(
-    agent: Any,
-    input_data: str | list[dict[str, Any]],
-    *,
-    max_turns: int = 50,
-    run_config: Any = None,
-    max_retries: int | None = None,
-    timeout: float | None = None,
-    config: dict | None = None,
-) -> Any:
-    """Run ``Runner.run_sync`` with retry on ``ModelBehaviorError`` for Ollama.
-
-    If *max_retries* or *timeout* are ``None``, they are resolved from the
-    ``ollama:`` block of *config* (the KB config passed by the caller; or
-    process-wide / default fallbacks).
-    """
-    if max_retries is None or timeout is None:
-        try:
-            cfg_max_retries, cfg_timeout = resolve_ollama_settings(config or {})
-        except Exception:
-            cfg_max_retries, cfg_timeout = DEFAULT_MAX_RETRIES, DEFAULT_OLLAMA_TIMEOUT
-        if max_retries is None:
-            max_retries = cfg_max_retries
-        if timeout is None:
-            timeout = cfg_timeout
-    _ensure_ollama_settings(agent, timeout)
-    available_tools = _extract_tool_names(agent)
-    current_input: str | list[dict[str, Any]] = input_data
-
-    for attempt in range(1, max_retries + 2):  # 1..max_retries+1 (first + retries)
-        try:
-            if run_config:
-                result = Runner.run_sync(
-                    agent,
-                    current_input,
-                    max_turns=max_turns,
-                    run_config=run_config,
-                )
-            else:
-                result = Runner.run_sync(agent, current_input, max_turns=max_turns)
-        except ModelBehaviorError as exc:
-            if attempt > max_retries:
-                raise
-            bad_name = _extract_bad_tool_name(exc)
-            logger.warning(
-                "Ollama tool-call retry %d/%d: model called '%s', available: %s",
-                attempt,
-                max_retries,
-                bad_name,
-                available_tools,
-            )
-            correction = _build_correction_message(bad_name, available_tools, attempt)
-            current_input = _append_correction(current_input, correction)
-            continue
-
-        # Run succeeded — check if tools were actually called.
-        if available_tools and not _has_tool_calls(result):
-            if attempt > max_retries:
-                logger.warning(
-                    "Ollama no-tools-called: retries exhausted (%d), returning ungrounded answer",
-                    max_retries,
-                )
-                return _sanitize_ungrounded_output(result)
-            logger.warning(
-                "Ollama no-tools-called retry %d/%d: model answered without "
-                "calling any tools, nudging",
-                attempt,
-                max_retries,
-            )
-            nudge = _build_nudge_message(available_tools, attempt)
-            current_input = _append_nudge(current_input, nudge)
-            continue
-
-        return result
-
-    return _sanitize_ungrounded_output(result)  # type: ignore[possibly-undefined]
-
-
 async def arun_with_retry(
     agent: Any,
     input_data: str | list[dict[str, Any]],
@@ -441,7 +363,7 @@ async def arun_with_retry(
     timeout: float | None = None,
     config: dict | None = None,
 ) -> Any:
-    """Async version of :func:`run_with_retry` using ``await Runner.run``.
+    """Run ``Runner.run`` with retry on ``ModelBehaviorError`` for Ollama.
 
     If *max_retries* or *timeout* are ``None``, they are resolved from the
     ``ollama:`` block of *config* (the KB config passed by the caller; or
