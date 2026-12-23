@@ -3,6 +3,14 @@ name: Telegram notify
 # Notifies the owner's Telegram group/topic when a workflow run COMPLETES --
 # for ANY conclusion (success, failure, cancelled, skipped, neutral, timed_out,
 # action_required, stale, startup_failure), always, never silently skipped.
+#
+# ONE exception (#389): "Board watch" ticks every 15 minutes, so it is
+# reported per TRANSITION -- one alert when it turns red, one when it turns
+# green again, nothing in between (a success alert per tick would flood the
+# bot; no alert at all left its failures invisible). The script decides
+# (TRANSITION_ONLY_WORKFLOWS / watch_alert_kind); a tick without a state
+# change sends nothing and ends green. CI and Publish to PyPI are untouched:
+# one alert per completed run, success included.
 # Status icon mapping (owner-approved, FINAL) -- line 1 = icon + the ORIGINAL
 # GitHub conclusion text, e.g. "✅ success":
 #   success           -> ✅   failure           -> ❌   cancelled -> ⏹️
@@ -25,13 +33,13 @@ name: Telegram notify
 # Message format and setup: docs/telegram-ci-notifications.md
 # Ticket: #101
 #
-# Loop guard: only the "product" workflows are listed below; this workflow's
-# own runs are deliberately NOT a trigger source, otherwise every notification
-# would trigger another notification forever.
+# Loop guard: only the "product" workflows and the board watcher are listed
+# below; this workflow's own runs are deliberately NOT a trigger source,
+# otherwise every notification would trigger another notification forever.
 
 on:
   workflow_run:
-    workflows: ["CI", "Publish to PyPI"]
+    workflows: ["CI", "Publish to PyPI", "Board watch"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -53,7 +61,8 @@ on:
         default: false
 
 # Least-privilege token: read the repo (checkout) and read run metadata
-# (actions/runs/<id>) -- nothing is written by this workflow.
+# (actions/runs/<id>, and the board watcher's recent runs for the transition
+# check) -- nothing is written by this workflow.
 permissions:
   contents: read
   actions: read
@@ -101,6 +110,11 @@ jobs:
           # the commit trailer is honoured only for push events onto
           # protected branches (commit_trailer_allowed in the script).
           BUILD_EVENT: ${{ github.event.workflow_run.event || github.event_name }}
+          # Which workflow finished (#389): the script reports "Board watch"
+          # per transition and needs its id to read the previous runs. Both
+          # are empty on a workflow_dispatch test run -> the normal path.
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
           # url + number MUST come from the same run payload (line-2 rule):
           # workflow_run fields for trigger runs, this dispatch run's own
           # id/number for workflow_dispatch tests. Never mix the two.

@@ -59,6 +59,13 @@ sorted ascending (``fetch_pr_numbers``), and a failed lookup degrades to no
 block rather than crashing a notification. The block always ends with a
 second empty line before the env line.
 
+One exception to "every completed run notifies" (#389): the workflows in
+``TRANSITION_ONLY_WORKFLOWS`` (the 15-minute board watcher) are reported per
+TRANSITION -- one alert when the workflow turns red, one when it turns green
+again, nothing in between (``watch_alert_kind``). A per-tick alert would
+flood the bot; no alert at all left its failures invisible. CI and Publish
+runs are not affected: each still gets its own alert.
+
 Secrets: ``TELEGRAM_BOT_TOKEN`` (auth), ``TELEGRAM_DEV_URL`` (env line, dev
 address) and ``TELEGRAM_PROD_URL`` (env line, release address -- name kept for
 the gate, no such secret exists yet) are repository secrets -- never printed,
@@ -154,6 +161,25 @@ STATUS_MAP: dict[str, str] = {
     "startup_failure": "\U0001f4a5",  # x-circle / boom
 }
 UNKNOWN_GLYPH = "\u2753"  # anything GitHub adds later
+
+# Workflows reported per TRANSITION instead of per run (#389): the board
+# watcher ticks every 15 minutes, so "one alert per completed run" would
+# mean ~96 success messages a day on a bot that is already rate limited.
+# Matched against the triggering workflow's name (WORKFLOW_NAME). Nothing
+# else belongs here: every other workflow keeps one alert per run.
+TRANSITION_ONLY_WORKFLOWS = frozenset({"Board watch"})
+# Conclusions that carry a verdict. Everything else (cancelled, skipped,
+# neutral, stale -- e.g. a pending tick replaced by a newer one) says
+# nothing about the watcher's health and is skipped on both sides.
+WATCH_OK = frozenset({"success"})
+WATCH_BAD = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
+# How many completed runs to look back for the previous verdict.
+WATCH_HISTORY = 30
+WATCH_FAILED_NOTE = (
+    "The board watcher started failing: status-change alerts are delayed until it recovers.\n"
+    "One alert per outage; the next message is the recovery."
+)
+WATCH_RECOVERED_NOTE = "The board watcher recovered: status-change alerts are flowing again."
 
 
 def status_line(conclusion: str | None) -> str:
@@ -383,6 +409,64 @@ def build_text(
     return text
 
 
+def previous_decisive_conclusion(runs: object, current_run_number: int) -> str | None:
+    """Conclusion of the latest EARLIER run that carries a verdict, else None.
+
+    ``runs`` is the ``workflow_runs`` list of one workflow (any order). Runs
+    that are not older than the current one, not completed, or indecisive
+    (cancelled / skipped / ...) are ignored. ``None`` = no usable history.
+    """
+    best: tuple[int, str] | None = None
+    for run in runs if isinstance(runs, list) else []:
+        if not isinstance(run, dict):
+            continue
+        number = run.get("run_number")
+        conclusion = str(run.get("conclusion") or "").strip().lower()
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        if number >= current_run_number or conclusion not in WATCH_OK | WATCH_BAD:
+            continue
+        if best is None or number > best[0]:
+            best = (number, conclusion)
+    return best[1] if best else None
+
+
+def watch_alert_kind(conclusion: str | None, previous: str | None) -> str | None:
+    """``"failed"`` / ``"recovered"`` on a state change, ``None`` otherwise.
+
+    * bad after ok -> ``"failed"`` (the outage starts: one alert);
+    * bad after bad -> ``None`` (already announced);
+    * ok after bad -> ``"recovered"``; ok after ok -> ``None``;
+    * unknown history (``previous is None``: first run, failed lookup): a
+      failure IS reported -- a duplicate is acceptable, a lost alert is not --
+      a success is not (an unverifiable "recovered" would flood every tick);
+    * an indecisive current conclusion -> ``None``.
+    """
+    current = (conclusion or "").strip().lower()
+    before = (previous or "").strip().lower()
+    if current in WATCH_BAD:
+        return None if before in WATCH_BAD else "failed"
+    if current in WATCH_OK and before in WATCH_BAD:
+        return "recovered"
+    return None
+
+
+def build_watch_text(kind: str, conclusion: str | None, name: str, run: Mapping) -> str:
+    """The transition alert: status line / workflow link (#run) / empty / note.
+
+    The title is the WORKFLOW NAME (a scheduled run has no commit of its own
+    -- the head commit subject of the default branch would mislead), and
+    there is no DEV/PROD line: nothing was built.
+    """
+    run_url = str(run.get("html_url") or "")
+    number = str(run.get("run_number") or "").strip()
+    line2 = f'<a href="{escape_html(run_url)}">{escape_html(name)}</a>'
+    if number.isdigit():
+        line2 += f" (#{number})"
+    note = WATCH_FAILED_NOTE if kind == "failed" else WATCH_RECOVERED_NOTE
+    return "\n".join([status_line(conclusion), line2, "", note])
+
+
 def build_payload(chat_id: str, thread_id: str, text: str) -> dict:
     payload: dict = {
         "chat_id": chat_id,
@@ -557,6 +641,56 @@ def resolve_context(explicit: str, commit_message: str, trailer_trusted: bool) -
     return ""
 
 
+def notify_transition(env: Mapping[str, str], name: str, dry_run: bool) -> int:
+    """Report a ``TRANSITION_ONLY_WORKFLOWS`` run: alert on a state change only.
+
+    One read-only call lists the workflow's recent completed runs (the job's
+    own token, ``actions: read``); everything else comes from the event
+    payload. No state change -> one log line, nothing sent, exit 0.
+    """
+    token = env.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = env.get("TELEGRAM_CHAT_ID", "").strip()
+    thread_id = env.get("TELEGRAM_THREAD_ID", "").strip()
+    repo = env.get("GITHUB_REPOSITORY", "").strip()
+    github_token = env.get("GITHUB_TOKEN", "").strip()
+    workflow_id = env.get("WORKFLOW_ID", "").strip()
+    conclusion = env.get("CONCLUSION", "").strip()
+    run = run_source_from_env(env, repo)
+    number = str(run.get("run_number") or "")
+
+    previous = None
+    if repo and github_token and workflow_id.isdigit() and number.isdigit():
+        path = (
+            f"/repos/{repo}/actions/workflows/{workflow_id}/runs"
+            f"?status=completed&per_page={WATCH_HISTORY}"
+        )
+        data = github_json(path, github_token)
+        runs = data.get("workflow_runs") if isinstance(data, dict) else None
+        previous = previous_decisive_conclusion(runs, int(number))
+    kind = watch_alert_kind(conclusion, previous)
+    shown = f"{conclusion or 'unknown'} after {previous or 'unknown'}"
+    if kind is None:
+        print(f"{name}: {shown} -- no state change, no alert (one per transition)")
+        return 0
+    print(f"{name}: {shown} -- sending the '{kind}' alert")
+
+    if not chat_id:
+        raise SystemExit("TELEGRAM_CHAT_ID is not set")
+    if not token and not dry_run:
+        raise SystemExit(
+            "TELEGRAM_BOT_TOKEN is not set -- add it as a repository secret "
+            "(gh secret set TELEGRAM_BOT_TOKEN)"
+        )
+    payload = build_payload(chat_id, thread_id, build_watch_text(kind, conclusion, name, run))
+    if dry_run:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print("dry-run: payload printed, nothing sent")
+        return 0
+    body = send(payload, token)
+    print(f"message_id={body['result'].get('message_id')} chat={chat_id} thread={thread_id or '-'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Send a Telegram CI notification")
     parser.add_argument("--dry-run", action="store_true", help="print payload, do not send")
@@ -576,6 +710,11 @@ def main(argv: list[str] | None = None) -> int:
     github_token = env.get("GITHUB_TOKEN", "").strip()
     run_id = env.get("RUN_ID", "").strip()
     dry_run = args.dry_run or env.get("DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
+
+    # The board watcher is reported per transition, not per run (#389).
+    workflow_name = env.get("WORKFLOW_NAME", "").strip()
+    if workflow_name in TRANSITION_ONLY_WORKFLOWS:
+        return notify_transition(env, workflow_name, dry_run)
 
     # One source for url+number: the API object of THIS run when available,
     # otherwise the event payload fields (both from the same event).

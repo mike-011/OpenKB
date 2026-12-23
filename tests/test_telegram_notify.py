@@ -1181,3 +1181,179 @@ def test_notify_workflow_checkout_ships_the_shared_send_helper():
     assert "path" not in options
     runs = [str(step.get("run", "")) for step in steps]
     assert any("python3 .github/scripts/telegram_notify.py" in run for run in runs)
+
+
+# ------------------------- the board watcher's own failures are reported (#389)
+#
+# "Board watch" ticks every 15 minutes. Its failures used to be invisible
+# (only CI / Publish to PyPI were reported), and a per-tick alert would flood
+# the bot. So for that ONE workflow the alert is per TRANSITION: one message
+# when it turns red, one when it turns green again, nothing in between. Every
+# CI / Publish alert is untouched (still one per completed run).
+
+
+def _watch_run(number, conclusion, status="completed"):
+    return {"id": 9000 + number, "run_number": number, "status": status, "conclusion": conclusion}
+
+
+def test_previous_decisive_conclusion_skips_newer_unfinished_and_indecisive_runs():
+    runs = [
+        _watch_run(13, None, status="in_progress"),
+        _watch_run(12, "failure"),  # the current run itself
+        _watch_run(11, "cancelled"),  # a replaced pending tick says nothing
+        _watch_run(10, "skipped"),
+        _watch_run(9, "success"),
+        _watch_run(8, "failure"),
+    ]
+    assert tn.previous_decisive_conclusion(runs, 12) == "success"
+    assert tn.previous_decisive_conclusion(runs, 9) == "failure"
+    assert tn.previous_decisive_conclusion(runs, 8) is None
+    assert tn.previous_decisive_conclusion([], 12) is None
+    assert tn.previous_decisive_conclusion([{"run_number": "x"}, "junk", None], 12) is None
+
+
+def test_watch_alert_kind_fires_on_transitions_only():
+    kind = tn.watch_alert_kind
+    # turning red: one alert
+    assert kind("failure", "success") == "failed"
+    assert kind("timed_out", "success") == "failed"
+    assert kind("startup_failure", "success") == "failed"
+    # staying red: nothing (the outage was already announced)
+    assert kind("failure", "failure") is None
+    assert kind("failure", "timed_out") is None
+    # turning green again: one recovery message
+    assert kind("success", "failure") == "recovered"
+    # staying green: nothing -- this is the per-tick success that would flood
+    assert kind("success", "success") is None
+    # a cancelled / skipped tick carries no verdict
+    assert kind("cancelled", "success") is None
+    assert kind("skipped", "failure") is None
+
+
+def test_watch_alert_kind_never_loses_a_failure_when_history_is_unknown():
+    # No history or a failed lookup: a failure is still reported (a duplicate
+    # is acceptable, a lost alert is not); an unverifiable recovery is not.
+    assert tn.watch_alert_kind("failure", None) == "failed"
+    assert tn.watch_alert_kind("success", None) is None
+
+
+def test_watch_alert_text_names_the_workflow_and_links_the_run():
+    run = {"html_url": NEUTRAL_RUN_URL, "run_number": "4321"}
+    failed = tn.build_watch_text("failed", "failure", "Board watch", run)
+    assert failed.splitlines() == [
+        "\u274c failure",
+        f'<a href="{NEUTRAL_RUN_URL}">Board watch</a> (#4321)',
+        "",
+        "The board watcher started failing: status-change alerts are delayed until it recovers.",
+        "One alert per outage; the next message is the recovery.",
+    ]
+    recovered = tn.build_watch_text("recovered", "success", "Board watch", run)
+    assert recovered.splitlines() == [
+        "\u2705 success",
+        f'<a href="{NEUTRAL_RUN_URL}">Board watch</a> (#4321)',
+        "",
+        "The board watcher recovered: status-change alerts are flowing again.",
+    ]
+
+
+def _wire_watch(monkeypatch, sent, conclusion, history, **env):
+    lookups: list[str] = []
+
+    def fake_github_json(path, token):
+        lookups.append(path)
+        return history
+
+    _wire_main(monkeypatch, sent, BUILD_EVENT="schedule", **env)
+    monkeypatch.setattr(tn, "github_json", fake_github_json)
+    monkeypatch.delenv("DISPATCH_CONCLUSION", raising=False)
+    monkeypatch.setenv("WORKFLOW_NAME", "Board watch")
+    monkeypatch.setenv("WORKFLOW_ID", "5550001")
+    monkeypatch.setenv("CONCLUSION", conclusion)
+    monkeypatch.setenv("RUN_NUMBER", "12")
+    return lookups
+
+
+def _history(*conclusions):
+    """Newest first, the current run (#12) on top -- the API's order."""
+    numbers = range(12, 12 - len(conclusions), -1)
+    return {"workflow_runs": [_watch_run(n, c) for n, c in zip(numbers, conclusions)]}
+
+
+def test_main_alerts_once_when_the_board_watcher_turns_red(monkeypatch, capsys):
+    sent: list[dict] = []
+    lookups = _wire_watch(monkeypatch, sent, "failure", _history("failure", "success"))
+    assert tn.main([]) == 0
+    assert len(sent) == 1
+    lines = sent[0]["text"].splitlines()
+    assert lines[0] == "\u274c failure"
+    assert ">Board watch</a> (#12)" in lines[1]
+    assert "started failing" in lines[3]
+    # never the head commit subject of the default branch, never a DEV line
+    assert "fix: thing" not in sent[0]["text"]
+    assert "DEV:" not in sent[0]["text"]
+    assert sent[0]["message_thread_id"] == 111
+    assert lookups == [
+        "/repos/example-org/example-repo/actions/workflows/5550001/runs?status=completed&per_page=30"
+    ]
+
+
+def test_main_stays_silent_while_the_board_watcher_keeps_failing(monkeypatch, capsys):
+    sent: list[dict] = []
+    _wire_watch(monkeypatch, sent, "failure", _history("failure", "failure", "success"))
+    assert tn.main([]) == 0
+    assert sent == []
+    assert "no alert" in capsys.readouterr().out
+
+
+def test_main_stays_silent_on_every_green_board_watcher_tick(monkeypatch, capsys):
+    sent: list[dict] = []
+    _wire_watch(monkeypatch, sent, "success", _history("success", "success"))
+    assert tn.main([]) == 0
+    assert sent == []
+
+
+def test_main_reports_the_board_watcher_recovery_once(monkeypatch):
+    sent: list[dict] = []
+    _wire_watch(monkeypatch, sent, "success", _history("success", "cancelled", "failure"))
+    assert tn.main([]) == 0
+    assert len(sent) == 1
+    assert sent[0]["text"].splitlines()[0] == "\u2705 success"
+    assert "recovered" in sent[0]["text"]
+
+
+def test_main_still_reports_a_watcher_failure_when_the_history_lookup_fails(monkeypatch):
+    sent: list[dict] = []
+    _wire_watch(monkeypatch, sent, "failure", [])  # github_json degrades to []
+    assert tn.main([]) == 0
+    assert len(sent) == 1
+    assert "started failing" in sent[0]["text"]
+
+
+def test_ci_and_publish_runs_are_never_transition_filtered(monkeypatch):
+    # Strictly additive: every CI / Publish run still gets its own alert,
+    # success after success included, and never asks for the run history.
+    for name in ("CI", "Publish to PyPI", ""):
+        sent: list[dict] = []
+        lookups = _wire_watch(monkeypatch, sent, "success", _history("success", "success"))
+        monkeypatch.setenv("WORKFLOW_NAME", name)
+        assert tn.main([]) == 0
+        assert len(sent) == 1, name
+        assert sent[0]["text"].splitlines()[0] == "\u2705 success"
+        assert "DEV: " in sent[0]["text"]
+        assert lookups == []
+
+
+def test_notify_workflow_watches_the_board_watcher_and_passes_its_identity():
+    data = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = data.get("on") or data[True]
+    assert triggers["workflow_run"]["workflows"] == ["CI", "Publish to PyPI", "Board watch"]
+    assert triggers["workflow_run"]["types"] == ["completed"]
+    # the notifier itself must never be a source (notification loop)
+    assert data["name"] not in triggers["workflow_run"]["workflows"]
+    env = data["jobs"]["notify"]["steps"][-1]["env"]
+    assert env["WORKFLOW_NAME"] == "${{ github.event.workflow_run.name }}"
+    assert env["WORKFLOW_ID"] == "${{ github.event.workflow_run.workflow_id }}"
+    # reading the run history needs nothing beyond what the job already had
+    assert data["permissions"] == {"contents": "read", "actions": "read"}
+    watcher = yaml.safe_load((_WORKFLOW.parent / "board-watch.yml").read_text(encoding="utf-8"))
+    assert watcher["name"] in tn.TRANSITION_ONLY_WORKFLOWS

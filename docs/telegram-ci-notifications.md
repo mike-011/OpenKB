@@ -152,6 +152,10 @@ or suppress a notification.
 
 - `workflow_run` → `types: [completed]` for the repo's product workflows
   (`CI`, `Publish to PyPI`). Any conclusion fires it.
+- `workflow_run` → `types: [completed]` for `Board watch` too (#389), with
+  **one exception to "every run notifies"**: the watcher ticks every 15
+  minutes, so it is reported **per transition** — see
+  [Board watcher failures](#board-watcher-failures-389) below.
 - `workflow_dispatch` for smoke tests and mapping checks:
   - `fake_conclusion` — send with a faked conclusion (failure path);
   - `title` — override line 2 text;
@@ -160,6 +164,61 @@ or suppress a notification.
 
 The notify workflow does **not** list itself as a `workflow_run` source —
 otherwise each notification would trigger the next one forever.
+
+## Board watcher failures (#389)
+
+A failing board watcher used to be invisible: only `CI` and `Publish to PyPI`
+were reported, so nobody was told when every tick ended red. A per-run alert
+is not an option for a workflow that ticks every 15 minutes (~96 success
+messages a day on the same rate-limited bot). So for the workflows named in
+`TRANSITION_ONLY_WORKFLOWS` — `Board watch` and nothing else — the script
+sends an alert **only when the state changes**:
+
+| This run | Previous run with a verdict | Sent |
+| --- | --- | --- |
+| failed | succeeded | `❌ failure` — "The board watcher started failing…" |
+| failed | failed | nothing (the outage was already announced) |
+| succeeded | failed | `✅ success` — "The board watcher recovered…" |
+| succeeded | succeeded | nothing (this is the per-tick success) |
+| failed | unknown (no history, lookup failed) | `❌ failure` — never lose a failure |
+| succeeded | unknown | nothing |
+
+"Failed" = `failure`, `timed_out`, `startup_failure`, `action_required`.
+`cancelled` / `skipped` / `neutral` / `stale` carry no verdict (a pending
+tick replaced by a newer one is `cancelled`): such a run sends nothing and
+is skipped when looking for the previous verdict.
+
+Message (title = the workflow name; no PR block and no `DEV:` line — nothing
+was built):
+
+```text
+❌ failure
+<a href="<run URL>">Board watch</a> (#<run number>)
+
+The board watcher started failing: status-change alerts are delayed until it recovers.
+One alert per outage; the next message is the recovery.
+```
+
+How it works: the event payload gives the finished run's conclusion, number
+and workflow id; **one read-only call**
+(`GET /repos/{repo}/actions/workflows/{id}/runs?status=completed&per_page=30`)
+with the job's own token gives the previous runs. No new permission
+(`actions: read` was already there) and no new secret. The decision is two
+pure functions, `previous_decisive_conclusion()` and `watch_alert_kind()`.
+
+Costs and limits, stated plainly:
+
+- every watcher tick now starts one short `Telegram notify` run (checkout +
+  one API call). Almost all of them send nothing and end green;
+- the de-duplication keeps no state of its own. If the transition alert
+  itself cannot be delivered after its retries, that notify run ends red and
+  the following ticks see "failed after failed" and stay silent — the next
+  message is then the recovery. Periodic reminders during a long outage
+  would close that gap; they are not implemented (owner decision);
+- when the history lookup fails, a failing tick is reported each time (a
+  duplicate rather than a lost alert);
+- **strictly additive**: no CI or Publish alert changes — each completed run
+  still gets its own message, success included.
 
 ## Delivery retries (#389)
 

@@ -14,8 +14,9 @@ pinned down by `tests/test_task_events.py`.
 | Event | Trigger | Latency | Message |
 | --- | --- | --- | --- |
 | New issue (any assignee) | `.github/workflows/telegram-task-notify.yml`, native `issues: [opened]` | near-instant | `🆕 New issue:` |
-|| Board column move | `.github/workflows/board-watch.yml`, external 15-min cron `workflow_dispatch` + `schedule` backup | ~15 min (offset ticks at :04/:19/:34/:49 UTC), external trigger primary (see below) | `🔀 Status change:` |
+| Board column move | `.github/workflows/board-watch.yml`, external 15-min cron `workflow_dispatch` + `schedule` backup | ~15 min (offset ticks at :04/:19/:34/:49 UTC), external trigger primary (see below) | `🔀 Status change:` |
 | Repo idle 45+ days | same watcher job | daily (max 1 per 24 h) | `⚠️ Repo idle 45+ days` |
+| Watcher turns red / recovers | `.github/workflows/telegram-notify.yml` on the watcher's `workflow_run` | once per transition, ALERTS topic | `❌ failure` / `✅ success` + `Board watch` |
 
 ## Message formats (letter-exact, Telegram HTML — `parse_mode=HTML`)
 
@@ -193,6 +194,15 @@ the retry — or the next tick — can deliver it a second time. That duplicate
 is accepted on purpose: a repeated alert is harmless, a lost one is not. The
 reverse never happens — a message is recorded as delivered only after
 Telegram answered `ok: true`.
+
+## When the watcher itself fails (#389)
+
+A red watcher run (Telegram still rate limited after the retries, an expired
+token, an unreachable state repository) is reported by the CI notifier —
+**once when the watcher turns red and once when it recovers**, never per
+tick. The message lands in the ALERTS topic next to the CI alerts. Rules,
+message and limits:
+[`telegram-ci-notifications.md`](telegram-ci-notifications.md#board-watcher-failures-389).
 
 ## Inactivity guard
 

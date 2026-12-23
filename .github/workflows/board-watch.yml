@@ -36,6 +36,11 @@ name: Board watch
 # state transport is scripts/state_repo.py (unit-tested by
 # tests/test_state_repo.py); details: docs/task-events-notify.md.
 
+# A failing watcher is reported by telegram-notify.yml -- once when it turns
+# red and once when it recovers, never per tick (#389). Keep the `name:`
+# above in sync with TRANSITION_ONLY_WORKFLOWS in
+# .github/scripts/telegram_notify.py (pinned by tests/test_telegram_notify.py).
+
 on:
   schedule:
     - cron: "4,19,34,49 * * * *"

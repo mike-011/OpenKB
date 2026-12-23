@@ -13,7 +13,8 @@ name: Telegram task notify
 # tests/test_task_events.py); setup and details: docs/task-events-notify.md.
 #
 # This workflow is NOT a source of the "Telegram notify" workflow_run trigger
-# (that one only watches CI / Publish to PyPI), so no notification loop exists.
+# (that one watches CI / Publish to PyPI / Board watch), so no notification
+# loop exists.
 
 on:
   issues:
