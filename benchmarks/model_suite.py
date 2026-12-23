@@ -474,7 +474,7 @@ REFUSAL_MARKERS = (
     "nie wiem",
     "nie wymienia",
     "nie zawiera",
-    "nie znaleziono"
+    "nie znaleziono",
 )
 
 
