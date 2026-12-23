@@ -10,12 +10,15 @@ Hardened for #238 — the probe is not a free-for-all:
   :func:`openkb.agent.ollama_adapter.is_ollama_backend`) or an explicit
   ``OPENKB_LOCAL_AUTODETECT`` opt-in (truthy: ``1`` / ``true`` / ``yes`` /
   ``on``; anything else fails closed).
-- It never runs alongside a cloud credential (any env var name ending in
-  ``*_API_KEY`` resolving non-empty in the KB ``.env``, the process
-  environment, or the global ``.env``): a probed base must never be paired
-  with a cloud key, since LiteLLM picks provider keys from the environment at
-  call time and would send them — with document text — to whatever answered
-  the probe.
+- It never runs alongside a cloud credential resolving non-empty in the KB
+  ``.env``, the process environment, or the global ``.env``: a probed base
+  must never be paired with a cloud key, since LiteLLM picks provider keys
+  from the environment at call time and would send them — with document
+  text — to whatever answered the probe. A cloud credential is any variable
+  named ``*_API_KEY`` except :data:`NON_CLOUD_API_KEYS`, plus the well-known
+  secrets in :data:`CLOUD_CREDENTIAL_VARS`. The opt-in does not override
+  this; a blocked probe is logged once (variable names only) with the way
+  out: point ``OPENAI_API_BASE`` at the local server explicitly.
 - A probe response body must validate as the probed service's shape; a bare
   HTTP 200 from an unrelated local process is not accepted. This is a shape
   check, not authentication — a local process can still fake the shape, so
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -50,26 +54,71 @@ _MAX_PROBE_BODY = 262_144
 AUTODETECT_ENV = "OPENKB_LOCAL_AUTODETECT"
 _TRUTHY_FLAGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 
+# ``*_API_KEY`` names that are NOT a cloud LLM credential and therefore do not
+# suppress the probe. Keep this list explicit and short:
+# - PAGEINDEX_API_KEY: OpenKB's own long-document indexing service
+#   (``openkb.indexer``); it is handed to the PageIndex client only and never
+#   travels with an LLM call.
+# - OLLAMA_API_KEY: the key of the local provider itself — it is meant for
+#   the Ollama server the probe looks for.
+# ``LLM_API_KEY`` is deliberately absent: it is the user's real provider key.
+NON_CLOUD_API_KEYS: frozenset[str] = frozenset({"PAGEINDEX_API_KEY", "OLLAMA_API_KEY"})
+
+# Well-known cloud credentials that do not follow the ``*_API_KEY`` naming and
+# suppress the probe all the same. ``AWS_ACCESS_KEY_ID`` is an identifier,
+# not a secret, and is not listed.
+CLOUD_CREDENTIAL_VARS: frozenset[str] = frozenset(
+    {
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AZURE_AD_TOKEN",
+        "AZURE_CLIENT_SECRET",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "HF_TOKEN",
+    }
+)
+
+logger = logging.getLogger(__name__)
+
 _PROBE_CACHE: dict[str, str | None] = {}
+_LOGGED_BLOCKS: set[tuple[tuple[str, ...], bool]] = set()
 
 
 def _truthy_flag(value: str | None) -> bool:
     return value is not None and value.strip().lower() in _TRUTHY_FLAGS
 
 
-def _has_cloud_credentials(env_sources: tuple[Mapping[str, str | None], ...]) -> bool:
-    """True when any ``*_API_KEY`` credential resolves non-empty in any source.
+def blocking_credentials(env_sources: tuple[Mapping[str, str | None], ...]) -> list[str]:
+    """Sorted names of the cloud credentials that resolve non-empty in any source.
 
     Empty values count as unset (mirrors ``resolve_credential_bundle``'s
-    precedence helper); non-key vars (``OPENKB_API_TOKEN``,
-    ``AWS_ACCESS_KEY_ID``) do not count.
+    precedence helper). Counted: every ``*_API_KEY`` not listed in
+    :data:`NON_CLOUD_API_KEYS`, and :data:`CLOUD_CREDENTIAL_VARS`. Other
+    variables (``OPENKB_API_TOKEN``, ``AWS_ACCESS_KEY_ID``) do not count.
+    Only names are returned — never a value.
     """
-    return any(
-        value
-        for source in env_sources
-        for name, value in source.items()
-        if name.endswith("_API_KEY") and value
+    return sorted(
+        {
+            name
+            for source in env_sources
+            for name, value in source.items()
+            if value
+            and (
+                name in CLOUD_CREDENTIAL_VARS
+                or (name.endswith("_API_KEY") and name not in NON_CLOUD_API_KEYS)
+            )
+        }
     )
+
+
+def _probe_wanted(model: str | None, autodetect: str | None) -> bool:
+    """An evidently local setup: the opt-in, or an explicitly local model."""
+    if _truthy_flag(autodetect):
+        return True
+    from openkb.agent.ollama_adapter import is_ollama_backend
+
+    return is_ollama_backend(model or "")
 
 
 def probe_allowed(
@@ -81,17 +130,30 @@ def probe_allowed(
 
     True only for an evidently local setup — an explicitly local *model* or
     the ``OPENKB_LOCAL_AUTODETECT`` opt-in (*autodetect*) — and never when a
-    cloud credential is present in *env_sources* (KB ``.env``, process
-    environment, global ``.env``): a probed base must never be paired with a
-    cloud key.
+    cloud credential (:func:`blocking_credentials`) is present in
+    *env_sources* (KB ``.env``, process environment, global ``.env``): a
+    probed base must never be paired with a cloud key, opt-in or not.
     """
-    if _has_cloud_credentials(env_sources):
+    if blocking_credentials(env_sources):
         return False
-    if _truthy_flag(autodetect):
-        return True
-    from openkb.agent.ollama_adapter import is_ollama_backend
+    return _probe_wanted(model, autodetect)
 
-    return is_ollama_backend(model or "")
+
+def _log_blocked_probe(names: list[str], *, opted_in: bool) -> None:
+    """Tell the user, once per process, why the local server was not looked for."""
+    key = (tuple(names), opted_in)
+    if key in _LOGGED_BLOCKS:
+        return
+    _LOGGED_BLOCKS.add(key)
+    opt_in_note = f" {AUTODETECT_ENV} does not override this." if opted_in else ""
+    logger.warning(
+        "Local LLM auto-detect skipped: %s is set, and a probed local server is "
+        "never paired with a cloud credential.%s To use a local server, set "
+        "OPENAI_API_BASE to its address (OLLAMA_API_BASE for Ollama models) "
+        "or unset the variable.",
+        ", ".join(names),
+        opt_in_note,
+    )
 
 
 def detect_local_api_base_if_allowed(
@@ -103,8 +165,17 @@ def detect_local_api_base_if_allowed(
     use_cache: bool = True,
 ) -> str | None:
     """Run :func:`detect_local_api_base`, but only when :func:`probe_allowed`
-    approves; otherwise return None without any network access."""
-    if not probe_allowed(model, autodetect, env_sources):
+    approves; otherwise return None without any network access.
+
+    When a probe was wanted (local model or opt-in) but a cloud credential
+    blocks it, one warning names the blocking variable(s) — the setup would
+    otherwise fail with nothing but "model not found".
+    """
+    if not _probe_wanted(model, autodetect):
+        return None
+    blocked = blocking_credentials(env_sources)
+    if blocked:
+        _log_blocked_probe(blocked, opted_in=_truthy_flag(autodetect))
         return None
     return detect_local_api_base(timeout=timeout, use_cache=use_cache)
 

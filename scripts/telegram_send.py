@@ -1,11 +1,19 @@
-"""Telegram ``sendMessage`` with bounded retries (#204), used by task_events.py.
+"""Telegram ``sendMessage`` with bounded retries (#204).
 
-Stdlib only. The request URL carries the bot token -- it is never printed.
+Shared by ``scripts/task_events.py`` (board/task alerts) and
+``.github/scripts/telegram_notify.py`` (CI alerts, #389): one retry policy
+for every alert the bot sends.
+
+Stdlib only. The request URL carries the bot token -- it is never printed;
+neither is the message text (retry lines name the attempt and the error
+kind only).
 """
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +25,13 @@ TELEGRAM_API = "https://api.telegram.org"
 SEND_ATTEMPTS = 3
 SEND_BACKOFF_SECONDS = 2.0
 RETRY_AFTER_CAP = 120.0
+
+# Raised RAW by urlopen()/read() once the request is on the wire (#389):
+# urllib wraps only connect/request errors into URLError, so a read timeout
+# or a dropped connection while waiting for the answer arrives as one of
+# these. Transient, same bounded policy as a network error. ``socket.timeout``
+# is ``TimeoutError`` itself on Python 3.10+; listed for the reader.
+TRANSIENT_ERRORS = (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException)
 
 
 def _parse_retry_after(raw: str) -> float | None:
@@ -59,7 +74,19 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
     ``retry_after`` before the next attempt. Exhausted retries and permanent
     failures raise SystemExit; the caller keeps the per-message delivery
     state around that boundary (``task_events.deliver_messages``). ``opener`` /
-    ``sleep`` are test seams (production: urllib, time.sleep).
+    ``sleep`` are test seams (production: urllib, time.sleep). The worst case
+    is bounded: ``SEND_ATTEMPTS`` requests of 30 s each plus
+    ``SEND_ATTEMPTS - 1`` waits of at most ``RETRY_AFTER_CAP`` seconds. Each
+    retried attempt logs one line -- attempt number, error kind, wait; never
+    the token or the message text.
+
+    Timeouts and dropped connections (``TRANSIENT_ERRORS``, #389) are retried
+    the same way. After one of them the message MAY already have been
+    delivered -- only the answer was lost -- so the retry can DUPLICATE it.
+    That is accepted (owner rule: a duplicate is fine, a lost alert is not).
+    What never happens is the reverse: success is returned, and the caller
+    records the message as delivered, only after Telegram answered
+    ``ok: true``.
 
     Dry run: print the payload, send nothing, return ``None``. The request URL
     carries the bot token -- never echo it on failure.
@@ -76,6 +103,13 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+
+    def retry(attempt: int, kind: str, delay: float) -> None:
+        print(
+            f"sendMessage attempt {attempt}/{SEND_ATTEMPTS} failed: {kind}; retrying in {delay:g}s"
+        )
+        wait(delay)
+
     for attempt in range(1, SEND_ATTEMPTS + 1):
         try:
             with open_url(request, timeout=30) as response:
@@ -85,11 +119,16 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
             delay = retry_delay(exc.code, raw)
             if delay is None or attempt == SEND_ATTEMPTS:
                 raise SystemExit(f"sendMessage failed: HTTP {exc.code} {raw[:300]}") from None
-            wait(delay)
+            retry(attempt, f"HTTP {exc.code}", delay)
         except urllib.error.URLError as exc:
             if attempt == SEND_ATTEMPTS:
                 raise SystemExit(f"sendMessage failed: {exc.reason}") from None
-            wait(SEND_BACKOFF_SECONDS)
+            retry(attempt, "URLError", SEND_BACKOFF_SECONDS)
+        except TRANSIENT_ERRORS as exc:
+            kind = type(exc).__name__
+            if attempt == SEND_ATTEMPTS:
+                raise SystemExit(f"sendMessage failed: {kind} (delivery unconfirmed)") from None
+            retry(attempt, kind, SEND_BACKOFF_SECONDS)
         else:
             if not body.get("ok"):
                 raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")

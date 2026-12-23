@@ -67,8 +67,12 @@ only in board fields or internal chat.
 - **Every change ships all five: ticket → tests → docs → commit → evidence.**
   1. **Ticket** — an issue describing the problem and acceptance criteria,
      opened BEFORE the code; branch and commits reference it
-     (`Fixes #N` / `Refs #N`). No ticket → no change (dependency pull
-     requests are the one exception — CONTRIBUTING.md "Dependency updates").
+     (`Fixes #N` / `Refs #N`). The pull request names it too: a `(#N)`
+     title suffix or `Fixes #N` / `Refs #N` in the description
+     (`tests/test_message_lint.py`, with the rules imported from
+     `scripts/commit_lint.py` — one rule set for both gates). No ticket →
+     no change (dependency pull requests are the one exception —
+     CONTRIBUTING.md "Dependency updates").
   2. **Tests** — automated tests for the new/expected behavior. A bug fix
      needs a regression test proven to FAIL without the fix (run it against
      the old behavior first). Never delete or weaken a test for a green run.

@@ -29,6 +29,18 @@ no LLM judge (privacy by design).
    a non-empty answer carrying a refusal signal in one of the four bench
    languages (deterministic marker phrases — no LLM judge); naming a
    checked page is not fabrication as long as the answer refuses.
+   **Limits of the marker check** (`benchmarks/refusal.py`): it reads the
+   whole answer for a listed phrase or stem, so (a) a correct refusal in a
+   wording that is not listed is scored as a failure — the list was widened
+   in #389 and will need widening again when a model words it differently —
+   and (b) a fabricated answer that also contains a marker passes: «The
+   router password is admin123. Its expiry date is not specified.» is
+   scored as a refusal, because a phrase list cannot tell what "not
+   specified" refers to. The pipeline's unanswerable score is therefore a
+   lower bound on fabrication, not a proof of its absence; read the stored
+   `answer_excerpt` before quoting it. The canary group is less exposed
+   to (b): there any number or capitalised name outside the fixture facts
+   counts as fabricated even when the answer refuses.
 3. **context-recall** — fact retention ("no information lost" in wiki
    generation): each of the 10 control facts must survive `add` and live on
    a real wiki page (not just the index). Shares the pipeline's KB build.
@@ -43,13 +55,19 @@ no LLM judge (privacy by design).
    Scores: **Hallucination N/M (lower is better)** and Canary pass X/M.
 
 Judge rules (deterministic): NFKC + lowercase; unit synonyms (15 GiB = 15 ГБ
-= 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026 — a month
-name counts only in date position, directly beside a number; the modal "may"
-never becomes a 5), times
+= 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026 =
+November 30th, 2026 — a month name counts only in date position, directly
+beside a day or year number, and the number may carry an English ordinal
+suffix; lowercase "may" after a number is the month only when another number
+follows, so "Phase 2 may take 14 days" yields no 5 while "2 May" and
+"2 may 2026" do), times
 (02:00 = 2:00); a fact matches when its tokens sit inside ONE sentence;
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
 tokens like «щопʼятниці»); dotted-quad addresses stay ONE token and match
-exactly, like numbers (192.168.0.137 ≠ 192.168.0.1); a page citation matches the file stem as a whole
+exactly, like numbers (192.168.0.137 ≠ 192.168.0.1; a longer dotted number
+such as 192.168.0.1375 or 192.168.0.137.5 is not that address, while a
+trailing full stop, `:port` or `/24` does not break the token; any four-part
+dotted number — `1.2.3.4` — is one token); a page citation matches the file stem as a whole
 page name (wikilink, path or bare mention) — a stem inside a longer name
 (`backup-rotation-policy`) is not a citation; scoring reads the CLI's stdout
 only — log noise on stderr never flips a verdict; the add step is judged by
@@ -82,19 +100,32 @@ python benchmarks/model_suite.py \
 - `--provider openai` → `<api-base>/v1/chat/completions` (llama.cpp llama-server,
   llama-swap facade, any OpenAI-compatible server)
 
-Sampling protocol (#220): temperature 0 and a fixed `--seed` (default 0) on
-every request the suite controls — the direct tools payloads and the fixture
-KB's `generation:` config passthrough on the query path. `--repeat` scores
-every measured item N times (min 3 — `--repeat <3` is rejected) and the
-report shows per-item `passed/runs` cells next to the stable-pass score.
-The `openkb add` compile step exposes no sampling params (the CLI has no
-passthrough there), so wiki generation runs at the provider default;
-`--repeat` is what quantifies that variance.
+Sampling protocol (#220; scoped per group since #389): temperature 0 and a
+fixed `--seed` (default 0) are **sent** as follows, and the report prints one
+`sampling:` line per group saying so — there is no run-wide claim:
+
+| Group | temperature / seed |
+|---|---|
+| tools | sent on every request (the suite builds each payload) |
+| pipeline, canary | sent on the query step only — the suite writes a `generation:` block into the fixture KB config and `openkb query` forwards it as request-body extras; not sent to `openkb add` |
+| context-recall | not applied — the group is produced entirely by `openkb add` |
+
+`openkb add` (the compiler) reads no `generation:` block, so the wiki that
+every pipeline and canary answer is drawn from is built at the provider's
+default sampling. "Sent" is what the suite controls; whether a server honours
+a seed is up to the provider. `--repeat` is the run-wide part: every measured
+item is scored N times (min 3 — `--repeat <3` is rejected), the report shows
+per-item `passed/runs` cells next to the stable-pass score, and that repeat —
+not the pins — is what bounds the variance of wiki generation. A report
+rendered from a `results.json` without these keys says `sampling: not
+recorded` instead of omitting the line.
 
 `--ctx N` is the **requested** context (directory suffix `-reqctx{N}`): it is
 applied only to the tools group's Ollama `/api/chat` calls (`options.num_ctx`).
-The pipeline group runs the real `openkb` CLI, whose LLM calls cannot receive
-request options, and OpenAI-compatible requests carry no ctx knob — so every
+The pipeline group runs the real `openkb` CLI and the suite does not pass
+`--ctx` to it (the only request options it hands the CLI are the sampling
+pins above, on the query step), and OpenAI-compatible requests carry no ctx
+knob — so every
 group the flag did not reach says **"not applied"** in the report (per-group
 `ctx:` line, and the header value is marked `(requested)`). Contexts of runs
 published before this fix are clarified in their `report.md` headers (#219).
@@ -106,14 +137,49 @@ the leaderboard table is `docs/local-llm/README.md` — including the
 **Hallucination** column (canary N/M, 0 best; `--groups` defaults to
 `tools,pipeline,context-recall,canary`).
 
-Output hygiene (rule #77): every stored string is scrubbed before writing —
-URL credentials are dropped and hosts/IP literals are rewritten to the
-approved placeholder `192.168.0.203` (`benchmarks.model_suite.mask_endpoint`).
+Output hygiene (rule #77): every stored string is scrubbed before writing,
+after judging (`benchmarks/scrub.py`; `mask_endpoint` / `mask_stored` are also
+importable from `benchmarks.model_suite`). Rewritten to the approved
+placeholder `192.168.0.203`:
+
+- every URL host (IP literal or hostname); URL credentials, the query string
+  and the fragment are dropped — keys travel there — while port and path are
+  kept. JSON-escaped (`http:\/\/…`) and percent-encoded (`http%3A%2F%2F…`)
+  URLs are handled the same way;
+- bare IPv4/IPv6 literals, including one at the end of a sentence and an
+  IPv4-mapped IPv6 address;
+- `host='name'` / `host=name` / `'host': 'name'`, and `name:port` (a dotted
+  name with any port; a single-label name with a 4–5 digit port; either after
+  the word "host", as in `Cannot connect to host name:11434`).
+
+Two things to know when reading a stored excerpt:
+
+- **Over-masking is accepted.** A four-part dotted number cannot be told from
+  an address, so `version 1.2.3.4` is stored as `version 192.168.0.203`; a
+  word followed by a 4–5 digit number (`retries:1000`) is stored as a host
+  unless the word is a common key name (`port`, `seed`, `ctx`, …). The
+  fixture address itself is masked too: an answer that said `192.168.0.137`
+  and one that said another address are stored alike — the verdict was
+  computed before masking and is the record.
+- **Some identifiers are out of reach.** A bare single-label host name with
+  no port and no `host=` key (`lookup hogwarts failed`) cannot be told from a
+  word; a dotted host name with no port and no "host" in front cannot be told
+  from a file name; a name ending in a source-file suffix (`cli.py:852`) is
+  read as file and line; a secret inside a URL *path* stays with the path.
+  Read `add_err_excerpt` before publishing a run that failed to connect.
+
+Ordinary text is left alone: `tests/test_x.py::test_name` and `std::string`
+are not IPv6 literals, and punctuation around a URL is kept.
 
 Harness self-tests: `tests/test_model_suite.py` (mocked transport) — including
 one fixture self-check per control fact: a fact that cannot match its own
 source fixture can never be retained (#217) — and `tests/test_canary.py`
-(hallucination judge).
+(hallucination judge). Focused files added by #389:
+`tests/test_model_suite_dates.py` (ordinal dates, modal "may"),
+`…_sampling.py` (per-group sampling lines), `…_canary_runs.py` (canary ×
+repeat aggregation and the `main()` end-to-end run), `…_refusal.py` (shared
+fold, refusal wordings), `…_quads.py` (exact address tokens) and
+`…_scrub.py` (endpoint scrubber).
 
 ## Comparing two runs
 

@@ -114,6 +114,31 @@ def is_retryable(exc: BaseException, *, stream_phase: bool = False) -> bool:
     return False
 
 
+# The provider refused the request itself (401, 403, 404, 400). Neither an
+# identical retry nor a fresh sample changes that verdict.
+REQUEST_REJECTED_ERRORS: tuple[type[Exception], ...] = (
+    litellm.AuthenticationError,
+    litellm.PermissionDeniedError,
+    litellm.NotFoundError,
+    litellm.BadRequestError,
+)
+
+
+def is_worth_regenerating(exc: BaseException) -> bool:
+    """Whether the deferred regeneration sweep should re-run a failed item.
+
+    The sweep exists for failures a fresh sample can fix - empty or
+    unparseable output, a truncated page - which :func:`is_retryable`
+    classifies as permanent (an *identical* retry is doomed), so that
+    classifier cannot gate it. Only a request the provider rejected is
+    skipped (#389). A context-window overflow is a ``BadRequestError``
+    subclass but keeps its sweep: the long-standing recovery test pins it.
+    """
+    if isinstance(exc, CONTEXT_WINDOW_EXCEEDED_ERRORS):
+        return True
+    return not isinstance(exc, REQUEST_REJECTED_ERRORS)
+
+
 def backoff_seconds(failed_attempt: int) -> float:
     """Seconds to wait after ``failed_attempt`` (1-based) failed.
 

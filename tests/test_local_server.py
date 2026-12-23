@@ -201,6 +201,110 @@ class TestProbeAllowed:
         assert ls.probe_allowed("ollama_chat/llama3.2:1b", None, sources) is True
 
 
+class TestCredentialSets:
+    """#389: which variables count as a cloud credential for the gate."""
+
+    def test_non_llm_api_keys_do_not_suppress(self):
+        """OpenKB's own PageIndex key and the local provider's own key are
+        not cloud LLM credentials: with them set a local setup still probes."""
+        for name in ("PAGEINDEX_API_KEY", "OLLAMA_API_KEY"):
+            sources = ({name: "example-value"},)
+            assert ls.probe_allowed("ollama_chat/llama3.2:1b", None, sources) is True, name
+            assert ls.probe_allowed("gpt-5.4", "1", sources) is True, name
+
+    def test_exempt_names_are_an_explicit_allowlist(self):
+        assert frozenset({"PAGEINDEX_API_KEY", "OLLAMA_API_KEY"}) == ls.NON_CLOUD_API_KEYS
+
+    def test_llm_api_key_still_counts_as_a_cloud_credential(self):
+        """LLM_API_KEY is the user's real provider key, not a placeholder."""
+        sources = ({"LLM_API_KEY": "cloud-key-example"},)
+        assert ls.probe_allowed("ollama_chat/llama3.2:1b", "1", sources) is False
+
+    def test_cloud_credentials_without_the_api_key_suffix_suppress(self):
+        """The reverse gap: secrets and tokens not named ``*_API_KEY``."""
+        for name in (
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "HF_TOKEN",
+            "AZURE_AD_TOKEN",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ):
+            assert name in ls.CLOUD_CREDENTIAL_VARS, name
+            sources = ({}, {name: "example-value"})
+            assert ls.probe_allowed("ollama_chat/llama3.2:1b", None, sources) is False, name
+            assert ls.probe_allowed("ollama_chat/llama3.2:1b", "1", sources) is False, name
+
+    def test_blocking_credentials_lists_names_only(self):
+        sources = (
+            {"OPENAI_API_KEY": "cloud-key-example", "PAGEINDEX_API_KEY": "pi-example"},
+            {"HF_TOKEN": "token-example", "ANTHROPIC_API_KEY": ""},
+            {"OPENAI_API_KEY": "another-example"},
+        )
+        assert ls.blocking_credentials(sources) == ["HF_TOKEN", "OPENAI_API_KEY"]
+
+
+class TestBlockedProbeIsLogged:
+    """#389: a blocked probe used to be silent — the model was just not found."""
+
+    @staticmethod
+    def _no_probe(monkeypatch):
+        def explode(*args, **kwargs):
+            raise AssertionError("probe must not run in this configuration")
+
+        monkeypatch.setattr("openkb.local_server.detect_local_api_base", explode)
+
+    def _detect(self, **overrides):
+        ls._LOGGED_BLOCKS.clear()
+        kwargs = {
+            "model": "ollama_chat/llama3.2:1b",
+            "autodetect": None,
+            "env_sources": ({"OPENAI_API_KEY": "cloud-key-example"},),
+        }
+        kwargs.update(overrides)
+        return ls.detect_local_api_base_if_allowed(**kwargs)
+
+    def test_blocked_probe_logs_the_variable_name_and_the_way_out(self, monkeypatch, caplog):
+        self._no_probe(monkeypatch)
+        with caplog.at_level("WARNING", logger="openkb.local_server"):
+            assert self._detect() is None
+
+        assert len(caplog.records) == 1
+        message = caplog.records[0].getMessage()
+        assert "OPENAI_API_KEY" in message
+        assert "OPENAI_API_BASE" in message  # how to point at the local server
+        assert "cloud-key-example" not in message  # never the value
+
+    def test_blocked_opt_in_says_the_opt_in_does_not_override(self, monkeypatch, caplog):
+        self._no_probe(monkeypatch)
+        with caplog.at_level("WARNING", logger="openkb.local_server"):
+            assert self._detect(model="gpt-5.4", autodetect="1") is None
+
+        message = caplog.records[0].getMessage()
+        assert "OPENKB_LOCAL_AUTODETECT" in message
+        assert "does not override" in message
+
+    def test_blocked_probe_is_logged_once_per_process(self, monkeypatch, caplog):
+        self._no_probe(monkeypatch)
+        with caplog.at_level("WARNING", logger="openkb.local_server"):
+            self._detect()
+            for _ in range(3):
+                ls.detect_local_api_base_if_allowed(
+                    model="ollama_chat/llama3.2:1b",
+                    autodetect=None,
+                    env_sources=({"OPENAI_API_KEY": "cloud-key-example"},),
+                )
+
+        assert len(caplog.records) == 1
+
+    def test_nothing_is_logged_when_no_probe_was_wanted(self, monkeypatch, caplog):
+        """A cloud model without the opt-in never asked for a probe."""
+        self._no_probe(monkeypatch)
+        with caplog.at_level("DEBUG", logger="openkb.local_server"):
+            assert self._detect(model="gpt-5.4") is None
+
+        assert caplog.records == []
+
+
 class TestBundleWire:
     def _isolate(self, monkeypatch, tmp_path):
         gdir = tmp_path / "global"
@@ -215,8 +319,9 @@ class TestBundleWire:
         # probe (#238 policy) — scrub every one so these tests do not depend
         # on the host environment.
         for var in list(os.environ):
-            if var.endswith("_API_KEY"):
+            if var.endswith("_API_KEY") or var in ls.CLOUD_CREDENTIAL_VARS:
                 monkeypatch.delenv(var)
+        ls._LOGGED_BLOCKS.clear()
         kb = tmp_path / "kb"
         (kb / ".openkb").mkdir(parents=True)
         return kb
@@ -316,3 +421,45 @@ class TestBundleWire:
         self._no_probe(monkeypatch)
         bundle = config.resolve_credential_bundle(kb)
         assert bundle.base_url == "https://cloud.example/v1"
+
+    def test_no_probe_when_cloud_key_only_in_global_dotenv(self, monkeypatch, tmp_path):
+        """The global ``.env`` is a credential source like the other two: a
+        cloud key that lives only there must still suppress the probe (found
+        by mutation in the #387 review — dropping the global layer from the
+        gate's sources left the suite green)."""
+        kb = self._isolate(monkeypatch, tmp_path)
+        (kb / ".openkb" / "config.yaml").write_text(
+            "model: ollama_chat/llama3.2:1b\n", encoding="utf-8"
+        )
+        global_dir = tmp_path / "global"
+        global_dir.mkdir(parents=True, exist_ok=True)
+        (global_dir / ".env").write_text("OPENAI_API_KEY=cloud-key-example\n", encoding="utf-8")
+        self._no_probe(monkeypatch)
+        bundle = config.resolve_credential_bundle(kb)
+        assert bundle.base_url is None
+
+    def test_probe_runs_with_pageindex_key_and_opt_in(self, monkeypatch, tmp_path):
+        """#387 review repro: PAGEINDEX_API_KEY plus the explicit opt-in used
+        to disable auto-detect silently."""
+        kb = self._isolate(monkeypatch, tmp_path)
+        (kb / ".openkb" / "config.yaml").write_text(
+            "model: ollama_chat/llama3.2:1b\n", encoding="utf-8"
+        )
+        monkeypatch.setenv("PAGEINDEX_API_KEY", "pi-example")
+        monkeypatch.setenv("OPENKB_LOCAL_AUTODETECT", "1")
+        monkeypatch.setattr(
+            "openkb.local_server.detect_local_api_base",
+            lambda **_kwargs: "http://127.0.0.1:11434",
+        )
+        bundle = config.resolve_credential_bundle(kb)
+        assert bundle.base_url == "http://127.0.0.1:11434"
+
+    def test_no_probe_when_aws_secret_in_kb_dotenv(self, monkeypatch, tmp_path):
+        kb = self._isolate(monkeypatch, tmp_path)
+        (kb / ".openkb" / "config.yaml").write_text(
+            "model: ollama_chat/llama3.2:1b\n", encoding="utf-8"
+        )
+        (kb / ".env").write_text("AWS_SECRET_ACCESS_KEY=example-secret\n", encoding="utf-8")
+        self._no_probe(monkeypatch)
+        bundle = config.resolve_credential_bundle(kb)
+        assert bundle.base_url is None

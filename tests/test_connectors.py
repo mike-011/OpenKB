@@ -603,6 +603,18 @@ def test_s3_stub_boto3_translates_sdk_errors(tmp_path, monkeypatch):
     cases = [
         (exceptions.ClientError("SlowDown", 503), TransientError, "SlowDown"),
         (exceptions.ClientError("NoSuchBucket", 500), TransientError, "transient error"),
+        # The error code alone decides when the HTTP status is not a 5xx/429
+        # (real S3 answers RequestTimeout with 400). Without these a mutant
+        # dropping any name from _TRANSIENT_CODES survived (#389).
+        (exceptions.ClientError("SlowDown", 400), TransientError, "SlowDown"),
+        (exceptions.ClientError("RequestTimeout", 400), TransientError, "RequestTimeout"),
+        (exceptions.ClientError("Throttling", 400), TransientError, "Throttling"),
+        (
+            exceptions.ClientError("RequestTimeoutException", 400),
+            TransientError,
+            "RequestTimeoutException",
+        ),
+        (exceptions.ClientError("InvalidRequest", 400), ProviderError, "InvalidRequest"),
         (_ConnectTimeout(), TransientError, "transient error"),
         (exceptions.ClientError("AccessDenied", 403), ProviderError, "AccessDenied"),
         (exceptions.BotoCoreError(), ProviderError, "BotoCoreError"),

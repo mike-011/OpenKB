@@ -63,12 +63,20 @@ For `ollama_chat`, LiteLLM rejects `parallel_tool_calls` and does not read
 unsupported params) and touches nothing else: since #222 the endpoint is
 decided in ONE pure resolver, `openkb/llm_endpoint.py`
 (`resolve_llm_endpoint`), honoring `OPENAI_API_BASE` (and, for Ollama models
-only, `OLLAMA_API_BASE`) with per-KB precedence — KB `.env` → process env →
-global `.env` — plus the #49 local-server probe (gated per #238) when nothing
-is configured. The CLI applies the result to `OLLAMA_API_BASE` in
-`cli._setup_llm_key`, REST threads it through `config.LlmCredentialBundle`,
-and bare LLM calls in `agent/compiler.py` pass `api_base` explicitly for
-Ollama models. The process-global `litellm.api_base` is never written — it
+only, `OLLAMA_API_BASE`, which wins over it for them) plus the #49
+local-server probe (gated per #238) when nothing is configured. The layers are
+ranked in the one order of the calling process (#389): the CLI passes
+`PROCESS_FIRST` — shell environment → KB `.env` → global `.env`, the
+documented user contract and the order of `load_dotenv(override=False)` in
+`cli._setup_llm_key` — and a REST request resolves its
+`config.LlmCredentialBundle` with `KB_FIRST` — KB `.env` → server environment
+→ global `.env`, because the server process is shared by every KB. The CLI
+applies the result to `OLLAMA_API_BASE` in `cli._setup_llm_key`, REST threads
+it through the bundle, and bare LLM calls in `agent/compiler.py` pass
+`api_base` explicitly for Ollama models, in the CLI order when there is no
+bundle. `tests/test_endpoint_single_process.py` drives the real `litellm` and
+Agents SDK against two fake servers and asserts that every request of one
+process reaches the same one. The process-global `litellm.api_base` is never written — it
 would reroute every provider (#243) — and the adapter no longer mutates
 `os.environ` or `litellm` at import time.
 
@@ -133,8 +141,10 @@ With an `ollama/*` (or `ollama_chat/*`) model and no key or base configured,
 OpenKB auto-detects a local server on `127.0.0.1` (Ollama `:11434`, then
 OpenAI-compatible facades `:8081`/`:8080`), taking the first that answers
 with a valid service body. Detection is conservative (#238): it is skipped
-whenever any `*_API_KEY` is configured, and for non-local models it needs the
-`OPENKB_LOCAL_AUTODETECT=1` opt-in. Setting `OPENAI_API_BASE` explicitly, as
+— with one warning naming the variable — whenever a cloud credential is
+configured (any `*_API_KEY` except `PAGEINDEX_API_KEY`/`OLLAMA_API_KEY`, and
+well-known cloud secrets; see `examples/configuration/README.md`), and for
+non-local models it needs the `OPENKB_LOCAL_AUTODETECT=1` opt-in. Setting `OPENAI_API_BASE` explicitly, as
 above, bypasses detection entirely.
 
 With an `ollama/*` (or `ollama_chat/*`) model and no key or base configured,
@@ -180,6 +190,22 @@ retried stream coherent (issue #194):
 - each retry first yields an `AttemptResetEvent(attempt=N)` marker — the
   events before it belong to the failed attempt, and consumers accumulating
   text must discard that text when the marker arrives.
+
+Every consumer honours the marker (`tests/test_stream_retry_consumers.py`):
+
+| Consumer | On the marker |
+|---|---|
+| `iter_agent_response_events` (REST `/query`, `/chat`) | drops the collected text, yields `{"event": "reset", "data": {"attempt": N, "reason": "retry"}}`; `final.answer` holds only the finished attempt |
+| `iter_chat_turn_events` (chat session) | clears the turn trace, so history and the restored turn hold only the finished attempt |
+| `run_query(stream=True)` (`openkb query`) | drops the collected text and prints `[retrying - the partial text above is discarded]` on its own line; the returned (and `--save`d) answer holds only the finished attempt |
+
+Text that already reached a terminal or an SSE client cannot be unsent; the
+notice line and the `reset` event are the explicit signal for it. The
+Workbench (`frontend/src/api/chat.ts`, `foldSseEvent`) ignores unknown event
+types, so until it handles `reset` the live view of a retried turn still shows
+the failed fragment above the answer; the stored answer and a reloaded session
+are correct. The interactive `openkb chat` REPL does not use the retry wrapper
+and never sees the marker.
 
 ## Files
 

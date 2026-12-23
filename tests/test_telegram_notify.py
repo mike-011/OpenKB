@@ -64,9 +64,16 @@ and always wins (see the commit-trailer trust-gate section).
 """
 
 import importlib.util
+import io
 import json
 import re
+import time
+import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
+
+import yaml
 
 _SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "telegram_notify.py"
 _spec = importlib.util.spec_from_file_location("telegram_notify", _SCRIPT)
@@ -1032,3 +1039,306 @@ def test_main_keeps_the_explicit_context_input_for_dispatch(monkeypatch):
     lines = sent[0]["text"].splitlines()
     assert len(lines) == 5, lines
     assert lines[4] == "from input"
+
+
+# ------------------------------------------------ bounded send retries (#389)
+#
+# The CI alert used ONE send attempt: while the same bot is rate limited (the
+# board watcher floods it), a merge-result alert answered with HTTP 429 was
+# lost with a red notify run. The send now goes through the shared bounded
+# helper (scripts/telegram_send.py): 429 waits the server's retry_after,
+# capped, a few attempts, then a loud non-zero exit.
+
+_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "telegram-notify.yml"
+_BOT_TOKEN = "000000:" + "fake-token-for-tests"
+_OK_BODY = json.dumps({"ok": True, "result": {"message_id": 77}}).encode("utf-8")
+_SECRET_TITLE = "fix: Hermione repairs the Polyjuice retry"
+
+
+def _rate_limited(retry_after):
+    payload = {
+        "ok": False,
+        "error_code": 429,
+        "description": f"Too Many Requests: retry after {retry_after}",
+        "parameters": {"retry_after": retry_after},
+    }
+    return urllib.error.HTTPError(
+        "https://api.telegram.org/bot<masked>/sendMessage",
+        429,
+        "Too Many Requests",
+        Message(),
+        io.BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+
+
+class _Telegram:
+    """Fake urlopen for sendMessage: results in call order, texts recorded."""
+
+    def __init__(self, *results):
+        self.queue = list(results)
+        self.texts: list[str] = []
+
+    def __call__(self, request, timeout=None):
+        self.texts.append(json.loads(request.data)["text"])
+        item = self.queue.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return io.BytesIO(item)
+
+
+def _wire_network(monkeypatch, telegram, waits):
+    """The REAL send path against a fake Telegram; sleeps recorded, not slept."""
+    monkeypatch.setattr(urllib.request, "urlopen", telegram)
+    monkeypatch.setattr(time, "sleep", waits.append)
+
+
+def _wire_real_send(monkeypatch, telegram, waits):
+    real_send = tn.send
+    _wire_main(monkeypatch, [], BUILD_EVENT="workflow_dispatch", TITLE=_SECRET_TITLE)
+    monkeypatch.setattr(tn, "send", real_send)  # _wire_main stubbed it out
+    _wire_network(monkeypatch, telegram, waits)
+
+
+def test_main_retries_a_rate_limited_alert_and_delivers_it_once(monkeypatch, capsys):
+    telegram = _Telegram(_rate_limited(35), _OK_BODY)
+    waits: list[float] = []
+    _wire_real_send(monkeypatch, telegram, waits)
+    assert tn.main([]) == 0
+    assert waits == [35.0]  # the server's retry_after, exactly
+    assert len(telegram.texts) == 2  # two attempts ...
+    assert len(set(telegram.texts)) == 1  # ... of ONE message
+    out = capsys.readouterr().out
+    assert "message_id=77" in out
+    assert "attempt 1/3 failed: HTTP 429; retrying in 35s" in out
+
+
+def test_main_persistent_rate_limit_exits_non_zero_with_a_clear_line(monkeypatch, capsys):
+    telegram = _Telegram(*[_rate_limited(600) for _ in range(3)])
+    waits: list[float] = []
+    _wire_real_send(monkeypatch, telegram, waits)
+    try:
+        tn.main([])
+    except SystemExit as exc:
+        failure = str(exc.code)
+        assert exc.code not in (0, None)  # a string code = exit status 1
+    else:
+        raise AssertionError("a lost alert must fail the notify run loudly")
+    assert len(telegram.texts) == 3
+    # bounded: every wait capped, so the job cannot hang on one flood wait
+    assert waits == [120.0, 120.0]
+    assert "sendMessage failed: HTTP 429" in failure
+    assert "Too Many Requests" in failure
+    captured = capsys.readouterr()
+    send_lines = [line for line in captured.out.splitlines() if "sendMessage" in line]
+    assert len(send_lines) == 2  # one line per retried attempt
+    for line in [failure, *send_lines]:
+        assert _BOT_TOKEN not in line
+        assert _SECRET_TITLE not in line  # never the message body
+    assert _BOT_TOKEN not in captured.out + captured.err
+
+
+def test_send_retries_a_read_timeout_too(monkeypatch):
+    telegram = _Telegram(TimeoutError("The read operation timed out"), _OK_BODY)
+    waits: list[float] = []
+    _wire_network(monkeypatch, telegram, waits)
+    body = tn.send({"text": "hi"}, _BOT_TOKEN)
+    assert body["result"]["message_id"] == 77
+    assert len(telegram.texts) == 2
+
+
+def test_send_permanent_error_is_not_retried(monkeypatch):
+    bad = urllib.error.HTTPError(
+        "https://api.telegram.org/bot<masked>/sendMessage",
+        400,
+        "Bad Request",
+        Message(),
+        io.BytesIO(b'{"ok": false, "description": "chat not found"}'),
+    )
+    telegram = _Telegram(bad)
+    waits: list[float] = []
+    _wire_network(monkeypatch, telegram, waits)
+    try:
+        tn.send({"text": "hi"}, _BOT_TOKEN)
+    except SystemExit as exc:
+        assert "HTTP 400" in str(exc.code)
+    else:
+        raise AssertionError("a permanent failure must exit")
+    assert len(telegram.texts) == 1
+    assert waits == []
+
+
+def test_notify_workflow_checkout_ships_the_shared_send_helper():
+    """The script imports scripts/telegram_send.py: the checkout must be whole."""
+    assert (Path(__file__).resolve().parents[1] / "scripts" / "telegram_send.py").is_file()
+    data = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    steps = data["jobs"]["notify"]["steps"]
+    checkouts = [
+        step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert len(checkouts) == 1
+    options = checkouts[0].get("with", {})
+    assert "sparse-checkout" not in options
+    assert "path" not in options
+    runs = [str(step.get("run", "")) for step in steps]
+    assert any("python3 .github/scripts/telegram_notify.py" in run for run in runs)
+
+
+# --------------------------- a real tag run is a release build again (#389)
+#
+# is_release_ref accepts only refs/tags/v... (#251: a BRANCH named v1 must
+# never be labelled PROD), but for a workflow_run the workflow can only pass
+# head_branch -- the BARE tag name -- so a real release run was labelled DEV
+# with the dev URL. The payload does not say whether head_branch was a tag,
+# so the script asks the repository: the tag must exist, point at the run's
+# head commit, and no branch of that name may exist.
+
+_TAG_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+_OTHER_SHA = "ffffffffffffffffffffffffffffffffffffffff"
+_REPO = "example-org/example-repo"
+
+
+def _refs(**paths):
+    """Fake fetcher over ``{path suffix: (status, body)}``; unknown -> 404."""
+    calls: list[str] = []
+
+    def fetch(path):
+        calls.append(path)
+        prefix = f"/repos/{_REPO}/git/"
+        assert path.startswith(prefix), path
+        return paths.get(path[len(prefix) :].replace("/", "_").replace(".", "_"), (404, None))
+
+    fetch.calls = calls  # type: ignore[attr-defined]
+    return fetch
+
+
+def _tag_ref(name, sha, kind="commit"):
+    return (200, {"ref": f"refs/tags/{name}", "object": {"type": kind, "sha": sha}})
+
+
+def _label(ref, fetch, event="push", sha=_TAG_SHA):
+    resolved = tn.resolve_release_ref(ref, sha, event, _REPO, fetch)
+    return tn.resolve_environment(resolved, NEUTRAL_DEV_URL, NEUTRAL_PROD_URL)[0]
+
+
+def test_tag_run_with_the_tag_at_the_head_commit_is_prod():
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _TAG_SHA))
+    assert tn.resolve_release_ref("v0.6.0", _TAG_SHA, "push", _REPO, fetch) == "refs/tags/v0.6.0"
+    assert _label("v0.6.0", fetch) == "PROD"
+    assert fetch.calls[:2] == [
+        f"/repos/{_REPO}/git/ref/tags/v0.6.0",
+        f"/repos/{_REPO}/git/ref/heads/v0.6.0",
+    ]
+
+
+def test_annotated_tag_is_peeled_to_its_commit():
+    fetch = _refs(
+        ref_tags_v0_6_0=_tag_ref("v0.6.0", "7a9c0000000000000000000000000000000000aa", "tag"),
+        tags_7a9c0000000000000000000000000000000000aa=(
+            200,
+            {"object": {"type": "commit", "sha": _TAG_SHA}},
+        ),
+    )
+    assert _label("v0.6.0", fetch) == "PROD"
+
+
+def test_branch_named_like_a_version_is_dev(capsys):
+    # #251 stays closed: a branch v1 with no tag v1 is never a release.
+    fetch = _refs(ref_heads_v1=(200, {"ref": "refs/heads/v1"}))
+    assert tn.resolve_release_ref("v1", _TAG_SHA, "push", _REPO, fetch) == "v1"
+    assert _label("v1", fetch) == "DEV"
+
+
+def test_tag_that_points_elsewhere_is_dev(capsys):
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _OTHER_SHA))
+    assert _label("v0.6.0", fetch) == "DEV"
+    assert "labelling DEV" in capsys.readouterr().out
+
+
+def test_tag_and_branch_of_the_same_name_is_dev(capsys):
+    # Ambiguous: the run may have come from the branch. Never guess.
+    fetch = _refs(
+        ref_tags_v1=_tag_ref("v1", _TAG_SHA),
+        ref_heads_v1=(200, {"ref": "refs/heads/v1"}),
+    )
+    assert _label("v1", fetch) == "DEV"
+    assert "labelling DEV" in capsys.readouterr().out
+
+
+def test_release_check_api_error_is_dev_with_a_log_line(capsys):
+    for broken in ((500, None), (0, None), (403, None)):
+        fetch = _refs(ref_tags_v0_6_0=broken)
+        assert _label("v0.6.0", fetch) == "DEV"
+        out = capsys.readouterr().out
+        assert "::warning::" in out
+        assert "labelling DEV" in out
+    # the branch lookup failing is just as unverified
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _TAG_SHA), ref_heads_v0_6_0=(502, None))
+    assert _label("v0.6.0", fetch) == "DEV"
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_release_check_rejects_a_prefix_match_and_malformed_bodies():
+    for body in (
+        {"ref": "refs/tags/v0.6.0-rc1", "object": {"type": "commit", "sha": _TAG_SHA}},
+        [{"ref": "refs/tags/v0.6.0", "object": {"type": "commit", "sha": _TAG_SHA}}],
+        {"ref": "refs/tags/v0.6.0"},
+        None,
+    ):
+        assert _label("v0.6.0", _refs(ref_tags_v0_6_0=(200, body))) == "DEV"
+
+
+def test_release_check_never_trusts_pull_request_runs():
+    # head_branch of a pull_request run is the PR author's branch name (forks
+    # included) and its head commit can be the tagged one.
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _TAG_SHA))
+    for event in ("pull_request", "pull_request_target", "schedule", ""):
+        assert _label("v0.6.0", fetch, event=event) == "DEV", event
+    assert fetch.calls == []
+
+
+def test_release_check_costs_nothing_for_ordinary_refs():
+    fetch = _refs()
+    for ref in (
+        "main",
+        "dev",
+        "feature/v1",
+        "versioning",
+        "refs/heads/v1",
+        "refs/pull/7/merge",
+        "",
+    ):
+        assert tn.resolve_release_ref(ref, _TAG_SHA, "push", _REPO, fetch) == ref
+    # an already qualified tag ref needs no lookup either (dispatch on a tag)
+    assert _label("refs/tags/v0.6.0", fetch) == "PROD"
+    assert _label("v0.6.0", fetch, sha="") == "DEV"  # no head commit to compare
+    assert fetch.calls == []
+
+
+def test_main_labels_a_real_tag_run_prod(monkeypatch):
+    sent: list[dict] = []
+    _wire_main(monkeypatch, sent, BUILD_EVENT="push", BUILD_REF="v0.6.0", HEAD_SHA=_TAG_SHA)
+    monkeypatch.setenv("TELEGRAM_PROD_URL", NEUTRAL_PROD_URL)
+    monkeypatch.setattr(tn, "fetch_branch_protected", lambda repo, branch, token: False)
+    seen: list[tuple[str, str]] = []
+
+    def fake_status_json(path, token):
+        seen.append((path, token))
+        if path.endswith("/git/ref/tags/v0.6.0"):
+            return _tag_ref("v0.6.0", _TAG_SHA)
+        return (404, None)
+
+    monkeypatch.setattr(tn, "github_status_json", fake_status_json)
+    assert tn.main([]) == 0
+    assert f"PROD: {NEUTRAL_PROD_URL}" in sent[0]["text"]
+    assert [token for _path, token in seen] == ["fake-token", "fake-token"]
+
+
+def test_main_labels_a_version_named_branch_run_dev(monkeypatch):
+    sent: list[dict] = []
+    _wire_main(monkeypatch, sent, BUILD_EVENT="push", BUILD_REF="v1", HEAD_SHA=_TAG_SHA)
+    monkeypatch.setenv("TELEGRAM_PROD_URL", NEUTRAL_PROD_URL)
+    monkeypatch.setattr(tn, "fetch_branch_protected", lambda repo, branch, token: False)
+    monkeypatch.setattr(tn, "github_status_json", lambda path, token: (404, None))
+    assert tn.main([]) == 0
+    assert f"DEV: {NEUTRAL_DEV_URL}" in sent[0]["text"]
+    assert "PROD" not in sent[0]["text"]

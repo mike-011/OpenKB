@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from openkb.local_server import CLOUD_CREDENTIAL_VARS
+
 
 def _fake_response(text: str = "ok") -> MagicMock:
     mock_resp = MagicMock()
@@ -41,8 +43,10 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     import openkb.config as config_mod
 
     monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_DIR", tmp_path / "no-global")
-    # The #238 probe gate reads every *_API_KEY, so drop leaked ones too.
+    # The #238 probe gate reads every *_API_KEY and the named cloud
+    # credentials (#389), so drop leaked ones too.
     keys = [k for k in os.environ if k.endswith("_API_KEY")]
+    keys += sorted(CLOUD_CREDENTIAL_VARS)
     for key in ("LLM_API_KEY", "OPENAI_API_BASE", "OLLAMA_API_BASE", *keys):
         monkeypatch.delenv(key, raising=False)
 
@@ -111,6 +115,38 @@ class TestResolveLlmEndpoint:
         monkeypatch.setenv("OPENAI_API_BASE", "http://process-layer:2")
         kb = _make_kb(tmp_path, "OPENAI_API_BASE=\n")
         assert resolve_llm_endpoint(kb) == "http://process-layer:2"
+
+    def test_process_first_order_is_shell_then_kb_then_global(self, monkeypatch, tmp_path):
+        """The CLI order (#389): the documented user contract."""
+        from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
+
+        _isolate(monkeypatch, tmp_path)
+        import openkb.config as config_mod
+
+        monkeypatch.setattr(
+            config_mod,
+            "GLOBAL_CONFIG_DIR",
+            _write_global_env(tmp_path, "OPENAI_API_BASE=http://global-layer:3\n"),
+        )
+        kb = _make_kb(tmp_path, "OPENAI_API_BASE=http://kb-layer:1\n")
+        assert resolve_llm_endpoint(kb, precedence=PROCESS_FIRST) == "http://kb-layer:1"
+        monkeypatch.setenv("OPENAI_API_BASE", "http://process-layer:2")
+        assert resolve_llm_endpoint(kb, precedence=PROCESS_FIRST) == "http://process-layer:2"
+        (kb / ".env").write_text("", encoding="utf-8")
+        monkeypatch.delenv("OPENAI_API_BASE")
+        assert resolve_llm_endpoint(kb, precedence=PROCESS_FIRST) == "http://global-layer:3"
+
+    def test_ollama_model_prefers_its_own_variable(self, monkeypatch, tmp_path):
+        """OLLAMA_API_BASE is what LiteLLM's Ollama code reads from the
+        environment; ranking it below OPENAI_API_BASE split one process
+        across two servers (#389)."""
+        from openkb.llm_endpoint import resolve_llm_endpoint
+
+        _isolate(monkeypatch, tmp_path)
+        monkeypatch.setenv("OPENAI_API_BASE", "http://openai-var:1")
+        monkeypatch.setenv("OLLAMA_API_BASE", "http://ollama-var:2")
+        kb = _make_kb(tmp_path, model=OLLAMA_MODEL)
+        assert resolve_llm_endpoint(kb) == "http://ollama-var:2"
 
     def test_openai_api_base_preferred_over_ollama_api_base(self, monkeypatch, tmp_path):
         from openkb.llm_endpoint import resolve_llm_endpoint

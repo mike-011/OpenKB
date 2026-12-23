@@ -589,3 +589,110 @@ class TestClassifierOnRealExceptionClasses:
             assert retry_policy.is_retryable(_api_error(500)) is True
             assert retry_policy.is_retryable(_api_error(400)) is False
             assert retry_policy.is_retryable(RuntimeError("stream exploded")) is False
+
+
+class TestGlobalNumRetriesIsNeutralised:
+    """A process-global ``litellm.num_retries`` (the ``litellm: num_retries:``
+    config key sets it) must not reach the sync call (#389).
+
+    LiteLLM's sync wrapper reads ``kwargs.get("num_retries") or
+    litellm.num_retries``, so the explicit 0 of the one retry policy fell
+    through to the global, LiteLLM entered its own retry tier, failed to
+    import tenacity (not a dependency) and raised a bare ``Exception`` - which
+    the classifier rightly treats as permanent. A transient HTTP 500 became a
+    hard failure after ONE provider call. Driven through the real pinned
+    litellm against a local server, not a mock."""
+
+    @pytest.fixture
+    def failing_server(self, monkeypatch):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        hits: list[str] = []
+
+        class _Always500(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("content-length") or 0))
+                hits.append(self.path)
+                body = b'{"error": {"message": "fake 500", "type": "server_error"}}'
+                self.send_response(500)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Always500)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+        try:
+            yield f"http://127.0.0.1:{httpd.server_address[1]}", hits
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_sync_500_stays_transient_with_global_num_retries(self, failing_server, monkeypatch):
+        base, hits = failing_server
+        monkeypatch.setattr(litellm, "num_retries", 3)
+        with (
+            patch("openkb.agent.compiler.time.sleep") as sleep,
+            pytest.raises(litellm.InternalServerError),
+        ):
+            _llm_call(
+                "openai/fake-model",
+                [{"role": "user", "content": "hi"}],
+                "step",
+                api_base=base,
+                api_key="dummy",
+            )
+        # The one policy's budget, spent by the one attempt loop.
+        assert len(hits) == retry_policy.MAX_LLM_ATTEMPTS
+        assert sleep.call_args_list == [call(2.0), call(4.0)]
+
+    def test_async_500_stays_transient_with_global_num_retries(self, failing_server, monkeypatch):
+        base, hits = failing_server
+        monkeypatch.setattr(litellm, "num_retries", 3)
+        with (
+            patch("asyncio.sleep", new_callable=AsyncMock),
+            pytest.raises(litellm.InternalServerError),
+        ):
+            asyncio.run(
+                _llm_call_async(
+                    "openai/fake-model",
+                    [{"role": "user", "content": "hi"}],
+                    "step",
+                    api_base=base,
+                    api_key="dummy",
+                )
+            )
+        assert len(hits) == retry_policy.MAX_LLM_ATTEMPTS
+
+
+class TestIsWorthRegenerating:
+    """The sweep's own gate (#389): it cannot reuse ``is_retryable``, whose
+    "permanent" verdict covers exactly the failures a fresh sample fixes."""
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            ValueError("LLM returned empty content for concept 'alpha'"),
+            TruncatedResponseError("hit the length limit"),
+            TimeoutError("gateway timeout"),
+            _exc(litellm.InternalServerError),
+            _exc(litellm.ContextWindowExceededError),  # pinned by the sweep recovery test
+        ],
+    )
+    def test_fresh_sample_may_help(self, exc):
+        assert retry_policy.is_worth_regenerating(exc) is True
+
+    @pytest.mark.parametrize(
+        "cls", [litellm.AuthenticationError, litellm.NotFoundError, litellm.BadRequestError]
+    )
+    def test_rejected_request_is_not_regenerated(self, cls):
+        assert retry_policy.is_worth_regenerating(_exc(cls)) is False

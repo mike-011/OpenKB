@@ -104,8 +104,17 @@ jobs:
           # tests/test_message_lint.py: on pull_request events lint the PR
           # title and the PR's own commits. Both are empty outside PR events -
           # the lint has already run at PR time, before anything can merge.
+          # The range is built inside ONE expression guarded by the event
+          # name: two expressions joined by a literal ".." evaluate to a bare
+          # ".." on push and workflow_dispatch, and `git log ..` fails (#389).
+          # PR_BODY: a ticket reference in the description satisfies the
+          # PR-title rule. TICKETS: the same dependency exemption the commit
+          # lint step above computes - one rule set for both gates (#389).
+          # All four arrive via env, never interpolated into the shell.
           PR_TITLE: ${{ github.event.pull_request.title }}
-          COMMIT_RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
+          COMMIT_RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
 
   # Contract tests against the REAL pinned dependency surface (tests/contract,
   # #227). The `check` job's dev+api install has no connector SDKs, so the

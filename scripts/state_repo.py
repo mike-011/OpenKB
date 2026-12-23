@@ -11,17 +11,29 @@ Two subcommands, called from ``.github/workflows/board-watch.yml``:
 - ``restore`` -- copy the state file from the state repository's default
   branch into the workspace. No file there = a BASELINE run: silent state
   initialization, no notifications of any kind.
-- ``save`` -- push the workspace file back (create or update; the blob
-  ``sha`` of the current file rides along on updates). Runs only on success
-  and never on dry runs (the workflow step's ``if``), so a failed run
-  re-delivers its batch on the next tick (at-least-once) instead of silently
-  dropping moves.
+- ``save`` -- push the workspace file back with a ``PUT`` (create or update;
+  the blob ``sha`` of the current file rides along on updates). Runs whenever
+  the job produced a state file and this is not a dry run -- INCLUDING after
+  a failed notify step (the workflow step's ``if``: not cancelled, not a dry
+  run, state file present). ``scripts/task_events.py`` advances the file per
+  delivered message (#204): a message is recorded only after Telegram
+  confirmed it, so a run that fails on message k saves 1..k-1 as delivered
+  and the next tick resumes at k -- nothing is dropped and nothing already
+  confirmed is sent again. If the save itself fails, the next tick re-sends
+  what this one delivered (a duplicate, never a loss).
 
 A missing or unreachable state repository fails LOUDLY with the one-command
 fix: a silent fallback would turn every tick into a baseline run and lose
 moves without a trace.
 
-Env: ``OPENKB_COMMON_PAT`` (required; classic PAT with repo scope),
+Token: ``OPENKB_COMMON_PAT`` must be able to read AND write the contents of
+the state repository (``restore`` reads, ``save`` writes) -- for a classic
+PAT that is the ``repo`` scope, next to the ``read:project`` the watcher
+needs for the board. It is NOT a read-only token: narrowed to
+``read:project`` alone, both subcommands fail and every status-change alert
+stops. No package, workflow or admin scopes are needed.
+
+Env: ``OPENKB_COMMON_PAT`` (required, see above),
 ``STATE_REPOSITORY`` (default ``mike-011/openkb-board-state`` -- the owner's
 private state repository), ``STATE_PATH`` (default
 ``board-state/state.json`` -- the same relative path in the workspace AND in

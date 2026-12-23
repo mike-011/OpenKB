@@ -94,7 +94,11 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           # Release gate for the PROD label: the triggering build's branch /
           # tag name first, else this run's own ref -- only a version tag
-          # (refs/tags/v…) counts as a release build.
+          # (refs/tags/v…) counts as a release build. head_branch is a BARE
+          # name even for a tag run and the payload does not say which it
+          # was, so the script proves a bare v<digit> name itself (#389):
+          # tag exists + points at HEAD_SHA + no branch of that name, via
+          # the read-only GITHUB_TOKEN (contents: read). Unproven -> DEV.
           BUILD_REF: ${{ github.event.workflow_run.head_branch || github.ref }}
           # Trust gate for the CI-Context trailer (#248): the triggering
           # build's own event (push / pull_request / workflow_dispatch) --

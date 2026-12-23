@@ -111,19 +111,35 @@ python -m pytest tests/ -q
 When all retries are exhausted and the model never called any tools, the
 adapter sanitizes the output before returning it to the user:
 
-- **Raw tool-call JSON** — output whose *whole* text parses as a JSON
-  object (e.g. `{"name": "read_file", ...}`) or a JSON array of tool-call
-  objects → replaced with a clear message: *"I could not find relevant
-  information in the knowledge base. The available tools were not used
-  successfully. Try rephrasing your question or adding more documents."*
+- **A leaked tool call** → replaced with a clear message: *"I could not
+  find relevant information in the knowledge base. The available tools were
+  not used successfully. Try rephrasing your question or adding more
+  documents."*
 - **Empty output** (`""`) → same message
-- **Any other text** (e.g. "I cannot find relevant information") →
-  returned as-is (it's a real answer, not raw JSON)
+- **Anything else** — prose, or JSON the user asked for — → returned as-is
 
-This prevents users from seeing raw tool-call JSON in the query output.
-An answer is replaced only if it parses as tool-call JSON — text that
-merely *starts* with `[` or `{` (a `[[wikilink]]`, a `[1]` citation,
-brace-wrapped prose) is a real answer and is kept as-is (#197).
+What counts as a leaked tool call (`_looks_like_tool_call_json`, #197):
+
+| Form | Example |
+|---|---|
+| a tool-call object, or a list of nothing but them | `{"name": "read_file", "arguments": {...}}`, `{"name": ..., "parameters": {...}}`, `{"function": "read_file", "arguments": ...}`, `{"type": "function", "function": {"name": ...}}`, `{"tool_calls": [...]}` |
+| the flat form naming a registered tool | `{"tool": "read_file", "path": "index.md"}` |
+| the same inside one fenced code block | <code>```json … ```</code> holding only the call |
+| a `<tool_call>` wrapper, closed or not | `<tool_call>{"name": "read_file"}</tool_call>` |
+| a leading call followed by prose | `{"name": "read_file", "arguments": {}}` then `Let me read that.` |
+
+A tool-call object names its tool with a string and either that tool is
+registered on the agent or the object carries `arguments` / `parameters`
+(a hallucinated name is still a call); it has no keys beyond the call's own
+(`name`, `function`, `arguments`, `parameters`, `type`, `id`, `call_id`,
+`index`, `tool_calls`).
+
+Everything else is a real answer and is kept: `{"capital": "Paris",
+"population": 2100000}`, `[{"term": "widget", "year": 1900}]`, an object
+with a `name` that is not a call, and text that merely *starts* with `[` or
+`{` (a `[[wikilink]]`, a `[1]` citation, brace-wrapped prose). Not
+recognised: a call written as code (`read_file(path="index.md")`) and a call
+that follows prose — both are returned as the model wrote them.
 
 ## Minimum Model Requirements
 

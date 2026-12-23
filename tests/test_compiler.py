@@ -2323,6 +2323,81 @@ class TestCompileConceptsPlan:
         assert sleep.call_args_list == [call(2.0)]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error_name",
+        ["AuthenticationError", "PermissionDeniedError", "NotFoundError", "BadRequestError"],
+    )
+    async def test_retry_sweep_skips_a_request_the_provider_rejected(self, tmp_path, error_name):
+        """(#389) A 401/403/404/400 is a verdict on the request itself: a
+        fresh sample cannot change it, so the sweep does not spend a second
+        provider call on it. The other item still gets its sweep."""
+        import httpx
+        import litellm as _litellm
+
+        # Built up front so a constructor mismatch fails the test loudly.
+        rejected = getattr(_litellm, error_name)(
+            message="rejected",
+            model="m",
+            llm_provider="test",
+            response=httpx.Response(
+                400, request=httpx.Request("POST", "https://noname099.xyz/v1/chat/completions")
+            ),
+        )
+
+        wiki = self._setup_wiki(tmp_path)
+        plan_response = json.dumps(
+            {
+                "create": [
+                    {"name": "alpha", "title": "Alpha"},
+                    {"name": "beta", "title": "Beta"},
+                ],
+                "update": [],
+                "related": [],
+            }
+        )
+        beta_response = json.dumps({"brief": "b", "content": "# Beta\n\nRecovered."})
+        calls: list[str] = []
+
+        async def acompletion(*args, **kwargs):
+            idx = len(calls)
+            calls.append("call")
+            if idx == 0:  # alpha: rejected by the provider
+                raise rejected
+            mock_resp = MagicMock()
+            mock_resp.choices = [MagicMock()]
+            # beta: empty content first (a fresh sample can fix that), then fine
+            mock_resp.choices[0].message.content = "{}" if idx == 1 else beta_response
+            mock_resp.usage = MagicMock(prompt_tokens=100, completion_tokens=50)
+            mock_resp.usage.prompt_tokens_details = None
+            return [mock_resp]
+
+        with (
+            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
+            mock_litellm.acompletion = AsyncMock(side_effect=acompletion)
+            result = await _compile_concepts(
+                wiki,
+                tmp_path,
+                "gpt-4o-mini",
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": "d"},
+                "summary",
+                "test-doc",
+                1,
+            )
+
+        from openkb.agent.compiler import CompileOutcome
+
+        # alpha (rejected, once) + beta (empty) + beta re-generated = 3 calls;
+        # re-running alpha would have made it 4.
+        assert len(calls) == 3
+        assert result == CompileOutcome(False, ["alpha"], [])
+        assert "Recovered." in (wiki / "concepts" / "beta.md").read_text()
+        assert not (wiki / "concepts" / "alpha.md").exists()
+
+    @pytest.mark.asyncio
     async def test_compile_concepts_reports_partial_when_retry_also_fails(self, tmp_path):
         """When a concept fails both its first attempt and the deferred retry,
         _compile_concepts must report incomplete (False) instead of silently
