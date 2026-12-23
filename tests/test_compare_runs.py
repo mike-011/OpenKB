@@ -583,6 +583,11 @@ class TestComparabilityGate:
         del after["seed"]
         assert cr.compare(before, after)["meta"]["seed"]["same"] is False
 
+    def test_unrecorded_setting_is_shown_as_such_in_the_report(self) -> None:
+        report = cr._render(cr.compare(_published(), _repeat_run()))
+        assert "| `seed` | not recorded | 0 | **no** |" in report
+        assert "None" not in report.split("## Scores")[0]
+
     def test_masked_endpoint_and_label_are_not_gates(self) -> None:
         after = _published()
         after["api_base"] = "http://192.168.0.7:11434"

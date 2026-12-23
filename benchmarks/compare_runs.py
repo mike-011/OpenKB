@@ -26,8 +26,8 @@ Usage::
         --out runs/compare-qwen3-14b
 
 Writes ``<out>/diff.json`` (machine-readable) and ``<out>/report.md``
-(human-readable). Exit code is 0 unless ``--strict`` is given and the diff is
-flagged suspicious.
+(human-readable). Exit code is 0 unless ``--strict`` is given and the verdict
+is anything but ``comparable``. The two input files are only read.
 
 The vocabulary follows the suite's own groups: ``tools`` (tool-call
 structure), ``pipeline`` (grounded queries, one unanswerable per language) and
@@ -56,9 +56,8 @@ GROUP_KEYS = ("tools", "pipeline", "context_recall")
 # Shape version of diff.json. 2: pipeline item keys carry the full question text
 # (1 cut them at 60 characters); "harness", "attribution_rule", "excused_changes",
 # "coverage", "added_items", "added_groups", "inconsistent_groups", "run_counts"
-# and "canary" were added;
-# every "meta" row has "gate"; "scores" rows may carry "runs_passed"/"runs_total"
-# and a "canary" row. No key of schema 1 was removed.
+# and "canary" were added; every "meta" row has "gate"; "scores" rows may carry
+# "runs_passed"/"runs_total" and a "canary" row. No key of schema 1 was removed.
 DIFF_SCHEMA = 2
 
 # The canary group is optional: the published runs predate it.
@@ -409,10 +408,10 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     # cannot be trusted to be complete.
     inconsistent: dict[str, dict[str, dict[str, int]]] = {}
     for name in group_names:
-        for side, groups, items in zip(("baseline", "candidate"), (bg, cg), pairs[name]):
-            if not items or "score" not in (groups.get(name) or {}):
+        for side, groups, read in zip(("baseline", "candidate"), (bg, cg), pairs[name]):
+            if not read or "score" not in (groups.get(name) or {}):
                 continue
-            passing = sum(1 for item in items.values() if item["pass"])
+            passing = sum(1 for entry in read.values() if entry["pass"])
             score = _score(groups, name)[0]
             if passing != score:
                 inconsistent.setdefault(name, {})[side] = {
@@ -487,7 +486,10 @@ def _render(diff: dict[str, Any]) -> str:
         same = "yes" if val["same"] else "**no**"
         if not val["gate"]:
             same += " (reported, not a gate)"
-        lines.append(f"| `{key}` | {val['baseline']} | {val['candidate']} | {same} |")
+        base, cand = (
+            "not recorded" if val[side] is None else val[side] for side in ("baseline", "candidate")
+        )
+        lines.append(f"| `{key}` | {base} | {cand} | {same} |")
     lines += ["", f"Attribution rule — {diff['attribution_rule']}."]
 
     lines += ["", "## Scores", "", "| group | baseline | candidate | delta |", "|---|---|---|---|"]
