@@ -717,16 +717,15 @@ def _llm_call(
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
-    elif is_ollama_backend(model):
-        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE;
-        # pass api_base explicitly from the environment — but only for
-        # Ollama models. Every other provider resolves its endpoint from
-        # its own env vars; forcing api_base would misroute its requests
-        # whenever OPENAI_API_BASE is exported (#243).
-        import os as _os
+    elif "api_base" not in kwargs and is_ollama_backend(model):
+        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE, so
+        # the endpoint from the one pure resolver (#222) is passed explicitly
+        # -- only for Ollama models: forcing it on another provider would
+        # misroute its requests (#243). An explicit ``api_base=`` still wins.
+        from openkb.llm_endpoint import resolve_llm_endpoint
 
-        _api_base = _os.environ.get("OPENAI_API_BASE") or _os.environ.get("OLLAMA_API_BASE")
-        if _api_base and "api_base" not in kwargs:
+        _api_base = resolve_llm_endpoint(model=model)
+        if _api_base:
             kwargs.setdefault("api_base", _api_base)
 
     # Retry configuration for transient errors (fixed: 2 retries). Uses
@@ -839,16 +838,15 @@ async def _llm_call_async(
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
-    elif is_ollama_backend(model):
-        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE;
-        # pass api_base explicitly from the environment — but only for
-        # Ollama models. Every other provider resolves its endpoint from
-        # its own env vars; forcing api_base would misroute its requests
-        # whenever OPENAI_API_BASE is exported (#243).
-        import os as _os
+    elif "api_base" not in kwargs and is_ollama_backend(model):
+        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE, so
+        # the endpoint from the one pure resolver (#222) is passed explicitly
+        # -- only for Ollama models: forcing it on another provider would
+        # misroute its requests (#243). An explicit ``api_base=`` still wins.
+        from openkb.llm_endpoint import resolve_llm_endpoint
 
-        _api_base = _os.environ.get("OPENAI_API_BASE") or _os.environ.get("OLLAMA_API_BASE")
-        if _api_base and "api_base" not in kwargs:
+        _api_base = resolve_llm_endpoint(model=model)
+        if _api_base:
             kwargs.setdefault("api_base", _api_base)
 
     # Retry configuration for transient errors (fixed: 2 retries). Uses

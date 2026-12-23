@@ -315,6 +315,20 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
             if not os.environ.get(env_var):
                 os.environ[env_var] = api_key
 
+    # The endpoint is decided in one pure place (#222) and applied here: a CLI
+    # run serves a single KB, so process-wide state is the contract. This
+    # replaces the old import-time mutation in agent.ollama_adapter, whose
+    # effect depended on whether the adapter happened to be imported before or
+    # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
+    from openkb.llm_endpoint import resolve_llm_endpoint
+
+    endpoint = resolve_llm_endpoint(kb_dir)
+    if endpoint:
+        # Ollama-scoped only: a process-global ``litellm.api_base`` would
+        # reroute every provider's requests, so it is never written (#243).
+        if not os.environ.get("OLLAMA_API_BASE"):
+            os.environ["OLLAMA_API_BASE"] = endpoint
+
 
 # Supported document extensions for the `add` command
 SUPPORTED_EXTENSIONS = {

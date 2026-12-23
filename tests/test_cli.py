@@ -515,10 +515,16 @@ class TestSetupLlmKey:
         from openkb.cli import _KNOWN_PROVIDER_KEYS
 
         monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_DIR", tmp_path / "no-global")
+        # litellm.api_base is isolated too: _setup_llm_key applies the resolved
+        # endpoint (#222) and a local-server probe hit would otherwise leak the
+        # dev machine's endpoint into later tests.
+        monkeypatch.setattr("litellm.api_base", None)
         for key in (
             "LLM_API_KEY",
             "GITHUB_COPILOT_API_KEY",
             "CHATGPT_API_KEY",
+            "OPENAI_API_BASE",
+            "OLLAMA_API_BASE",
             *_KNOWN_PROVIDER_KEYS,
         ):
             monkeypatch.delenv(key, raising=False)

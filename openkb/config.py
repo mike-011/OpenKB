@@ -375,50 +375,24 @@ class LlmCredentialBundle:
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     """Build an :class:`LlmCredentialBundle` from a KB's config, purely.
 
-    Resolves ``LLM_API_KEY`` / ``OPENAI_API_BASE`` with per-KB precedence — the
-    KB's own ``.env`` first, then the process environment, then the global
-    ``~/.config/openkb/.env`` — and reads the KB's ``config.yaml`` for
+    Resolves ``LLM_API_KEY`` and the endpoint via :mod:`openkb.llm_endpoint`
+    (``OPENAI_API_BASE`` / ``OLLAMA_API_BASE``, per-KB precedence — the KB's
+    own ``.env`` first, then the process environment, then the global
+    ``~/.config/openkb/.env`` — with the #49 local-server probe only when
+    nothing is configured) and reads the KB's ``config.yaml`` for
     ``extra_headers`` / ``timeout`` / ``litellm``. This honors the same sources
     as ``cli._setup_llm_key`` (so a server configured via a process env var or
     the global ``.env`` keeps working) but is side-effect-free: ``os.environ``
     is never written, so concurrent requests for different KBs cannot see each
     other's key.
     """
-    kb_values: dict[str, str | None] = {}
-    kb_env = kb_dir / ".env"
-    if kb_env.exists():
-        from dotenv import dotenv_values
+    # One pure resolver for key + endpoint (#222) — the same decision the CLI
+    # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
+    # precedence and the #49 probe live in openkb.llm_endpoint only.
+    from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
 
-        kb_values = dict(dotenv_values(str(kb_env)))
-
-    global_values: dict[str, str | None] = {}
-    global_env = GLOBAL_CONFIG_DIR / ".env"
-    if global_env.exists():
-        from dotenv import dotenv_values
-
-        global_values = dict(dotenv_values(str(global_env)))
-
-    def _resolve_env(key: str) -> str | None:
-        # KB-local .env wins, then the process environment, then the global
-        # .env; empty values are treated as unset so they fall through.
-        return kb_values.get(key) or os.environ.get(key) or global_values.get(key) or None
-
-    api_key = _resolve_env("LLM_API_KEY")
-    base_url = _resolve_env("OPENAI_API_BASE")
-
-    # Local-first convenience (#49), hardened for #238: auto-detect runs only
-    # for an evidently local setup (an explicitly local model or the
-    # OPENKB_LOCAL_AUTODETECT opt-in) and never alongside a cloud credential,
-    # so a probed base is never paired with a cloud key. Probe response bodies
-    # are validated in local_server.detect_local_api_base.
-    if api_key is None and base_url is None:
-        from openkb.local_server import detect_local_api_base_if_allowed
-
-        base_url = detect_local_api_base_if_allowed(
-            model=str(resolve_effective_config(kb_dir)[0].get("model") or ""),
-            autodetect=_resolve_env("OPENKB_LOCAL_AUTODETECT"),
-            env_sources=(kb_values, os.environ, global_values),
-        )
+    key = resolve_env_value("LLM_API_KEY", kb_dir)
+    base_url = resolve_llm_endpoint(kb_dir)
 
     extra_headers: dict[str, str] = {}
     timeout: float | None = None
@@ -435,7 +409,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         parallel_tool_calls, parallel_tool_calls_explicit = resolve_parallel_tool_calls(config)
 
     return LlmCredentialBundle(
-        api_key=api_key,
+        key,  # api_key field (first dataclass slot)
         base_url=base_url,
         extra_headers=extra_headers,
         timeout=timeout,

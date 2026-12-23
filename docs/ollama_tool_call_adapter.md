@@ -57,14 +57,21 @@ shows the query/chat agent's current set). Up to `tool_call_retries` times (conf
 `_ensure_ollama_settings()` injects the resolved timeout into the agent's
 `ModelSettings.extra_args` if none is already set.
 
-### 4. `drop_params` and `api_base` propagation
+### 4. `drop_params` and endpoint wiring
 
 For `ollama_chat`, LiteLLM rejects `parallel_tool_calls` and does not read
-`OPENAI_API_BASE`. The adapter sets:
-- `litellm.drop_params = True` (drop unsupported params)
-- `OLLAMA_API_BASE` from `OPENAI_API_BASE` (env var only — never the
-  process-global `litellm.api_base`, which would reroute every provider)
-- `api_base` in compiler LLM calls (Ollama models only, for the `add` path)
+`OPENAI_API_BASE`. The adapter sets `litellm.drop_params = True` (drop
+unsupported params) and touches nothing else: since #222 the endpoint is
+decided in ONE pure resolver, `openkb/llm_endpoint.py`
+(`resolve_llm_endpoint`), honoring `OPENAI_API_BASE` (and, for Ollama models
+only, `OLLAMA_API_BASE`) with per-KB precedence — KB `.env` → process env →
+global `.env` — plus the #49 local-server probe (gated per #238) when nothing
+is configured. The CLI applies the result to `OLLAMA_API_BASE` in
+`cli._setup_llm_key`, REST threads it through `config.LlmCredentialBundle`,
+and bare LLM calls in `agent/compiler.py` pass `api_base` explicitly for
+Ollama models. The process-global `litellm.api_base` is never written — it
+would reroute every provider (#243) — and the adapter no longer mutates
+`os.environ` or `litellm` at import time.
 
 ## Configuration
 
@@ -119,7 +126,9 @@ LLM_API_KEY=dummy
 OPENAI_API_BASE=http://your-ollama-host:11434
 ```
 
-The adapter automatically propagates `OPENAI_API_BASE` → `OLLAMA_API_BASE`.
+The CLI applies the resolved endpoint to `OLLAMA_API_BASE` automatically
+(`cli._setup_llm_key`, #222); an explicit `OLLAMA_API_BASE` is never
+overwritten.
 
 With an `ollama/*` (or `ollama_chat/*`) model and no key or base configured,
 OpenKB auto-detects a local server on `127.0.0.1` (Ollama `:11434`, then
@@ -164,11 +173,12 @@ with a corrective message and continues yielding events seamlessly.
 |---|---|
 | `openkb/agent/ollama_adapter.py` | Adapter module (rewrite + retry + timeout + config) |
 | `openkb/agent/query.py` | Uses adapter for Ollama models in query/chat |
-| `openkb/agent/compiler.py` | Passes `api_base` from env for CLI path |
-| `openkb/cli.py` | `rewrite_ollama_model` on all model resolutions |
-| `openkb/add_coordinator.py` | Imports adapter for side effects |
-| `tests/test_ollama_adapter.py` | 97 unit tests (rewrite, retry, sanitize, streaming, config→behaviour) |
-| `tests/test_ollama_api_base.py` | api_base propagation tests (compiler + import side effect) |
+| `openkb/agent/compiler.py` | Passes `api_base` from the resolver for Ollama models on the CLI path |
+| `openkb/llm_endpoint.py` | One pure endpoint resolver shared by CLI and REST (#222) |
+| `openkb/cli.py` | `rewrite_ollama_model` on all model resolutions; applies the resolved endpoint |
+| `tests/test_ollama_adapter.py` | Adapter tests (rewrite, retry, sanitize, streaming, config→behaviour) |
+| `tests/test_ollama_api_base.py` | api_base resolution tests (compiler + import purity) |
+| `tests/test_llm_endpoint.py` | Endpoint-resolver contract tests (#222) |
 | `tests/test_ollama_wiring.py` | query routing / model rewrite tests |
 | `docs/ollama_tool_call_adapter.md` | This documentation |
 
@@ -176,10 +186,10 @@ with a corrective message and continues yielding events seamlessly.
 
 ```bash
 # Run adapter tests
-python -m pytest tests/test_ollama_adapter.py -v  # 97 passed
+python -m pytest tests/test_ollama_adapter.py -v
 
 # Run full test suite (non-Ollama path unchanged)
-python -m pytest tests/ -q  # 1643 passed, 1 skipped
+python -m pytest tests/ -q
 ```
 
 ## Minimum Model Requirements

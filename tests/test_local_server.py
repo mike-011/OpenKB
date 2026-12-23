@@ -208,6 +208,7 @@ class TestBundleWire:
         monkeypatch.setattr(config, "GLOBAL_CONFIG_PATH", gdir / "global.yaml")
         monkeypatch.delenv("LLM_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+        monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
         monkeypatch.delenv("LLM_API_BASE", raising=False)
         monkeypatch.delenv("OPENKB_LOCAL_AUTODETECT", raising=False)
         # Any *_API_KEY left in the runner's environment would suppress the

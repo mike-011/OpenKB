@@ -27,7 +27,7 @@ def _restore_litellm_globals():
     value would leak into every later test sharing the interpreter. ``api_key``
     is included because the end-to-end test exercises full ``_setup_llm_key``.
     """
-    keys = ("drop_params", "modify_params", "ssl_verify", "api_key")
+    keys = ("drop_params", "modify_params", "ssl_verify", "api_key", "api_base")
     saved = {k: getattr(litellm, k) for k in keys}
     try:
         yield
@@ -107,6 +107,8 @@ def test_setup_llm_key_applies_litellm_block_from_config(tmp_path, monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     for key in _KNOWN_PROVIDER_KEYS:
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
 
     openkb_dir = tmp_path / ".openkb"
     openkb_dir.mkdir(parents=True)
@@ -128,6 +130,8 @@ def _isolate_env(monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     for key in _KNOWN_PROVIDER_KEYS:
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
 
 
 def test_litellm_block_routes_timeout_and_extra_headers_per_call(tmp_path, monkeypatch):
