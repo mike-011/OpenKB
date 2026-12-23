@@ -21,7 +21,11 @@ name: Board watch
 #
 #   ⚠️ Repo idle 45+ days
 #   Scheduled workflows auto-disable at 60 days of inactivity!
-#   Notifications will stop on <last activity + 60 days>
+#   Scheduled ticks stop on <last activity + 60 days>
+#
+# From that day on the dispatched ticks still run (the 60-day rule stops
+# only `schedule`), so the warning keeps coming and its last lines become
+# "Scheduled ticks have been disabled since <date>" plus the re-enable hint.
 #
 # State lives in the PRIVATE state repository (see the two state steps
 # below; scripts/state_repo.py) -- never actions/cache: a cache on `main` is

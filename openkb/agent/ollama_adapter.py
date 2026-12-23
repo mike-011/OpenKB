@@ -34,8 +34,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterable
 
 from agents import Runner
 from agents.exceptions import ModelBehaviorError
@@ -211,33 +212,93 @@ def _append_nudge(
     return input_data
 
 
-def _looks_like_tool_call_json(text: str) -> bool:
-    """Return True if *text* parses as raw tool-call JSON (#197).
+# Keys a leaked tool call is made of. An object carrying anything else is
+# data the user asked for, not a call (#197).
+_TOOL_CALL_KEYS = frozenset(
+    {"name", "function", "arguments", "parameters", "type", "id", "call_id", "index", "tool_calls"}
+)
+_TOOL_CALL_TAG = "<tool_call>"
+_FENCE_RE = re.compile(r"\A```[A-Za-z_]*[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
 
-    The LiteLLM prompt-injection fallback leaks tool calls into the
-    ``content`` field as a JSON object (``{"name": ..., "arguments": ...}``)
-    or a JSON array of tool-call objects.  Prose that merely *starts* with
-    ``[`` or ``{`` — a ``[[wikilink]]``, a ``[1]`` citation, brace-wrapped
-    text — must not be treated as a tool call.
+
+def _is_tool_call(obj: Any, tool_names: frozenset[str], *, wrapped: bool = False) -> bool:
+    """Return True if a parsed JSON value has the shape of a tool call.
+
+    Shapes local models leak into ``content``: ``{"name": T, "arguments":
+    {...}}`` (LiteLLM's prompt-injection fallback), ``{"name": T,
+    "parameters": {...}}``, ``{"function": T, "arguments": ...}``, the OpenAI
+    form ``{"type": "function", "function": {"name": T, ...}}``, and
+    ``{"tool_calls": [...]}``. A call names its tool with a string and either
+    that tool is registered or the object carries ``arguments`` /
+    ``parameters`` (a hallucinated tool name is still a call). Inside an
+    explicit wrapper -- a ``<tool_call>`` tag (*wrapped*) or the OpenAI
+    ``function`` object -- the name alone is enough. The flat form ``{"tool":
+    T, "path": ...}`` counts only when ``T`` is a registered tool.
     """
+    if not isinstance(obj, dict) or not obj:
+        return False
+    flat = obj.get("tool", obj.get("tool_name"))
+    if isinstance(flat, str) and flat in tool_names:
+        return True
+    if not set(obj) <= _TOOL_CALL_KEYS:
+        return False
+    calls = obj.get("tool_calls")
+    if calls is not None:
+        return _all_tool_calls(calls, tool_names, wrapped=wrapped)
+    function = obj.get("function")
+    if isinstance(function, dict):
+        return _is_tool_call(function, tool_names, wrapped=True)
+    name = obj.get("name") if isinstance(obj.get("name"), str) else function
+    if not isinstance(name, str) or not name:
+        return False
+    return wrapped or name in tool_names or "arguments" in obj or "parameters" in obj
+
+
+def _all_tool_calls(parsed: Any, tool_names: frozenset[str], *, wrapped: bool = False) -> bool:
+    """True for one tool-call object or a non-empty list of nothing else."""
+    if isinstance(parsed, list):
+        return bool(parsed) and all(_is_tool_call(i, tool_names, wrapped=wrapped) for i in parsed)
+    return _is_tool_call(parsed, tool_names, wrapped=wrapped)
+
+
+def _looks_like_tool_call_json(text: str, tool_names: Iterable[str] = ()) -> bool:
+    """Return True if *text* is a tool call leaked into the answer (#197).
+
+    Recognised, and nothing else: the whole text is tool-call JSON (see
+    :func:`_is_tool_call`); the same inside one fenced code block; a
+    ``<tool_call>`` wrapper around it (closed or not); or a leading tool-call
+    JSON value followed by prose (``{"name": "read_file", "arguments": {}}``
+    then "Let me read that."). Any other JSON -- ``{"capital": "Paris"}``,
+    a list of records -- and prose that merely starts with ``[`` or ``{``
+    (a ``[[wikilink]]``, a ``[1]`` citation) is a real answer.
+    """
+    names = frozenset(tool_names)
+    text = text.strip()
+    wrapped = text.startswith(_TOOL_CALL_TAG)
+    if wrapped:
+        text = text[len(_TOOL_CALL_TAG) :].lstrip()
+    else:
+        fenced = _FENCE_RE.match(text)
+        if fenced:
+            text = fenced.group(1).strip()
     try:
-        parsed = json.loads(text)
+        # raw_decode stops at the end of the first JSON value, so a call
+        # followed by prose (or by a closing tag) is still recognised.
+        parsed, _end = json.JSONDecoder().raw_decode(text)
     except ValueError:
         return False
-    if isinstance(parsed, dict):
-        return True
-    if isinstance(parsed, list):
-        return bool(parsed) and all(isinstance(item, dict) for item in parsed)
-    return False
+    return _all_tool_calls(parsed, names, wrapped=wrapped)
 
 
-def _sanitize_ungrounded_output(result: Any) -> Any:
+def _sanitize_ungrounded_output(result: Any, tool_names: Iterable[str] = ()) -> Any:
     """When retries are exhausted and the model never called tools, wrap
     its raw output in a clear message so the user sees an explanation
     instead of raw tool-call JSON or an unhelpful empty string.
 
-    Returns a new RunResult-like object with a modified final_output.
-    If the output is already reasonable text, returns it unchanged.
+    *tool_names* are the agent's registered tools: an object that names one
+    of them is a call even without arguments. Returns the result with a
+    modified final_output; any other output -- prose or JSON the user asked
+    for -- is returned unchanged.
     """
     raw = getattr(result, "final_output", None)
     if raw is None:
@@ -245,10 +306,10 @@ def _sanitize_ungrounded_output(result: Any) -> Any:
 
     text = str(raw).strip() if raw is not None else ""
 
-    # If output is empty or parses as raw tool-call JSON, replace with a
-    # clear message.  Text that merely starts with { or [ (a [[wikilink]],
-    # a [1] citation) is a real answer and must be kept as-is (#197).
-    if not text or _looks_like_tool_call_json(text):
+    # If output is empty or is a leaked tool call, replace with a clear
+    # message.  Any other JSON, and text that merely starts with { or [
+    # (a [[wikilink]], a [1] citation), is a real answer and is kept (#197).
+    if not text or _looks_like_tool_call_json(text, tool_names):
         logger.warning(
             "Ollama no-tools-called: sanitizing ungrounded output (raw=%r, len=%d)",
             text[:80],
@@ -418,7 +479,7 @@ async def arun_with_retry(
                     "Ollama no-tools-called: retries exhausted (%d), returning ungrounded answer",
                     max_retries,
                 )
-                return _sanitize_ungrounded_output(result)
+                return _sanitize_ungrounded_output(result, available_tools)
             logger.warning(
                 "Ollama no-tools-called retry %d/%d: model answered without "
                 "calling any tools, nudging",
@@ -432,7 +493,7 @@ async def arun_with_retry(
         return result
 
     # Should not reach here, but return last result if we do
-    return _sanitize_ungrounded_output(result)  # type: ignore[possibly-undefined]
+    return _sanitize_ungrounded_output(result, available_tools)  # type: ignore[possibly-undefined]
 
 
 def run_streamed_with_retry(

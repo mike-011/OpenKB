@@ -22,8 +22,9 @@ Static mount and upload limits (#247), wired in by ``api_helpers``/``create_app`
 
 - :class:`SpaStaticFiles` — the Knowledge Workbench static mount whose SPA
   fallback serves ``index.html`` for extensionless navigation paths only.
-- :class:`UploadBodyLimitMiddleware` — rejects oversized ``multipart``
-  uploads on their declared ``Content-Length``, before the body is read.
+- :class:`UploadBodyLimitMiddleware` — rejects oversized form uploads on
+  their declared ``Content-Length`` before the body is read, and cuts off
+  bodies without one (chunked) at the limit while they stream.
 """
 
 from __future__ import annotations
@@ -33,12 +34,12 @@ import os
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
 
@@ -102,17 +103,63 @@ _DEFAULT_TRUSTED_ORIGINS = (
 )
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _split_origin(value: str) -> tuple[str, str, int | None] | None:
+    """Parse a serialized origin into ``(scheme, host, port)``, lower-cased.
+
+    The port is ``None`` when absent or equal to the scheme's default, so
+    ``https://kb.noname099.xyz:443`` and ``https://kb.noname099.xyz`` compare
+    equal. A lone trailing slash is tolerated. Anything that is not an origin
+    — ``null``, userinfo (``http://localhost@other``), a path, a query —
+    yields ``None`` and can therefore never be trusted.
+    """
+    try:
+        parts = urlsplit(value.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.scheme or not parts.hostname or "@" in parts.netloc:
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return None
+    scheme = parts.scheme.lower()
+    if port == _DEFAULT_PORTS.get(scheme):
+        port = None
+    return scheme, parts.hostname.lower(), port
+
+
+def normalize_origin(value: str) -> str:
+    """Canonical form of a configured origin — the form browsers send.
+
+    Lower-case scheme and host, no trailing slash, no default port. A value
+    that is not an origin (``*``, a URL with a path) is returned stripped but
+    otherwise untouched, so it keeps matching exactly what it matched before.
+    """
+    parsed = _split_origin(value)
+    if parsed is None:
+        return value.strip()
+    scheme, host, port = parsed
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    return f"{scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
 def configured_cors_origins() -> tuple[list[str], bool]:
     """Return ``(origins, wildcard)`` parsed from ``OPENKB_CORS_ORIGINS``.
 
     Unset/empty falls back to the local dev frontends. ``*`` is reported as
     ``(["*"], True)``: a wildcard widens response reading (CORS) but grants
-    NO state-changing trust — see ``is_trusted_origin`` below.
+    NO state-changing trust — see ``is_trusted_origin`` below. Entries are
+    normalised (:func:`normalize_origin`) so a trailing slash, letter case or
+    an explicit default port cannot silently disable one — for the CORS
+    middleware and the Origin guard alike.
     """
     raw = os.environ.get("OPENKB_CORS_ORIGINS", "")
     if raw.strip() == "*":
         return ["*"], True
-    origins = [o.strip() for o in raw.split(",") if o.strip()]
+    origins = [normalize_origin(o) for o in raw.split(",") if o.strip()]
     return origins or list(_DEFAULT_TRUSTED_ORIGINS), False
 
 
@@ -121,16 +168,60 @@ def _is_trusted_origin(origin: str, host: str | None) -> bool:
 
     Trusted: an origin listed explicitly in ``OPENKB_CORS_ORIGINS`` (a
     configured ``*`` never matches a concrete origin, so it does not count),
-    or the request's own origin (the ``Origin`` host equals the ``Host``
-    header). ``Origin: null`` (sandboxed frames, ``file://``) matches
+    or the request's own origin (the ``Origin`` host and port equal the
+    ``Host`` header). ``Origin: null`` (sandboxed frames, ``file://``) matches
     neither and is treated as foreign.
+
+    The scheme cannot take part in the same-origin comparison: behind a
+    TLS-terminating proxy the API only ever sees plain HTTP. It decides one
+    thing — which port is the default: ``Host: kb.noname099.xyz:443`` is the
+    same origin as ``https://kb.noname099.xyz``, and a ``Host`` without a
+    port stands for the default port of the Origin's scheme.
+    ``X-Forwarded-Host`` is deliberately not consulted.
     """
+    parsed = _split_origin(origin)
+    if parsed is None:
+        return False
     origins, _wildcard = configured_cors_origins()
-    if origin in origins:
+    if normalize_origin(origin) in origins:
         return True
     if not host:
         return False
-    return urlsplit(origin).netloc.lower() == host.lower()
+    try:
+        host_parts = urlsplit("//" + host.strip())
+        host_port = host_parts.port
+    except ValueError:
+        return False
+    if not host_parts.hostname or "@" in host_parts.netloc:
+        return False
+    scheme, origin_host, origin_port = parsed
+    if host_port == _DEFAULT_PORTS.get(scheme):
+        host_port = None
+    return origin_host == host_parts.hostname.lower() and origin_port == host_port
+
+
+def _guard_rejection(scope: Scope, status_code: int, detail: str) -> JSONResponse:
+    """Build a guard's own error response, readable by an allowed front end.
+
+    The guards answer outside ``CORSMiddleware``, so their responses would
+    carry no CORS headers and an explicitly allowed cross-origin front end
+    would see an opaque network error instead of the 413/403. This mirrors
+    what the CORS middleware sends on an ordinary response: the request's
+    ``Origin`` echoed (with ``Vary: Origin`` and credentials) only when it is
+    on the configured list, a bare ``*`` in wildcard mode, and nothing at all
+    for any other origin.
+    """
+    headers: dict[str, str] = {}
+    origin = Headers(scope=scope).get("origin")
+    if origin is not None:
+        origins, wildcard = configured_cors_origins()
+        if wildcard:
+            headers["Access-Control-Allow-Origin"] = "*"
+        elif origin in origins:
+            headers["Access-Control-Allow-Origin"] = origin
+            headers["Access-Control-Allow-Credentials"] = "true"
+            headers["Vary"] = "Origin"
+    return JSONResponse({"detail": detail}, status_code=status_code, headers=headers)
 
 
 class RejectForeignOriginMiddleware:
@@ -155,16 +246,15 @@ class RejectForeignOriginMiddleware:
         if origin is None or _is_trusted_origin(origin, headers.get("host")):
             await self.app(scope, receive, send)
             return
-        response = JSONResponse(
-            {"detail": "Foreign Origin is not allowed on state-changing routes."},
-            status_code=403,
+        response = _guard_rejection(
+            scope, 403, "Foreign Origin is not allowed on state-changing routes."
         )
         await response(scope, receive, send)
 
 
 def add_request_guards(app: FastAPI, *, max_upload_bytes: int) -> None:
     """Install the request guards; the last one added is the outermost."""
-    # Reject oversized uploads on Content-Length before the multipart body is spooled (#247).
+    # Cap form uploads before the body is spooled: on Content-Length, else while streaming (#247).
     app.add_middleware(UploadBodyLimitMiddleware, max_request_bytes=max_upload_bytes)
     # CSRF guard (#244): refuses foreign-Origin mutations early.
     app.add_middleware(RejectForeignOriginMiddleware)
@@ -206,10 +296,15 @@ class SpaStaticFiles(StaticFiles):
         return super().lookup_path("index.html")
 
 
+# Form bodies are parsed in full — multipart parts spooled to disk, urlencoded
+# fields held in memory — before any endpoint or dependency code runs.
+_FORM_CONTENT_TYPES = frozenset({b"multipart/form-data", b"application/x-www-form-urlencoded"})
+
+
 def _is_upload_request(scope: Scope) -> bool:
     for name, value in scope.get("headers", []):
         if name == b"content-type":
-            return value.split(b";", 1)[0].strip().lower() == b"multipart/form-data"
+            return value.split(b";", 1)[0].strip().lower() in _FORM_CONTENT_TYPES
     return False
 
 
@@ -224,22 +319,43 @@ def _declared_content_length(scope: Scope) -> int | None:
     return None
 
 
+class _UploadTooLarge(HTTPException):
+    """Raised from ``receive`` when a streamed form body crosses the limit.
+
+    An ``HTTPException`` so that FastAPI, which reads the form before the
+    handler runs, re-raises it as is and answers ``413`` through its normal
+    exception handling (inside the CORS middleware).
+    """
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(status_code=413, detail=_upload_limit_detail(limit))
+
+
+def _upload_limit_detail(limit: int) -> str:
+    return f"Upload request exceeds limit of {limit} bytes."
+
+
 class UploadBodyLimitMiddleware:
-    """Reject oversized uploads on ``Content-Length``, before the body is read.
+    """Cap the size of form uploads before they occupy spool disk or memory.
 
-    FastAPI parses ``multipart/form-data`` (spooling every part to a temp file)
-    before any endpoint or dependency code runs, so the streaming checks in
-    ``openkb.api_helpers._write_upload`` fire only after the whole body has been
-    received (#247). This guard rejects up front when the declared
-    ``Content-Length`` already exceeds ``max_request_bytes``, so an oversized
-    upload never occupies spool disk or memory.
+    FastAPI parses a form body (``multipart/form-data`` spooled to temp files,
+    ``application/x-www-form-urlencoded`` held in memory) before any endpoint
+    or dependency code runs, so the streaming checks in
+    ``openkb.api_helpers._write_upload`` fire only after the whole body has
+    been received (#247). This guard enforces ``max_request_bytes`` earlier,
+    in two steps:
 
-    The declared length covers the whole request body, multipart envelope
-    included. Requests without a ``Content-Length`` (chunked) and bodies that
-    lie about their length fall through to the ``_write_upload`` streaming
-    checks, which remain the enforcement backstop. The limit is fixed at
-    application startup: ``create_app`` wires it from
-    ``openkb.api_helpers.MAX_UPLOAD_REQUEST_BYTES``.
+    * a declared ``Content-Length`` over the limit is rejected up front, with
+      nothing read;
+    * every other form body — chunked (no ``Content-Length``) or lying about
+      its length — is counted as the application reads it. The chunk that
+      crosses the limit is not delivered: reading stops and the request is
+      answered ``413``. Nothing is buffered here.
+
+    The limit covers the whole request body, multipart envelope included, and
+    is fixed at application startup: ``create_app`` wires it from
+    ``openkb.api_helpers.MAX_UPLOAD_REQUEST_BYTES``. The ``_write_upload``
+    checks remain as the per-file cap and a last backstop.
     """
 
     def __init__(self, app: ASGIApp, max_request_bytes: int) -> None:
@@ -250,12 +366,42 @@ class UploadBodyLimitMiddleware:
         if scope["type"] != "http" or not _is_upload_request(scope):
             await self.app(scope, receive, send)
             return
+        limit = self.max_request_bytes
         declared = _declared_content_length(scope)
-        if declared is None or declared <= self.max_request_bytes:
-            await self.app(scope, receive, send)
+        if declared is not None and declared > limit:
+            await _guard_rejection(scope, 413, _upload_limit_detail(limit))(scope, receive, send)
             return
-        response = JSONResponse(
-            {"detail": f"Upload request exceeds limit of {self.max_request_bytes} bytes."},
-            status_code=413,
-        )
-        await response(scope, receive, send)
+
+        received = 0
+        exceeded = False
+        response_started = False
+
+        async def limited_receive() -> Message:
+            nonlocal received, exceeded
+            if exceeded:
+                # Never pull more of an over-limit body off the wire.
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    exceeded = True
+                    raise _UploadTooLarge(limit)
+            return message
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _UploadTooLarge:
+            # The application did not turn the rejection into a response.
+            if response_started:
+                # A response may be started only once; ending here without
+                # completing it makes the server drop the connection.
+                logger.warning("Upload over %d bytes cut off after the response started.", limit)
+                return
+            await _guard_rejection(scope, 413, _upload_limit_detail(limit))(scope, receive, send)

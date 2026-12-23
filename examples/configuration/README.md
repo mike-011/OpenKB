@@ -101,7 +101,7 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # litellm:
 #   timeout: 1200          # per-request timeout (s); raise for slow local backends (Ollama)
 #   drop_params: true      # let LiteLLM drop params a provider rejects (e.g. Ollama)
-#   num_retries: 3
+#   # num_retries is not a knob here: retries follow docs/llm-retry-policy.md
 #   extra_headers:         # extra HTTP headers some providers need (e.g. GitHub Copilot)
 #     Editor-Version: vscode/1.95.0
 #     Copilot-Integration-Id: vscode-chat
@@ -160,8 +160,14 @@ you set it, LiteLLM uses it. Two keys are special:
 
 - `timeout` and `extra_headers` are applied **per request** (they're needed on
   every call).
-- Every other key (`drop_params`, `num_retries`, `ssl_verify`, …) is set on the
+- Every other key (`drop_params`, `ssl_verify`, …) is set on the
   `litellm` module as a process-wide global.
+
+`num_retries` is the exception to "you set it, LiteLLM uses it": OpenKB's
+compile calls retry under one fixed policy (3 provider calls per LLM call,
+see `docs/llm-retry-policy.md`) and clear `litellm.num_retries` before
+calling, because LiteLLM's own retry tier needs a package OpenKB does not
+install and would turn a transient 5xx into a hard failure.
 
 #### Slow local runtimes (Ollama, LM Studio, llama.cpp)
 
@@ -257,16 +263,40 @@ LLM_API_KEY=your-key-here
   `model` is explicitly local (`ollama/...`, `ollama_chat/...`) — or you opt
   in with `OPENKB_LOCAL_AUTODETECT=1` — OpenKB probes `127.0.0.1` (Ollama
   `:11434`, OpenAI-compatible `:8081`/`:8080`) and uses the first server that
-  answers with a valid service body. The probe never runs when any
-  `*_API_KEY` credential is set anywhere (a probed base is never paired with
-  a cloud key) or for cloud models without the opt-in; set `OPENAI_API_BASE`
-  to point at a local server explicitly instead (#238).
+  answers with a valid service body. The probe never runs for cloud models
+  without the opt-in, and never when a cloud credential is set anywhere —
+  shell, `<kb>/.env` or the global `.env` — because a probed base is never
+  paired with a cloud key (#238). The opt-in does **not** override this.
+  A cloud credential is:
+  - any `*_API_KEY` variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+    `LLM_API_KEY`, …), except `PAGEINDEX_API_KEY` (not an LLM key) and
+    `OLLAMA_API_KEY` (the local provider's own key);
+  - `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,
+    `AZURE_AD_TOKEN`, `AZURE_CLIENT_SECRET`, `GOOGLE_APPLICATION_CREDENTIALS`,
+    `HF_TOKEN`.
+
+  When a credential blocks a probe that a local model or the opt-in asked
+  for, OpenKB logs one warning naming the variable (never its value). To use
+  a local server next to cloud credentials, set `OPENAI_API_BASE` (or
+  `OLLAMA_API_BASE` for Ollama models) to its address explicitly.
 
 **Where keys are read from** (first match wins, existing env always respected):
 
 1. your shell environment
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
+
+The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
+of one `openkb` command uses the one endpoint it resolves to: exporting
+`OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local
+and cloud models alike. For an `ollama/...` / `ollama_chat/...` model,
+`OLLAMA_API_BASE` — when set in any of the three places — wins over
+`OPENAI_API_BASE`; it is ignored for every other provider.
+
+The REST server (`openkb-web`) is one process for many KBs, so there the
+first two swap: `<kb>/.env`, then the server's environment, then the global
+`.env`. The server environment is the default and a KB's own file overrides
+it for that KB.
 
 OpenKB merges rotated tokens into `<kb>/.env` in place — comment lines in that
 file survive the merge — and refuses values containing line breaks, because

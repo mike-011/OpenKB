@@ -1144,7 +1144,7 @@ class TestSharedRetryBudget:
 
         result_no_tools = MagicMock()
         result_no_tools.new_items = []
-        result_no_tools.final_output = '{"raw": "json"}'
+        result_no_tools.final_output = '{"name": "read_file", "arguments": {}}'
 
         ms = MagicMock()
         ms.extra_args = {}
@@ -1285,3 +1285,78 @@ class TestSanitizePreservesBracketProse:
         answer = '[{"name": "read_file", "arguments": {}}]'
         sanitized = _sanitize_ungrounded_output(self._result(answer))
         assert "could not find" in str(sanitized.final_output).lower()
+
+
+class TestSanitizeRequiresToolCallShape:
+    """#197 / #389: only tool-call-shaped output is replaced on the
+    no-tools-called, retries-exhausted path. A JSON answer the user asked
+    for is an answer; a leaked call is replaced in every form it leaks in."""
+
+    TOOLS = ["read_file", "get_page_content"]
+
+    @staticmethod
+    def _result(final_output: Any) -> Any:
+        result = MagicMock()
+        result.final_output = final_output
+        return result
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            '{"capital": "Paris", "population": 2100000}',
+            '[{"term": "widget", "year": 1900}]',
+            '{"name": "Harry Kane", "club": "Gryffindor"}',
+            '{"name": "read_file", "description": "reads a wiki file", "since": "0.4"}',
+            '```json\n{"capital": "Paris"}\n```',
+            '{"capital": "Paris"}\nParis has been the capital since 987.',
+            "<tool_call> is the tag some models wrap their calls in.",
+            '[{"name": "read_file", "arguments": {}}, {"term": "widget"}]',
+            '{"tool": "hammer", "path": "garage/shelf"}',  # "tool" is data here
+        ],
+    )
+    def test_keeps_legitimate_json_answer(self, answer: str) -> None:
+        sanitized = _sanitize_ungrounded_output(self._result(answer), self.TOOLS)
+        assert sanitized.final_output == answer
+
+    @pytest.mark.parametrize(
+        "leak",
+        [
+            '{"name": "read_file", "arguments": {"path": "index.md"}}',
+            '{"name": "read_file"}',  # registered tool, no arguments
+            '{"name": "get_topics", "arguments": {}}',  # hallucinated tool
+            '{"name": "read_file", "parameters": {"path": "index.md"}}',
+            '{"function": "read_file", "arguments": {"path": "index.md"}}',
+            '{"type": "function", "function": {"name": "read_file", "arguments": "{}"}}',
+            '[{"type": "function", "function": {"name": "read_file"}}]',
+            '{"tool_calls": [{"name": "read_file", "arguments": {}}]}',
+            '{"tool": "read_file", "path": "index.md"}',  # flat form, registered tool
+            # the regression against the previous revision: a call, then prose
+            '{"name": "read_file", "arguments": {}}\nLet me read that.',
+            '```json\n{"name": "read_file", "arguments": {}}\n```',
+            '```\n{"name": "read_file", "arguments": {}}\n```',
+            '<tool_call>{"name":"read_file"}</tool_call>',
+            '<tool_call>\n{"name": "get_topics", "arguments": {}}\n</tool_call>',
+            '<tool_call>{"name": "read_file", "arguments": {}}',  # never closed
+        ],
+    )
+    def test_replaces_leaked_tool_call(self, leak: str) -> None:
+        sanitized = _sanitize_ungrounded_output(self._result(leak), self.TOOLS)
+        assert "could not find" in str(sanitized.final_output).lower()
+
+    @pytest.mark.asyncio
+    async def test_arun_keeps_json_answer_when_retries_exhausted(self) -> None:
+        from openkb.agent.ollama_adapter import arun_with_retry
+
+        answer = '{"capital": "Paris", "population": 2100000}'
+        result = self._result(answer)
+        result.new_items = []
+        tool = MagicMock()
+        tool.name = "read_file"
+        agent = MagicMock()
+        agent.tools = [tool]
+        agent.model_settings.extra_args = {}
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run", new_callable=AsyncMock, return_value=result
+        ):
+            out = await arun_with_retry(agent, "q", max_retries=1, timeout=5)
+        assert out.final_output == answer

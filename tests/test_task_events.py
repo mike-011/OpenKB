@@ -13,7 +13,9 @@ Message shapes (letter-exact, Telegram HTML parse_mode):
 
     ⚠️ Repo idle 45+ days
     Scheduled workflows auto-disable at 60 days of inactivity!
-    Notifications will stop on <date>
+    Scheduled ticks stop on <date>          (from idle day 60: "Scheduled
+                                            ticks have been disabled since
+                                            <date>" + a re-enable line, #389)
 
 Format rules pinned here: the TITLE is the hyperlink (no bare URL line),
 line 1 ends with a colon and has NO empty line after it, the status line is
@@ -42,9 +44,11 @@ fictional domains, LAN 192.168.0.x) -- never this repo's real infrastructure.
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import io
 import json
+import socket
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -234,11 +238,11 @@ def test_status_change_arrow_is_plain_ascii_arrow():
 def test_idle_warning_message_is_letter_exact():
     # Last activity 2026-10-26 -- 45 idle days before NOW (2026-12-10),
     # the guard's first warning day.
-    text = te.format_idle_warning(date(2026, 10, 26))
+    text = te.format_idle_warning(date(2026, 10, 26), NOW.date())
     assert text == (
         "\u26a0\ufe0f Repo idle 45+ days\n"
         "Scheduled workflows auto-disable at 60 days of inactivity!\n"
-        "Notifications will stop on 2026-12-25"
+        "Scheduled ticks stop on 2026-12-25"
     )
 
 
@@ -487,7 +491,7 @@ def test_plan_run_appends_idle_warning_after_move_messages():
     assert messages[1] == (
         "\u26a0\ufe0f Repo idle 45+ days\n"
         "Scheduled workflows auto-disable at 60 days of inactivity!\n"
-        "Notifications will stop on 2026-12-25"
+        "Scheduled ticks stop on 2026-12-25"
     )
     assert state["idle_warning_at"] == NOW.isoformat()
 
@@ -518,7 +522,7 @@ def test_idle_day_59_warning_promises_tomorrow_not_fifteen_days():
     assert messages == [
         "\u26a0\ufe0f Repo idle 45+ days\n"
         "Scheduled workflows auto-disable at 60 days of inactivity!\n"
-        "Notifications will stop on 2026-12-11"
+        "Scheduled ticks stop on 2026-12-11"
     ]
     assert state["idle_warning_at"] == NOW.isoformat()
 
@@ -1257,3 +1261,173 @@ def test_graphql_url_error_exits_without_the_token(monkeypatch):
         te.graphql(PAT_TOKEN, "query { viewer { login } }")
     assert "GraphQL failed: name resolution failed" in str(excinfo.value)
     assert PAT_TOKEN not in str(excinfo.value)
+
+
+# --- idle warning stays true on both sides of the auto-disable day (#389) ----
+
+_IDLE_HEAD = (
+    "\u26a0\ufe0f Repo idle 45+ days\nScheduled workflows auto-disable at 60 days of inactivity!\n"
+)
+_IDLE_TODAY = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+
+
+def _idle_messages(idle_days: int) -> list[str]:
+    messages, _state = te.plan_run(
+        {"items": {}, "idle_warning_at": None}, {}, idle_days, _IDLE_TODAY
+    )
+    return messages
+
+
+def test_idle_day_44_sends_no_warning():
+    assert _idle_messages(44) == []
+
+
+@pytest.mark.parametrize(
+    ("idle_days", "stop"),
+    [(45, "2027-01-07"), (59, "2026-12-24")],
+)
+def test_idle_warning_before_the_disable_day_names_a_future_date(idle_days, stop):
+    # Only the SCHEDULED ticks stop: the external dispatch keeps the watcher
+    # (and so the notifications) alive, so "Notifications will stop" was wrong.
+    assert _idle_messages(idle_days) == [_IDLE_HEAD + f"Scheduled ticks stop on {stop}"]
+    assert date.fromisoformat(stop) > _IDLE_TODAY.date()
+
+
+@pytest.mark.parametrize(
+    ("idle_days", "since"),
+    [(60, "2026-12-23"), (75, "2026-12-08"), (400, "2026-01-17")],
+)
+def test_idle_warning_on_and_after_the_disable_day_never_promises_a_past_date(idle_days, since):
+    # #389: from idle day 60 the old text read "Notifications will stop on
+    # <a date already behind us>" (idle 75 on 2026-12-23 -> 2026-12-08). The
+    # warning keeps being sent, and says what is true by then.
+    messages = _idle_messages(idle_days)
+    assert messages == [
+        _IDLE_HEAD + f"Scheduled ticks have been disabled since {since}\n"
+        "Only externally dispatched ticks still run. "
+        "Re-enable: gh workflow enable board-watch.yml"
+    ]
+    assert "will stop" not in messages[0]
+    assert " stop on " not in messages[0]
+
+
+def test_format_idle_warning_is_pure_in_today():
+    last = date(2026, 10, 24)  # disable day 2026-12-23
+    before = te.format_idle_warning(last, date(2026, 12, 22))
+    on_day = te.format_idle_warning(last, date(2026, 12, 23))
+    assert before.endswith("Scheduled ticks stop on 2026-12-23")
+    assert "have been disabled since 2026-12-23" in on_day
+
+
+# --- a read timeout is transient too (#389) ---------------------------------
+
+
+class _ReadFails:
+    """A response that connects fine and fails while the body is read."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def read(self):
+        raise self.error
+
+
+_TRANSIENT_SEND_ERRORS = [
+    TimeoutError("The read operation timed out"),
+    socket.timeout("timed out"),
+    ConnectionResetError(104, "Connection reset by peer"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+    http.client.IncompleteRead(b""),
+]
+
+
+@pytest.mark.parametrize("error", _TRANSIENT_SEND_ERRORS, ids=lambda e: type(e).__name__)
+def test_send_message_retries_an_error_raised_while_sending(error):
+    # urlopen wraps only connect/request errors into URLError; a timeout or a
+    # dropped connection while waiting for the response arrives raw and used
+    # to end the send after ONE attempt.
+    opener = _FakeOpener(error, OK_BODY)
+    waits: list[float] = []
+    body = te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert body["result"]["message_id"] == 42
+    assert len(opener.calls) == 2
+    assert waits == [te.SEND_BACKOFF_SECONDS]
+
+
+@pytest.mark.parametrize("error", _TRANSIENT_SEND_ERRORS, ids=lambda e: type(e).__name__)
+def test_send_message_retries_an_error_raised_while_reading_the_response(error):
+    queue: list = [_ReadFails(error), io.BytesIO(OK_BODY)]
+    calls: list = []
+
+    def opener(request, timeout=None):
+        calls.append(request)
+        return queue.pop(0)
+
+    waits: list[float] = []
+    body = te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert body["ok"] is True
+    assert len(calls) == 2
+    assert waits == [te.SEND_BACKOFF_SECONDS]
+
+
+def test_send_message_persistent_timeout_gives_up_bounded_and_keeps_the_token_out():
+    opener = _FakeOpener(*[TimeoutError("timed out") for _ in range(te.SEND_ATTEMPTS)])
+    waits: list[float] = []
+    with pytest.raises(SystemExit) as excinfo:
+        te.send_message(BOT_TOKEN, {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert len(opener.calls) == te.SEND_ATTEMPTS
+    assert waits == [te.SEND_BACKOFF_SECONDS] * (te.SEND_ATTEMPTS - 1)
+    message = str(excinfo.value)
+    assert "sendMessage failed: TimeoutError" in message
+    assert "delivery unconfirmed" in message
+    assert BOT_TOKEN not in message
+
+
+def test_timeout_after_delivery_duplicates_but_never_records_unconfirmed():
+    # After a timeout the message MAY have reached Telegram. The retry can
+    # then duplicate it -- accepted (owner rule: a duplicate is fine, a loss
+    # is not) -- and the state advances only on a confirmed ``ok: true``.
+    delivered: list[str] = []
+    recorded: list[str] = []
+
+    class _LostAnswerOnce:
+        def __init__(self):
+            self.lost = False
+
+        def __call__(self, request, timeout=None):
+            delivered.append(json.loads(request.data)["text"])  # Telegram got it
+            if not self.lost:
+                self.lost = True
+                raise TimeoutError("The read operation timed out")
+            return io.BytesIO(OK_BODY)
+
+    opener = _LostAnswerOnce()
+
+    def send(text):
+        te.send_message("fake-token", {"text": text}, opener=opener, sleep=lambda _s: None)
+
+    te.deliver_messages(
+        [{"text": "one", "state": "after-one"}, {"text": "two", "state": "after-two"}],
+        send,
+        recorded.append,
+    )
+    assert delivered == ["one", "one", "two"]  # one duplicate, nothing lost
+    assert recorded == ["after-one", "after-two"]
+
+
+def test_unconfirmed_send_is_never_recorded_as_delivered():
+    recorded: list[str] = []
+    opener = _FakeOpener(*[TimeoutError("timed out") for _ in range(te.SEND_ATTEMPTS)])
+
+    def send(text):
+        te.send_message("fake-token", {"text": text}, opener=opener, sleep=lambda _s: None)
+
+    with pytest.raises(SystemExit):
+        te.deliver_messages([{"text": "one", "state": "after-one"}], send, recorded.append)
+    assert recorded == []

@@ -43,13 +43,23 @@ before the status line):
 <old emoji> <old column> -> <new emoji> <new column>
 ```
 
-Inactivity guard (letter-exact, unchanged; the text carries no markup, so it
-rides the same HTML mode harmlessly):
+Inactivity guard (letter-exact; the text carries no markup, so it rides the
+same HTML mode harmlessly). Idle days 45–59, while the auto-disable day is
+still ahead:
 
 ```text
 ⚠️ Repo idle 45+ days
 Scheduled workflows auto-disable at 60 days of inactivity!
-Notifications will stop on <date>
+Scheduled ticks stop on <date>
+```
+
+From idle day 60 on (the auto-disable day is today or behind us, #389):
+
+```text
+⚠️ Repo idle 45+ days
+Scheduled workflows auto-disable at 60 days of inactivity!
+Scheduled ticks have been disabled since <date>
+Only externally dispatched ticks still run. Re-enable: gh workflow enable board-watch.yml
 ```
 
 HTML rules (owner-final):
@@ -164,13 +174,25 @@ the current board.
 
 ## Send retries (#204)
 
-Each `sendMessage` is attempted up to **3 times** on transient failures:
+One sender, `scripts/telegram_send.py`, serves both the task/board alerts
+and the CI alerts (`.github/scripts/telegram_notify.py`, #389). Each
+`sendMessage` is attempted up to **3 times** on transient failures:
 HTTP 429 waits exactly the server's `retry_after` (capped at 120 s so one
 flood wait cannot pin the job), HTTP 5xx and network errors wait 2 s between
 attempts. Permanent errors (other 4xx — bad chat id, parse error) fail
 immediately without retries. When the attempts run out, the run ends red
 with the per-message state already saved — the next tick (≤ 15 min later)
 resumes the batch at the first undelivered message.
+
+A **read timeout or a dropped connection** while waiting for Telegram's
+answer (`TimeoutError`, `ConnectionError`, `http.client.HTTPException` —
+raised raw, not as `URLError`) is transient under the same policy (#389):
+2 s, then the next attempt, three attempts in all. After such an error the
+message **may already have been delivered** and only the answer was lost, so
+the retry — or the next tick — can deliver it a second time. That duplicate
+is accepted on purpose: a repeated alert is harmless, a lost one is not. The
+reverse never happens — a message is recorded as delivered only after
+Telegram answered `ok: true`.
 
 ## Inactivity guard
 
@@ -182,12 +204,26 @@ more recent of `pushedAt` / `updatedAt`):
 - idle **>= 45 days** → post the warning above, **at most once per 24 h**
   (deduped through the same state file); it repeats daily until activity
   resumes;
-- the stop date is the **auto-disable day: last activity + 60 days**,
-  computed from the last activity rather than from the warning day
+- the date in the message is the **auto-disable day: last activity + 60
+  days**, computed from the last activity rather than from the warning day
   (#205). The owner's "idle_day + 15 days from today" holds when the
   guard fires at idle day 45; a later warning promises only the days that
-  remain (on idle day 59 the stop date is the next day);
+  remain (on idle day 59 the date is the next day);
+- the 60-day rule stops **only the `schedule` trigger**. The external
+  `workflow_dispatch` ticks (see "Tick reliability") keep running, so the
+  watcher — and every notification — stays alive past that day and the
+  warning **keeps being sent daily**. From idle day 60 on it no longer
+  promises a date that is already behind us (#389): it says the scheduled
+  ticks have been disabled since that date and that only externally
+  dispatched ticks still run. The date is computed, not read back from
+  GitHub: it is the day the rule applies to the activity this script sees;
 - under 45 days → silent.
+
+**Re-enabling the scheduled backup.** Activity alone does not switch a
+disabled workflow back on. After the repository is active again (any push),
+run `gh workflow enable board-watch.yml -R mike-011/OpenKB` (or *Actions →
+Board watch → Enable workflow*). Until then the cadence depends entirely on
+the external trigger.
 
 ## Configuration and secrets
 
@@ -198,7 +234,11 @@ more recent of `pushedAt` / `updatedAt`):
   job only (#249): `read:project` for the board queries, plus read/write
   `contents` on the private state repository (`scripts/state_repo.py`, #228) —
   for a classic PAT that means the `repo` scope. No `project` write and no
-  package scopes. It is used **only** as the Authorization header for GitHub
+  package, workflow or admin scopes. It is **not a read-only token**: the
+  "Restore board state" step reads the state file and the "Save board state"
+  step writes it (`PUT …/contents/…`) on every tick. A token narrowed to
+  `read:project` alone fails both steps, and with them every status-change
+  alert (#389). It is used **only** as the Authorization header for GitHub
   GraphQL/REST and is never printed or written anywhere; `GITHUB_TOKEN` alone
   cannot read Projects v2. **Rotation note:** the token deployed before this
   rule had wider, unverified scopes and expires **2027-12-09**; when the owner
@@ -289,5 +329,6 @@ is triggerable by anyone, so the board token is deliberately NOT injected
 there (least privilege), and the lookup code itself is currently dead — it
 always falls back to `⚪ no status` — with its own fix tracked separately
 (#203). Every new-issue notification therefore shows `⚪ no status` until
-both land; when the lookup works again, wire the single-purpose read-only
-token from "Configuration and secrets" back into that job's `env`.
+both land. Whether a token goes back into that job is an owner decision: the
+token from "Configuration and secrets" can also write the state repository,
+so it must not be the one wired into a job anyone can trigger.

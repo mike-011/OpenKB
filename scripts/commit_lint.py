@@ -13,6 +13,16 @@ docs/golden-principles.md#change-discipline:
    itself is the record — so CI runs this gate with ``--tickets optional``
    for them. Rule 1 applies there too.
 
+This module is the one source of truth for those rules. The second gate,
+``tests/test_message_lint.py``, imports ``ALLOWED_TYPES``, ``SUBJECT_RE``,
+``TICKET_RE``, ``lint_commit`` and ``lint_pr_title`` from here and restates
+none of them (#389), so the two gates cannot disagree about a message.
+``lint_pr_title`` is the pull-request form of rule 2: the pull request names
+its ticket as the ``(#N)`` suffix of the title or as ``Refs #N`` /
+``Fixes #N`` in the description. It needs the description, so it is enforced
+by the pytest gate (``PR_TITLE`` / ``PR_BODY`` / ``TICKETS``); the command
+line below checks rule 1 on the title.
+
 Motivation (review #162, GitHub #164): commits 463ca1e ("Fork: OpenKB CE
 by sysadmins") and 8f74bdf ("Reorder title and link format in README")
 landed with non-conventional subjects and no ticket reference anywhere —
@@ -113,6 +123,32 @@ def lint_commit(subject: str, message: str, *, require_ticket: bool = True) -> l
         problems.append(
             "no ticket reference — add `Refs #N` or `Fixes #N` naming the "
             "ticket this change belongs to (it must survive the squash)"
+        )
+    return problems
+
+
+# The pull-request form of the ticket reference: "(#N)" closing the title,
+# as in "fix(bench): report --ctx scope honestly (#219)". Only the END of a
+# title counts - a parenthetical in the middle is prose.
+TITLE_TICKET_SUFFIX_RE = re.compile(r"\(#\d+\)\s*\Z")
+
+
+def lint_pr_title(title: str, body: str = "", *, require_ticket: bool = True) -> list[str]:
+    """Return rule violations for a pull-request title (empty = clean).
+
+    Rule 1 is the commit rule (``lint_subject``). Rule 2 for a pull request:
+    the ticket is named either by a ``(#N)`` suffix of the title or by
+    ``Refs #N`` / ``Fixes #N`` in the title or the description (``body``).
+    ``require_ticket=False`` is the dependency-pull-request exception, the
+    same one ``lint_commit`` honours.
+    """
+    problems = lint_subject(title)
+    if require_ticket and not (
+        TITLE_TICKET_SUFFIX_RE.search(title.strip()) or TICKET_RE.search(f"{title}\n{body}")
+    ):
+        problems.append(
+            "no ticket reference — end the pull request title with `(#N)` or "
+            "put `Refs #N` / `Fixes #N` in the description"
         )
     return problems
 

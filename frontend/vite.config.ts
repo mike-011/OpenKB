@@ -23,7 +23,11 @@ export default defineConfig({
     proxy: {
       "/api": {
         target: "http://127.0.0.1:7566",
-        changeOrigin: true,
+        // Keep the browser's own Host header. The API's Origin guard treats a
+        // request as same-origin when Origin matches Host; rewriting Host to
+        // the target (changeOrigin enabled) made every state-changing request
+        // a 403 unless the dev server ran on exactly localhost:5173.
+        changeOrigin: false,
       },
     },
   },

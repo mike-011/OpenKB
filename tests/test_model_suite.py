@@ -288,7 +288,7 @@ class TestSamplingAndRepeat:
     def test_pipeline_repeats_and_aggregates(self, monkeypatch):
         calls: list = []
 
-        def fake_once(api_base, provider, model, with_queries=True, seed=None):
+        def fake_once(api_base, provider, model, with_queries=True, seed=None, with_canary=False):
             calls.append(seed)
             n = len(calls)
             return {

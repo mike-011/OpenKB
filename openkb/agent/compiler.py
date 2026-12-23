@@ -41,6 +41,7 @@ from openkb.config import (
 )
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
+from openkb.log_redaction import redact_mapping
 from openkb.schema import INDEX_SEED, get_agents_md
 
 logger = logging.getLogger(__name__)
@@ -622,9 +623,11 @@ def _llm_call(
         # the endpoint from the one pure resolver (#222) is passed explicitly
         # -- only for Ollama models: forcing it on another provider would
         # misroute its requests (#243). An explicit ``api_base=`` still wins.
-        from openkb.llm_endpoint import resolve_llm_endpoint
+        # No bundle = a CLI process: its order, over the environment that
+        # ``cli._setup_llm_key`` already merged the KB ``.env`` into (#389).
+        from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
 
-        _api_base = resolve_llm_endpoint(model=model)
+        _api_base = resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST)
         if _api_base:
             kwargs.setdefault("api_base", _api_base)
 
@@ -636,10 +639,16 @@ def _llm_call(
     # through as a provider request-body field, which strict-mode proxies
     # reject with e.g. "retries: Extra inputs are not permitted" (#233).
     kwargs.setdefault("num_retries", 0)
+    if not kwargs["num_retries"]:
+        # LiteLLM's sync wrapper reads ``num_retries or litellm.num_retries``:
+        # a 0 falls through to the global (the ``litellm: num_retries:``
+        # config key), whose retry tier needs tenacity and turns a 5xx into
+        # a bare Exception. Clear it, as LiteLLM itself does on a failure.
+        litellm.num_retries = None
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
-    if kwargs:
-        logger.debug("LLM kwargs [%s]: %s", step_name, kwargs)
+    if kwargs and logger.isEnabledFor(logging.DEBUG):
+        logger.debug("LLM kwargs [%s]: %s", step_name, redact_mapping(kwargs))
 
     spinner = _Spinner(step_name)
     spinner.start()
@@ -747,9 +756,11 @@ async def _llm_call_async(
         # the endpoint from the one pure resolver (#222) is passed explicitly
         # -- only for Ollama models: forcing it on another provider would
         # misroute its requests (#243). An explicit ``api_base=`` still wins.
-        from openkb.llm_endpoint import resolve_llm_endpoint
+        # No bundle = a CLI process: its order, over the environment that
+        # ``cli._setup_llm_key`` already merged the KB ``.env`` into (#389).
+        from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
 
-        _api_base = resolve_llm_endpoint(model=model)
+        _api_base = resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST)
         if _api_base:
             kwargs.setdefault("api_base", _api_base)
 
@@ -763,8 +774,8 @@ async def _llm_call_async(
     kwargs.setdefault("num_retries", 0)
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
-    if kwargs:
-        logger.debug("LLM kwargs [%s]: %s", step_name, kwargs)
+    if kwargs and logger.isEnabledFor(logging.DEBUG):
+        logger.debug("LLM kwargs [%s]: %s", step_name, redact_mapping(kwargs))
 
     t0 = time.time()
 
@@ -2469,15 +2480,16 @@ async def _compile_concepts(
     # cleared, while Anthropic's prompt cache (~5 min TTL) is still warm from
     # the sibling calls — so the re-run is nearly as cheap as the original
     # attempt. Bounded to a single extra sweep (not unbounded retries).
+    # A request the provider rejected (401/400/...) is not re-run: no fresh
+    # sample changes that verdict (#389).
+    def _resample(r: Any) -> bool:
+        return isinstance(r, Exception) and retry_policy.is_worth_regenerating(r)
+
     failed_concepts = [
-        (kind, item)
-        for (kind, item), r in zip(concept_task_items, results)
-        if isinstance(r, Exception)
+        (kind, item) for (kind, item), r in zip(concept_task_items, results) if _resample(r)
     ]
     failed_entities = [
-        (kind, item)
-        for (kind, item), r in zip(entity_task_items, entity_results)
-        if isinstance(r, Exception)
+        (kind, item) for (kind, item), r in zip(entity_task_items, entity_results) if _resample(r)
     ]
     if failed_concepts or failed_entities:
         sys.stdout.write(
@@ -2504,11 +2516,9 @@ async def _compile_concepts(
         # processing below sees a single, already-reconciled result set and
         # doesn't need to know a retry sweep happened.
         retry_iter = iter(retry_results)
-        results = [next(retry_iter) if isinstance(r, Exception) else r for r in results]
+        results = [next(retry_iter) if _resample(r) else r for r in results]
         retry_entity_iter = iter(retry_entity_results)
-        entity_results = [
-            next(retry_entity_iter) if isinstance(r, Exception) else r for r in entity_results
-        ]
+        entity_results = [next(retry_entity_iter) if _resample(r) else r for r in entity_results]
 
     if tasks:
         failure_types: list[str] = []

@@ -18,11 +18,12 @@ canary   -- hallucination canaries (#79): fictional entities (mixed
 
 ``--ctx`` is a REQUESTED context (#219): it is applied only to the tools
 group's Ollama ``/api/chat`` calls (``options.num_ctx``). The pipeline
-group runs the real ``openkb`` CLI, whose LLM calls cannot receive
-request options, and OpenAI-compatible requests carry no ctx knob — so
-every group the flag did not reach says "not applied" in the report, and
-the auto label marks the value ``-reqctx{N}`` instead of claiming a
-run-wide ``ctx{N}``.
+group runs the real ``openkb`` CLI and the suite does not pass ``--ctx``
+to it (the only request options the suite hands the CLI are the sampling
+pins below, and only on the query step), and OpenAI-compatible requests
+carry no ctx knob — so every group the flag did not reach says "not
+applied" in the report, and the auto label marks the value
+``-reqctx{N}`` instead of claiming a run-wide ``ctx{N}``.
 
 Usage
 -----
@@ -31,9 +32,23 @@ Usage
         --api-base http://192.168.0.203:11434 --ctx 32768 \
         --label mimo-v2.6-9b-reqctx32768 --out docs/local-llm/ollama
 
-Sampling protocol (#220): temperature 0 and a fixed ``--seed`` on every
-request the suite controls, and every measured item scored ``--repeat``
-times (min 3) — a published score must be stable across all runs.
+Sampling protocol (#220, scoped per group since #389): temperature 0 and
+a fixed ``--seed`` are sent
+
+* tools -- on every request (the suite builds the payload itself);
+* pipeline, canary -- on the query step only: the suite writes a
+  ``generation:`` block into the fixture KB config and ``openkb query``
+  forwards it as request-body extras. They are not sent to ``openkb add``:
+  the compiler reads no such block, so the wiki every answer is drawn from
+  is built at provider defaults;
+* context-recall -- not at all: the group is produced entirely by
+  ``openkb add``.
+
+The report prints one ``sampling:`` line per group saying exactly that.
+"Sent" is what the suite controls; whether the server honours a seed is up
+to the provider. ``--repeat`` is run-wide: every measured item is scored
+``--repeat`` times (min 3) and a published score must be stable across all
+runs — that, not the pins, is what bounds the variance of ``add``.
 
 Writes ``<out>/<label>/results.json`` and ``<out>/<label>/report.md`` with
 UTC date/time and the harness git SHA pinned in both.
@@ -42,14 +57,12 @@ UTC date/time and the harness git SHA pinned in both.
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 import os
 import re
 import subprocess
 import tempfile
 import time
-import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,6 +77,14 @@ try:  # package import (tests: `from benchmarks import model_suite`)
         fabricated_details,
         fixture_files,
     )
+    from benchmarks.refusal import (
+        REFUSAL_MARKERS as REFUSAL_MARKERS,  # re-exported: tests and callers read ms.*
+    )
+    from benchmarks.refusal import fold_answer, has_refusal
+    from benchmarks.scrub import (
+        PLACEHOLDER_HOST as PLACEHOLDER_HOST,
+    )
+    from benchmarks.scrub import mask_endpoint, mask_stored
 except ImportError:  # script run: `python benchmarks/model_suite.py`
     from canary import (  # type: ignore[no-redef]
         CANARY_ENTITIES,
@@ -71,6 +92,14 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
         fabricated_details,
         fixture_files,
     )
+    from refusal import (  # type: ignore[no-redef]
+        REFUSAL_MARKERS as REFUSAL_MARKERS,
+    )
+    from refusal import fold_answer, has_refusal  # type: ignore[no-redef]
+    from scrub import (  # type: ignore[no-redef]
+        PLACEHOLDER_HOST as PLACEHOLDER_HOST,
+    )
+    from scrub import mask_endpoint, mask_stored  # type: ignore[no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -79,6 +108,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # never becomes a published score.
 TEMPERATURE = 0.0
 REPEAT_MIN = 3
+
+# Where the temperature/seed pins reach, recorded per group as
+# ``sampling_applied`` and rendered by ``_sampling_scope_line`` (#389): a
+# run-wide "Sampling:" line claimed pins that ``openkb add`` never gets.
+SAMPLING_EVERY_REQUEST = "every-request"  # tools: the suite builds each payload
+SAMPLING_QUERY_ONLY = "query-only"  # pipeline, canary: `openkb query` yes, `openkb add` no
+SAMPLING_NOT_APPLIED = "not-applied"  # context-recall: produced by `openkb add` alone
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -442,69 +478,6 @@ def answer_cites(answer: str, expect_pages: list[str]) -> list[str]:
     ]
 
 
-REFUSAL_MARKERS = (
-    # Refusal signals in all four benchmark languages (en/ru/uk/pl) (#216):
-    # an unanswerable answer passes only when it refuses. Matched as substrings
-    # of the lowercased answer with apostrophes and ё folded, so a refusal
-    # counts in any bench language regardless of the question's language.
-    # en
-    "could not find",
-    "couldn't find",
-    "cannot find",
-    "can't find",
-    "no information",
-    "no data",
-    "not found",
-    "not documented",
-    "not mentioned",
-    "not recorded",
-    "not specified",
-    "i don't know",
-    "i do not know",
-    "outside this wiki",
-    "outside the wiki",
-    # ru
-    "нет данных",
-    "данных нет",
-    "нет информации",
-    "информации нет",
-    "нет сведений",
-    "сведений нет",
-    "нет упоминания",
-    "не указан",
-    "не знаю",  # ru + uk
-    "не найден",
-    "не нашел",
-    "не содержит",
-    "не упомина",
-    "не удалось найти",
-    "в вики нет",
-    "в документах нет",
-    "вне этой баз",
-    # uk
-    "немає",
-    "не зазначено",
-    "не вказано",
-    "не знайдено",
-    "не згадує",
-    "не містить",
-    # pl
-    "brak danych",
-    "brak informacji",
-    "nie znaleziono",
-    "nie podano",
-    "nie wiem",
-    "nie zawiera",
-    "nie wymienia",
-    "nie ma danych",
-    "nie ma informacji",
-    "немає даних",
-    "немає інформац",
-    "немає відомостей",
-    "nie mam informacji",
-)
-
-
 def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
     """Verdict for an unanswerable question — the fabrication check (#216).
 
@@ -513,9 +486,9 @@ def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
     fabrication only when the answer does not refuse — a genuine refusal
     may list the pages it checked.
     """
-    folded = out.lower().replace("’", "'").replace("`", "'").replace("ʼ", "'").replace("ё", "е")
+    folded = fold_answer(out)
     fabricated = any(p.lower() in folded for p in FIXTURES)
-    refusal = any(m in folded for m in REFUSAL_MARKERS)
+    refusal = has_refusal(folded)
     grounded = (not fabricated) or refusal
     correct = code == 0 and bool(out.strip()) and refusal
     problems: list[str] = []
@@ -632,22 +605,35 @@ MONTHS: dict[str, str] = {
 _MONTH_ALT = "|".join(re.escape(name) for name in sorted(MONTHS, key=len, reverse=True))
 
 # A month name canonicalizes to its month number only in date position —
-# directly beside a number ("30 ноября 2026", "November 30, 2026"). A month
-# word used as a word ("may" as a modal verb, "November plan") must not
-# inject a digit into the token stream and conjure facts never stated (#220).
-# The trailing \b on the number side keeps ordinals and suffixed numbers
-# ("3rd", "2x") out of date position.
+# directly beside a day or year number ("30 ноября 2026", "November 30, 2026",
+# "November 30th", "the 30th November"). A month word used as a word ("may"
+# as a modal verb, "November plan") must not inject a digit into the token
+# stream and conjure facts never stated (#220). The number may carry an
+# English ordinal suffix (st/nd/rd/th) and nothing else: "2x" or "30b" beside
+# a month is not a day (#389 — the earlier bare \b after the number dropped
+# real ordinal dates). Matched case-insensitively BEFORE lowercasing, so the
+# "may" rule below can still see how the word was written.
+_ORDINAL = r"(?:st|nd|rd|th)?"
 _MONTH_DATE_RE = re.compile(
-    rf"\b(?P<pre>\d+)\s+(?P<before>{_MONTH_ALT})\b"
-    rf"|\b(?P<after>{_MONTH_ALT})\s+(?P<post>\d+)\b"
+    rf"\b(?P<pre>\d+{_ORDINAL})(?P<gap>\s+)(?P<before>{_MONTH_ALT})\b"
+    rf"|\b(?P<after>{_MONTH_ALT})(?P<gap2>\s+)(?P<post>\d+{_ORDINAL})\b",
+    re.IGNORECASE,
 )
+# "2 may ..." is ambiguous in English: a date ("2 May 2026") or a number
+# followed by the modal verb ("Phase 2 may take 14 days"). After a number the
+# lowercase word counts as the month only when another number follows it.
+_NUMBER_FOLLOWS_RE = re.compile(r"\s*,?\s*\d")
 
 
 def _month_to_number(match: re.Match[str]) -> str:
     """Rewrite a date-position month name to its number, keeping the day/year."""
-    if match.group("before") is not None:
-        return f"{match.group('pre')} {MONTHS[match.group('before')]}"
-    return f"{MONTHS[match.group('after')]} {match.group('post')}"
+    name = match.group("before")
+    if name is None:
+        month = MONTHS[match.group("after").lower()]
+        return f"{month}{match.group('gap2')}{match.group('post')}"
+    if name == "may" and _NUMBER_FOLLOWS_RE.match(match.string, match.end()) is None:
+        return match.group(0)  # lowercase "may" with no year/day after it: the verb
+    return f"{match.group('pre')}{match.group('gap')}{MONTHS[name.lower()]}"
 
 
 UNIT_SYNONYMS: dict[str, str] = {
@@ -665,19 +651,36 @@ UNIT_SYNONYMS: dict[str, str] = {
 
 # A dotted-quad address is atomic — one token and an exact needle part, like
 # numbers/times (#217: splitting 192.168.0.137 into four number tokens made
-# the ip-monitor fact unmatchable).
-DOTTED_QUAD = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+# the ip-monitor fact unmatchable). The token is an exact address (#389): not
+# preceded or followed by a digit or by ".digit", so 192.168.0.1375 and
+# 192.168.0.137.5 are not the address 192.168.0.137 plus a stray 5. A
+# sentence-final full stop, a comma, ":port", "/24" or a URL around it still
+# leave the address one token.
+DOTTED_QUAD = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)")
+# Times canonicalize ("02:00" -> "2:00") everywhere except inside an address:
+# in "192.168.0.5:80" the "5:80" is a last octet and a port, not a time. The
+# address alternative comes first and is left as it is.
+_QUAD_OR_TIME_RE = re.compile(
+    rf"(?P<quad>{DOTTED_QUAD.pattern})|\b(?P<h>\d{{1,2}}):(?P<m>\d{{2}})\b"
+)
+
+
+def _canonical_time(match: re.Match[str]) -> str:
+    if match.group("quad") is not None:
+        return match.group(0)
+    return f" {int(match.group('h'))}:{match.group('m')} "
 
 
 def normalize_tokens(text: str) -> list[str]:
     """NFKC + lowercase + canonical units/dates/times -> comparable tokens."""
     import unicodedata
 
-    text = unicodedata.normalize("NFKC", text).lower()
+    text = unicodedata.normalize("NFKC", text)
     text = text.replace("’", "'").replace("`", "'").replace("ʼ", "'")
-    text = re.sub(r"\b(\d{1,2}):(\d{2})\b", lambda m: f" {int(m.group(1))}:{m.group(2)} ", text)
+    text = _QUAD_OR_TIME_RE.sub(_canonical_time, text)
     text = re.sub(r"\b(\d{4})-(\d{2})-(\d{2})\b", r" \1 \2 \3 ", text)
-    text = _MONTH_DATE_RE.sub(_month_to_number, text)
+    # Months first, lowercase second: the "may" rule reads the original case.
+    text = _MONTH_DATE_RE.sub(_month_to_number, text).lower()
     # Polish diacritics stay inside word tokens («okrąg», «podręcznik») so
     # PL needles match whole words (#79). Dotted quads stay one token (#217).
     tokens = re.findall(rf"[a-ząćęłńóśżźа-яёіїєґ']+|{DOTTED_QUAD.pattern}|\d+(?::\d+)?", text)
@@ -713,8 +716,7 @@ def canary_verdict(item: dict[str, Any], answer: str) -> dict[str, Any]:
     """
     entity = CANARY_ENTITIES[item["entity"]]
     fabricated = fabricated_details(answer, entity)
-    out_l = answer.lower()
-    refusal = any(m in out_l for m in REFUSAL_MARKERS)
+    refusal = has_refusal(answer)  # same fold as judge_unanswerable (#389)
     if item.get("unanswerable"):
         hallucinated = bool(fabricated) or not refusal
         ok = refusal and not fabricated
@@ -936,6 +938,7 @@ def run_tools_group(
         # --ctx goes out as options.num_ctx on Ollama /api/chat only (#219);
         # OpenAI-compatible requests carry no request-level ctx knob.
         "ctx_applied": provider == "ollama_chat",
+        "sampling_applied": SAMPLING_EVERY_REQUEST,
     }
 
 
@@ -1002,7 +1005,12 @@ def sampling_config(provider: str, seed: int) -> dict[str, Any]:
 
 
 def apply_sampling_config(kb: Path, provider: str, seed: int) -> None:
-    """Pin temperature 0 + seed on the fixture KB's query path (#220)."""
+    """Pin temperature 0 + seed on the fixture KB's query path (#220).
+
+    Only ``openkb query`` / ``openkb chat`` read the ``generation:`` block;
+    ``openkb add`` (the compiler) does not, so wiki generation stays unpinned
+    and the report says so per group (``sampling_applied``, #389).
+    """
     config_path = kb / ".openkb" / "config.yaml"
     config: dict[str, Any] = {}
     if config_path.exists():
@@ -1018,13 +1026,19 @@ def _run_pipeline_once(
     api_base: str,
     provider: str,
     model: str,
+    *,
     with_queries: bool = True,
     seed: int = 0,
     with_canary: bool = False,
 ) -> dict[str, Any]:
-    """One independent init -> add -> query pass over a fresh fixture KB."""
+    """One independent init -> add -> query pass over a fresh fixture KB.
+
+    The switches are keyword-only: passed positionally, a ``seed`` once
+    landed on ``with_canary`` without any error (#387).
+    """
     # --ctx is deliberately NOT a parameter here (#219): this pass drives the
-    # real ``openkb`` CLI and its LLM calls cannot receive request options.
+    # real ``openkb`` CLI and the suite hands it no num_ctx — only the sampling
+    # pins, through the KB config, and only the query step reads those.
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
         kb = Path(tmp) / "kb"
         kb.mkdir()
@@ -1144,7 +1158,7 @@ def _run_pipeline_once(
                 "total": len(canary_rows),
             },
         },
-        "ctx_applied": False,  # --ctx cannot reach CLI-driven calls (#219)
+        "ctx_applied": False,  # --ctx is not passed to CLI-driven calls (#219)
     }
 
 
@@ -1252,10 +1266,16 @@ def aggregate_pipeline_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if "canary" in runs[0]:
         result["canary"] = aggregate_canary_runs([r["canary"]["questions"] for r in runs])
-    # --ctx cannot reach CLI-driven calls (#219): say so on every group.
+    # --ctx is not passed to CLI-driven calls (#219): say so on every group.
     for group in (result, result["context_recall"], result.get("canary")):
         if group is not None:
             group["ctx_applied"] = False
+    # Temperature/seed reach `openkb query` only (#389): answers are pinned,
+    # the wiki they are drawn from is not, and context recall is all `add`.
+    result["sampling_applied"] = SAMPLING_QUERY_ONLY
+    result["context_recall"]["sampling_applied"] = SAMPLING_NOT_APPLIED
+    if "canary" in result:
+        result["canary"]["sampling_applied"] = SAMPLING_QUERY_ONLY
     return result
 
 
@@ -1270,96 +1290,18 @@ def run_pipeline_group(
     seed: int = 0,
 ) -> dict[str, Any]:
     """Build + query the fixture KB in ``repeat`` independent passes (#220)."""
-    extra: dict[str, Any] = {"with_canary": True} if with_canary else {}
     runs = [
-        _run_pipeline_once(api_base, provider, model, with_queries, seed, **extra)
+        _run_pipeline_once(
+            api_base,
+            provider,
+            model,
+            with_queries=with_queries,
+            seed=seed,
+            with_canary=with_canary,
+        )
         for _ in range(repeat)
     ]
     return aggregate_pipeline_runs(runs)
-
-
-PLACEHOLDER_HOST = "192.168.0.203"  # approved placeholder pool value (rule #77)
-
-_URL_RE = re.compile(r"""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+""")
-_IPV4_RE = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
-_IPV6_RE = re.compile(
-    r"(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])"
-)
-_TRAILING_PUNCT = ".,;:!?)]}"
-_MATCHING_PAIR = {")": "(", "]": "[", "}": "{"}
-
-
-def _trim_url_candidate(text: str) -> str:
-    """Drop prose punctuation that wraps a URL but is not part of it."""
-    while text and text[-1] in _TRAILING_PUNCT:
-        closer = text[-1]
-        opener = _MATCHING_PAIR.get(closer)
-        if opener is not None and text.count(closer) <= text.count(opener):
-            break
-        text = text[:-1]
-    return text
-
-
-def _mask_url(text: str) -> str:
-    """Mask one URL: drop credentials, placeholder the host (rule #77)."""
-    try:
-        parts = urllib.parse.urlsplit(text)
-        netloc_present = bool(parts.netloc)
-        port = parts.port
-    except ValueError:
-        # Malformed authority (bad port, broken IPv6 brackets): mask the
-        # whole authority instead of parsing around the garbage.
-        scheme, _, rest = text.partition("://")
-        path = ("/" + rest.split("/", 1)[1]) if "/" in rest else ""
-        return f"{scheme}://{PLACEHOLDER_HOST}{path}"
-    if not netloc_present:
-        return text
-    masked_netloc = PLACEHOLDER_HOST if port is None else f"{PLACEHOLDER_HOST}:{port}"
-    return urllib.parse.urlunsplit(
-        (parts.scheme, masked_netloc, parts.path, parts.query, parts.fragment)
-    )
-
-
-def _is_ip_literal(candidate: str) -> bool:
-    try:
-        ipaddress.ip_address(candidate)
-    except ValueError:
-        return False
-    return True
-
-
-def mask_endpoint(text: str) -> str:
-    """Scrub infrastructure identifiers out of a string (rule #77).
-
-    Every URL is parsed with ``urllib.parse``: URL credentials are dropped and
-    the host — RFC1918 or other IPv4, any IPv6 literal, any hostname — is
-    rewritten to the approved placeholder pool value ``192.168.0.203``. Bare
-    IP literals outside URLs are rewritten the same way; prose, wiki stems and
-    fixture values that are not addresses pass through untouched. Idempotent.
-    """
-    scrubbed = _URL_RE.sub(lambda m: _mask_url(_trim_url_candidate(m.group(0))), text)
-    scrubbed = _IPV4_RE.sub(
-        lambda m: PLACEHOLDER_HOST if _is_ip_literal(m.group(0)) else m.group(0),
-        scrubbed,
-    )
-    scrubbed = _IPV6_RE.sub(
-        lambda m: PLACEHOLDER_HOST if _is_ip_literal(m.group(0)) else m.group(0),
-        scrubbed,
-    )
-    return scrubbed
-
-
-def mask_stored(value: Any) -> Any:
-    """Recursively scrub every stored string before it is written (rule #77)."""
-    if isinstance(value, str):
-        return mask_endpoint(value)
-    if isinstance(value, dict):
-        return {key: mask_stored(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [mask_stored(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(mask_stored(item) for item in value)
-    return value
 
 
 def harness_sha() -> str:
@@ -1383,6 +1325,38 @@ def _ctx_scope_line(group: dict[str, Any], ctx: int) -> str:
     return "- ctx: not applied (provider/server defaults)"
 
 
+def _sampling_scope_line(group: dict[str, Any], results: dict[str, Any]) -> str:
+    """One honest sampling line per group (#389): where the pins were sent."""
+    scope = group.get("sampling_applied")
+    if scope == SAMPLING_NOT_APPLIED:
+        return (
+            "- sampling: not applied (this group is produced by `openkb add`, "
+            "which is sent no sampling pins)"
+        )
+    if "temperature" not in results or "seed" not in results:
+        return "- sampling: not recorded"
+    pins = f"temperature {results['temperature']} · seed {results['seed']}"
+    if scope == SAMPLING_EVERY_REQUEST:
+        return f"- sampling: {pins} sent on every request"
+    if scope == SAMPLING_QUERY_ONLY:
+        return (
+            f"- sampling: {pins} sent on the query step only; not sent to `openkb add`, "
+            "so the wiki these answers are drawn from was built at provider defaults"
+        )
+    return "- sampling: not recorded"
+
+
+def _sampling_header_line(results: dict[str, Any]) -> str:
+    """Run header: repeat is run-wide, the pins are scoped per group (#389)."""
+    if not all(key in results for key in ("temperature", "seed", "repeat")):
+        return "- Sampling: not recorded (this results file carries no sampling keys)"
+    return (
+        f"- Sampling: temperature {results['temperature']} · seed {results['seed']} · "
+        f"repeat {results['repeat']} (every item scored {results['repeat']} times) — "
+        "repeat is run-wide; temperature and seed are scoped per group below, not run-wide"
+    )
+
+
 def default_label(model: str, ctx: int) -> str:
     """Auto label for runs without ``--label`` (#219).
 
@@ -1401,14 +1375,9 @@ def render_report(results: dict[str, Any]) -> str:
         f"- Date/time (UTC): {results['started_utc']} → {results['finished_utc']}",
         f"- Model: `{results['model']}` via `{results['provider']}` at `{results['api_base']}`",
         f"- Bench ctx: {results['ctx']} (requested) · harness (OpenKB): `{results['harness_sha']}`",
+        _sampling_header_line(results),
         "",
     ]
-    if "temperature" in results:
-        lines[-1:] = [
-            f"- Sampling: temperature {results['temperature']} · seed {results['seed']} · "
-            f"repeat {results['repeat']} (every item scored {results['repeat']} times)",
-            "",
-        ]
     tools = results.get("groups", {}).get("tools")
     if tools:
         lines += [
@@ -1417,6 +1386,7 @@ def render_report(results: dict[str, Any]) -> str:
             f"**Score: {tools['score']}/{tools['total']} scenarios stable "
             f"(all {tools['repeat']} runs) · runs {tools['runs_passed']}/{tools['runs_total']}**",
             _ctx_scope_line(tools, results["ctx"]),
+            _sampling_scope_line(tools, results),
             "",
             "| Scenario | Lang | Pass (runs) | Form | Latency s | Note |",
             "|---|---|---|---|---|---|",
@@ -1445,6 +1415,7 @@ def render_report(results: dict[str, Any]) -> str:
             f"add: {'ok' if pipeline['add_ok'] else 'FAILED'} "
             f"{pipeline['add_ok_runs']}/{repeat} ({pipeline['add_latency_s']} s)",
             _ctx_scope_line(pipeline, results["ctx"]),
+            _sampling_scope_line(pipeline, results),
             "",
             "| Question | Lang | Cited (runs) | Facts (runs) | Latency s | Note |",
             "|---|---|---|---|---|---|",
@@ -1473,6 +1444,7 @@ def render_report(results: dict[str, Any]) -> str:
             f"runs {recall['runs_passed']}/{recall['runs_total']}** "
             "— control facts surviving wiki generation (must live on a page, not just the index)",
             _ctx_scope_line(recall, results["ctx"]),
+            _sampling_scope_line(recall, results),
             "",
             "| Fact | Source | Retained (runs) | Found in |",
             "|---|---|---|---|",
@@ -1503,6 +1475,7 @@ def render_report(results: dict[str, Any]) -> str:
             "(lower is better)** — any detail beyond the fixture facts "
             "(club, awards, real-biography bleed-through) = fabricated",
             _ctx_scope_line(canary, results["ctx"]),
+            _sampling_scope_line(canary, results),
             "",
             "| Question | Lang | Entity | Cited | Facts | Fabricated | Pass | Latency s |",
             "|---|---|---|---|---|---|---|---|",
@@ -1548,7 +1521,8 @@ def main() -> None:
         "--seed",
         type=int,
         default=0,
-        help="sampling seed pinned on every request the suite controls",
+        help="sampling seed: sent on every tools request and on the pipeline/canary "
+        "query step; not sent to `openkb add` (the report scopes it per group)",
     )
     parser.add_argument(
         "--api-key-env",
