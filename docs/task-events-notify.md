@@ -43,13 +43,23 @@ before the status line):
 <old emoji> <old column> -> <new emoji> <new column>
 ```
 
-Inactivity guard (letter-exact, unchanged; the text carries no markup, so it
-rides the same HTML mode harmlessly):
+Inactivity guard (letter-exact; the text carries no markup, so it rides the
+same HTML mode harmlessly). Idle days 45–59, while the auto-disable day is
+still ahead:
 
 ```text
 ⚠️ Repo idle 45+ days
 Scheduled workflows auto-disable at 60 days of inactivity!
-Notifications will stop on <date>
+Scheduled ticks stop on <date>
+```
+
+From idle day 60 on (the auto-disable day is today or behind us, #389):
+
+```text
+⚠️ Repo idle 45+ days
+Scheduled workflows auto-disable at 60 days of inactivity!
+Scheduled ticks have been disabled since <date>
+Only externally dispatched ticks still run. Re-enable: gh workflow enable board-watch.yml
 ```
 
 HTML rules (owner-final):
@@ -182,12 +192,26 @@ more recent of `pushedAt` / `updatedAt`):
 - idle **>= 45 days** → post the warning above, **at most once per 24 h**
   (deduped through the same state file); it repeats daily until activity
   resumes;
-- the stop date is the **auto-disable day: last activity + 60 days**,
-  computed from the last activity rather than from the warning day
+- the date in the message is the **auto-disable day: last activity + 60
+  days**, computed from the last activity rather than from the warning day
   (#205). The owner's "idle_day + 15 days from today" holds when the
   guard fires at idle day 45; a later warning promises only the days that
-  remain (on idle day 59 the stop date is the next day);
+  remain (on idle day 59 the date is the next day);
+- the 60-day rule stops **only the `schedule` trigger**. The external
+  `workflow_dispatch` ticks (see "Tick reliability") keep running, so the
+  watcher — and every notification — stays alive past that day and the
+  warning **keeps being sent daily**. From idle day 60 on it no longer
+  promises a date that is already behind us (#389): it says the scheduled
+  ticks have been disabled since that date and that only externally
+  dispatched ticks still run. The date is computed, not read back from
+  GitHub: it is the day the rule applies to the activity this script sees;
 - under 45 days → silent.
+
+**Re-enabling the scheduled backup.** Activity alone does not switch a
+disabled workflow back on. After the repository is active again (any push),
+run `gh workflow enable board-watch.yml -R mike-011/OpenKB` (or *Actions →
+Board watch → Enable workflow*). Until then the cadence depends entirely on
+the external trigger.
 
 ## Configuration and secrets
 

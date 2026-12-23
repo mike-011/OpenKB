@@ -31,11 +31,13 @@ Two notification paths, both delivered as Telegram HTML
    ORANGE \U0001f7e0, RED \U0001f534, GRAY \u26aa, PINK \U0001fa77,
    BROWN \U0001f7e4, anything else \u26aa.
 
-   plus the inactivity guard (letter-exact, 3 lines):
+   plus the inactivity guard (letter-exact; last line(s) by phase, #389):
 
        \u26a0\ufe0f Repo idle 45+ days
        Scheduled workflows auto-disable at 60 days of inactivity!
-       Notifications will stop on <date>
+       Scheduled ticks stop on <date>                  (idle days 45-59)
+       Scheduled ticks have been disabled since <date>  (idle day 60 on,
+       Only externally dispatched ticks ... Re-enable: ...   2 lines)
 
 Diff rules (tight scope, owner spec):
 - Watched field = the Status single-select ONLY (column names like
@@ -55,11 +57,10 @@ Diff rules (tight scope, owner spec):
 Inactivity guard rules:
 - Repo activity age = today (UTC) minus the most recent of ``pushedAt`` /
   ``updatedAt`` (repository GraphQL). Idle >= 45 days -> warn.
-- The stop date is the auto-disable day: last activity + 60 days,
-  computed from the LAST ACTIVITY, never from the warning day (#205). The
-  owner's formula "idle_day + 15 days from today" holds when the guard
-  fires at idle day 45; later warnings shrink the window honestly (idle
-  day 59 -> one day left).
+- The date is the auto-disable day: last activity + 60 days, computed from
+  the LAST ACTIVITY, never from the warning day (#205; idle day 59 -> one
+  day left). Only SCHEDULED ticks stop there -- dispatched ticks keep
+  running, so from that day on the warning says "disabled since" (#389).
 - At most one warning per 24h, deduped through the SAME state file
   (``idle_warning_at``). Under 45 days: silent.
 
@@ -144,7 +145,11 @@ COLOR_EMOJI = {
 DEFAULT_COLOR_EMOJI = "\u26aa"
 IDLE_WARNING_LINE = "\u26a0\ufe0f Repo idle 45+ days"
 IDLE_WARNING_AUTO_DISABLE = "Scheduled workflows auto-disable at 60 days of inactivity!"
-IDLE_WARNING_STOP_PREFIX = "Notifications will stop on "
+IDLE_WARNING_STOP_PREFIX = "Scheduled ticks stop on "
+IDLE_WARNING_DISABLED_PREFIX = "Scheduled ticks have been disabled since "
+IDLE_WARNING_REENABLE = (
+    "Only externally dispatched ticks still run. Re-enable: gh workflow enable board-watch.yml"
+)
 
 # Inactivity guard thresholds (#122 owner additions): warn from idle day 45,
 # GitHub auto-disables scheduled workflows at idle day 60 -- the owner's
@@ -281,24 +286,26 @@ def format_status_change(
 
 
 def warning_stop_date(last_activity: date) -> date:
-    """The "Notifications will stop on" date: the auto-disable day.
-
-    ``last_activity + 60 days`` -- the day GitHub disables scheduled
-    workflows for inactivity. A property of the LAST ACTIVITY, never of the
-    warning day (#205): the owner's "idle_day + 15 days from today" holds
-    when the guard fires at idle day 45, and the window shrinks honestly
-    for later warnings (idle day 59 -> one day left).
+    """The auto-disable day: ``last_activity + 60 days``, the day GitHub
+    disables SCHEDULED workflows for inactivity. A property of the LAST
+    ACTIVITY, never of the warning day (#205: idle day 59 -> one day left).
     """
     return last_activity + timedelta(days=IDLE_DISABLE_DAYS)
 
 
-def format_idle_warning(last_activity: date) -> str:
-    """Letter-exact idle warning: header / auto-disable line / stop-date line.
+def format_idle_warning(last_activity: date, today: date) -> str:
+    """Letter-exact idle warning, true on both sides of the disable day (#389).
 
-    ``last_activity`` (not the warning day) drives the stop date.
+    Before it: "Scheduled ticks stop on <date>". On/after it the date is no
+    longer a promise -- the watcher is still alive on dispatched ticks, which
+    the 60-day rule does not stop -- so the text says the scheduled ticks
+    have been disabled since <date> and how to re-enable them. Pure.
     """
-    stop = warning_stop_date(last_activity).isoformat()
-    return f"{IDLE_WARNING_LINE}\n{IDLE_WARNING_AUTO_DISABLE}\n{IDLE_WARNING_STOP_PREFIX}{stop}"
+    stop = warning_stop_date(last_activity)
+    head = f"{IDLE_WARNING_LINE}\n{IDLE_WARNING_AUTO_DISABLE}\n"
+    if today < stop:
+        return f"{head}{IDLE_WARNING_STOP_PREFIX}{stop.isoformat()}"
+    return f"{head}{IDLE_WARNING_DISABLED_PREFIX}{stop.isoformat()}\n{IDLE_WARNING_REENABLE}"
 
 
 def build_payload(chat_id: str, thread_id: str, text: str) -> dict:
@@ -431,7 +438,7 @@ def plan_delivery(
             steps.append(
                 {
                     "key": "idle-warning",
-                    "text": format_idle_warning(last_activity),
+                    "text": format_idle_warning(last_activity, now.date()),
                     "state": _step_state(old_items, advanced, next_warning_at),
                 }
             )

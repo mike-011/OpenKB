@@ -13,7 +13,9 @@ Message shapes (letter-exact, Telegram HTML parse_mode):
 
     ⚠️ Repo idle 45+ days
     Scheduled workflows auto-disable at 60 days of inactivity!
-    Notifications will stop on <date>
+    Scheduled ticks stop on <date>          (from idle day 60: "Scheduled
+                                            ticks have been disabled since
+                                            <date>" + a re-enable line, #389)
 
 Format rules pinned here: the TITLE is the hyperlink (no bare URL line),
 line 1 ends with a colon and has NO empty line after it, the status line is
@@ -234,11 +236,11 @@ def test_status_change_arrow_is_plain_ascii_arrow():
 def test_idle_warning_message_is_letter_exact():
     # Last activity 2026-10-26 -- 45 idle days before NOW (2026-12-10),
     # the guard's first warning day.
-    text = te.format_idle_warning(date(2026, 10, 26))
+    text = te.format_idle_warning(date(2026, 10, 26), NOW.date())
     assert text == (
         "\u26a0\ufe0f Repo idle 45+ days\n"
         "Scheduled workflows auto-disable at 60 days of inactivity!\n"
-        "Notifications will stop on 2026-12-25"
+        "Scheduled ticks stop on 2026-12-25"
     )
 
 
@@ -487,7 +489,7 @@ def test_plan_run_appends_idle_warning_after_move_messages():
     assert messages[1] == (
         "\u26a0\ufe0f Repo idle 45+ days\n"
         "Scheduled workflows auto-disable at 60 days of inactivity!\n"
-        "Notifications will stop on 2026-12-25"
+        "Scheduled ticks stop on 2026-12-25"
     )
     assert state["idle_warning_at"] == NOW.isoformat()
 
@@ -518,7 +520,7 @@ def test_idle_day_59_warning_promises_tomorrow_not_fifteen_days():
     assert messages == [
         "\u26a0\ufe0f Repo idle 45+ days\n"
         "Scheduled workflows auto-disable at 60 days of inactivity!\n"
-        "Notifications will stop on 2026-12-11"
+        "Scheduled ticks stop on 2026-12-11"
     ]
     assert state["idle_warning_at"] == NOW.isoformat()
 
@@ -1257,3 +1259,59 @@ def test_graphql_url_error_exits_without_the_token(monkeypatch):
         te.graphql(PAT_TOKEN, "query { viewer { login } }")
     assert "GraphQL failed: name resolution failed" in str(excinfo.value)
     assert PAT_TOKEN not in str(excinfo.value)
+
+
+# --- idle warning stays true on both sides of the auto-disable day (#389) ----
+
+_IDLE_HEAD = (
+    "\u26a0\ufe0f Repo idle 45+ days\nScheduled workflows auto-disable at 60 days of inactivity!\n"
+)
+_IDLE_TODAY = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+
+
+def _idle_messages(idle_days: int) -> list[str]:
+    messages, _state = te.plan_run(
+        {"items": {}, "idle_warning_at": None}, {}, idle_days, _IDLE_TODAY
+    )
+    return messages
+
+
+def test_idle_day_44_sends_no_warning():
+    assert _idle_messages(44) == []
+
+
+@pytest.mark.parametrize(
+    ("idle_days", "stop"),
+    [(45, "2027-01-07"), (59, "2026-12-24")],
+)
+def test_idle_warning_before_the_disable_day_names_a_future_date(idle_days, stop):
+    # Only the SCHEDULED ticks stop: the external dispatch keeps the watcher
+    # (and so the notifications) alive, so "Notifications will stop" was wrong.
+    assert _idle_messages(idle_days) == [_IDLE_HEAD + f"Scheduled ticks stop on {stop}"]
+    assert date.fromisoformat(stop) > _IDLE_TODAY.date()
+
+
+@pytest.mark.parametrize(
+    ("idle_days", "since"),
+    [(60, "2026-12-23"), (75, "2026-12-08"), (400, "2026-01-17")],
+)
+def test_idle_warning_on_and_after_the_disable_day_never_promises_a_past_date(idle_days, since):
+    # #389: from idle day 60 the old text read "Notifications will stop on
+    # <a date already behind us>" (idle 75 on 2026-12-23 -> 2026-12-08). The
+    # warning keeps being sent, and says what is true by then.
+    messages = _idle_messages(idle_days)
+    assert messages == [
+        _IDLE_HEAD + f"Scheduled ticks have been disabled since {since}\n"
+        "Only externally dispatched ticks still run. "
+        "Re-enable: gh workflow enable board-watch.yml"
+    ]
+    assert "will stop" not in messages[0]
+    assert " stop on " not in messages[0]
+
+
+def test_format_idle_warning_is_pure_in_today():
+    last = date(2026, 10, 24)  # disable day 2026-12-23
+    before = te.format_idle_warning(last, date(2026, 12, 22))
+    on_day = te.format_idle_warning(last, date(2026, 12, 23))
+    assert before.endswith("Scheduled ticks stop on 2026-12-23")
+    assert "have been disabled since 2026-12-23" in on_day
