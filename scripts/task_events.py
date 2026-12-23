@@ -233,13 +233,26 @@ def pick_issue_status(
 ) -> tuple[str | None, str | None]:
     """The board Status of issue ``number`` as ``(name, option color)``.
 
+    Reads the shapes its callers actually pass (#215): the
+    ``fetch_board_items()`` items parsed by :func:`parse_board_snapshot`
+    (``{node id: {number, title, url, status}}``) and raw GraphQL project
+    items (issue number under ``content``, Status single-select under
+    ``fieldValues``) -- the latter normalized through
+    :func:`_parse_board_item`.
+
     ``(None, None)`` when the issue is not on the board yet or has no column
     yet -- the new-issue message then honestly shows ``\u26aa no status``.
     """
     for item in items.values():
-        content = item.get("content") or {}
-        if content.get("number") == number and item.get("status"):
-            status = item["status"]
+        if not isinstance(item, Mapping):
+            continue
+        if "content" in item or "fieldValues" in item:
+            parsed = _parse_board_item(item)  # raw GraphQL project item
+            if parsed is None:
+                continue
+            _, item = parsed
+        status = str(item.get("status") or "")
+        if item.get("number") == number and status:
             return status, colors.get(status, "")
     return None, None
 

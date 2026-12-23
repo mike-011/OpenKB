@@ -59,8 +59,8 @@ TRANSIENT_LLM_ERRORS: tuple[type[Exception], ...] = (
     TimeoutError,
     ConnectionError,
     # LiteLLM's transient family: connection/timeout, 429 and 5xx classes.
-    # (Bare litellm.APIError is deliberately absent — its 4xx subclasses
-    # inherit from it, and a 4xx must not classify as transient.)
+    # (Bare litellm.APIError is deliberately absent: it is judged by its
+    # status_code in is_retryable, so a 4xx never classifies as transient.)
     litellm.Timeout,
     litellm.APIConnectionError,
     litellm.RateLimitError,
@@ -70,6 +70,8 @@ TRANSIENT_LLM_ERRORS: tuple[type[Exception], ...] = (
     # Our own empty-stream signal (see the class docstring).
     TransientStreamError,
 )
+
+_LLM_API_ERROR: type[Exception] = litellm.APIError
 
 # Prompt-too-large failures get a different remedy than a retry: the call
 # sites shrink the input (drop the full document, keep the summary) and call
@@ -103,7 +105,13 @@ def is_retryable(exc: BaseException, *, stream_phase: bool = False) -> bool:
     """
     if isinstance(exc, PERMANENT_LLM_ERRORS):
         return False
-    return stream_phase or isinstance(exc, TRANSIENT_LLM_ERRORS)
+    if stream_phase or isinstance(exc, TRANSIENT_LLM_ERRORS):
+        return True
+    # A generic litellm.APIError is decided by its HTTP status (#215).
+    if isinstance(exc, _LLM_API_ERROR):
+        status_code = getattr(exc, "status_code", None)
+        return isinstance(status_code, int) and status_code >= 500
+    return False
 
 
 def backoff_seconds(failed_attempt: int) -> float:

@@ -15,8 +15,10 @@ off so the attempt loop is the only retry engine.
 """
 
 import asyncio
+import builtins
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import httpx
 import litellm
 import pytest
 
@@ -42,6 +44,28 @@ def _fake_response():
     resp.usage = MagicMock(prompt_tokens=100, completion_tokens=50)
     resp.usage.prompt_tokens_details = None
     return resp
+
+
+# Pure fixtures for the provider context litellm constructors require
+# (approved fake pools, docs/golden-principles.md).
+_MODEL = "gpt-4o"
+_PROVIDER = "openai"
+_REQUEST_URL = "https://noname099.xyz/v1/chat/completions"
+
+
+def _api_error(status_code: int) -> litellm.APIError:
+    """A REAL generic litellm.APIError carrying its HTTP ``status_code``."""
+    return litellm.APIError(
+        status_code=status_code,
+        message="upstream error",
+        llm_provider=_PROVIDER,
+        model=_MODEL,
+    )
+
+
+def _response_403() -> httpx.Response:
+    """A real httpx.Response: litellm's 4xx classes carry the HTTP response."""
+    return httpx.Response(403, request=httpx.Request("GET", _REQUEST_URL))
 
 
 class TestIsRetryableClassifier:
@@ -436,3 +460,132 @@ class TestRetryBudgetAndPreservation:
         assert (
             retry_policy.is_retryable(_exc(litellm.AuthenticationError), stream_phase=True) is False
         )
+
+
+class TestClassifierOnRealExceptionClasses:
+    """Test the exception filtering logic for retry decisions."""
+
+    def test_retryable_timeout(self):
+        """litellm.Timeout should be retryable."""
+        exc = litellm.Timeout(message="Gateway Timeout", model=_MODEL, llm_provider=_PROVIDER)
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_retryable_api_error_5xx(self):
+        """A generic litellm.APIError with a 5xx status_code should be retryable."""
+        exc = _api_error(500)
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_not_retryable_api_error_4xx(self):
+        """A generic litellm.APIError with a 4xx status_code should NOT be retryable."""
+        exc = _api_error(400)
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_retryable_rate_limit(self):
+        """Rate limit errors should be retryable."""
+        exc = litellm.RateLimitError(
+            message="429 Too Many Requests", llm_provider=_PROVIDER, model=_MODEL
+        )
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_retryable_connection_error(self):
+        """Connection errors should be retryable."""
+        exc = ConnectionError("Connection refused")
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_retryable_api_connection_error(self):
+        """litellm.APIConnectionError should be retryable."""
+        exc = litellm.APIConnectionError(
+            message="Connection refused", llm_provider=_PROVIDER, model=_MODEL
+        )
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_retryable_service_unavailable(self):
+        """Service unavailable errors should be retryable."""
+        exc = litellm.ServiceUnavailableError(
+            message="Service down", llm_provider=_PROVIDER, model=_MODEL
+        )
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_retryable_internal_server_error(self):
+        """litellm.InternalServerError (500) should be retryable."""
+        exc = litellm.InternalServerError(
+            message="500 Internal Server Error", llm_provider=_PROVIDER, model=_MODEL
+        )
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_retryable_bad_gateway_error(self):
+        """litellm.BadGatewayError (502) should be retryable."""
+        exc = litellm.BadGatewayError(
+            message="502 Bad Gateway", llm_provider=_PROVIDER, model=_MODEL
+        )
+        assert retry_policy.is_retryable(exc) is True
+
+    def test_not_retryable_truncation(self):
+        """Truncated output should NOT be retryable."""
+        exc = TruncatedResponseError("hit length limit")
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_not_retryable_value_error(self):
+        """ValueError should NOT be retryable."""
+        exc = ValueError("empty content")
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_not_retryable_type_error(self):
+        """TypeError should NOT be retryable."""
+        exc = TypeError("malformed")
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_not_retryable_auth_error(self):
+        """Authentication errors should NOT be retryable."""
+        exc = litellm.AuthenticationError(
+            message="invalid API key", llm_provider=_PROVIDER, model=_MODEL
+        )
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_not_retryable_permission_error(self):
+        """Permission errors should NOT be retryable."""
+        exc = litellm.PermissionDeniedError(
+            message="forbidden", llm_provider=_PROVIDER, model=_MODEL, response=_response_403()
+        )
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_not_retryable_bad_request(self):
+        """BadRequest errors should NOT be retryable."""
+        exc = litellm.BadRequestError(
+            message="invalid params", model=_MODEL, llm_provider=_PROVIDER
+        )
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_not_retryable_unknown(self):
+        """Unknown errors should NOT be retried (conservative)."""
+
+        class WeirdCustomError(Exception):
+            pass
+
+        exc = WeirdCustomError("something weird")
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_not_retryable_generic_exception(self):
+        """Generic Exception without special name should NOT be retried."""
+        exc = Exception("generic error")
+        assert retry_policy.is_retryable(exc) is False
+
+    def test_no_fake_exception_classes_in_this_module(self):
+        """No class here may shadow a builtin or reuse a litellm name (#215)."""
+        fakes = {
+            name
+            for name, value in globals().items()
+            if isinstance(value, type)
+            and issubclass(value, BaseException)
+            and (name in dir(builtins) or hasattr(litellm, name))
+        }
+        assert fakes == set()
+
+    def test_classifier_survives_a_patched_litellm_module(self):
+        """A caller may replace a module's ``litellm`` wholesale with a mock
+        (tests/test_compiler.py does); the classifier must still decide
+        instead of raising TypeError inside isinstance()."""
+        with patch.object(retry_policy, "litellm", MagicMock()):
+            assert retry_policy.is_retryable(_api_error(500)) is True
+            assert retry_policy.is_retryable(_api_error(400)) is False
+            assert retry_policy.is_retryable(RuntimeError("stream exploded")) is False
