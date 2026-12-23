@@ -35,6 +35,12 @@ Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it
 
 A right-pane **Inspector** timeline shows the vectorless retrieval & reasoning steps for every streamed operation. Creating a new KB from the Workbench inherits the project-root `config.yaml` and LLM credentials (`.env`) so it runs queries out of the box. The UI is responsive — on narrow screens the three panes collapse to a single column with a hamburger nav.
 
+SPA routing: an unknown path without a file extension (deep link, browser
+refresh) serves the app shell so client-side routes survive a reload, while a
+missing asset URL (a final path segment with a file extension) returns `404`
+and `/api` paths never resolve to the shell — a broken build or a missing
+endpoint surfaces as an error, not an HTML 200.
+
 
 ## REST API
 
@@ -105,12 +111,36 @@ Common status codes across all endpoints:
   (missing `.openkb/` or `wiki/`), or a `Host` header outside
   `OPENKB_ALLOWED_HOSTS` (see [Host-header validation](#host-header-validation)).
 - `401` — missing or wrong bearer token (only when `OPENKB_API_TOKEN` is set).
+- `403` — state-changing request carrying a foreign `Origin` header (see
+  [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
+- `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
 All JSON endpoints use `Content-Type: application/json`. `/api/v1/add` is the
 only `multipart/form-data` endpoint.
+
+### Cross-site request forgery (Origin check)
+
+A `multipart/form-data` POST is a browser *simple* request: a foreign web
+page can send one with no CORS preflight, so the request executes even
+though the response is unreadable — any website could plant a document and
+trigger a compile. To close that hole, every state-changing request
+(`POST`/`PUT`/`PATCH`/`DELETE`) whose `Origin` header is foreign is refused
+with `403` before any handler runs:
+
+- requests with **no** `Origin` header (curl, scripts, server-to-server) pass
+  — there is nothing ambient for a browser to forge;
+- **same-origin** requests pass (the `Origin` host matches the request
+  `Host`), so the bundled Workbench keeps working;
+- origins listed **explicitly** in `OPENKB_CORS_ORIGINS` pass — a remote
+  front end must be listed there by its exact origin;
+- a `*` wildcard does **not** count: CORS `*` widens response reading only
+  and grants no state-changing trust. A deployment that really does serve a
+  cross-origin front end lists its exact origin(s) instead.
+
+`GET`/`HEAD`/`OPTIONS` and WebSocket traffic are not affected.
 
 ### Streaming (SSE)
 
@@ -209,6 +239,12 @@ Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
 `.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`. `stream: true` emits per-file
 SSE events (`uploaded`, `file_start`, `file_done`, `final`); `stream: false`
 returns one JSON body. `400` if no files are uploaded.
+
+Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
+MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)
+caps the whole request. A request whose declared `Content-Length` already
+exceeds the request limit is rejected before its body is read; requests
+without a `Content-Length` (chunked) are enforced while streaming.
 
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`

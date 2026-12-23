@@ -1,8 +1,8 @@
 """OneDrive list and download.
 
 The Microsoft auth library is imported only on the real refresh and download
-path. Tests pass a fake client and never import it. This module does not
-import the Drive backend.
+path; tests stub it in ``sys.modules``. This module does not import the Drive
+backend.
 """
 
 from __future__ import annotations
