@@ -935,10 +935,18 @@ class TestRunStreamedWithRetry:
         return agent
 
     @staticmethod
-    def _stream_result(events: list, error: Exception | None = None) -> Any:
+    def _stream_result(
+        events: list,
+        error: Exception | None = None,
+        *,
+        final_output: str = "final answer",
+        history: list[dict[str, Any]] | None = None,
+    ) -> Any:
         result = MagicMock()
-        result.final_output = "final answer"
-        result.to_input_list.return_value = [{"role": "user", "content": "q"}]
+        result.final_output = final_output
+        result.to_input_list.return_value = (
+            history if history is not None else [{"role": "user", "content": "q"}]
+        )
 
         async def _gen() -> Any:
             for event in events:
@@ -970,13 +978,14 @@ class TestRunStreamedWithRetry:
     async def test_retries_on_stream_model_behavior_error(self) -> None:
         from agents.exceptions import ModelBehaviorError
 
-        from openkb.agent.ollama_adapter import run_streamed_with_retry
+        from openkb.agent.ollama_adapter import AttemptResetEvent, run_streamed_with_retry
 
         first = self._stream_result(
             ["partial"],
             error=ModelBehaviorError("Tool get_topics not found in agent wiki-query"),
+            final_output="failed final",
         )
-        second = self._stream_result(["r1", "r2"])
+        second = self._stream_result(["r1", "r2"], final_output="retried final")
         captured_inputs: list[Any] = []
 
         def fake_run_streamed(agent: Any, input_data: Any, **kwargs: Any) -> Any:
@@ -995,14 +1004,122 @@ class TestRunStreamedWithRetry:
             )
             collected = [event async for event in wrapper.stream_events()]
 
-        # Events yielded before the error are kept; the retried stream
-        # continues seamlessly after them.
-        assert collected == ["partial", "r1", "r2"]
+        # The reset marker delimits the attempts: events before it belong to
+        # the failed attempt (consumers discard their text on the marker),
+        # the retried attempt's events follow. Regression test for #194 —
+        # the boundary used to be invisible and the failed text silently
+        # concatenated into the answer.
+        assert collected == ["partial", AttemptResetEvent(attempt=2), "r1", "r2"]
+        assert wrapper.final_output == "retried final"
         assert mock_streamed.call_count == 2
         retry_input = captured_inputs[1]
         assert isinstance(retry_input, list)
         assert "get_topics" in retry_input[-1]["content"]
         assert "read_file" in retry_input[-1]["content"]
+
+    @pytest.mark.asyncio
+    async def test_retry_reassigns_result_for_final_output_and_history(self) -> None:
+        """After a retry the wrapper reports the RETRIED run's result state.
+
+        Regression test for #194: ``self._result`` was never reassigned, so
+        ``final_output`` and ``to_input_list()`` came from the failed run.
+        """
+        from agents.exceptions import ModelBehaviorError
+
+        from openkb.agent.ollama_adapter import run_streamed_with_retry
+
+        first = self._stream_result(
+            ["partial"],
+            error=ModelBehaviorError("Tool get_topics not found in agent wiki-query"),
+            final_output="failed final",
+            history=[{"role": "user", "content": "failed history"}],
+        )
+        second = self._stream_result(
+            ["r1"],
+            final_output="retried final",
+            history=[{"role": "user", "content": "retried history"}],
+        )
+        captured_inputs: list[Any] = []
+
+        def fake_run_streamed(agent: Any, input_data: Any, **kwargs: Any) -> Any:
+            captured_inputs.append(input_data)
+            return first if len(captured_inputs) == 1 else second
+
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run_streamed",
+            side_effect=fake_run_streamed,
+        ):
+            wrapper = run_streamed_with_retry(
+                self._make_agent(),
+                "original question",
+                max_turns=5,
+                max_retries=3,
+            )
+            _ = [event async for event in wrapper.stream_events()]
+
+        assert wrapper.final_output == "retried final"
+        assert wrapper.to_input_list() == [{"role": "user", "content": "retried history"}]
+
+    @pytest.mark.asyncio
+    async def test_each_retry_emits_reset_and_tracks_latest_result(self) -> None:
+        """Every retry re-points the wrapper and marks the attempt boundary.
+
+        Two failures mean three runs: reset markers carrying attempt=2 and
+        attempt=3, and result state from the third (successful) run.
+        """
+        from agents.exceptions import ModelBehaviorError
+
+        from openkb.agent.ollama_adapter import AttemptResetEvent, run_streamed_with_retry
+
+        runs = [
+            self._stream_result(
+                ["p1"],
+                error=ModelBehaviorError("Tool alpha not found in agent wiki-query"),
+                final_output="failed 1",
+                history=[{"role": "user", "content": "h1"}],
+            ),
+            self._stream_result(
+                ["p2"],
+                error=ModelBehaviorError("Tool beta not found in agent wiki-query"),
+                final_output="failed 2",
+                history=[{"role": "user", "content": "h2"}],
+            ),
+            self._stream_result(
+                ["ok"],
+                final_output="final 3",
+                history=[{"role": "user", "content": "h3"}],
+            ),
+        ]
+        run_count = 0
+
+        def fake_run_streamed(agent: Any, input_data: Any, **kwargs: Any) -> Any:
+            nonlocal run_count
+            result = runs[run_count]
+            run_count += 1
+            return result
+
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run_streamed",
+            side_effect=fake_run_streamed,
+        ) as mock_streamed:
+            wrapper = run_streamed_with_retry(
+                self._make_agent(),
+                "q",
+                max_turns=5,
+                max_retries=3,
+            )
+            collected = [event async for event in wrapper.stream_events()]
+
+        assert collected == [
+            "p1",
+            AttemptResetEvent(attempt=2),
+            "p2",
+            AttemptResetEvent(attempt=3),
+            "ok",
+        ]
+        assert mock_streamed.call_count == 3
+        assert wrapper.final_output == "final 3"
+        assert wrapper.to_input_list() == [{"role": "user", "content": "h3"}]
 
     @pytest.mark.asyncio
     async def test_raises_after_stream_retries_exhausted(self) -> None:

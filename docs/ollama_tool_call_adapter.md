@@ -165,7 +165,14 @@ above, bypasses detection entirely.
 
 `_RetryableStreamResult` wraps `RunResult.stream_events()`. If a
 `ModelBehaviorError` occurs mid-stream, the wrapper re-creates the stream
-with a corrective message and continues yielding events seamlessly.
+with a corrective message and keeps yielding events. Two rules keep a
+retried stream coherent (issue #194):
+
+- the wrapper re-points at the fresh run on every retry, so `final_output`
+  and `to_input_list()` always report the attempt that actually finished;
+- each retry first yields an `AttemptResetEvent(attempt=N)` marker — the
+  events before it belong to the failed attempt, and consumers accumulating
+  text must discard that text when the marker arrives.
 
 ## Files
 

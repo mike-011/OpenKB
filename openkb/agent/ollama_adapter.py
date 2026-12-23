@@ -33,6 +33,7 @@ the original bare-Runner behaviour unchanged.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from agents import Runner
@@ -547,8 +548,28 @@ def run_streamed_with_retry(
     return result  # type: ignore[possibly-undefined]
 
 
+@dataclass(frozen=True)
+class AttemptResetEvent:
+    """Marker yielded by ``_RetryableStreamResult.stream_events()`` on retry.
+
+    Events yielded before this marker belong to a failed attempt whose text
+    must not survive into the answer: consumers accumulating streamed text
+    discard their accumulation when the marker arrives. ``attempt`` is the
+    number of the fresh attempt that follows the boundary.
+    """
+
+    attempt: int
+
+
 class _RetryableStreamResult:
-    """Wrapper around a streamed RunResult that retries on ModelBehaviorError."""
+    """Wrapper around a streamed RunResult that retries on ModelBehaviorError.
+
+    On every retry the wrapper re-points at the fresh run, so ``final_output``
+    and ``to_input_list()`` always come from the attempt that actually
+    finished. The stream itself carries an :class:`AttemptResetEvent` at each
+    retry boundary: events before the marker belong to a failed attempt whose
+    text consumers must discard.
+    """
 
     def __init__(
         self,
@@ -579,7 +600,13 @@ class _RetryableStreamResult:
         return self._result.to_input_list()
 
     async def stream_events(self) -> Any:
-        """Yield events, retrying on ModelBehaviorError."""
+        """Yield events, retrying on ModelBehaviorError.
+
+        Before each retried attempt's events, yield an
+        :class:`AttemptResetEvent` marking where the failed attempt's events
+        end; the wrapper state is reassigned to the fresh run so
+        ``final_output`` / ``to_input_list()`` never report a failed attempt.
+        """
         result = self._result
         current_input = self._current_input
 
@@ -617,6 +644,12 @@ class _RetryableStreamResult:
                         current_input,
                         max_turns=self._max_turns,
                     )
+                # Reassign so final_output / to_input_list() track the run
+                # that actually finishes (#194), and mark the boundary so
+                # consumers can drop the failed attempt's text.
+                self._result = result
+                self._current_input = current_input
+                yield AttemptResetEvent(attempt=attempt + 1)
 
 
 def _append_correction(
