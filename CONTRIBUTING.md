@@ -14,7 +14,9 @@ The direction is always the same: a task branches off `dev` and returns to `dev`
 
 Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request.
 
-A pull request can be merged only when three conditions hold at once. The `check` and `web` checks are green and refer to the same revision being merged. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear.
+A pull request can be merged only when three conditions hold at once. The `check` and `web` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear.
+
+The merge result is checked once more after the merge: every squash commit on `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
 
 There is exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server.
 
