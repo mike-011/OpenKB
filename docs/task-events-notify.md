@@ -6,7 +6,7 @@ deterministic** (no model calls, no tokens), delivered as Telegram **HTML**
 (thread 23 — split from the CI alerts topic (thread 3) per owner decision
 2026-12-10, see [`telegram-ci-notifications.md`](telegram-ci-notifications.md)).
 Two paths, one script: [`scripts/task_events.py`](../scripts/task_events.py),
-pinned down by `tests/test_task_events.py` (53 tests).
+pinned down by `tests/test_task_events.py` (61 tests).
 
 ## What fires
 
@@ -89,6 +89,20 @@ next one (HTML-escaped).
   An in-progress run is never cancelled (a cancelled run would skip a diff
   window and every move inside it).
 
+## Delivery resilience (#419)
+
+- each send is paced `SEND_PACE_SECONDS` (3 s) apart, staying under
+  Telegram's per-chat flood limit (~20 messages/min);
+- transient send failures are retried up to 5 times instead of aborting the
+  run: HTTP 429 honors Telegram's `retry_after` (+1 s), HTTP 5xx and
+  connection resets/timeouts back off linearly (5 s × attempt);
+- only persistent failures (e.g. an invalid payload) abort the batch — and
+  even then the delivered prefix is already persisted (see
+  [State storage](#state-storage));
+- history: 2026-12-23 — a flood-limited batch aborted every tick before the
+  state save, so the same ~29-message batch was re-sent for 15 h (~1100
+  duplicates in the topic, #419).
+
 ## Board scope (what counts as a move)
 
 Watched board: user `mike-011`, Projects v2 project **#6**, and inside it only
@@ -112,10 +126,13 @@ with **actions/cache**:
 
 - restore: exact key `board-state-<run_id>-<run_attempt>` (never matches an
   older run) + `restore-keys: board-state-` → the **most recent** entry wins;
-- save: a fresh entry under the same unique key, **only on success** and
-  never on dry runs — a failed run keeps the old state, so the next tick
-  re-delivers its batch (at-least-once; a duplicate message after a partial
-  failure is preferred over a silently dropped move). Dry runs
+- save: a fresh entry under the same unique key on any completion except a
+  cancelled run, never on dry runs. Since #419 the script advances the state
+  **incrementally after every delivered message** (and after the idle
+  warning), so the saved file always reflects exactly what was delivered: a
+  run that dies mid-batch makes the next tick resume with only the
+  undelivered remainder — at-least-once **per message**, never a
+  re-delivered batch (the #419 endless-loop failure mode). Dry runs
   (`workflow_dispatch` input `dry_run`) print messages and never touch
   Telegram or state.
 
