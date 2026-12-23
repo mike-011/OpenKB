@@ -96,15 +96,23 @@ import argparse
 import json
 import os
 import sys
-import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-TELEGRAM_API = "https://api.telegram.org"
+# Sibling module: make it importable when this file is loaded by path (tests).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from telegram_send import RETRY_AFTER_CAP as RETRY_AFTER_CAP  # noqa: E402
+from telegram_send import SEND_ATTEMPTS as SEND_ATTEMPTS  # noqa: E402
+from telegram_send import SEND_BACKOFF_SECONDS as SEND_BACKOFF_SECONDS  # noqa: E402
+from telegram_send import retry_delay as retry_delay  # noqa: E402
+from telegram_send import send_message as send_message  # noqa: E402
+
 GITHUB_GRAPHQL = "https://api.github.com/graphql"
+
 
 # Owner-mandated targets (#122): the watched Projects v2 board and repository.
 DEFAULT_PROJECT_OWNER = "mike-011"
@@ -580,91 +588,9 @@ def save_state(path: str | Path, state: Mapping) -> None:
     tmp_path.replace(state_path)
 
 
-# --- network (Telegram send retries are unit-tested through injected
-# seams -- no real traffic; the GraphQL helpers are exercised in CI only) ----
-
-# Delivery reliability (#204): bounded retries for transient send failures.
-SEND_ATTEMPTS = 3
-SEND_BACKOFF_SECONDS = 2.0
-RETRY_AFTER_CAP = 120.0
-
-
-def _parse_retry_after(raw: str) -> float | None:
-    """Telegram's ``parameters.retry_after`` (seconds) from a 429 body.
-
-    ``None`` when the body carries no usable value -- the caller then falls
-    back to the flat backoff.
-    """
-    try:
-        body = json.loads(raw)
-    except ValueError:
-        return None
-    params = body.get("parameters") if isinstance(body, Mapping) else None
-    value = params.get("retry_after") if isinstance(params, Mapping) else None
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
-        return float(value)
-    return None
-
-
-def retry_delay(error_code: int, error_body: str) -> float | None:
-    """Seconds to wait before retrying sendMessage (``None`` = permanent).
-
-    HTTP 429 honours the server's ``retry_after`` exactly (capped at
-    ``RETRY_AFTER_CAP`` so one flood wait cannot pin the CI job for hours);
-    5xx are transient with a flat backoff; every other code is permanent
-    (bad chat id, parse error -- retrying cannot help).
-    """
-    if error_code == 429:
-        return min(_parse_retry_after(error_body) or SEND_BACKOFF_SECONDS, RETRY_AFTER_CAP)
-    if 500 <= error_code < 600:
-        return SEND_BACKOFF_SECONDS
-    return None
-
-
-def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=None, sleep=None):
-    """POST to Telegram sendMessage; return the response JSON (has message_id).
-
-    Transient failures retry up to ``SEND_ATTEMPTS`` attempts, each wait
-    chosen by :func:`retry_delay` (#204) -- a 429 sleeps the server's
-    ``retry_after`` before the next attempt. Exhausted retries and permanent
-    failures raise SystemExit; the caller keeps the per-message delivery
-    state around that boundary (:func:`deliver_messages`). ``opener`` /
-    ``sleep`` are test seams (production: urllib, time.sleep).
-
-    Dry run: print the payload, send nothing, return ``None``. The request URL
-    carries the bot token -- never echo it on failure.
-    """
-    if dry_run:
-        print("dry-run payload:")
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return None
-    open_url = opener or urllib.request.urlopen
-    wait = sleep or time.sleep
-    request = urllib.request.Request(
-        f"{TELEGRAM_API}/bot{token}/sendMessage",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    for attempt in range(1, SEND_ATTEMPTS + 1):
-        try:
-            with open_url(request, timeout=30) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
-            delay = retry_delay(exc.code, raw)
-            if delay is None or attempt == SEND_ATTEMPTS:
-                raise SystemExit(f"sendMessage failed: HTTP {exc.code} {raw[:300]}") from None
-            wait(delay)
-        except urllib.error.URLError as exc:
-            if attempt == SEND_ATTEMPTS:
-                raise SystemExit(f"sendMessage failed: {exc.reason}") from None
-            wait(SEND_BACKOFF_SECONDS)
-        else:
-            if not body.get("ok"):
-                raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
-            return body
-    raise SystemExit("sendMessage failed")  # unreachable: exits above
+# --- network (Telegram send retries live in telegram_send.py and are unit-
+# tested through injected seams -- no real traffic; the GraphQL helpers are
+# exercised in CI only) -----------------------------------------------------
 
 
 def graphql(token: str, query: str, variables: Mapping | None = None) -> dict:

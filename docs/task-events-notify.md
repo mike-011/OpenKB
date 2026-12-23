@@ -274,7 +274,7 @@ manual dispatches waited behind it, and every tick stacked two check runs
 (watch + chain) on the head of `main` — while the schedule backup fired only
 twice between 2026-12-10 and 2026-12-14. The chain job, `scripts/chain_next.py`
 and its tests are removed; the workflow shape is pinned by
-`tests/test_board_watch_workflow.py` (6 tests).
+`tests/test_board_watch_workflow.py` (7 tests).
 
 ## New-issue message: the single status line (owner request)
 
