@@ -222,7 +222,11 @@ the external trigger.
   job only (#249): `read:project` for the board queries, plus read/write
   `contents` on the private state repository (`scripts/state_repo.py`, #228) —
   for a classic PAT that means the `repo` scope. No `project` write and no
-  package scopes. It is used **only** as the Authorization header for GitHub
+  package, workflow or admin scopes. It is **not a read-only token**: the
+  "Restore board state" step reads the state file and the "Save board state"
+  step writes it (`PUT …/contents/…`) on every tick. A token narrowed to
+  `read:project` alone fails both steps, and with them every status-change
+  alert (#389). It is used **only** as the Authorization header for GitHub
   GraphQL/REST and is never printed or written anywhere; `GITHUB_TOKEN` alone
   cannot read Projects v2. **Rotation note:** the token deployed before this
   rule had wider, unverified scopes and expires **2027-12-09**; when the owner
@@ -313,5 +317,6 @@ is triggerable by anyone, so the board token is deliberately NOT injected
 there (least privilege), and the lookup code itself is currently dead — it
 always falls back to `⚪ no status` — with its own fix tracked separately
 (#203). Every new-issue notification therefore shows `⚪ no status` until
-both land; when the lookup works again, wire the single-purpose read-only
-token from "Configuration and secrets" back into that job's `env`.
+both land. Whether a token goes back into that job is an owner decision: the
+token from "Configuration and secrets" can also write the state repository,
+so it must not be the one wired into a job anyone can trigger.

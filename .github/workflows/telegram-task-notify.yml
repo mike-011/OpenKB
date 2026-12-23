@@ -51,7 +51,8 @@ jobs:
           ISSUE_URL: ${{ github.event.issue.html_url }}
           # NO board token here on purpose (#249): this job runs code from
           # the default branch and anyone can trigger it by opening an issue,
-          # so the read-only board token stays in board-watch.yml only. The
+          # so the board token (it reads the board AND writes the private
+          # state repository) stays in board-watch.yml only. The
           # board lookup behind the single status line is also dead until its
           # own fix (#203); meanwhile the status line honestly reads
           # "no status" and the notification never blocks on it.
