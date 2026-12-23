@@ -180,13 +180,13 @@ def _build_nudge_message(
     if attempt <= 1:
         return (
             "You answered without reading any wiki files. You have tools "
-            "available. Call read_file with path 'summaries/index.md' first "
+            "available. Call read_file with path 'index.md' first "
             "to see what documents exist, then answer the question."
         )
     if attempt == 2:
         return (
             "You MUST use the read_file tool. Do NOT answer without reading "
-            "files first. Start with read_file(path='summaries/index.md'). "
+            "files first. Start with read_file(path='index.md'). "
             f"Available tools: {tool_list}."
         )
     # Attempt 3+
