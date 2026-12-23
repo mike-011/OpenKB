@@ -16,7 +16,8 @@ def _load_boto3():
         import boto3  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ProviderError(
-            'Amazon S3 support is not installed. Install it with: pip install "openkb[s3]"'
+            "Amazon S3 support is not installed. Install it with: "
+            'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
         ) from exc
     return boto3
 
