@@ -29,8 +29,9 @@ push events onto protected branches -- see ``commit_trailer_allowed`` (#248).
 Env line = the environment label, a colon and the address (the old literal
 ``URL`` label is gone). Two labels exist: ``DEV`` for dev builds and ``PROD``
 for release builds (``PROD: http://ip.ad.dr.es:7566`` shape). ``PROD`` is
-double-gated by ``resolve_environment`` -- BOTH a release build (version tag
-ref starting with ``v``) AND a non-empty prod URL secret are required -- so
+double-gated by ``resolve_environment`` -- BOTH a release build (a version
+tag ref, fully qualified ``refs/tags/v…`` -- bare names never count, #251)
+AND a non-empty prod URL secret are required -- so
 with ``TELEGRAM_PROD_URL`` deliberately absent from the repo no run can select
 it yet: every build reports ``DEV`` with ``secrets.TELEGRAM_DEV_URL``, and an
 empty dev secret falls back to the run URL.
@@ -104,10 +105,12 @@ REDACTED = "<ENV URL masked: real infra identifiers never appear in logs>"
 DEV_LABEL = "DEV"
 PROD_LABEL = "PROD"
 
-# A release build = the ref is a version tag: "refs/tags/v0.6.0" (Actions'
-# GITHUB_REF form) or the bare tag name "v0.6.0". Everything else -- branches,
-# pull refs, non-version tags -- is a dev build.
-RELEASE_REF_RE = re.compile(r"^(?:refs/tags/)?v\d")
+# A release build = the ref is a version tag ref: "refs/tags/v0.6.0"
+# (Actions' GITHUB_REF form), fully qualified ONLY (#251). A bare name is
+# never accepted: "v0-fix" / "v0.6.0" cannot prove they came from a tag --
+# a branch named v<digit>... would pass the PROD gate. Everything else --
+# branches, pull refs, bare names, non-version tags -- is a dev build.
+RELEASE_REF_RE = re.compile(r"^refs/tags/v\d")
 
 # Conclusion -> text glyph, mirroring GitHub's own status octicons (Telegram
 # cannot render SVG icons, so the closest Unicode equivalent of each octicon is
@@ -182,7 +185,12 @@ def context_from_commit(message: str | None) -> str:
 
 
 def is_release_ref(ref: str | None) -> bool:
-    """True only for a version tag ref (``refs/tags/v…`` / bare ``v…``)."""
+    """True only for a version tag ref (``refs/tags/v…``, fully qualified).
+
+    Bare names never match (#251): a branch named ``v0-fix`` is
+    indistinguishable from a bare tag name, and ``BUILD_REF`` carries
+    ``head_branch`` -- a bare name -- for ordinary runs.
+    """
     return bool(RELEASE_REF_RE.match((ref or "").strip()))
 
 

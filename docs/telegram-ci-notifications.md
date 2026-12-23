@@ -91,11 +91,12 @@ both come from the same run payload.)
     kind that exist today); if that secret is empty, the run URL is used
     instead;
   - `PROD: <secrets.TELEGRAM_PROD_URL>` — release builds **only**, and only
-    when BOTH conditions hold: the build ref is a version tag
-    (`refs/tags/v…` / bare `v…`) **and** the prod URL secret exists. The prod
-    secret was deliberately deleted (there is no v0.6.0 release yet), so the
-    PROD branch is currently impossible to trigger — every run prints `DEV`.
-    Gate lives in `resolve_environment()` / `is_release_ref()`.
+    when BOTH conditions hold: the build ref is a version tag ref
+    (`refs/tags/v…`, fully qualified — bare names never count, they cannot
+    prove they came from a tag; #251) **and** the prod URL secret exists. The
+    prod secret was deliberately deleted (there is no v0.6.0 release yet), so
+    the PROD branch is currently impossible to trigger — every run prints
+    `DEV`. Gate lives in `resolve_environment()` / `is_release_ref()`.
   The addresses are private: never read into the repo, never printed —
   logs and dry-run output mask them as `<ENV URL masked …>`
   (`test_printed_output_masks_env_url_while_payload_carries_it` asserts that
