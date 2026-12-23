@@ -2,7 +2,7 @@
 
 - Date/time (UTC): 2026-11-23T15:51:02+00:00 → 2026-11-23T16:09:15+00:00
 - Model: `ministral-3-14b-q4km` via `openai` at `http://192.168.0.203:8081`
-- Bench ctx: 32768 · harness (OpenKB): `9328525`
+- Bench ctx: 32768 (requested) — not applied (OpenAI-compatible requests carry no ctx knob; the pipeline group likewise ran provider/server defaults) · harness (OpenKB): `9328525` · scope clarified per #219
 
 ## Group: tool-call structure
 

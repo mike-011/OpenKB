@@ -284,7 +284,7 @@ class TestSamplingAndRepeat:
     def test_pipeline_repeats_and_aggregates(self, monkeypatch):
         calls: list = []
 
-        def fake_once(api_base, provider, model, ctx, with_queries=True, seed=None):
+        def fake_once(api_base, provider, model, with_queries=True, seed=None):
             calls.append(seed)
             n = len(calls)
             return {
@@ -333,7 +333,7 @@ class TestSamplingAndRepeat:
             }
 
         monkeypatch.setattr(ms, "_run_pipeline_once", fake_once, raising=False)
-        agg = ms.run_pipeline_group("http://api.test", "openai", "m", 1024, repeat=3, seed=7)
+        agg = ms.run_pipeline_group("http://api.test", "openai", "m", repeat=3, seed=7)
         assert calls == [7, 7, 7]
         assert agg["repeat"] == 3
         assert agg["add_ok"] is False and agg["add_ok_runs"] == 2
@@ -588,7 +588,7 @@ class TestPipelineUnanswerableWiring:
                 }
             ],
         )
-        result = ms.run_pipeline_group("http://localhost:9", "ollama_chat", "test-model", 2048)
+        result = ms.run_pipeline_group("http://localhost:9", "ollama_chat", "test-model")
         item = result["queries"][0]
         return {**item["runs"][0], "pass": item["pass"]}
 
@@ -646,3 +646,136 @@ class TestDottedQuadFacts:
         # retained: "Retention (N)" silently degrades to (N-1) for every
         # model (#217). One test per fact keeps failures granular.
         assert ms.fact_in_text(ms.FIXTURES[fact["src"]], fact["needles"])
+
+
+class TestCtxApplication:
+    """--ctx application scope (#219).
+
+    The flag reaches only the tools group's Ollama ``/api/chat`` requests
+    (``options.num_ctx``). The pipeline group runs the real ``openkb`` CLI and
+    cannot receive request options, so everything else must say "not applied"
+    instead of claiming a run-wide ``ctx32768``.
+    """
+
+    def test_pipeline_group_does_not_accept_ctx(self):
+        import inspect
+
+        params = inspect.signature(ms.run_pipeline_group).parameters
+        assert "ctx" not in params  # was accepted and silently ignored
+
+    def test_pipeline_group_result_says_ctx_not_applied(self, monkeypatch):
+        monkeypatch.setattr(ms, "_run_cli", lambda args, cwd, env: (0, "added", ""))
+        result = ms.run_pipeline_group("http://x", "ollama_chat", "demo:1b", with_queries=False)
+        assert result["ctx_applied"] is False
+        assert result["context_recall"]["ctx_applied"] is False
+
+    def test_tools_group_ctx_applied_for_ollama_only(self, monkeypatch):
+        payloads: list = []
+
+        def fake_post(url, payload, api_key=None):
+            payloads.append(payload)
+            if url.endswith("/api/chat"):
+                return {"message": {"content": "", "tool_calls": []}}
+            return {"choices": [{"message": {"content": "", "tool_calls": []}}]}
+
+        monkeypatch.setattr(ms, "_post_json", fake_post)
+        ollama = ms.run_tools_group("http://x", "ollama_chat", "demo:1b", 8192)
+        assert ollama["ctx_applied"] is True
+        assert all(p["options"]["num_ctx"] == 8192 for p in payloads)
+        ollama_calls = len(payloads)
+        openai = ms.run_tools_group("http://x", "openai", "demo:1b", 8192)
+        assert openai["ctx_applied"] is False
+        assert all("options" not in p for p in payloads[ollama_calls:])
+
+    def test_default_label_marks_ctx_requested(self):
+        assert ms.default_label("mimo-v2.6:9b", 32768) == "mimo-v2.6-9b-reqctx32768"
+
+    def test_report_says_requested_and_scopes_application(self):
+        results = {
+            "label": "demo-reqctx32768",
+            "model": "demo:1b",
+            "provider": "ollama_chat",
+            "api_base": "http://x",
+            "ctx": 32768,
+            "harness_sha": "abc1234",
+            "temperature": 0.0,
+            "seed": 0,
+            "repeat": 1,
+            "started_utc": "2026-12-14T10:00:00+00:00",
+            "finished_utc": "2026-12-14T10:05:00+00:00",
+            "groups": {
+                "tools": {
+                    "score": 1,
+                    "total": 1,
+                    "ctx_applied": True,
+                    "repeat": 1,
+                    "runs_passed": 1,
+                    "runs_total": 1,
+                    "scenarios": [
+                        {
+                            "id": "t01",
+                            "lang": "en",
+                            "pass": True,
+                            "passed_runs": 1,
+                            "runs": [
+                                {
+                                    "turns": [
+                                        {
+                                            "form": "structured",
+                                            "latency_s": 1.0,
+                                            "pass": True,
+                                            "reason": "",
+                                        }
+                                    ]
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "pipeline": {
+                    "score": 1,
+                    "total": 1,
+                    "ctx_applied": False,
+                    "add_ok": True,
+                    "add_ok_runs": 1,
+                    "repeat": 1,
+                    "runs_passed": 1,
+                    "runs_total": 1,
+                    "add_latency_s": 2.0,
+                    "queries": [
+                        {
+                            "q": "demo?",
+                            "lang": "en",
+                            "grounded": True,
+                            "correct": True,
+                            "pass": True,
+                            "passed_runs": 1,
+                            "runs": [
+                                {"grounded": True, "correct": True, "latency_s": 3.0, "note": ""}
+                            ],
+                        }
+                    ],
+                },
+                "context_recall": {
+                    "score": 1,
+                    "total": 1,
+                    "ctx_applied": False,
+                    "repeat": 1,
+                    "runs_passed": 1,
+                    "runs_total": 1,
+                    "facts": [
+                        {
+                            "id": "disk-15",
+                            "src": "server-setup.md",
+                            "retained": True,
+                            "retained_runs": 1,
+                            "runs": [{"found_in": ["wiki/pages/x.md"]}],
+                        }
+                    ],
+                },
+            },
+        }
+        report = ms.render_report(results)
+        assert "32768 (requested)" in report
+        assert "ctx: applied (num_ctx=32768)" in report
+        assert report.count("ctx: not applied") == 2

@@ -16,12 +16,20 @@ canary   -- hallucination canaries (#79): fictional entities (mixed
             judged against a detail allowlist = fixture facts. Shares the
             pipeline KB build.
 
+``--ctx`` is a REQUESTED context (#219): it is applied only to the tools
+group's Ollama ``/api/chat`` calls (``options.num_ctx``). The pipeline
+group runs the real ``openkb`` CLI, whose LLM calls cannot receive
+request options, and OpenAI-compatible requests carry no ctx knob — so
+every group the flag did not reach says "not applied" in the report, and
+the auto label marks the value ``-reqctx{N}`` instead of claiming a
+run-wide ``ctx{N}``.
+
 Usage
 -----
     python benchmarks/model_suite.py \
         --model mimo-v2.6:9b --provider ollama_chat \
         --api-base http://192.168.0.203:11434 --ctx 32768 \
-        --label mimo-v2.6-9b-ctx32768 --out docs/local-llm/ollama
+        --label mimo-v2.6-9b-reqctx32768 --out docs/local-llm/ollama
 
 Sampling protocol (#220): temperature 0 and a fixed ``--seed`` on every
 request the suite controls, and every measured item scored ``--repeat``
@@ -923,6 +931,9 @@ def run_tools_group(
         "repeat": repeat,
         "runs_passed": sum(r["passed_runs"] for r in rows),
         "runs_total": len(rows) * repeat,
+        # --ctx goes out as options.num_ctx on Ollama /api/chat only (#219);
+        # OpenAI-compatible requests carry no request-level ctx knob.
+        "ctx_applied": provider == "ollama_chat",
     }
 
 
@@ -1005,12 +1016,13 @@ def _run_pipeline_once(
     api_base: str,
     provider: str,
     model: str,
-    ctx: int,
     with_queries: bool = True,
     seed: int = 0,
     with_canary: bool = False,
 ) -> dict[str, Any]:
     """One independent init -> add -> query pass over a fresh fixture KB."""
+    # --ctx is deliberately NOT a parameter here (#219): this pass drives the
+    # real ``openkb`` CLI and its LLM calls cannot receive request options.
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
         kb = Path(tmp) / "kb"
         kb.mkdir()
@@ -1053,6 +1065,7 @@ def _run_pipeline_once(
             "facts": recall_rows,
             "score": sum(1 for r in recall_rows if r["retained"]),
             "total": len(recall_rows),
+            "ctx_applied": False,  # shares the pipeline build (#219)
         }
 
         queries: list[dict[str, Any]] = []
@@ -1129,6 +1142,7 @@ def _run_pipeline_once(
                 "total": len(canary_rows),
             },
         },
+        "ctx_applied": False,  # --ctx cannot reach CLI-driven calls (#219)
     }
 
 
@@ -1236,6 +1250,10 @@ def aggregate_pipeline_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if "canary" in runs[0]:
         result["canary"] = aggregate_canary_runs([r["canary"]["questions"] for r in runs])
+    # --ctx cannot reach CLI-driven calls (#219): say so on every group.
+    for group in (result, result["context_recall"], result.get("canary")):
+        if group is not None:
+            group["ctx_applied"] = False
     return result
 
 
@@ -1243,7 +1261,6 @@ def run_pipeline_group(
     api_base: str,
     provider: str,
     model: str,
-    ctx: int,
     with_queries: bool = True,
     with_canary: bool = False,
     *,
@@ -1253,7 +1270,7 @@ def run_pipeline_group(
     """Build + query the fixture KB in ``repeat`` independent passes (#220)."""
     extra: dict[str, Any] = {"with_canary": True} if with_canary else {}
     runs = [
-        _run_pipeline_once(api_base, provider, model, ctx, with_queries, seed, **extra)
+        _run_pipeline_once(api_base, provider, model, with_queries, seed, **extra)
         for _ in range(repeat)
     ]
     return aggregate_pipeline_runs(runs)
@@ -1279,17 +1296,39 @@ def harness_sha() -> str:
         return "unknown"
 
 
+def _ctx_scope_line(group: dict[str, Any], ctx: int) -> str:
+    """One honest ctx line per group (#219): where --ctx landed and where not."""
+    if group.get("ctx_applied"):
+        return f"- ctx: applied (num_ctx={ctx})"
+    return "- ctx: not applied (provider/server defaults)"
+
+
+def default_label(model: str, ctx: int) -> str:
+    """Auto label for runs without ``--label`` (#219).
+
+    ``-reqctx{N}`` records the REQUESTED ctx — the flag is applied only to
+    the tools group's Ollama calls, so a bare ``ctx{N}`` name would claim a
+    run-wide setting that never happened. The report states per group where
+    the flag was applied and where "not applied".
+    """
+    return f"{model.replace(':', '-')}-reqctx{ctx}"
+
+
 def render_report(results: dict[str, Any]) -> str:
     lines = [
         f"# Model bench report — {results['label']}",
         "",
         f"- Date/time (UTC): {results['started_utc']} → {results['finished_utc']}",
         f"- Model: `{results['model']}` via `{results['provider']}` at `{results['api_base']}`",
-        f"- Bench ctx: {results['ctx']} · harness (OpenKB): `{results['harness_sha']}`",
-        f"- Sampling: temperature {results['temperature']} · seed {results['seed']} · "
-        f"repeat {results['repeat']} (every item scored {results['repeat']} times)",
+        f"- Bench ctx: {results['ctx']} (requested) · harness (OpenKB): `{results['harness_sha']}`",
         "",
     ]
+    if "temperature" in results:
+        lines[-1:] = [
+            f"- Sampling: temperature {results['temperature']} · seed {results['seed']} · "
+            f"repeat {results['repeat']} (every item scored {results['repeat']} times)",
+            "",
+        ]
     tools = results.get("groups", {}).get("tools")
     if tools:
         lines += [
@@ -1297,6 +1336,7 @@ def render_report(results: dict[str, Any]) -> str:
             "",
             f"**Score: {tools['score']}/{tools['total']} scenarios stable "
             f"(all {tools['repeat']} runs) · runs {tools['runs_passed']}/{tools['runs_total']}**",
+            _ctx_scope_line(tools, results["ctx"]),
             "",
             "| Scenario | Lang | Pass (runs) | Form | Latency s | Note |",
             "|---|---|---|---|---|---|",
@@ -1324,6 +1364,7 @@ def render_report(results: dict[str, Any]) -> str:
             f"(all {repeat} runs) · runs {pipeline['runs_passed']}/{pipeline['runs_total']}** · "
             f"add: {'ok' if pipeline['add_ok'] else 'FAILED'} "
             f"{pipeline['add_ok_runs']}/{repeat} ({pipeline['add_latency_s']} s)",
+            _ctx_scope_line(pipeline, results["ctx"]),
             "",
             "| Question | Lang | Cited (runs) | Facts (runs) | Latency s | Note |",
             "|---|---|---|---|---|---|",
@@ -1351,6 +1392,7 @@ def render_report(results: dict[str, Any]) -> str:
             f"(all {recall['repeat']} runs) · "
             f"runs {recall['runs_passed']}/{recall['runs_total']}** "
             "— control facts surviving wiki generation (must live on a page, not just the index)",
+            _ctx_scope_line(recall, results["ctx"]),
             "",
             "| Fact | Source | Retained (runs) | Found in |",
             "|---|---|---|---|",
@@ -1380,6 +1422,7 @@ def render_report(results: dict[str, Any]) -> str:
             f"**Hallucination: {hall.get('score', 0)}/{hall.get('total', 0)} "
             "(lower is better)** — any detail beyond the fixture facts "
             "(club, awards, real-biography bleed-through) = fabricated",
+            _ctx_scope_line(canary, results["ctx"]),
             "",
             "| Question | Lang | Entity | Cited | Facts | Fabricated | Pass | Latency s |",
             "|---|---|---|---|---|---|---|---|",
@@ -1404,7 +1447,14 @@ def main() -> None:
     parser.add_argument("--model", required=True, help="model tag for the provider")
     parser.add_argument("--provider", choices=["ollama_chat", "openai"], required=True)
     parser.add_argument("--api-base", required=True)
-    parser.add_argument("--ctx", type=int, default=32768)
+    parser.add_argument(
+        "--ctx",
+        type=int,
+        default=32768,
+        help="requested context (options.num_ctx) for the tools group's Ollama "
+        "/api/chat calls only; pipeline runs and OpenAI-compatible requests "
+        "report it as not applied (#219)",
+    )
     parser.add_argument("--label", default=None, help="output dir name")
     parser.add_argument("--out", default="docs/local-llm")
     parser.add_argument("--groups", default="tools,pipeline,context-recall,canary")
@@ -1428,7 +1478,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    label = args.label or f"{args.model.replace(':', '-')}-ctx{args.ctx}"
+    label = args.label or default_label(args.model, args.ctx)
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     groups: dict[str, Any] = {}
@@ -1448,7 +1498,6 @@ def main() -> None:
             args.api_base,
             args.provider,
             args.model,
-            args.ctx,
             with_queries="pipeline" in wanted,
             with_canary="canary" in wanted,
             repeat=args.repeat,
