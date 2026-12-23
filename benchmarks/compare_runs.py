@@ -79,7 +79,8 @@ def _recall_items(groups: dict[str, Any]) -> dict[str, bool]:
     out: dict[str, bool] = {}
     for fact in facts:
         key = str(fact.get("id") or fact.get("fact") or fact.get("value") or len(out))
-        out[key] = bool(fact.get("pass", fact.get("found", False)))
+        # model_suite.py writes ``retained`` per control fact; no other field is a verdict.
+        out[key] = bool(fact.get("retained"))
     return out
 
 

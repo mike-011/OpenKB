@@ -9,6 +9,14 @@ import pytest
 
 from benchmarks import compare_runs as cr
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PUBLISHED = REPO_ROOT / "docs" / "local-llm" / "ollama" / "qwen3-14b-ctx32768" / "results.json"
+
+
+def _published() -> dict:
+    """A fresh copy of a real published run (the schema on ``dev``)."""
+    return json.loads(PUBLISHED.read_text(encoding="utf-8"))
+
 
 def _results(
     label: str = "candidate",
@@ -39,7 +47,7 @@ def _results(
                 "total": len(queries),
             },
             "context_recall": {
-                "facts": [{"id": i, "pass": p} for i, p in facts],
+                "facts": [{"id": i, "src": "doc.md", "retained": p} for i, p in facts],
                 "score": sum(1 for _, p in facts if p),
                 "total": len(facts),
             },
@@ -130,6 +138,31 @@ class TestFlips:
         diff = cr.compare(before, after)
         assert "context_recall" in diff["missing_groups"]
         assert diff["verdict"] == "not-comparable"
+
+
+class TestControlFacts:
+    def test_published_run_losing_every_retained_fact_is_flagged(self) -> None:
+        """The suite writes ``retained``; a reader of another field sees no flip (#389)."""
+        before, after = _published(), _published()
+        facts = after["groups"]["context_recall"]["facts"]
+        kept = sorted(f["id"] for f in facts if f["retained"])
+        assert len(kept) == 9
+        for fact in facts:
+            fact["retained"] = False
+            fact["found_in"] = []
+        after["groups"]["context_recall"]["score"] = 0
+        diff = cr.compare(before, after)
+        assert diff["flips"]["context_recall"]["lost"] == kept
+        assert set(kept) <= set(diff["unexpected_changes"])
+        assert diff["verdict"] == "suspicious"
+
+    def test_regained_fact_is_a_gain(self) -> None:
+        before, after = _published(), _published()
+        lost = [f for f in after["groups"]["context_recall"]["facts"] if not f["retained"]]
+        assert [f["id"] for f in lost] == ["ip-monitor"]
+        lost[0]["retained"] = True
+        diff = cr.compare(before, after)
+        assert diff["flips"]["context_recall"] == {"gained": ["ip-monitor"], "lost": []}
 
 
 class TestCli:
