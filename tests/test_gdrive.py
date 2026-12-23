@@ -805,3 +805,53 @@ def test_transient_sign_in_failure_does_not_stop_s3(tmp_path, monkeypatch):
     assert by_name["papers"].ok
     assert by_name["notes"].ok is False
     assert "token endpoint gone" in (by_name["notes"].error or "")
+
+
+class _Service:
+    def files(self):
+        return self
+
+    def get_media(self, fileId: str):  # noqa: N803
+        return fileId
+
+
+def _media_client(chunks: list[bytes], fail: Exception | None = None) -> _GoogleClient:
+    """A real ``_GoogleClient`` whose media download replays ``chunks``."""
+
+    class _Media:
+        def __init__(self, handle, request) -> None:
+            self._handle = handle
+            self._left = list(chunks)
+
+        def next_chunk(self):
+            self._handle.write(self._left.pop(0))
+            if not self._left and fail is not None:
+                raise fail
+            return None, not self._left
+
+    client = object.__new__(_GoogleClient)
+    client._service = _Service()
+    client._download_cls = _Media
+    return client
+
+
+def test_download_rejects_an_oversize_body(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("openkb.connectors.gdrive.MAX_DOWNLOAD_BYTES", 1024, raising=False)
+    dest = tmp_path / "a.pdf"
+    with pytest.raises(ProviderError, match="download cap"):
+        _media_client([b"z" * 600, b"z" * 600]).download("id", dest)
+    assert not dest.exists()
+
+
+def test_download_accepts_a_body_exactly_at_the_cap(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("openkb.connectors.gdrive.MAX_DOWNLOAD_BYTES", 1024, raising=False)
+    dest = tmp_path / "a.pdf"
+    _media_client([b"z" * 1000, b"z" * 24]).download("id", dest)
+    assert dest.stat().st_size == 1024
+
+
+def test_download_failing_midway_leaves_no_partial_file(tmp_path: Path):
+    dest = tmp_path / "a.pdf"
+    with pytest.raises(TransientError):
+        _media_client([b"part"], fail=TimeoutError()).download("id", dest)
+    assert not dest.exists()

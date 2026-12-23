@@ -21,7 +21,7 @@ mechanical for every future PR, whatever the touched files are.
 
 Usage:
     python scripts/commit_lint.py [--range BASE..HEAD] [--pr-title TITLE]
-        [--tickets {required,optional}]
+        [--tickets {required,optional}] [--ticketless-author NAME]
 
 ``--range`` walks ``git log --no-merges`` over the range (merge commits are
 skipped: their subjects are git-generated). ``--pr-title`` lints the PR
@@ -163,6 +163,18 @@ def git_log(range_spec: str) -> list[Commit]:
     return parse_log(proc.stdout)
 
 
+def shas_by_author(range_spec: str, author: str) -> set[str]:
+    """Return the commits in ``range_spec`` whose author name is ``author``."""
+    proc = subprocess.run(
+        ["git", "log", "--no-merges", "--format=%H%x09%an", range_spec],
+        capture_output=True,
+        text=True,
+        check=True,  # git_log has already accepted the same range
+    )
+    rows = (line.split("\t", 1) for line in proc.stdout.splitlines())
+    return {sha for sha, name in rows if name == author}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Lint PR title and commit messages for commit discipline."
@@ -185,6 +197,13 @@ def main(argv: list[str] | None = None) -> int:
         "dependency-PR exception, CONTRIBUTING.md 'Dependency updates'); "
         "the subject rule always applies (default: required)",
     )
+    parser.add_argument(
+        "--ticketless-author",
+        metavar="NAME",
+        help="skip the ticket rule for --range commits by this author: the "
+        "merge-result check, where the pull request author is not known "
+        "(#165)",
+    )
     args = parser.parse_args(argv)
 
     title = args.pr_title if args.pr_title is not None else os.environ.get("PR_TITLE")
@@ -195,13 +214,17 @@ def main(argv: list[str] | None = None) -> int:
     if title is not None:
         violations.extend(f"PR title: {p}" for p in lint_subject(title))
     if args.range_spec:
-        for commit in git_log(args.range_spec):
+        commits = git_log(args.range_spec)
+        exempt: set[str] = set()
+        if args.ticketless_author:
+            exempt = shas_by_author(args.range_spec, args.ticketless_author)
+        for commit in commits:
             violations.extend(
                 f"commit {commit.sha[:7]}: {p}"
                 for p in lint_commit(
                     commit.subject,
                     commit.message,
-                    require_ticket=args.tickets == "required",
+                    require_ticket=args.tickets == "required" and commit.sha not in exempt,
                 )
             )
 

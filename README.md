@@ -156,7 +156,7 @@ openkb source add gdrive --name notes --folder "https://drive.google.com/drive/f
 openkb source sync notes
 ```
 
-Scope is read-only access to that user's Drive. `openkb source add gdrive --non-interactive` saves the binding only when a refresh token is already stored.
+Scope is read-only access to that user's Drive. `openkb source add gdrive --non-interactive` saves the binding only when a refresh token is already stored. Downloads share the 512 MiB per-file cap described under OneDrive below.
 
 ### OneDrive
 
@@ -172,7 +172,7 @@ openkb source add onedrive --name papers --path "Documents/Papers"
 openkb source sync papers
 ```
 
-`openkb source add onedrive --non-interactive` saves the binding only when a refresh token is already stored. SharePoint sites are not available. Downloads are streamed to disk in 64 KiB chunks and capped at 512 MiB per file (`MAX_DOWNLOAD_BYTES` in `openkb/connectors/onedrive.py`); a file over the cap fails that object's sync with an error and leaves no partial file behind.
+`openkb source add onedrive --non-interactive` saves the binding only when a refresh token is already stored. SharePoint sites are not available. Downloads are streamed to disk in 64 KiB chunks and capped at 512 MiB per file (`MAX_DOWNLOAD_BYTES` in `openkb/connectors/backend.py`, shared with Google Drive); a file over the cap fails that object's sync with an error and leaves no partial file behind.
 
 ### Sync semantics
 

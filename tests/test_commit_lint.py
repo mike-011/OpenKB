@@ -300,3 +300,48 @@ def test_tickets_flag_rejects_unknown_values():
     with pytest.raises(SystemExit) as excinfo:
         cl.main(["--tickets", "sometimes", "--pr-title", "docs: x"])
     assert excinfo.value.code == 2
+
+
+# ------------------------------------------------------- merge results (#165)
+
+_BOT = "dependabot[bot]"
+
+
+def _commit_as(repo: Path, author: str, subject: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-q", "--allow-empty"]
+        + [f"--author={author} <harry.potter@noname099.xyz>", "-m", subject],
+        check=True,
+    )
+
+
+def test_merge_result_without_a_ticket_is_rejected(tmp_path, monkeypatch, capsys):
+    """A squash message carrying only the PR number fails (review #162, #165)."""
+    repo = _init_repo(tmp_path)
+    _commit_as(repo, "Harry Potter", "fix(x): only the PR number (#44)")
+    monkeypatch.chdir(repo)
+    rc = cl.main(["--range", "HEAD", "--ticketless-author", _BOT])
+    assert rc == 1
+    assert "no ticket reference" in capsys.readouterr().out
+
+
+def test_merge_result_of_a_dependency_update_needs_no_ticket(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    _commit_as(repo, _BOT, "chore(deps): bump something (#45)")
+    monkeypatch.chdir(repo)
+    assert cl.main(["--range", "HEAD", "--ticketless-author", _BOT]) == 0
+
+
+def test_ticketless_author_still_obeys_the_subject_rule(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    _commit_as(repo, _BOT, "Bump something")
+    monkeypatch.chdir(repo)
+    assert cl.main(["--range", "HEAD", "--ticketless-author", _BOT]) == 1
+
+
+def test_ci_lints_the_merge_result_on_push():
+    workflow = (_SCRIPT.parent.parent / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '--range "$BEFORE..$AFTER"' in workflow
+    assert "if: github.event_name == 'push'" in workflow
