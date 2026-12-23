@@ -21,6 +21,8 @@ test("an artifact opened in a new tab cannot read the API token", async ({ page 
 
   await page.goto("/#/");
   await page.getByRole("button").filter({ hasText: "Ronald Weasley entity extraction" }).click();
+  // Wait for the saved session to load: a command sent before that is lost.
+  await expect(page.getByText("It runs on structure, not embeddings.")).toBeVisible();
   const composer = page.locator("main textarea").last();
   await composer.fill("/visualize");
   await composer.press("Enter");
