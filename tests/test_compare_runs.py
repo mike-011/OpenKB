@@ -114,12 +114,22 @@ class TestFlips:
         assert diff["flips"]["tools"]["lost"] == ["t02"]
         assert "t02" in diff["unexpected_changes"]
 
-    def test_missing_item_is_not_a_flip(self) -> None:
-        """A shorter eval set must not be reported as an item flipping."""
+    def test_missing_item_is_not_a_flip_but_it_is_a_hole(self) -> None:
+        """A shorter eval set is not a flip — and must not pass as comparable."""
         before = _results("before", facts=(("f1", True), ("f2", True)))
         after = _results("after", facts=(("f1", True),))
         diff = cr.compare(before, after)
         assert diff["flips"]["context_recall"]["lost"] == []
+        assert diff["missing_items"]["context_recall"] == ["f2"]
+        assert diff["verdict"] == "suspicious"
+
+    def test_missing_group_is_not_comparable(self) -> None:
+        before = _results("before")
+        after = _results("after")
+        after["groups"]["context_recall"] = {"facts": [], "score": 0, "total": 0}
+        diff = cr.compare(before, after)
+        assert "context_recall" in diff["missing_groups"]
+        assert diff["verdict"] == "not-comparable"
 
 
 class TestCli:

@@ -153,10 +153,29 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         if item not in allowed
     ]
 
+    # An item that is in the baseline and absent from the candidate is not a
+    # flip — it is a hole. A shorter eval set, a group that failed to run and a
+    # dropped control fact all look the same here, and treating them as "no
+    # change" would let a run pass as comparable after losing evidence (#377).
+    holes: dict[str, list[str]] = {}
+    for name, before, after in (
+        ("tools", b_tools, c_tools),
+        ("pipeline", b_pipe, c_pipe),
+        ("context_recall", b_recall, c_recall),
+    ):
+        missing = sorted(set(before) - set(after))
+        if missing:
+            holes[name] = missing
+    groups_missing = [
+        name
+        for name in GROUP_KEYS
+        if (bg.get(name) or {}).get("total") and not (cg.get(name) or {}).get("total")
+    ]
+
     verdict = "comparable"
-    if any(not m["same"] for m in meta.values()):
+    if any(not m["same"] for m in meta.values()) or groups_missing:
         verdict = "not-comparable"
-    elif unexpected:
+    elif unexpected or holes:
         verdict = "suspicious"
 
     return {
@@ -168,6 +187,8 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         "flips": details,
         "fabricated": {"before": fabricated_before, "after": fabricated_after},
         "unexpected_changes": sorted(set(unexpected)),
+        "missing_items": holes,
+        "missing_groups": groups_missing,
         "latency_s_median": {"baseline": _latency(b_pipe), "candidate": _latency(c_pipe)},
         "verdict": verdict,
     }
@@ -230,6 +251,21 @@ def _render(diff: dict[str, Any]) -> str:
             "",
         ]
         lines += [f"- {item}" for item in diff["unexpected_changes"]]
+
+    if diff.get("missing_items") or diff.get("missing_groups"):
+        lines += [
+            "",
+            "## Missing evidence",
+            "",
+            "Present in the baseline and absent from the candidate — a shorter eval set, "
+            "a group that did not run, or a dropped control fact. None of these is 'no change':",
+            "",
+        ]
+        for group, items in (diff.get("missing_items") or {}).items():
+            lines.append(f"- **{group}** — {len(items)} item(s) missing")
+            lines += [f"  - {item}" for item in items]
+        for group in diff.get("missing_groups") or []:
+            lines.append(f"- group **{group}** has no results at all")
 
     lines += ["", "## Verdict", ""]
     verdict = diff["verdict"]
