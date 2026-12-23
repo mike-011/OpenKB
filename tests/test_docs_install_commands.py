@@ -120,7 +120,7 @@ def test_documented_dev_install_includes_api_extra():
 # gives the reader somebody else's package. The fork installs from git, a wheel
 # file or a checkout: every other `openkb` requirement is a mistake.
 _REGISTRY_INSTALL = re.compile(
-    r"(?:pip3?|uv tool) install\s+(?:--?[\w=-]+\s+)*(?:\\?[\"'])?"
+    r"(?:pip3?|uv tool) install\s+(?:-{1,2}[A-Za-z0-9][\w=-]*\s+)*(?:\\?[\"'])?"
     r"openkb(?![\w-])(?:\[[^\]]*\])?(?!\[)(?! @ )"
 )
 

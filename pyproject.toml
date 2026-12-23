@@ -83,8 +83,8 @@ dev = [
     "types-PyYAML==6.0.12.20260518",
 ]
 # The Knowledge Workbench Web UI is served by this FastAPI server. `web` is the
-# canonical extra; `api` is a backwards-compatible alias so an existing
-# the `openkb[api]` extra keeps working.
+# canonical extra; `api` is a backwards-compatible alias so anything that
+# already asks for the `openkb[api]` extra keeps working.
 #
 # Every entry is pinned exactly. The pip-based CI jobs (`container-smoke`,
 # `web-e2e`) install the built wheel with these extras and bypass uv.lock, so an
