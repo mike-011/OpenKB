@@ -156,5 +156,22 @@ Per-run counts appear next to each flip (`runs 3/3 -> 1/3`), in the score table
 count moved without flipping the stable verdict.
 
 `--strict` turns "suspicious" and "not-comparable" into a non-zero exit, for CI.
+The tool only reads the two `results.json` files; it writes nothing outside `--out`.
+
+`diff.json` is at `"schema": 2`. Every key of schema 1 is still there (`meta`,
+`scores`, `flips`, `fabricated`, `unexpected_changes`, `missing_items`,
+`missing_groups`, `latency_s_median`, `verdict`). What changed:
+
+- pipeline items are keyed by language plus the **full** question text
+  (`en:What is ...?`); schema 1 cut the text at 60 characters, which could merge
+  two questions with a long shared prefix. A key that occurs twice in one run
+  gets ` #2`, ` #3`, ...;
+- new keys: `harness`, `attribution_rule`, `excused_changes`, `coverage`,
+  `added_items`, `added_groups`, `run_counts`, `canary` (`null` when neither run
+  has the group);
+- `meta` has rows for `provider`, `temperature`, `seed` and `repeat`, and every
+  row has `gate` (`harness_sha` is listed with `"gate": false`);
+- `scores` and `flips` get a `canary` entry when either run has the group, and a
+  score row carries `runs_passed` / `runs_total` for a repeat-schema run.
 
 Tests: `tests/test_compare_runs.py`.

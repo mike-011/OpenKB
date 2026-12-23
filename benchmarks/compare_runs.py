@@ -53,6 +53,13 @@ from pathlib import Path
 from typing import Any
 
 GROUP_KEYS = ("tools", "pipeline", "context_recall")
+# Shape version of diff.json. 2: pipeline item keys carry the full question text
+# (1 cut them at 60 characters); "harness", "attribution_rule", "excused_changes",
+# "coverage", "added_items", "added_groups", "run_counts" and "canary" were added;
+# every "meta" row has "gate"; "scores" rows may carry "runs_passed"/"runs_total"
+# and a "canary" row. No key of schema 1 was removed.
+DIFF_SCHEMA = 2
+
 # The canary group is optional: the published runs predate it.
 CANARY = "canary"
 
@@ -158,8 +165,14 @@ def _run_count(row: dict[str, Any], group: str) -> list[int] | None:
 
 
 def _item_key(row: dict[str, Any], group: str, position: int) -> str:
+    """Identity of an item across two runs.
+
+    A pipeline question has no id, so its key is the language plus the FULL
+    question text: a truncated key merges two questions with a long shared
+    prefix, and the later one silently replaces the earlier.
+    """
     if group == "pipeline":
-        return f"{row.get('lang', '??')}:{row.get('q', '')[:60]}"
+        return f"{row.get('lang', '??')}:{row.get('q', '')}"
     if group == CANARY:
         return str(row.get("id") or f"{row.get('lang', '??')}:{row.get('q', '')}")
     return str(row.get("id") or position)
@@ -183,7 +196,12 @@ def _items(groups: dict[str, Any], group: str) -> dict[str, dict[str, Any]]:
             item["unanswerable"] = bool(row.get("unanswerable"))
             item["refusal"] = _every_run(row, "refusal")
             item["fabricated"] = _any_run(row, "fabricated")
-        out[_item_key(row, group, position)] = item
+        key = base = _item_key(row, group, position)
+        occurrence = 1
+        while key in out:  # the same key twice in one run: keep both, in order
+            occurrence += 1
+            key = f"{base} #{occurrence}"
+        out[key] = item
     return out
 
 
@@ -391,7 +409,7 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         verdict = "suspicious"
 
     return {
-        "schema": 1,
+        "schema": DIFF_SCHEMA,
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "labels": {"baseline": baseline.get("label"), "candidate": candidate.get("label")},
         "meta": meta,

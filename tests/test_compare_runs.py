@@ -441,6 +441,53 @@ class TestCoverage:
         assert diff["coverage"]["context_recall"]["shared"] == 10
 
 
+class TestItemKey:
+    PREFIX = "What is the retention period for the nightly incremental backups kept "
+
+    def test_questions_sharing_a_long_prefix_stay_two_items(self) -> None:
+        """A 60-character key merged them: the last one silently replaced the first."""
+        assert len(self.PREFIX) > 60
+        first, second = self.PREFIX + "on site?", self.PREFIX + "off site?"
+        before = _results(
+            queries=[
+                _answer("en", first, unanswerable=False, correct=True),
+                _answer("en", second, unanswerable=False, correct=True),
+            ]
+        )
+        after = _results(
+            queries=[
+                _answer("en", first, unanswerable=False, correct=False),
+                _answer("en", second, unanswerable=False, correct=True),
+            ]
+        )
+        diff = cr.compare(before, after)
+        assert diff["coverage"]["pipeline"]["shared"] == 2
+        assert diff["flips"]["pipeline"]["lost"] == [f"en:{first}"]
+        assert diff["verdict"] == "suspicious"
+        assert f"en:{first}" in cr._render(diff)
+
+    def test_same_question_in_two_languages_stays_two_items(self) -> None:
+        rows = [
+            _answer("en", "VLAN 100?", unanswerable=False, correct=True),
+            _answer("pl", "VLAN 100?", unanswerable=False, correct=True),
+        ]
+        diff = cr.compare(_results(queries=rows), _results(queries=rows))
+        assert diff["coverage"]["pipeline"]["shared"] == 2
+
+    def test_repeated_identical_question_is_not_merged(self) -> None:
+        rows = [
+            _answer("en", "VLAN 100?", unanswerable=False, correct=True),
+            _answer("en", "VLAN 100?", unanswerable=False, correct=True),
+        ]
+        worse = [rows[0], _answer("en", "VLAN 100?", unanswerable=False, correct=False)]
+        diff = cr.compare(_results(queries=rows), _results(queries=worse))
+        assert diff["coverage"]["pipeline"]["shared"] == 2
+        assert diff["flips"]["pipeline"]["lost"] == ["en:VLAN 100? #2"]
+
+    def test_diff_schema_version(self) -> None:
+        assert cr.compare(_results(), _results())["schema"] == 2
+
+
 class TestComparabilityGate:
     def test_different_provider_is_a_different_series(self) -> None:
         after = _published()
