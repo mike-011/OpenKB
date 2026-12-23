@@ -96,12 +96,33 @@ It writes `diff.json` (machine-readable) and `report.md` (human-readable) with
 per-group score deltas, item flips, the fabrication check before and after, and
 a verdict:
 
-- **comparable** — model, context window and harness SHA match, and every flip
-  is explained by a judge change (the unanswerable question changing verdict);
-- **suspicious** — something moved that a judge fix cannot touch: a tool-call
-  scenario or a control fact. Attribute it before publishing;
-- **not-comparable** — a different model, context window or harness SHA; that
-  is a new series, not a delta.
+- **comparable** — model and context window match, the item sets match, and no
+  change is left unexplained;
+- **suspicious** — something moved that the judge does not explain, or single
+  items are present on one side only. Attribute it before publishing;
+- **not-comparable** — a different model or context window, or a group of the
+  baseline with no results in the candidate; that is a new series, not a delta.
+
+What "explained" means depends on the harness, because the judge lives in it.
+`harness_sha` is reported and is **not** a gate:
+
+| harness SHA | rule (printed in the report) | excused |
+|---|---|---|
+| identical | harness identical: no flip can be attributed to the judge | nothing — every item flip is unexpected |
+| differs | harness differs: unanswerable flips are attributable to the judge change | unanswerable items whose refusal verdict changed |
+| missing or `unknown` on either side | treated as "differs", and called out | as above |
+
+"Unanswerable items whose refusal verdict changed" are: a pipeline question
+marked `unanswerable` whose `correct` changed; and an unanswerable canary whose
+`refusal` changed while neither side invented a detail (`canary_verdict` uses
+the same refusal markers as the pipeline judge; invented details are judged by
+the fixture-fact allowlist, which a judge fix to the refusal check does not
+touch). Tool scenarios, control facts, answerable questions and answerable
+canaries are never excused. Excused items are listed in the report and in
+`diff.json` under `excused_changes`; the rest under `unexpected_changes`.
+
+So a before/after pair across a judge fix can be `comparable`, and a model
+that starts fabricating under an unchanged judge cannot.
 
 Missing data is never "no change". The report has a **Coverage** section and
 `diff.json` carries `coverage`, `missing_items`, `missing_groups`, `added_items`

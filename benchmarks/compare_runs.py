@@ -1,9 +1,22 @@
 """Compare two ``results.json`` files from ``benchmarks/model_suite.py`` (#230).
 
 A leaderboard run is only meaningful as a delta: the same task set, the same
-harness, and a judge whose behaviour changed once. This tool answers the
-question a reviewer actually asks — *did the change move the scores the way
+model and settings, and at most one thing changed in between. This tool answers
+the question a reviewer actually asks — *did the change move the scores the way
 the fix predicts, or did unrelated items move too?*
+
+Who may be blamed for a flip depends on the harness (the judge lives in it):
+
+* harness identical: no flip can be attributed to the judge, so every item
+  flip is unexpected;
+* harness differs (or its SHA is unknown on either side): unanswerable flips
+  are attributable to the judge change — a pipeline question marked
+  ``unanswerable`` whose ``correct`` verdict changed, and an unanswerable canary
+  whose ``refusal`` verdict changed with no invented detail on either side
+  (``canary_verdict`` uses the same refusal markers). Everything else is
+  unexpected.
+
+``harness_sha`` is therefore reported and is not a comparability gate.
 
 Usage::
 
@@ -62,9 +75,19 @@ RUN_COUNT_FIELD = {
 }
 RUNS_FIELD = "runs"
 
-# Metadata that must match for a comparison to mean anything. A different model,
-# context window or harness is a different series, not a delta.
-_STRICT_META = ("model", "ctx", "harness_sha")
+# Metadata that must match for a comparison to mean anything. A different model
+# or context window is a different series, not a delta. The harness SHA is not
+# in this list: it decides what a flip may be attributed to (see _harness).
+_STRICT_META = ("model", "ctx")
+
+HARNESS_RULE = {
+    "identical": "harness identical: no flip can be attributed to the judge",
+    "differs": "harness differs: unanswerable flips are attributable to the judge change",
+    "unknown": (
+        "harness SHA is unknown on at least one side, so it is treated as different: "
+        "unanswerable flips are attributable to the judge change"
+    ),
+}
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -154,6 +177,8 @@ def _items(groups: dict[str, Any], group: str) -> dict[str, dict[str, Any]]:
         elif group == CANARY:
             item["hallucinated"] = _any_run(row, "hallucinated")
             item["unanswerable"] = bool(row.get("unanswerable"))
+            item["refusal"] = _every_run(row, "refusal")
+            item["fabricated"] = _any_run(row, "fabricated")
         out[_item_key(row, group, position)] = item
     return out
 
@@ -193,6 +218,32 @@ def _run_counts(
     return out
 
 
+def _harness(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    """Both harness SHAs and whether the judge could have changed between the runs."""
+    b, c = baseline.get("harness_sha"), candidate.get("harness_sha")
+    # model_suite.harness_sha() writes "unknown" when git cannot be asked.
+    known = all(isinstance(sha, str) and sha and sha != "unknown" for sha in (b, c))
+    state = "unknown" if not known else ("identical" if b == c else "differs")
+    return {"baseline": b, "candidate": c, "state": state}
+
+
+def _judge_explainable(group: str, was: dict[str, Any] | None, now: dict[str, Any] | None) -> bool:
+    """Could a change to the refusal check alone have moved this item?
+
+    Only the unanswerable items are judged by the refusal markers: a pipeline
+    question through ``correct``, a canary through ``refusal``. A canary that
+    invents a detail on either side is judged by the fixture-fact allowlist,
+    which is different code, so that is never the refusal check.
+    """
+    if was is None or now is None or not (was.get("unanswerable") and now.get("unanswerable")):
+        return False
+    if group == "pipeline":
+        return bool(was["correct"] != now["correct"])
+    if group == CANARY:
+        return was["refusal"] != now["refusal"] and not (was["fabricated"] or now["fabricated"])
+    return False
+
+
 def _latency(items: dict[str, dict[str, Any]]) -> float | None:
     values = [
         i["latency_s"] for i in items.values() if isinstance(i.get("latency_s"), (int, float))
@@ -203,12 +254,14 @@ def _latency(items: dict[str, dict[str, Any]]) -> float | None:
 def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
     bg, cg = baseline["groups"], candidate["groups"]
 
+    harness = _harness(baseline, candidate)
     meta: dict[str, Any] = {}
-    for key in _STRICT_META:
+    for key in (*_STRICT_META, "harness_sha"):
         meta[key] = {
             "baseline": baseline.get(key),
             "candidate": candidate.get(key),
             "same": baseline.get(key) == candidate.get(key),
+            "gate": key in _STRICT_META,
         }
 
     scores: dict[str, Any] = {}
@@ -241,26 +294,16 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     if has_canary:
         details[CANARY] = _flips(b_canary, c_canary)
 
-    # The fabrication check only exists for the unanswerable question of each
-    # language, so those are the items a judge fix is allowed to move.
+    # "Scored correct" on an unanswerable question is what the refusal check decides.
     fabricated_before = sorted(k for k, v in b_pipe.items() if v["unanswerable"] and v["correct"])
     fabricated_after = sorted(k for k, v in c_pipe.items() if v["unanswerable"] and v["correct"])
-    allowed = set(fabricated_before) ^ set(fabricated_after)
-    unexpected = [
-        item
-        for group in ("tools", "context_recall")
-        for item in details[group]["gained"] + details[group]["lost"]
-    ]
-    unexpected += [
-        item
-        for item in details["pipeline"]["gained"] + details["pipeline"]["lost"]
-        if item not in allowed
-    ]
 
-    # Canary answers are about fictional entities, so any movement there is the
-    # model's doing: a pass flip, and equally an answer that starts inventing
-    # details while its pass verdict stays the same (it already failed).
+    # Canary: besides pass flips, an answer that starts inventing details while
+    # its pass verdict stays the same (it already failed) is a change too.
     canary: dict[str, Any] | None = None
+    changed: dict[str, list[str]] = {
+        name: flips["gained"] + flips["lost"] for name, flips in details.items()
+    }
     if has_canary:
         shared = sorted(set(b_canary) & set(c_canary))
         newly = [
@@ -277,7 +320,20 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
                 "no_longer_hallucinated": cleared,
             }
         }
-        unexpected += details[CANARY]["gained"] + details[CANARY]["lost"] + newly
+        changed[CANARY] = changed[CANARY] + newly
+
+    # Attribution (the rule in the module docstring). With an identical harness
+    # the judge did not change, so nothing is excused.
+    judge_may_differ = harness["state"] != "identical"
+    excused: list[str] = []
+    unexpected: list[str] = []
+    for name, items in changed.items():
+        before, after = pairs[name]
+        for item in items:
+            explained = judge_may_differ and _judge_explainable(
+                name, before.get(item), after.get(item)
+            )
+            (excused if explained else unexpected).append(item)
 
     # An item on one side only is not a flip — it is a hole in the coverage. A
     # shorter eval set, a group that failed to run and a dropped control fact all
@@ -324,7 +380,7 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     }
 
     verdict = "comparable"
-    if any(not m["same"] for m in meta.values()) or groups_missing:
+    if any(m["gate"] and not m["same"] for m in meta.values()) or groups_missing:
         verdict = "not-comparable"
     elif unexpected or partial:
         verdict = "suspicious"
@@ -334,6 +390,8 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "labels": {"baseline": baseline.get("label"), "candidate": candidate.get("label")},
         "meta": meta,
+        "harness": harness,
+        "attribution_rule": HARNESS_RULE[harness["state"]],
         "scores": scores,
         "flips": details,
         "fabricated": {"before": fabricated_before, "after": fabricated_after},
@@ -341,6 +399,7 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
             name: counts for name in group_names if (counts := _run_counts(*pairs[name]))
         },
         "canary": canary,
+        "excused_changes": sorted(set(excused)),
         "unexpected_changes": sorted(set(unexpected)),
         "coverage": coverage,
         "missing_items": holes,
@@ -384,7 +443,10 @@ def _render(diff: dict[str, Any]) -> str:
     ]
     for key, val in diff["meta"].items():
         same = "yes" if val["same"] else "**no**"
+        if not val["gate"]:
+            same += " (reported, not a gate)"
         lines.append(f"| `{key}` | {val['baseline']} | {val['candidate']} | {same} |")
+    lines += ["", f"Attribution rule — {diff['attribution_rule']}."]
 
     lines += ["", "## Scores", "", "| group | baseline | candidate | delta |", "|---|---|---|---|"]
     for name, row in diff["scores"].items():
@@ -437,13 +499,24 @@ def _render(diff: dict[str, Any]) -> str:
         lines += [f"  - newly hallucinated: {item}" for item in hall["newly_hallucinated"]]
         lines += [f"  - no longer hallucinated: {item}" for item in hall["no_longer_hallucinated"]]
 
+    if diff["excused_changes"]:
+        lines += [
+            "",
+            "## Changes attributable to the judge",
+            "",
+            f"{diff['attribution_rule'][0].upper()}{diff['attribution_rule'][1:]}. "
+            "These are unanswerable items whose refusal verdict changed:",
+            "",
+        ]
+        lines += [f"- {item}" for item in diff["excused_changes"]]
+
     if diff["unexpected_changes"]:
         lines += [
             "",
             "## Unexpected changes",
             "",
-            "These items moved although a judge fix has no business touching them — "
-            "tool-call structure, control facts and canary answers are judged by different code:",
+            f"{diff['attribution_rule'][0].upper()}{diff['attribution_rule'][1:]}. "
+            "These items moved and the judge does not explain it:",
             "",
         ]
         lines += [f"- {item}" for item in diff["unexpected_changes"]]
@@ -481,16 +554,19 @@ def _render(diff: dict[str, Any]) -> str:
     lines += ["", "## Verdict", ""]
     verdict = diff["verdict"]
     if verdict == "comparable":
-        lines.append("Comparable: environment matches and every flip is explained by the judge.")
+        lines.append(
+            f"Comparable: model and settings match, the item sets match, and no change is "
+            f"left unexplained ({diff['attribution_rule']})."
+        )
     elif verdict == "suspicious":
         lines.append(
-            "Suspicious: flips outside the judge's reach, or items present on one side "
-            "only — attribute them before publishing."
+            f"Suspicious: changes the judge does not explain ({diff['attribution_rule']}), "
+            "or items present on one side only — attribute them before publishing."
         )
     else:
         lines.append(
-            "Not comparable: model, context window or harness SHA differ, or a group "
-            "of the baseline has no results in the candidate; this is a different series."
+            "Not comparable: model or settings differ, or a group of the baseline has "
+            "no results in the candidate; this is a different series."
         )
     return "\n".join(lines) + "\n"
 

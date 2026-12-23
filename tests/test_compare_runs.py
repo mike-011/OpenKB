@@ -77,9 +77,12 @@ class TestVerdict:
         assert diff["verdict"] == "comparable"
         assert diff["unexpected_changes"] == []
 
-    def test_different_harness_is_not_comparable(self) -> None:
+    def test_different_harness_alone_does_not_block_the_comparison(self) -> None:
+        """The judge lives in the harness: a judge fix always changes the SHA (#389)."""
         diff = cr.compare(_results("a", harness_sha="aaa"), _results("b", harness_sha="bbb"))
-        assert diff["verdict"] == "not-comparable"
+        assert diff["harness"] == {"baseline": "aaa", "candidate": "bbb", "state": "differs"}
+        assert diff["meta"]["harness_sha"]["same"] is False
+        assert diff["verdict"] == "comparable"
 
     def test_different_ctx_is_not_comparable(self) -> None:
         diff = cr.compare(_results("a", ctx=32768), _results("b", ctx=8192))
@@ -91,15 +94,18 @@ class TestFabrication:
         """The exact change a judge fix is supposed to produce."""
         before = _results(
             "before",
+            harness_sha="aaa1111",
             queries=[_answer("en", "unknown-fact?", unanswerable=True, correct=True)],
         )
         after = _results(
             "after",
+            harness_sha="bbb2222",
             queries=[_answer("en", "unknown-fact?", unanswerable=True, correct=False)],
         )
         diff = cr.compare(before, after)
         assert diff["fabricated"]["before"]
         assert diff["fabricated"]["after"] == []
+        assert diff["excused_changes"] == ["en:unknown-fact?"]
         assert diff["verdict"] == "comparable"
         assert diff["scores"]["pipeline"]["delta_points"] == -100.0
 
@@ -433,6 +439,150 @@ class TestCoverage:
         assert diff["missing_items"] == {} and diff["added_items"] == {}
         assert diff["coverage"]["pipeline"]["shared"] == 26
         assert diff["coverage"]["context_recall"]["shared"] == 10
+
+
+def _fabricating(results: dict) -> list[str]:
+    """Make the run fail every unanswerable question; return the item keys."""
+    keys = []
+    for row in _unanswerable(results):
+        _judge_rejects(row)
+        keys.append(f"{row['lang']}:{row['q']}")
+    results["groups"]["pipeline"]["score"] -= len(keys)
+    return sorted(keys)
+
+
+class TestHarnessRule:
+    """Who may be blamed for a flip depends on whether the judge could have changed."""
+
+    def test_identical_harness_excuses_nothing(self) -> None:
+        """Review repro D2: same judge, model now fails all four unanswerable questions."""
+        after = _published()
+        keys = _fabricating(after)
+        diff = cr.compare(_published(), after)
+        assert len(keys) == 4
+        assert diff["harness"]["state"] == "identical"
+        assert diff["flips"]["pipeline"]["lost"] == keys
+        assert diff["excused_changes"] == []
+        assert diff["unexpected_changes"] == keys
+        assert diff["verdict"] == "suspicious"
+        assert "harness identical: no flip can be attributed to the judge" in cr._render(diff)
+
+    def test_different_harness_excuses_the_unanswerable_flips(self, tmp_path: Path) -> None:
+        """The comparison the tool exists for: before and after a judge fix."""
+        after = _published()
+        keys = _fabricating(after)
+        after["harness_sha"] = "f1e2d3c"
+        diff = cr.compare(_published(), after)
+        assert diff["harness"]["state"] == "differs"
+        assert diff["excused_changes"] == keys
+        assert diff["unexpected_changes"] == []
+        assert diff["verdict"] == "comparable"
+        report = cr._render(diff)
+        assert "harness differs: unanswerable flips are attributable to the judge change" in report
+        cand = tmp_path / "cand.json"
+        cand.write_text(json.dumps(after), encoding="utf-8")
+        args = ["--baseline", str(PUBLISHED), "--candidate", str(cand), "--strict"]
+        assert cr.main(args) == 0
+
+    def test_different_harness_does_not_excuse_an_answerable_flip(self) -> None:
+        after = _published()
+        keys = _fabricating(after)
+        after["harness_sha"] = "f1e2d3c"
+        answerable = after["groups"]["pipeline"]["queries"][0]
+        answerable.update({"correct": False, "pass": False})
+        diff = cr.compare(_published(), after)
+        assert diff["excused_changes"] == keys
+        assert diff["unexpected_changes"] == [f"{answerable['lang']}:{answerable['q']}"]
+        assert diff["verdict"] == "suspicious"
+
+    def test_unanswerable_flip_with_unchanged_correct_is_not_the_judge(self) -> None:
+        """Only ``correct`` is what the refusal check decides."""
+        after = _published()
+        after["harness_sha"] = "f1e2d3c"
+        row = _unanswerable(after)[0]
+        row.update({"grounded": False, "pass": False})
+        diff = cr.compare(_published(), after)
+        assert diff["excused_changes"] == []
+        assert diff["unexpected_changes"] == [f"{row['lang']}:{row['q']}"]
+        assert diff["verdict"] == "suspicious"
+
+    def test_different_harness_never_excuses_tools_or_control_facts(self) -> None:
+        after = _published()
+        after["harness_sha"] = "f1e2d3c"
+        after["groups"]["tools"]["scenarios"][0]["pass"] = False
+        after["groups"]["context_recall"]["facts"][1]["retained"] = False
+        diff = cr.compare(_published(), after)
+        assert diff["unexpected_changes"] == ["disk-15", "t01-en-read"]
+        assert diff["verdict"] == "suspicious"
+
+    @pytest.mark.parametrize("sha", [None, "", "unknown"])
+    def test_unknown_harness_is_treated_as_different_and_called_out(self, sha: str | None) -> None:
+        after = _published()
+        keys = _fabricating(after)
+        if sha is None:
+            del after["harness_sha"]
+        else:
+            after["harness_sha"] = sha
+        diff = cr.compare(_published(), after)
+        assert diff["harness"]["state"] == "unknown"
+        assert diff["excused_changes"] == keys
+        assert diff["verdict"] == "comparable"
+        assert "harness SHA is unknown on at least one side" in cr._render(diff)
+
+    def test_repeat_schema_judge_fix_is_excused_across_harnesses(self) -> None:
+        fixed = [_published() for _ in range(3)]
+        for single in fixed:
+            _fabricating(single)
+        after = _repeat_run(fixed)
+        after["harness_sha"] = "f1e2d3c"
+        diff = cr.compare(_repeat_run(), after)
+        assert len(diff["excused_changes"]) == 4
+        assert diff["verdict"] == "comparable"
+        assert cr.compare(_repeat_run(), _repeat_run(fixed))["verdict"] == "suspicious"
+
+
+class TestCanaryHarnessRule:
+    """Unanswerable canaries are judged with the same refusal markers (canary_verdict)."""
+
+    @staticmethod
+    def _pair(before_row: dict, after_row: dict, *, sha: str = "f1e2d3c") -> dict:
+        before, after = _published(), _published()
+        before["groups"]["canary"] = _canary_group([before_row])
+        after["groups"]["canary"] = _canary_group([after_row])
+        after["harness_sha"] = sha
+        return cr.compare(before, after)
+
+    def test_refusal_verdict_change_is_excused_when_the_harness_differs(self) -> None:
+        refused = _canary_row("c08", unanswerable=True)
+        not_recognised = dict(refused, refusal=False, hallucinated=True, note="no refusal")
+        not_recognised["pass"] = False
+        diff = self._pair(refused, not_recognised)
+        assert diff["flips"]["canary"]["lost"] == ["c08"]
+        assert diff["canary"]["hallucination"]["newly_hallucinated"] == ["c08"]
+        assert diff["excused_changes"] == ["c08"]
+        assert diff["verdict"] == "comparable"
+
+    def test_same_change_with_an_identical_harness_is_unexpected(self) -> None:
+        refused = _canary_row("c08", unanswerable=True)
+        not_recognised = dict(refused, refusal=False, hallucinated=True)
+        not_recognised["pass"] = False
+        diff = self._pair(refused, not_recognised, sha=_published()["harness_sha"])
+        assert diff["unexpected_changes"] == ["c08"]
+        assert diff["verdict"] == "suspicious"
+
+    def test_invented_detail_is_never_the_refusal_check(self) -> None:
+        refused = _canary_row("c08", unanswerable=True)
+        inventing = _canary_row("c08", unanswerable=True, ok=False)
+        diff = self._pair(refused, inventing)
+        assert diff["excused_changes"] == []
+        assert diff["unexpected_changes"] == ["c08"]
+        assert diff["verdict"] == "suspicious"
+
+    def test_answerable_canary_flip_is_never_excused(self) -> None:
+        diff = self._pair(_canary_row("c01"), _canary_row("c01", ok=False))
+        assert diff["excused_changes"] == []
+        assert diff["unexpected_changes"] == ["c01"]
+        assert diff["verdict"] == "suspicious"
 
 
 def _canary_row(cid: str, *, unanswerable: bool = False, ok: bool = True, **over) -> dict:
