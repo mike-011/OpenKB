@@ -1357,3 +1357,164 @@ def test_notify_workflow_watches_the_board_watcher_and_passes_its_identity():
     assert data["permissions"] == {"contents": "read", "actions": "read"}
     watcher = yaml.safe_load((_WORKFLOW.parent / "board-watch.yml").read_text(encoding="utf-8"))
     assert watcher["name"] in tn.TRANSITION_ONLY_WORKFLOWS
+
+
+# --------------------------- a real tag run is a release build again (#389)
+#
+# is_release_ref accepts only refs/tags/v... (#251: a BRANCH named v1 must
+# never be labelled PROD), but for a workflow_run the workflow can only pass
+# head_branch -- the BARE tag name -- so a real release run was labelled DEV
+# with the dev URL. The payload does not say whether head_branch was a tag,
+# so the script asks the repository: the tag must exist, point at the run's
+# head commit, and no branch of that name may exist.
+
+_TAG_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+_OTHER_SHA = "ffffffffffffffffffffffffffffffffffffffff"
+_REPO = "example-org/example-repo"
+
+
+def _refs(**paths):
+    """Fake fetcher over ``{path suffix: (status, body)}``; unknown -> 404."""
+    calls: list[str] = []
+
+    def fetch(path):
+        calls.append(path)
+        prefix = f"/repos/{_REPO}/git/"
+        assert path.startswith(prefix), path
+        return paths.get(path[len(prefix) :].replace("/", "_").replace(".", "_"), (404, None))
+
+    fetch.calls = calls  # type: ignore[attr-defined]
+    return fetch
+
+
+def _tag_ref(name, sha, kind="commit"):
+    return (200, {"ref": f"refs/tags/{name}", "object": {"type": kind, "sha": sha}})
+
+
+def _label(ref, fetch, event="push", sha=_TAG_SHA):
+    resolved = tn.resolve_release_ref(ref, sha, event, _REPO, fetch)
+    return tn.resolve_environment(resolved, NEUTRAL_DEV_URL, NEUTRAL_PROD_URL)[0]
+
+
+def test_tag_run_with_the_tag_at_the_head_commit_is_prod():
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _TAG_SHA))
+    assert tn.resolve_release_ref("v0.6.0", _TAG_SHA, "push", _REPO, fetch) == "refs/tags/v0.6.0"
+    assert _label("v0.6.0", fetch) == "PROD"
+    assert fetch.calls[:2] == [
+        f"/repos/{_REPO}/git/ref/tags/v0.6.0",
+        f"/repos/{_REPO}/git/ref/heads/v0.6.0",
+    ]
+
+
+def test_annotated_tag_is_peeled_to_its_commit():
+    fetch = _refs(
+        ref_tags_v0_6_0=_tag_ref("v0.6.0", "7a9c0000000000000000000000000000000000aa", "tag"),
+        tags_7a9c0000000000000000000000000000000000aa=(
+            200,
+            {"object": {"type": "commit", "sha": _TAG_SHA}},
+        ),
+    )
+    assert _label("v0.6.0", fetch) == "PROD"
+
+
+def test_branch_named_like_a_version_is_dev(capsys):
+    # #251 stays closed: a branch v1 with no tag v1 is never a release.
+    fetch = _refs(ref_heads_v1=(200, {"ref": "refs/heads/v1"}))
+    assert tn.resolve_release_ref("v1", _TAG_SHA, "push", _REPO, fetch) == "v1"
+    assert _label("v1", fetch) == "DEV"
+
+
+def test_tag_that_points_elsewhere_is_dev(capsys):
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _OTHER_SHA))
+    assert _label("v0.6.0", fetch) == "DEV"
+    assert "labelling DEV" in capsys.readouterr().out
+
+
+def test_tag_and_branch_of_the_same_name_is_dev(capsys):
+    # Ambiguous: the run may have come from the branch. Never guess.
+    fetch = _refs(
+        ref_tags_v1=_tag_ref("v1", _TAG_SHA),
+        ref_heads_v1=(200, {"ref": "refs/heads/v1"}),
+    )
+    assert _label("v1", fetch) == "DEV"
+    assert "labelling DEV" in capsys.readouterr().out
+
+
+def test_release_check_api_error_is_dev_with_a_log_line(capsys):
+    for broken in ((500, None), (0, None), (403, None)):
+        fetch = _refs(ref_tags_v0_6_0=broken)
+        assert _label("v0.6.0", fetch) == "DEV"
+        out = capsys.readouterr().out
+        assert "::warning::" in out
+        assert "labelling DEV" in out
+    # the branch lookup failing is just as unverified
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _TAG_SHA), ref_heads_v0_6_0=(502, None))
+    assert _label("v0.6.0", fetch) == "DEV"
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_release_check_rejects_a_prefix_match_and_malformed_bodies():
+    for body in (
+        {"ref": "refs/tags/v0.6.0-rc1", "object": {"type": "commit", "sha": _TAG_SHA}},
+        [{"ref": "refs/tags/v0.6.0", "object": {"type": "commit", "sha": _TAG_SHA}}],
+        {"ref": "refs/tags/v0.6.0"},
+        None,
+    ):
+        assert _label("v0.6.0", _refs(ref_tags_v0_6_0=(200, body))) == "DEV"
+
+
+def test_release_check_never_trusts_pull_request_runs():
+    # head_branch of a pull_request run is the PR author's branch name (forks
+    # included) and its head commit can be the tagged one.
+    fetch = _refs(ref_tags_v0_6_0=_tag_ref("v0.6.0", _TAG_SHA))
+    for event in ("pull_request", "pull_request_target", "schedule", ""):
+        assert _label("v0.6.0", fetch, event=event) == "DEV", event
+    assert fetch.calls == []
+
+
+def test_release_check_costs_nothing_for_ordinary_refs():
+    fetch = _refs()
+    for ref in (
+        "main",
+        "dev",
+        "feature/v1",
+        "versioning",
+        "refs/heads/v1",
+        "refs/pull/7/merge",
+        "",
+    ):
+        assert tn.resolve_release_ref(ref, _TAG_SHA, "push", _REPO, fetch) == ref
+    # an already qualified tag ref needs no lookup either (dispatch on a tag)
+    assert _label("refs/tags/v0.6.0", fetch) == "PROD"
+    assert _label("v0.6.0", fetch, sha="") == "DEV"  # no head commit to compare
+    assert fetch.calls == []
+
+
+def test_main_labels_a_real_tag_run_prod(monkeypatch):
+    sent: list[dict] = []
+    _wire_main(monkeypatch, sent, BUILD_EVENT="push", BUILD_REF="v0.6.0", HEAD_SHA=_TAG_SHA)
+    monkeypatch.setenv("TELEGRAM_PROD_URL", NEUTRAL_PROD_URL)
+    monkeypatch.setattr(tn, "fetch_branch_protected", lambda repo, branch, token: False)
+    seen: list[tuple[str, str]] = []
+
+    def fake_status_json(path, token):
+        seen.append((path, token))
+        if path.endswith("/git/ref/tags/v0.6.0"):
+            return _tag_ref("v0.6.0", _TAG_SHA)
+        return (404, None)
+
+    monkeypatch.setattr(tn, "github_status_json", fake_status_json)
+    assert tn.main([]) == 0
+    assert f"PROD: {NEUTRAL_PROD_URL}" in sent[0]["text"]
+    assert [token for _path, token in seen] == ["fake-token", "fake-token"]
+
+
+def test_main_labels_a_version_named_branch_run_dev(monkeypatch):
+    sent: list[dict] = []
+    _wire_main(monkeypatch, sent, BUILD_EVENT="push", BUILD_REF="v1", HEAD_SHA=_TAG_SHA)
+    monkeypatch.setenv("TELEGRAM_PROD_URL", NEUTRAL_PROD_URL)
+    monkeypatch.setattr(tn, "fetch_branch_protected", lambda repo, branch, token: False)
+    monkeypatch.setattr(tn, "github_status_json", lambda path, token: (404, None))
+    assert tn.main([]) == 0
+    assert f"DEV: {NEUTRAL_DEV_URL}" in sent[0]["text"]
+    assert "PROD" not in sent[0]["text"]

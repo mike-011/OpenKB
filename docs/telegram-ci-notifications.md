@@ -98,6 +98,20 @@ both come from the same run payload.)
     prod secret was deliberately deleted (there is no v0.6.0 release yet), so
     the PROD branch is currently impossible to trigger — every run prints
     `DEV`. Gate lives in `resolve_environment()` / `is_release_ref()`.
+    **Tag runs (#389):** for a `workflow_run` the workflow can only pass
+    `head_branch`, which is the *bare* tag name (`v0.6.0`) even for a run on
+    a tag, and the payload does not say whether it was a tag or a branch.
+    `resolve_release_ref()` therefore proves a bare `v<digit>…` name against
+    the repository before it counts — all three must hold: the tag exists
+    (`GET …/git/ref/tags/<name>`, exact match), it points at the run's head
+    commit (annotated tags are peeled), and **no branch of that name exists**
+    (`GET …/git/ref/heads/<name>` → 404). Only `push`, `workflow_dispatch`
+    and `release` runs are considered (a pull-request run's `head_branch` is
+    the author's branch name). Anything unproven — no tag, tag elsewhere, a
+    same-named branch, any lookup error — stays `DEV` with one
+    `release check: …; labelling DEV` log line. The lookups use the job's
+    read-only token (`contents: read`) and are skipped entirely for ordinary
+    branch names and while no prod URL secret exists;
   The addresses are private: never read into the repo, never printed —
   logs and dry-run output mask them as `<ENV URL masked …>`
   (`test_printed_output_masks_env_url_while_payload_carries_it` asserts that
