@@ -2,10 +2,14 @@ name: Board watch
 
 # Deterministic watcher for the owner's Projects v2 board (user mike-011,
 # project #6) -- zero LLM (owner spec, #122). Every 15 minutes (owner
-# decision) plus manual workflow_dispatch runs it takes a GraphQL snapshot of
-# the board, diffs it against the previous snapshot and posts ONE Telegram
-# HTML message per moved item (the Status single-select only; title = the
-# hyperlink, one color emoji per column read from the board):
+# decision) an EXTERNAL trigger -- a 15-minute cron on an owner-side machine
+# running `gh workflow run` (details: docs/task-events-notify.md) --
+# dispatches one run through workflow_dispatch; the `schedule` below is only
+# the best-effort backup igniter (GitHub drops some scheduled ticks). Every
+# run takes a GraphQL snapshot of the board, diffs it against the previous
+# snapshot and posts ONE Telegram HTML message per moved item (the Status
+# single-select only; title = the hyperlink, one color emoji per column read
+# from the board):
 #
 #   🔀 Status change:
 #   <a href="<html_url>">#<N> <title></a>
@@ -45,9 +49,10 @@ permissions:
 
 # No overlapping runs and no queue pile-up (owner request): the single group
 # serializes every tick, and GitHub keeps at most one pending run per group
-# (a newer pending tick replaces the older pending one). Never cancel an
-# in-progress watcher -- a cancelled run would skip a diff window and every
-# move inside it.
+# (a newer pending tick replaces the older pending one). A tick is one short
+# snapshot job (no sleeping steps hold the group), so a manual dispatch waits
+# at most one short run. Never cancel an in-progress watcher -- a cancelled
+# run would skip a diff window and every move inside it.
 concurrency:
   group: board-watch
   cancel-in-progress: false
@@ -98,35 +103,3 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/state_repo.py save
-
-  # Self-perpetuating tick chain (owner-approved Plan A, #122): GitHub's
-  # `schedule` trigger chronically drops ticks ("some queued jobs may be
-  # dropped"), so every run dispatches its successor ITSELF via
-  # workflow_dispatch (the GITHUB_TOKEN exception that still creates runs).
-  # scripts/chain_next.py skips the dispatch when another chain is already
-  # rolling (no doubling). `schedule` above stays as the best-effort backup
-  # igniter: if the chain ever dies, a dropped-but-lucky tick revives it.
-  chain:
-    name: Chain next tick
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4 (pinned)
-      - name: Wait for the next tick slot
-        run: sleep 840
-      - name: Dispatch the successor run unless another chain is rolling
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          set -o pipefail
-          gh run list -R "$GITHUB_REPOSITORY" --workflow board-watch.yml --limit 10 --json databaseId,status > /tmp/chain-runs.json
-          if python3 scripts/chain_next.py < /tmp/chain-runs.json; then
-            gh workflow run board-watch.yml -R "$GITHUB_REPOSITORY" --ref main
-            echo "successor dispatched"
-          else
-            echo "another board-watch run is active — skipping dispatch (no doubling)"
-          fi
