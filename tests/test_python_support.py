@@ -90,3 +90,16 @@ def test_ci_runs_the_lowest_and_highest_supported_versions():
     matrix = workflow["jobs"]["python-versions"]["strategy"]["matrix"]["python-version"]
     assert versions[0] in matrix and versions[-1] in matrix
     assert set(matrix) <= set(versions), "CI must only test declared versions"
+
+
+def test_e2e_job_pins_a_supported_interpreter():
+    """web-e2e installs the wheel with the runner's `python3`; the runner default
+    can be newer than the upper bound, so the job must choose a version."""
+    ci = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    steps = yaml.safe_load(ci.read_text(encoding="utf-8"))["jobs"]["web-e2e"]["steps"]
+    pinned = [
+        step["with"]["python-version"]
+        for step in steps
+        if step.get("uses", "").startswith("actions/setup-python@")
+    ]
+    assert pinned and set(pinned) <= set(_declared_versions())
