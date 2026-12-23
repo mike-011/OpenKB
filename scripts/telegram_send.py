@@ -5,7 +5,9 @@ Stdlib only. The request URL carries the bot token -- it is never printed.
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +19,13 @@ TELEGRAM_API = "https://api.telegram.org"
 SEND_ATTEMPTS = 3
 SEND_BACKOFF_SECONDS = 2.0
 RETRY_AFTER_CAP = 120.0
+
+# Raised RAW by urlopen()/read() once the request is on the wire (#389):
+# urllib wraps only connect/request errors into URLError, so a read timeout
+# or a dropped connection while waiting for the answer arrives as one of
+# these. Transient, same bounded policy as a network error. ``socket.timeout``
+# is ``TimeoutError`` itself on Python 3.10+; listed for the reader.
+TRANSIENT_ERRORS = (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException)
 
 
 def _parse_retry_after(raw: str) -> float | None:
@@ -61,6 +70,14 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
     state around that boundary (``task_events.deliver_messages``). ``opener`` /
     ``sleep`` are test seams (production: urllib, time.sleep).
 
+    Timeouts and dropped connections (``TRANSIENT_ERRORS``, #389) are retried
+    the same way. After one of them the message MAY already have been
+    delivered -- only the answer was lost -- so the retry can DUPLICATE it.
+    That is accepted (owner rule: a duplicate is fine, a lost alert is not).
+    What never happens is the reverse: success is returned, and the caller
+    records the message as delivered, only after Telegram answered
+    ``ok: true``.
+
     Dry run: print the payload, send nothing, return ``None``. The request URL
     carries the bot token -- never echo it on failure.
     """
@@ -89,6 +106,11 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
         except urllib.error.URLError as exc:
             if attempt == SEND_ATTEMPTS:
                 raise SystemExit(f"sendMessage failed: {exc.reason}") from None
+            wait(SEND_BACKOFF_SECONDS)
+        except TRANSIENT_ERRORS as exc:
+            if attempt == SEND_ATTEMPTS:
+                kind = type(exc).__name__
+                raise SystemExit(f"sendMessage failed: {kind} (delivery unconfirmed)") from None
             wait(SEND_BACKOFF_SECONDS)
         else:
             if not body.get("ok"):

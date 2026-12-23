@@ -182,6 +182,16 @@ immediately without retries. When the attempts run out, the run ends red
 with the per-message state already saved — the next tick (≤ 15 min later)
 resumes the batch at the first undelivered message.
 
+A **read timeout or a dropped connection** while waiting for Telegram's
+answer (`TimeoutError`, `ConnectionError`, `http.client.HTTPException` —
+raised raw, not as `URLError`) is transient under the same policy (#389):
+2 s, then the next attempt, three attempts in all. After such an error the
+message **may already have been delivered** and only the answer was lost, so
+the retry — or the next tick — can deliver it a second time. That duplicate
+is accepted on purpose: a repeated alert is harmless, a lost one is not. The
+reverse never happens — a message is recorded as delivered only after
+Telegram answered `ok: true`.
+
 ## Inactivity guard
 
 GitHub automatically disables **scheduled** workflows when a public repo sees

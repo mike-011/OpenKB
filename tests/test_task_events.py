@@ -44,9 +44,11 @@ fictional domains, LAN 192.168.0.x) -- never this repo's real infrastructure.
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import io
 import json
+import socket
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -1315,3 +1317,117 @@ def test_format_idle_warning_is_pure_in_today():
     on_day = te.format_idle_warning(last, date(2026, 12, 23))
     assert before.endswith("Scheduled ticks stop on 2026-12-23")
     assert "have been disabled since 2026-12-23" in on_day
+
+
+# --- a read timeout is transient too (#389) ---------------------------------
+
+
+class _ReadFails:
+    """A response that connects fine and fails while the body is read."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def read(self):
+        raise self.error
+
+
+_TRANSIENT_SEND_ERRORS = [
+    TimeoutError("The read operation timed out"),
+    socket.timeout("timed out"),
+    ConnectionResetError(104, "Connection reset by peer"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+    http.client.IncompleteRead(b""),
+]
+
+
+@pytest.mark.parametrize("error", _TRANSIENT_SEND_ERRORS, ids=lambda e: type(e).__name__)
+def test_send_message_retries_an_error_raised_while_sending(error):
+    # urlopen wraps only connect/request errors into URLError; a timeout or a
+    # dropped connection while waiting for the response arrives raw and used
+    # to end the send after ONE attempt.
+    opener = _FakeOpener(error, OK_BODY)
+    waits: list[float] = []
+    body = te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert body["result"]["message_id"] == 42
+    assert len(opener.calls) == 2
+    assert waits == [te.SEND_BACKOFF_SECONDS]
+
+
+@pytest.mark.parametrize("error", _TRANSIENT_SEND_ERRORS, ids=lambda e: type(e).__name__)
+def test_send_message_retries_an_error_raised_while_reading_the_response(error):
+    queue: list = [_ReadFails(error), io.BytesIO(OK_BODY)]
+    calls: list = []
+
+    def opener(request, timeout=None):
+        calls.append(request)
+        return queue.pop(0)
+
+    waits: list[float] = []
+    body = te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert body["ok"] is True
+    assert len(calls) == 2
+    assert waits == [te.SEND_BACKOFF_SECONDS]
+
+
+def test_send_message_persistent_timeout_gives_up_bounded_and_keeps_the_token_out():
+    opener = _FakeOpener(*[TimeoutError("timed out") for _ in range(te.SEND_ATTEMPTS)])
+    waits: list[float] = []
+    with pytest.raises(SystemExit) as excinfo:
+        te.send_message(BOT_TOKEN, {"text": "hi"}, opener=opener, sleep=waits.append)
+    assert len(opener.calls) == te.SEND_ATTEMPTS
+    assert waits == [te.SEND_BACKOFF_SECONDS] * (te.SEND_ATTEMPTS - 1)
+    message = str(excinfo.value)
+    assert "sendMessage failed: TimeoutError" in message
+    assert "delivery unconfirmed" in message
+    assert BOT_TOKEN not in message
+
+
+def test_timeout_after_delivery_duplicates_but_never_records_unconfirmed():
+    # After a timeout the message MAY have reached Telegram. The retry can
+    # then duplicate it -- accepted (owner rule: a duplicate is fine, a loss
+    # is not) -- and the state advances only on a confirmed ``ok: true``.
+    delivered: list[str] = []
+    recorded: list[str] = []
+
+    class _LostAnswerOnce:
+        def __init__(self):
+            self.lost = False
+
+        def __call__(self, request, timeout=None):
+            delivered.append(json.loads(request.data)["text"])  # Telegram got it
+            if not self.lost:
+                self.lost = True
+                raise TimeoutError("The read operation timed out")
+            return io.BytesIO(OK_BODY)
+
+    opener = _LostAnswerOnce()
+
+    def send(text):
+        te.send_message("fake-token", {"text": text}, opener=opener, sleep=lambda _s: None)
+
+    te.deliver_messages(
+        [{"text": "one", "state": "after-one"}, {"text": "two", "state": "after-two"}],
+        send,
+        recorded.append,
+    )
+    assert delivered == ["one", "one", "two"]  # one duplicate, nothing lost
+    assert recorded == ["after-one", "after-two"]
+
+
+def test_unconfirmed_send_is_never_recorded_as_delivered():
+    recorded: list[str] = []
+    opener = _FakeOpener(*[TimeoutError("timed out") for _ in range(te.SEND_ATTEMPTS)])
+
+    def send(text):
+        te.send_message("fake-token", {"text": text}, opener=opener, sleep=lambda _s: None)
+
+    with pytest.raises(SystemExit):
+        te.deliver_messages([{"text": "one", "state": "after-one"}], send, recorded.append)
+    assert recorded == []
