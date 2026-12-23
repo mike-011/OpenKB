@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 import pytest
 import yaml
@@ -118,7 +119,10 @@ class TestAnswerCitesBoundaries:
 class TestNormalizeFacts:
     def test_mask_endpoint_rewrites_lan(self):
         assert ms.mask_endpoint("http://192.168.0.77:8081") == "http://192.168.0.203:8081"
-        assert ms.mask_endpoint("https://ollama.com") == "https://ollama.com"
+        # Re-contracted for #235: hostnames passing through was the buggy
+        # contract — a hostname is an infrastructure identifier (rule #77),
+        # so every endpoint host is now rewritten to the placeholder.
+        assert ms.mask_endpoint("https://ollama.com") == "https://192.168.0.203"
 
     def test_units_dates_times_canonical(self):
         toks = ms.normalize_tokens(
@@ -779,3 +783,131 @@ class TestCtxApplication:
         assert "32768 (requested)" in report
         assert "ctx: applied (num_ctx=32768)" in report
         assert report.count("ctx: not applied") == 2
+
+
+class TestMaskEndpoint:
+    def test_masks_rfc1918_blocks(self):
+        # #235: 10/8 and 172.16/12 passed through unmasked.
+        ten = "http://10.0.0.1:8080"  # lan-pool-exempt
+        assert ms.mask_endpoint(ten) == "http://192.168.0.203:8080"
+        private = "http://172.16.0.1:9000"  # lan-pool-exempt
+        assert ms.mask_endpoint(private) == "http://192.168.0.203:9000"
+
+    def test_masks_ipv6_endpoint(self):
+        # #235: IPv6 literals passed through unmasked. The input is the RFC
+        # 3849 documentation prefix — a fake, as the pool rule requires.
+        assert ms.mask_endpoint("http://[2001:db8::1]:8080") == "http://192.168.0.203:8080"
+
+    def test_masks_hostname_endpoint(self):
+        # #235: hostnames passed through unmasked (fictional-domain pool
+        # value as the input).
+        assert ms.mask_endpoint("http://noname099.xyz:11434") == "http://192.168.0.203:11434"
+
+    def test_strips_url_credentials(self):
+        # #235: URL logins/passwords passed through unmasked.
+        masked = ms.mask_endpoint("https://testuser:***@noname099.xyz:8443/v1")
+        assert masked == "https://192.168.0.203:8443/v1"
+        assert "testuser" not in masked
+        assert "testpass" not in masked
+        assert ms.mask_endpoint(masked) == masked  # idempotent
+
+    def test_malformed_authority_is_masked_whole(self):
+        assert ms.mask_endpoint("http://noname099.xyz:badport/v1") == "http://192.168.0.203/v1"
+
+    def test_masks_bare_addresses_in_prose(self):
+        masked = ms.mask_endpoint("мониторинг на 10.0.0.1 слушает fd00::1")  # lan-pool-exempt
+        assert "10.0.0.1" not in masked  # lan-pool-exempt
+        assert "fd00::1" not in masked
+        assert masked.count("192.168.0.203") == 2
+
+
+class TestMaskStored:
+    def test_scrubs_every_stored_string_recursively(self):
+        stored = {
+            "add_log_excerpt": "POST http://10.0.0.1:8080/v1 refused",  # lan-pool-exempt
+            "queries": [{"answer_excerpt": "сервер 192.168.0.137 и fd00::1", "q": "demo?"}],
+            "score": 3,
+            "latency_s": 1.5,
+        }
+        out = ms.mask_stored(stored)
+        assert out["add_log_excerpt"] == "POST http://192.168.0.203:8080/v1 refused"
+        excerpt = out["queries"][0]["answer_excerpt"]
+        assert "192.168.0.137" not in excerpt
+        assert "fd00::1" not in excerpt
+        assert excerpt.count("192.168.0.203") == 2
+        assert out["queries"][0]["q"] == "demo?"
+        assert out["score"] == 3
+        assert out["latency_s"] == 1.5
+        # Purity: the caller's structure must not be mutated in place.
+        original = "POST http://10.0.0.1:8080/v1 refused"  # lan-pool-exempt
+        assert stored["add_log_excerpt"] == original
+
+    def test_fixture_prose_survives(self):
+        # Wiki stems, question prose and fixture times are not identifiers
+        # and must pass through the scrub untouched.
+        note = "нет ответа; db-migration-2026-11.md и резервные-копии.md (02:00)"
+        assert ms.mask_stored({"note": note})["note"] == note
+
+
+class TestMainScrubsStoredOutput:
+    def test_results_json_and_report_are_scrubbed(self, tmp_path, monkeypatch):
+        leaky_log = (
+            "upstream http://testuser:***@noname099.xyz:11434/v1 refused at "
+            "10.0.0.1"  # lan-pool-exempt
+        )
+        canned = {
+            "add_ok": True,
+            "add_latency_s": 1.0,
+            "add_log_excerpt": leaky_log,
+            "queries": [
+                {
+                    "q": "demo?",
+                    "lang": "en",
+                    "unanswerable": False,
+                    "grounded": True,
+                    "correct": True,
+                    "pass": True,
+                    "latency_s": 1.0,
+                    "note": "",
+                    "answer_excerpt": "сервер 2001:db8::1 и 192.168.0.137",
+                }
+            ],
+            "score": 1,
+            "total": 1,
+            "context_recall": {"facts": [], "score": 0, "total": 0},
+        }
+        aggregated = ms.aggregate_pipeline_runs([canned])
+        monkeypatch.setattr(ms, "run_pipeline_group", lambda *a, **k: aggregated)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "model_suite.py",
+                "--model",
+                "demo:1b",
+                "--provider",
+                "ollama_chat",
+                "--api-base",
+                "http://10.0.0.1:11434",  # lan-pool-exempt
+                "--label",
+                "demo",
+                "--out",
+                str(tmp_path),
+                "--groups",
+                "pipeline",
+            ],
+        )
+        ms.main()
+        stored = (tmp_path / "demo" / "results.json").read_text()
+        report = (tmp_path / "demo" / "report.md").read_text()
+        for leak in (
+            "10.0.0.1",  # lan-pool-exempt
+            "noname099.xyz",
+            "testuser",
+            "testpass",
+            "2001:db8::1",
+            "192.168.0.137",
+        ):
+            assert leak not in stored
+            assert leak not in report
+        assert "192.168.0.203" in stored

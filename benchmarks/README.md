@@ -106,6 +106,10 @@ the leaderboard table is `docs/local-llm/README.md` — including the
 **Hallucination** column (canary N/M, 0 best; `--groups` defaults to
 `tools,pipeline,context-recall,canary`).
 
+Output hygiene (rule #77): every stored string is scrubbed before writing —
+URL credentials are dropped and hosts/IP literals are rewritten to the
+approved placeholder `192.168.0.203` (`benchmarks.model_suite.mask_endpoint`).
+
 Harness self-tests: `tests/test_model_suite.py` (mocked transport) — including
 one fixture self-check per control fact: a fact that cannot match its own
 source fixture can never be retained (#217) — and `tests/test_canary.py`
