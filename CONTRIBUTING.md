@@ -6,7 +6,7 @@ The repository is public, which means every commit is visible to the entire inte
 
 # Branch model
 
-The repository has three kinds of branches. `main` is stable: it moves only at a release, when we decide that what has accumulated in `dev` is ready to ship. `dev` is the integration branch: all work lands here and meets other work here. Short-lived branches cover a single task — `feat/`, `fix/`, `ci/`, `docs/`, `test/`. They live exactly until the merge and are deleted automatically; there is nothing to clean up by hand.
+The repository has three kinds of branches. `main` is stable: it moves only at a release, when we decide that what has accumulated in `dev` is ready to ship. `dev` is the integration branch: all work lands here and meets other work here. Short-lived branches cover a single task and are prefixed with its [commit type](docs/golden-principles.md#commit-types) — `feat/`, `fix/`, `docs/`, `chore/` and so on. They live exactly until the merge and are deleted automatically; there is nothing to clean up by hand.
 
 The direction is always the same: a task branches off `dev` and returns to `dev`. Nothing reaches `main` directly — only through `dev` at release time.
 
@@ -32,8 +32,7 @@ The body records the current state and every decision settled in the comments. I
 
 Every change brings evidence. Not "done" but "done, here is the proof": which tests were added and how they failed before the fix, what the linter said, which commit had green CI. When tests are impossible, say so explicitly and explain why.
 
-Commits are conventional, one meaning per commit: `feat`, `fix`, `docs`, `ci`, `test`, `chore`, with a scope in parentheses and the ticket referenced in the body. Precisely: the subject reads `type(scope)?: description` — the type being one of `feat`, `fix`, `docs`, `ci`, `test`, `chore`, `style`, `refactor`, `perf`, `build`, `revert`, `bench`, `sec`, `release` — and the message body carries the ticket reference as `Refs #N` (the ticket stays open) or `Fixes #N` (it closes). Both rules are checked mechanically in CI on every pull request (`scripts/commit_lint.py`): a non-conventional subject cannot land anywhere, and a missing ticket reference cannot land anywhere except the dependency pull requests — the one exception from [Dependency updates](#dependency-updates), where the pull request itself is the record.
-
+Commits are conventional, one meaning per commit: the subject reads `type(scope)?: description` and the message body carries `Refs #N` (the ticket stays open) or `Fixes #N` (it closes). The allowed types and where the reference must land are defined once, in [golden principles](docs/golden-principles.md#commit-types). Both rules are checked mechanically in CI on every pull request (`scripts/commit_lint.py`): a non-conventional subject cannot land anywhere, and a missing ticket reference cannot land anywhere except the dependency pull requests — the one exception from [Dependency updates](#dependency-updates), where the pull request itself is the record. The same script runs again on every push to `dev` and `main`, against the commit that actually landed: the squash message is editable in the merge dialog, so keep the `Refs #N` / `Fixes #N` lines in it.
 This applies to every file, README and docs included: a README edit is a change like any other — ticket first, then a branch and a pull request through the usual review. There is no edit small enough to skip the flow; two ticketless README commits with free-form subjects are exactly why the rule is now enforced (see #164).
 
 And last, about honesty. If a check was not run, we say so. Admitting a gap beats passing the desired for the verified.
