@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     # Every merge result is checked on the branch it landed on — `dev` as
-    # much as `main` (#168).
+    # much as `main` (#185).
     branches: ["main", "dev"]
   pull_request:
   workflow_dispatch:
@@ -18,7 +18,7 @@ permissions:
 # letting them pile up and post stale statuses. The group includes the
 # event name (push/PR/dispatch never collide) and, on push, the run id: a
 # merge-result run always runs to completion — each merge is its own CI
-# evidence (#28, #168).
+# evidence (#28, #185).
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.run_id || 'shared' }}
   cancel-in-progress: true
