@@ -61,7 +61,8 @@ both come from the same run payload.)
     removed **repeatedly until none remain** (`fix(test): something (#107)`
     → `fix(test): something`; `foo (#107) (#108)` → `foo`). This is a named
     pattern, not a character count: no other prefix, substring or interior
-    token is ever touched (`strip_pr_suffix()`);
+    token is ever touched (`strip_pr_suffix()`). The only other, length-based
+    cut is the 4096-char delivery limit below (#253);
   - the number is the run number **of the very run the URL points to**:
     `html_url` and `run_number` are always read from ONE payload
     (`workflow_run` event fields for trigger runs, the dispatch run's own
@@ -116,6 +117,12 @@ both come from the same run payload.)
      `commit_trailer_allowed()` / `fetch_branch_protected()`). Fail closed:
      any other event, a tag or non-branch ref, a missing token or a failed
      lookup means no trailer.
+- **Delivery limit (#253)**: Telegram rejects messages over 4096 characters,
+  so an over-long composed message is shortened to fit — the optional context
+  line yields first, then the title, and every cut is marked with `…`
+  (`fit_escaped()` cuts the raw text, never an HTML entity in half). The
+  status line, run link, run number, PR block and env line always survive
+  intact; a message that fits is never touched (`TELEGRAM_MESSAGE_LIMIT`).
 
 ## Status mapping (all GitHub Actions conclusions)
 
@@ -170,8 +177,8 @@ otherwise each notification would trigger the next one forever.
   3. Nowhere else: **not** in repo files, **not** in issue/PR bodies or
      comments, **not** in commit messages, **not** in CI logs. Logs are
      public, so every printed byte (preview, dry-run JSON, warnings) passes
-     through `redact()`, which masks the dev and prod values as
-     `<ENV URL masked …>`; the unit test
+     through `redact()`, which masks the dev and prod values — both raw and
+     HTML-escaped forms (#253) — as `<ENV URL masked …>`; the unit test
      `test_printed_output_masks_env_url_while_payload_carries_it` pins the
      split (payload carries it, stdout masks it).
 - Target `chat_id` / `message_thread_id` come from repository secrets

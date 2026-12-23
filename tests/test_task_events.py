@@ -18,8 +18,8 @@ Message shapes (letter-exact, Telegram HTML parse_mode):
 Format rules pinned here: the TITLE is the hyperlink (no bare URL line),
 line 1 ends with a colon and has NO empty line after it, the status line is
 separated by exactly one empty line and carries one color emoji per column
-(color read from the board's Status options at runtime), titles are
-HTML-escaped (&, <, >) before landing inside the anchor.
+(color read from the board's Status options at runtime), titles AND board
+column names are HTML-escaped (&, <, >) before landing in the message (#253).
 
 Diff rules pinned here: move detected / no-move silent / baseline silent /
 add-remove silent / unset<->column silent / title-only change silent.
@@ -179,6 +179,27 @@ def test_status_change_escapes_html_in_title():
         "\n"
         "\U0001f7e2 Backlog -> \U0001f535 Ready"
     )
+
+
+def test_new_issue_escapes_html_in_the_column_name():
+    # #253: the board column name is board-controlled text that lands in the
+    # HTML message exactly like the title -- it must be escaped too.
+    text = te.format_new_issue(7, TITLE_ONE, URL_ONE, status="R&D <b>x</b>", status_color="GREEN")
+    assert text.splitlines()[3] == "\U0001f7e2 R&amp;D &lt;b&gt;x&lt;/b&gt;"
+    assert "<b>" not in text
+
+
+def test_status_change_escapes_html_in_the_column_names():
+    # #253: both column names on the status line are board-controlled text --
+    # raw markup in either must never reach the HTML message.
+    text = te.format_status_change(
+        7, TITLE_ONE, "R&D <b>old</b>", "GREEN", "In & Out", "BLUE", URL_ONE
+    )
+    assert (
+        text.splitlines()[3]
+        == "\U0001f7e2 R&amp;D &lt;b&gt;old&lt;/b&gt; -> \U0001f535 In &amp; Out"
+    )
+    assert "<b>" not in text
 
 
 def test_escape_html_covers_ampersand_lt_gt_in_order():

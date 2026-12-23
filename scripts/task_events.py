@@ -187,10 +187,11 @@ query($owner: String!, $name: String!) {
 
 
 def escape_html(text: str) -> str:
-    """HTML-escape a user-controlled title (&, <, >) for Telegram HTML mode.
+    """HTML-escape user-controlled text (&, <, >) for Telegram HTML mode.
 
-    & goes first so the later escapes are not re-escaped; the title lands in
-    anchor content (never in an attribute), so exactly those three suffice.
+    & goes first so the later escapes are not re-escaped; titles and board
+    column names land in message content (never in an attribute), so exactly
+    those three suffice (#253: column names need escaping too).
     """
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -213,7 +214,9 @@ def format_new_issue(
     ``{emoji} {status}`` when the item already has a column on the board,
     ``\u26aa no status`` otherwise (unset/absent -- the owner: useful info too).
     """
-    status_line = f"{color_emoji(status_color or '')} {status}" if status else "\u26aa no status"
+    status_line = (
+        f"{color_emoji(status_color or '')} {escape_html(status)}" if status else "\u26aa no status"
+    )
     return f'{NEW_ISSUE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>\n\n{status_line}'
 
 
@@ -250,7 +253,8 @@ def format_status_change(
     return (
         f'{STATUS_CHANGE_LINE}\n<a href="{url}">#{number} {escape_html(title)}</a>\n'
         f"\n"
-        f"{color_emoji(old_color)} {old_status} -> {color_emoji(new_color)} {new_status}"
+        f"{color_emoji(old_color)} {escape_html(old_status)} -> "
+        f"{color_emoji(new_color)} {escape_html(new_status)}"
     )
 
 

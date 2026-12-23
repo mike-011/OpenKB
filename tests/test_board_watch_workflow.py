@@ -11,7 +11,8 @@ so manual dispatches queued behind it, and every tick stacked two check runs
 Ticks are now driven externally: a 15-minute cron on an owner-side machine
 dispatches the workflow (``workflow_dispatch``) and ``schedule`` stays as the
 best-effort backup igniter. These tests pin that shape and fail if a
-runner-holding sleep or a self-dispatching chain ever comes back.
+runner-holding sleep or a self-dispatching chain ever comes back, and that
+every checkout drops its persisted credentials (#253).
 """
 
 from pathlib import Path
@@ -75,3 +76,17 @@ def test_watcher_runs_are_never_cancelled():
     concurrency = _workflow()["concurrency"]
     assert concurrency["group"] == "board-watch"
     assert concurrency["cancel-in-progress"] is False
+
+
+def test_every_checkout_persists_no_credentials():
+    doc = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    checkouts = [
+        step
+        for job in doc["jobs"].values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert checkouts, "the watch job must check out"
+    for step in checkouts:
+        with_block = step.get("with") or {}
+        assert with_block.get("persist-credentials") is False, step
