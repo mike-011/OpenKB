@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from openkb.agent.ollama_adapter import is_ollama_backend
+from openkb.llm_endpoint import resolve_llm_endpoint
 from openkb.local_server import CLOUD_CREDENTIAL_VARS
 
 
@@ -330,3 +332,32 @@ class TestLlmCallUsesResolver:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary")
         assert mock_litellm.completion.call_args.kwargs["api_base"] == "http://127.0.0.1:11434"
+
+
+def _kb_with_config(tmp_path, text: str):
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("model", ["openai/x", "ollama/x", "anthropic/x"])
+def test_config_api_base_wins_over_every_env_var(tmp_path, monkeypatch, model):
+    """#423: the KB names one upstream; the prefix rule does not reroute."""
+    kb = _kb_with_config(tmp_path, f"model: {model}\napi_base: http://gateway.example.com/v1\n")
+    monkeypatch.setenv("OPENAI_API_BASE", "http://env.example.com/v1")
+    monkeypatch.setenv("OLLAMA_API_BASE", "http://ollama.example.com")
+    for precedence in ("kb", "process"):
+        assert resolve_llm_endpoint(kb, precedence=precedence) == "http://gateway.example.com/v1"
+
+
+@pytest.mark.parametrize("value", ["", "   ", "42", "[a]"])
+def test_an_unusable_config_api_base_is_ignored(tmp_path, monkeypatch, value):
+    kb = _kb_with_config(tmp_path, f"model: openai/x\napi_base: {value}\n")
+    monkeypatch.setenv("OPENAI_API_BASE", "http://env.example.com/v1")
+    assert resolve_llm_endpoint(kb) == "http://env.example.com/v1"
+
+
+def test_a_routing_name_is_not_an_ollama_backend():
+    assert not is_ollama_backend("openai/ollama/llama3")
+    assert not is_ollama_backend("litellm/openai/ollama/llama3")
+    assert is_ollama_backend("litellm/ollama_chat/llama3")

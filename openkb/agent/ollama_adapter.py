@@ -116,8 +116,9 @@ def is_ollama_backend(model: str) -> bool:
     """
     if not model:
         return False
-    lower = model.lower()
-    return "ollama/" in lower or "ollama_chat/" in lower
+    # The provider is the leading segment: ``openai/ollama/x`` is a routing
+    # name on an OpenAI-compatible gateway, not an Ollama server (#423).
+    return model.lower().removeprefix("litellm/").startswith(("ollama/", "ollama_chat/"))
 
 
 def rewrite_ollama_model(model: str) -> str:

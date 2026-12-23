@@ -36,9 +36,12 @@ functions) to keep this module import-cycle free and monkeypatchable in tests.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 Precedence = Literal["process", "kb"]
 PROCESS_FIRST: Precedence = "process"  # CLI: shell > <kb>/.env > global .env
@@ -92,6 +95,25 @@ def resolve_env_value(
     return kb_values.get(key) or os.environ.get(key) or global_values.get(key) or None
 
 
+def configured_api_base(kb_dir: Path | None) -> str | None:
+    """The upstream the KB's own ``config.yaml`` names in ``api_base`` (#423).
+
+    It declares an OpenAI-compatible gateway in front of every model of that
+    KB, so it wins over the environment and over the per-provider variables.
+    """
+    if kb_dir is None:
+        return None
+    from openkb.config import resolve_effective_config
+
+    value = resolve_effective_config(kb_dir)[0].get("api_base")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        logger.warning("config: 'api_base' must be a URL string — ignoring it.")
+        return None
+    return value.strip() or None
+
+
 def resolve_llm_endpoint(
     kb_dir: Path | None = None,
     *,
@@ -99,6 +121,9 @@ def resolve_llm_endpoint(
     precedence: Precedence = KB_FIRST,
 ) -> str | None:
     """Resolve the LLM endpoint (``api_base``) without touching global state.
+
+    A KB with ``api_base`` in its config uses exactly that (see
+    :func:`configured_api_base`). Otherwise:
 
     ``model`` defaults to the KB's effective model. For an Ollama model
     ``OLLAMA_API_BASE`` wins over ``OPENAI_API_BASE``; for every other model
@@ -116,6 +141,10 @@ def resolve_llm_endpoint(
     from openkb.agent.ollama_adapter import is_ollama_backend
     from openkb.config import resolve_effective_config
     from openkb.local_server import detect_local_api_base_if_allowed
+
+    configured = configured_api_base(kb_dir)
+    if configured:
+        return configured
 
     if model is None and kb_dir is not None:
         model = str(resolve_effective_config(kb_dir)[0].get("model") or "")

@@ -325,7 +325,15 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
-    from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
+    from openkb.llm_endpoint import PROCESS_FIRST, configured_api_base, resolve_llm_endpoint
+
+    gateway = configured_api_base(kb_dir)
+    if gateway:
+        # The KB names one upstream for all its models (#423). LiteLLM reads
+        # these for OpenAI-compatible and Ollama calls; a value left in the
+        # shell must not take precedence.
+        for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE"):
+            os.environ[name] = gateway
 
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
     if endpoint:
