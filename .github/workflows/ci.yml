@@ -104,6 +104,16 @@ jobs:
           npm ci
           npm run build
 
+      # Supply-chain gate (#190): frontend dependencies are pinned exactly
+      # and package-lock.json is committed, so any production advisory means
+      # a pin was bumped or a new advisory landed — either is a vetting
+      # event that must not reach dev silently. Same command as
+      # `npm run audit:prod` (both kept in sync by
+      # tests/test_dependency_policy.py).
+      - name: Audit production dependencies
+        working-directory: frontend
+        run: npm audit --omit=dev
+
   # Packaging smoke: install the built wheel with ALL extras in a clean
   # python:3.11-slim container, check the CLI entry point and boot the
   # REST app (no LLM calls, no network beyond PyPI). Catches broken
