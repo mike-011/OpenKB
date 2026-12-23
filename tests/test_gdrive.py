@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -553,14 +555,20 @@ def test_refresh_gives_up_after_three_transient_failures(tmp_path, monkeypatch):
     assert calls["n"] == 3
 
 
-def test_missing_google_names_the_extra():
-    try:
-        import googleapiclient  # noqa: F401
-    except ImportError:
-        with pytest.raises(ProviderError, match=r"openkb\[gdrive\]"):
-            _load_google()
-    else:
-        pytest.skip("google-api-python-client is installed in this environment")
+def test_missing_google_names_the_extra(monkeypatch):
+    """Always assert the extras hint, with or without the SDK installed
+    (Refs #212): ``None`` in ``sys.modules`` blocks the import everywhere."""
+    for name in (
+        "google",
+        "google.oauth2",
+        "google.oauth2.credentials",
+        "googleapiclient",
+        "googleapiclient.discovery",
+        "googleapiclient.http",
+    ):
+        monkeypatch.setitem(sys.modules, name, None)
+    with pytest.raises(ProviderError, match=r"openkb\[gdrive\]"):
+        _load_google()
 
 
 def test_bad_folder_does_not_sign_in(tmp_path, monkeypatch):
@@ -805,3 +813,198 @@ def test_transient_sign_in_failure_does_not_stop_s3(tmp_path, monkeypatch):
     assert by_name["papers"].ok
     assert by_name["notes"].ok is False
     assert "token endpoint gone" in (by_name["notes"].error or "")
+
+
+class _FakeResp:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+
+class _FakeHttpError(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.resp = _FakeResp(status)
+
+
+class _ReadTimeout(Exception):
+    pass
+
+
+class _SSLFailure(Exception):
+    pass
+
+
+class _FakeDriveService:
+    """Stand-in for the Drive v3 service the stub ``build`` returns.
+
+    ``pages`` maps ``(folder_id, page_token)`` to ``(items, next_page_token)``;
+    ``media`` maps a file id to the chunks its download emits.
+    """
+
+    def __init__(self, pages, media, boom=None) -> None:
+        self.pages = pages
+        self.media = media
+        self.boom = boom
+        self.list_calls: list = []
+        self.media_calls: list = []
+
+    def files(self):
+        return _FakeFiles(self)
+
+
+class _FakeFiles:
+    def __init__(self, service) -> None:
+        self._service = service
+
+    def list(self, **kwargs):
+        return _FakeListRequest(self._service, kwargs)
+
+    def get_media(self, fileId=None):  # noqa: N803
+        self._service.media_calls.append(fileId)
+        return _FakeMediaRequest(fileId)
+
+
+class _FakeListRequest:
+    def __init__(self, service, kwargs) -> None:
+        self._service = service
+        self._kwargs = kwargs
+
+    def execute(self):
+        if self._service.boom is not None:
+            raise self._service.boom
+        self._service.list_calls.append(dict(self._kwargs))
+        folder_id = self._kwargs["q"].split("'")[1]
+        items, next_token = self._service.pages[(folder_id, self._kwargs.get("pageToken"))]
+        payload = {"files": items}
+        if next_token:
+            payload["nextPageToken"] = next_token
+        return payload
+
+
+class _FakeMediaRequest:
+    def __init__(self, file_id) -> None:
+        self.file_id = file_id
+
+
+def _install_fake_google(monkeypatch, service):
+    """Put stub google SDK modules into ``sys.modules`` (Refs #212).
+
+    Returns the construction record: tokens passed to ``Credentials`` and the
+    arguments passed to ``build``.
+    """
+    record = {"credentials_tokens": [], "build_calls": []}
+
+    class _Credentials:
+        def __init__(self, token=None) -> None:
+            record["credentials_tokens"].append(token)
+
+    def build(api_name, api_version, **kwargs):
+        record["build_calls"].append((api_name, api_version, dict(kwargs)))
+        return service
+
+    class _MediaIoBaseDownload:
+        def __init__(self, handle, request) -> None:
+            self._handle = handle
+            self._queue = list(service.media.get(request.file_id, []))
+
+        def next_chunk(self):
+            if self._queue:
+                self._handle.write(self._queue.pop(0))
+            return None, not self._queue
+
+    credentials_mod = types.ModuleType("google.oauth2.credentials")
+    credentials_mod.Credentials = _Credentials
+    discovery_mod = types.ModuleType("googleapiclient.discovery")
+    discovery_mod.build = build
+    http_mod = types.ModuleType("googleapiclient.http")
+    http_mod.MediaIoBaseDownload = _MediaIoBaseDownload
+    google_mod = types.ModuleType("google")
+    google_mod.__path__ = []
+    oauth2_mod = types.ModuleType("google.oauth2")
+    oauth2_mod.__path__ = []
+    oauth2_mod.credentials = credentials_mod
+    google_mod.oauth2 = oauth2_mod
+    gapi_mod = types.ModuleType("googleapiclient")
+    gapi_mod.__path__ = []
+    gapi_mod.discovery = discovery_mod
+    gapi_mod.http = http_mod
+    for name, module in (
+        ("google", google_mod),
+        ("google.oauth2", oauth2_mod),
+        ("google.oauth2.credentials", credentials_mod),
+        ("googleapiclient", gapi_mod),
+        ("googleapiclient.discovery", discovery_mod),
+        ("googleapiclient.http", http_mod),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    return record
+
+
+def test_google_stub_sdk_constructs_paginates_and_downloads(tmp_path, monkeypatch):
+    """Refs #212: build ``GDriveBackend`` with NO injected client and a stub
+    google SDK in ``sys.modules`` — construction arguments, page tokens,
+    folder recursion and the download to ``dest`` all run through the real
+    ``_GoogleClient``."""
+    pages = {
+        ("root-folder", None): (
+            [
+                {
+                    "id": "sub",
+                    "name": "sub",
+                    "mimeType": "application/vnd.google-apps.folder",
+                },
+                {"id": "file-1", "name": "notes.txt", "mimeType": "text/plain"},
+            ],
+            "t2",
+        ),
+        ("root-folder", "t2"): ([{"id": "file-2", "name": "extra.txt"}], None),
+        ("sub", None): ([{"id": "file-3", "name": "deep.pdf"}], None),
+    }
+    service = _FakeDriveService(pages, media={"file-1": [b"pdf-", b"bytes"]})
+    record = _install_fake_google(monkeypatch, service)
+
+    binding = parse_gdrive_binding(name="notes", folder="root-folder")
+    backend = GDriveBackend(binding, "access-token")
+
+    assert record["credentials_tokens"] == ["access-token"]
+    api_name, api_version, kwargs = record["build_calls"][0]
+    assert (api_name, api_version) == ("drive", "v3")
+    assert kwargs.get("cache_discovery") is False
+    assert kwargs.get("credentials") is not None
+
+    found = backend.list_objects()
+    assert [item.identity for item in found] == [
+        "gdrive://root-folder/sub/deep.pdf",
+        "gdrive://root-folder/notes.txt",
+        "gdrive://root-folder/extra.txt",
+    ]
+    assert [item.locator for item in found] == ["file-3", "file-1", "file-2"]
+    assert [call.get("pageToken") for call in service.list_calls] == [None, "t2", None]
+    first = service.list_calls[0]
+    assert first["q"] == "'root-folder' in parents and trashed = false"
+    assert first["pageSize"] == 1000
+
+    out = tmp_path / "notes.txt"
+    backend.download(found[1], out)
+    assert out.read_bytes() == b"pdf-bytes"
+    assert service.media_calls == ["file-1"]
+
+
+def test_google_stub_sdk_translates_errors(monkeypatch):
+    """Refs #212: transient statuses and timeout-ish names become
+    ``TransientError``; everything else becomes ``ProviderError``."""
+    service = _FakeDriveService({}, {})
+    _install_fake_google(monkeypatch, service)
+    binding = parse_gdrive_binding(name="notes", folder="root-folder")
+    backend = GDriveBackend(binding, "access-token")
+    cases = [
+        (_FakeHttpError(429), TransientError, "HTTP 429"),
+        (_FakeHttpError(503), TransientError, "HTTP 503"),
+        (_ReadTimeout(), TransientError, "transient error"),
+        (_FakeHttpError(403), ProviderError, "Drive error"),
+        (_SSLFailure(), ProviderError, "Drive error"),
+    ]
+    for boom, expected, match in cases:
+        service.boom = boom
+        with pytest.raises(expected, match=match):
+            backend.list_objects()
