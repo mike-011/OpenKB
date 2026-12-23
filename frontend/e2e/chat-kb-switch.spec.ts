@@ -60,6 +60,7 @@ test("switching the KB under an open session starts a new chat there", async ({ 
 
   await expect(page).toHaveURL(/#\/chat\/new$/);
   await expect(page.getByText(RESTORED_ANSWER)).toHaveCount(0);
+  await expect(page.locator("main").getByRole("button", { name: other })).toBeVisible();
   await ask(page, "A question for the other knowledge base");
   await expect(page.getByText("A fresh answer.")).toBeVisible();
   expect(posts[0]).toMatchObject({ kb: other, session_id: null });
@@ -74,8 +75,10 @@ test("a missing session is explained once and the next message starts a new one"
 
   await ask(page, "First try");
   await expect(
-    page.locator("main").getByText("open it from the session list", { exact: false }),
+    page.locator("main").getByText("deleted or belongs to another one", { exact: false }),
   ).toBeVisible();
+  // The dead id leaves the address too, so a reload does not reopen it.
+  await expect(page).toHaveURL(/#\/chat\/new$/);
 
   await ask(page, "Second try");
   await expect(page.getByText("A fresh answer.")).toBeVisible();

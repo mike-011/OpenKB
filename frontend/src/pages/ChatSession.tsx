@@ -443,6 +443,8 @@ export default function ChatSession() {
       if (e instanceof ApiError && e.status === 404 && e.message.startsWith("Chat session not found")) {
         sessionIdRef.current = null
         msgsSessionIdRef.current = null
+        // Leave the dead id's URL too, or a reload would reopen it.
+        navigate("/chat/new", { replace: true, state: { kbId: activeKb } })
         e = new Error(t("chat:errors.sessionElsewhere"))
       }
       // A user-initiated abort (Stop button or navigate-away unmount) is a CLEAN
