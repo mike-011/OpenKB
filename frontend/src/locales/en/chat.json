@@ -30,6 +30,7 @@
   "errors": {
     "noKb": "Couldn't determine which knowledge base this session belongs to; please enter from the home page",
     "loadSession": "Failed to load session: {{error}}",
+    "sessionElsewhere": "This session belongs to another knowledge base — open it from the session list. Your next message starts a new session.",
     "openSource": "Couldn't open source {{path}}: {{error}}"
   },
   "newSession": "New session",
