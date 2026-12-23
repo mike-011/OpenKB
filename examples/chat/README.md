@@ -88,7 +88,6 @@ or "turn this into a skill" produces real files you keep.
 
 ```bash
 openkb chat --no-color     # disable colored output entirely
-openkb chat --raw          # show raw Markdown source, keep prompt/tool colors
 ```
 
 `--no-color` also respects the `NO_COLOR` environment variable.

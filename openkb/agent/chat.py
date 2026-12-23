@@ -329,12 +329,6 @@ def _make_rich_console() -> Any:
     return Console()
 
 
-def _make_markdown(text: str) -> Any:
-    from openkb.agent._markdown import render
-
-    return render(text)
-
-
 async def _run_turn(
     agent: Any,
     session: ChatSession,
@@ -342,7 +336,6 @@ async def _run_turn(
     style: Style,
     *,
     use_color: bool = True,
-    raw: bool = False,
 ) -> None:
     """Run one agent turn with streaming output and persist the new history."""
     from agents import (
@@ -969,7 +962,6 @@ async def run_chat(
     session: ChatSession,
     *,
     no_color: bool = False,
-    raw: bool = False,
 ) -> None:
     """Run the chat REPL against ``session`` until the user exits."""
     from openkb.config import resolve_effective_config
@@ -1040,7 +1032,7 @@ async def run_chat(
         with kb_ingest_lock(kb_dir / ".openkb"):
             append_log(kb_dir / "wiki", "query", user_input)
         try:
-            await _run_turn(agent, session, user_input, style, use_color=use_color, raw=raw)
+            await _run_turn(agent, session, user_input, style, use_color=use_color)
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:

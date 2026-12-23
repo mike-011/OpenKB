@@ -60,9 +60,8 @@ registered tools, the no-tools retry is triggered.
 
 ### Retry Flow
 
-Applies to the non-streamed paths (`run_with_retry()` /
-`arun_with_retry()`); the streamed path retries `ModelBehaviorError`
-only (see Limitations).
+Applies to the non-streamed path (`arun_with_retry()`); the streamed path
+retries `ModelBehaviorError` only (see Limitations).
 
 1. `Runner.run()` completes successfully.
 2. Adapter checks: did the model call any tools?
@@ -97,14 +96,14 @@ and threaded into the wrappers by `run_query()` /
 
 | File | Description |
 |---|---|
-| `openkb/agent/ollama_adapter.py` | Added `_has_tool_calls()`, `_build_nudge_message()`, `_append_nudge()`, and no-tools retry loop in `arun_with_retry()` / `run_with_retry()` |
-| `tests/test_ollama_adapter.py` | 97 unit tests (nudge retry, sanitize, streaming retry, config) |
+| `openkb/agent/ollama_adapter.py` | Added `_has_tool_calls()`, `_build_nudge_message()`, `_append_nudge()`, and no-tools retry loop in `arun_with_retry()` |
+| `tests/test_ollama_adapter.py` | Unit tests (nudge retry, sanitize, streaming retry, config) |
 
 ## Testing
 
 ```bash
-python -m pytest tests/test_ollama_adapter.py -v  # 97 passed
-python -m pytest tests/ -q                          # 1643 passed, 1 skipped
+python -m pytest tests/test_ollama_adapter.py -v
+python -m pytest tests/ -q
 ```
 
 ## Sanitization of Ungrounded Output
@@ -112,15 +111,19 @@ python -m pytest tests/ -q                          # 1643 passed, 1 skipped
 When all retries are exhausted and the model never called any tools, the
 adapter sanitizes the output before returning it to the user:
 
-- **Raw JSON** (e.g. `{"name": "read_file", ...}`) → replaced with a clear
-  message: *"I could not find relevant information in the knowledge base.
-  The available tools were not used successfully. Try rephrasing your
-  question or adding more documents."*
+- **Raw tool-call JSON** — output whose *whole* text parses as a JSON
+  object (e.g. `{"name": "read_file", ...}`) or a JSON array of tool-call
+  objects → replaced with a clear message: *"I could not find relevant
+  information in the knowledge base. The available tools were not used
+  successfully. Try rephrasing your question or adding more documents."*
 - **Empty output** (`""`) → same message
-- **Reasonable text** (e.g. "I cannot find relevant information") →
+- **Any other text** (e.g. "I cannot find relevant information") →
   returned as-is (it's a real answer, not raw JSON)
 
 This prevents users from seeing raw tool-call JSON in the query output.
+An answer is replaced only if it parses as tool-call JSON — text that
+merely *starts* with `[` or `{` (a `[[wikilink]]`, a `[1]` citation,
+brace-wrapped prose) is a real answer and is kept as-is (#197).
 
 ## Minimum Model Requirements
 
@@ -150,8 +153,8 @@ See also `docs/ollama_tool_call_adapter.md` for full model requirements.
 - The retry budget is shared with `ModelBehaviorError` retries. If a model
   both hallucinates tool names AND answers without tools, the retries may
   be consumed by the hallucination loop before the no-tools check runs.
-- The no-tools nudge runs only on the non-streamed paths
-  (`run_with_retry()` / `arun_with_retry()`). `run_streamed_with_retry()`
+- The no-tools nudge runs only on the non-streamed path
+  (`arun_with_retry()`). `run_streamed_with_retry()`
   retries `ModelBehaviorError` only — a streamed run that answers without
   tools is returned as-is.
 - The interactive `openkb chat` REPL runs its turns through a bare

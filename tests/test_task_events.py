@@ -46,9 +46,12 @@ import importlib.util
 import io
 import json
 import urllib.error
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
+
+import pytest
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "task_events.py"
 _spec = importlib.util.spec_from_file_location("task_events", _SCRIPT)
@@ -996,3 +999,261 @@ def test_new_issue_run_log_carries_no_message_body(monkeypatch, tmp_path, capsys
     assert URL_ONE not in out
     assert "message_id=424242" in out
     assert len(sent) == 1 and TITLE_ONE in sent[0]["text"]
+
+
+# --- pick_issue_status on real input shapes (#215) --------------------------
+# The callers pass fetch_board_items() items (parse_board_snapshot() output)
+# and raw GraphQL project items. The old single {} case never entered the
+# loop body; every shape a producer actually emits returned (None, None).
+
+
+def test_pick_issue_status_reads_parse_board_snapshot_items():
+    data = _response([_node(KEY_ONE)])
+    items = te.parse_board_snapshot(data)
+    colors = te.parse_status_colors(data)
+    assert te.pick_issue_status(items, colors, 7) == (BOARD, "GREEN")
+
+
+def test_pick_issue_status_without_number_match_is_none():
+    data = _response([_node(KEY_ONE)])
+    items = te.parse_board_snapshot(data)
+    assert te.pick_issue_status(items, te.parse_status_colors(data), 99) == (None, None)
+
+
+def test_pick_issue_status_item_without_column_is_none():
+    data = _response([_node(KEY_ONE, status=None)])
+    items = te.parse_board_snapshot(data)
+    assert te.pick_issue_status(items, te.parse_status_colors(data), 7) == (None, None)
+
+
+def test_pick_issue_status_color_absent_from_palette_is_empty():
+    data = _response([_node(KEY_ONE)])
+    items = te.parse_board_snapshot(data)
+    assert te.pick_issue_status(items, {}, 7) == (BOARD, "")
+
+
+def test_pick_issue_status_reads_raw_graphql_nodes():
+    assert te.pick_issue_status({KEY_ONE: _node(KEY_ONE)}, PALETTE, 7) == (BOARD, "GREEN")
+
+
+# --- main(): the new-issue status line end to end (#215) --------------------
+# Regression: with issue #7 in Backlog on the board, the payload must end in
+# "🟢 Backlog" -- the old lookup returned (None, None) for every
+# fetch_board_items() shape and emitted "⚪ no status" (the workflow sets
+# OPENKB_COMMON_PAT, so the lookup runs in production).
+
+
+def _no_network(*args, **kwargs):
+    raise AssertionError("tests must never touch the network")
+
+
+def test_main_new_issue_dry_run_reports_the_board_status(monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    monkeypatch.setenv("OPENKB_COMMON_PAT", "FAKE_PAT_0000")
+    monkeypatch.setenv("ISSUE_NUMBER", "7")
+    monkeypatch.setenv("ISSUE_TITLE", TITLE_ONE)
+    monkeypatch.setenv("ISSUE_URL", URL_ONE)
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(te, "graphql", _no_network)
+    monkeypatch.setattr(
+        te, "fetch_board_items", lambda token, owner, number: ({KEY_ONE: _item()}, PALETTE)
+    )
+    assert te.main(["new-issue", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    # A dry run prints the payload only; real runs never log bodies (#250).
+    payload = json.loads(out.split("dry-run payload:\n", 1)[1])
+    assert payload["text"] == f"\U0001f195 New issue:\n{ANCHOR_ONE}\n\n\U0001f7e2 Backlog"
+
+
+# --- entry points: main / send_message / graphql (#215) ---------------------
+# Behaviour coverage for the three entry points (definition-line-only before
+# #215). Every network surface is stubbed -- urllib.request.urlopen raises on
+# touch, the lookups and send_message get local fakes. Fake-pool secrets
+# only; every error path asserts the bot token is never echoed.
+
+BOT_TOKEN = "***"
+PAT_TOKEN = "***"
+CHAT_ID = "-1001234567890"
+
+
+class _FakeResponse:
+    """urlopen stand-in: context manager returning a JSON body."""
+
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+def test_main_requires_telegram_chat_id(monkeypatch):
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.setenv("ISSUE_NUMBER", "7")
+    monkeypatch.setenv("ISSUE_TITLE", TITLE_ONE)
+    monkeypatch.setenv("ISSUE_URL", URL_ONE)
+    with pytest.raises(SystemExit) as excinfo:
+        te.main(["new-issue", "--dry-run"])
+    assert "TELEGRAM_CHAT_ID is not set" in str(excinfo.value)
+
+
+def test_main_watch_requires_openkb_common_pat(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", CHAT_ID)
+    monkeypatch.delenv("OPENKB_COMMON_PAT", raising=False)
+    with pytest.raises(SystemExit) as excinfo:
+        te.main(["watch", "--dry-run"])
+    assert "OPENKB_COMMON_PAT is not set" in str(excinfo.value)
+
+
+def test_main_watch_state_round_trip_and_move_message(monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", CHAT_ID)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
+    monkeypatch.setenv("OPENKB_COMMON_PAT", PAT_TOKEN)
+    state_path = tmp_path / "board-state" / "state.json"
+    monkeypatch.setenv("STATE_PATH", str(state_path))
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(
+        te, "fetch_repo_activity", lambda token, repository: datetime.now(timezone.utc).date()
+    )
+    sent: list = []
+
+    def fake_send(token, payload, dry_run=False):
+        sent.append(dict(payload))
+        return {"ok": True, "result": {"message_id": 1}}
+
+    monkeypatch.setattr(te, "send_message", fake_send)
+    monkeypatch.setattr(
+        te,
+        "fetch_board_items",
+        lambda token, owner, number: ({KEY_ONE: _item(status=BOARD)}, PALETTE),
+    )
+
+    # First run: no state file -> silent baseline, state recorded.
+    assert te.main(["watch"]) == 0
+    assert sent == []
+    assert te.load_state(state_path)["items"][KEY_ONE]["status"] == BOARD
+
+    # Second run: unchanged board -> silent, state stable.
+    assert te.main(["watch"]) == 0
+    assert sent == []
+
+    # Third run: the item moves -> exactly one letter-exact message.
+    monkeypatch.setattr(
+        te,
+        "fetch_board_items",
+        lambda token, owner, number: ({KEY_ONE: _item(status=IN_PROGRESS)}, PALETTE),
+    )
+    assert te.main(["watch"]) == 0
+    assert [payload["text"] for payload in sent] == [
+        f"\U0001f500 Status change:\n{ANCHOR_ONE}\n\n\U0001f7e2 Backlog -> \U0001f7e1 In progress"
+    ]
+    assert sent[0]["chat_id"] == CHAT_ID
+    assert te.load_state(state_path)["items"][KEY_ONE]["status"] == IN_PROGRESS
+
+
+def test_send_message_dry_run_prints_payload_and_sends_nothing(monkeypatch, capsys):
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    result = te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "111", "hi"), dry_run=True)
+    assert result is None
+    out = capsys.readouterr().out
+    assert "dry-run payload:" in out
+    assert '"text": "hi"' in out
+
+
+def test_send_message_success_returns_the_response_body(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(request, timeout=None):
+        seen["url"] = request.full_url
+        seen["method"] = request.get_method()
+        return _FakeResponse({"ok": True, "result": {"message_id": 42}})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    body = te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "111", "hi"))
+    assert body == {"ok": True, "result": {"message_id": 42}}
+    assert seen["method"] == "POST"
+    assert seen["url"] == f"{te.TELEGRAM_API}/bot{BOT_TOKEN}/sendMessage"
+
+
+def test_send_message_rejected_body_exits_without_the_bot_token(monkeypatch):
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda request, timeout=None: _FakeResponse({"ok": False, "description": "chat not found"}),
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "", "hi"))
+    assert "sendMessage rejected" in str(excinfo.value)
+    assert BOT_TOKEN not in str(excinfo.value)
+
+
+def test_send_message_http_error_exits_without_the_bot_token(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, 500, "Server Error", Message(), io.BytesIO(b"upstream boom")
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(SystemExit) as excinfo:
+        te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "", "hi"))
+    assert "sendMessage failed: HTTP 500 upstream boom" in str(excinfo.value)
+    assert BOT_TOKEN not in str(excinfo.value)
+
+
+def test_send_message_url_error_exits_without_the_bot_token(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(SystemExit) as excinfo:
+        te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "", "hi"))
+    assert "sendMessage failed: connection refused" in str(excinfo.value)
+    assert BOT_TOKEN not in str(excinfo.value)
+
+
+def test_graphql_success_returns_the_body_and_auths_by_header(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(request, timeout=None):
+        seen["method"] = request.get_method()
+        seen["auth"] = request.get_header("Authorization")
+        return _FakeResponse({"data": {"viewer": {"login": "hermione"}}})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    body = te.graphql(PAT_TOKEN, "query { viewer { login } }", {"owner": "example-org"})
+    assert body == {"data": {"viewer": {"login": "hermione"}}}
+    assert seen["method"] == "POST"
+    assert seen["auth"] == f"Bearer {PAT_TOKEN}"
+
+
+def test_graphql_http_error_exits_without_the_token(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            401,
+            "Unauthorized",
+            Message(),
+            io.BytesIO(b'{"message": "bad credentials"}'),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(SystemExit) as excinfo:
+        te.graphql(PAT_TOKEN, "query { viewer { login } }")
+    assert "GraphQL failed: HTTP 401" in str(excinfo.value)
+    assert PAT_TOKEN not in str(excinfo.value)
+
+
+def test_graphql_url_error_exits_without_the_token(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.URLError("name resolution failed")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(SystemExit) as excinfo:
+        te.graphql(PAT_TOKEN, "query { viewer { login } }")
+    assert "GraphQL failed: name resolution failed" in str(excinfo.value)
+    assert PAT_TOKEN not in str(excinfo.value)
