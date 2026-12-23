@@ -53,6 +53,20 @@ jobs:
             --tickets "$TICKETS" \
             --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
 
+      # The same gate on what actually landed (#165): the squash message is
+      # editable in the merge dialog, so a green pull request does not prove
+      # the commit on the branch kept its ticket reference. A squashed
+      # dependency update keeps dependabot as its author.
+      - name: Commit lint (merge result)
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          python3 scripts/commit_lint.py \
+            --ticketless-author 'dependabot[bot]' \
+            --range "$BEFORE..$AFTER"
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.10.2"
