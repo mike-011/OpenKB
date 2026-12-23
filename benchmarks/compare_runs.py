@@ -55,7 +55,8 @@ from typing import Any
 GROUP_KEYS = ("tools", "pipeline", "context_recall")
 # Shape version of diff.json. 2: pipeline item keys carry the full question text
 # (1 cut them at 60 characters); "harness", "attribution_rule", "excused_changes",
-# "coverage", "added_items", "added_groups", "run_counts" and "canary" were added;
+# "coverage", "added_items", "added_groups", "inconsistent_groups", "run_counts"
+# and "canary" were added;
 # every "meta" row has "gate"; "scores" rows may carry "runs_passed"/"runs_total"
 # and a "canary" row. No key of schema 1 was removed.
 DIFF_SCHEMA = 2
@@ -402,10 +403,27 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         if group not in groups_missing and group not in groups_added
     }
 
+    # A group score the items do not add up to means this reader and the file
+    # disagree about a field (a renamed verdict field reads as "false" everywhere
+    # and hides every flip), or the file was edited. Either way the item diff
+    # cannot be trusted to be complete.
+    inconsistent: dict[str, dict[str, dict[str, int]]] = {}
+    for name in group_names:
+        for side, groups, items in zip(("baseline", "candidate"), (bg, cg), pairs[name]):
+            if not items or "score" not in (groups.get(name) or {}):
+                continue
+            passing = sum(1 for item in items.values() if item["pass"])
+            score = _score(groups, name)[0]
+            if passing != score:
+                inconsistent.setdefault(name, {})[side] = {
+                    "score": score,
+                    "items_passing": passing,
+                }
+
     verdict = "comparable"
     if any(m["gate"] and not m["same"] for m in meta.values()) or groups_missing:
         verdict = "not-comparable"
-    elif unexpected or partial:
+    elif unexpected or partial or inconsistent:
         verdict = "suspicious"
 
     return {
@@ -429,6 +447,7 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         "missing_groups": groups_missing,
         "added_items": added,
         "added_groups": groups_added,
+        "inconsistent_groups": inconsistent,
         "latency_s_median": {"baseline": _latency(b_pipe), "candidate": _latency(c_pipe)},
         "verdict": verdict,
     }
@@ -574,6 +593,22 @@ def _render(diff: dict[str, Any]) -> str:
             lines.append(f"- **{group}** — {len(items)} item(s) only in the candidate")
             lines += [f"  - {item}" for item in items]
 
+    if diff["inconsistent_groups"]:
+        lines += [
+            "",
+            "## Score and items disagree",
+            "",
+            "The group score is not the number of items read as passing, so the item "
+            "diff may be incomplete (a renamed field, or an edited file):",
+            "",
+        ]
+        for group, sides in diff["inconsistent_groups"].items():
+            for side, val in sides.items():
+                lines.append(
+                    f"- **{group}** ({side}) — score {val['score']}, "
+                    f"but {val['items_passing']} item(s) read as passing"
+                )
+
     lines += ["", "## Verdict", ""]
     verdict = diff["verdict"]
     if verdict == "comparable":
@@ -584,7 +619,8 @@ def _render(diff: dict[str, Any]) -> str:
     elif verdict == "suspicious":
         lines.append(
             f"Suspicious: changes the judge does not explain ({diff['attribution_rule']}), "
-            "or items present on one side only — attribute them before publishing."
+            "items present on one side only, or a score that disagrees with its items — "
+            "attribute them before publishing."
         )
     else:
         lines.append(

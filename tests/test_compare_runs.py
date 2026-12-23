@@ -441,6 +441,36 @@ class TestCoverage:
         assert diff["coverage"]["context_recall"]["shared"] == 10
 
 
+class TestScoreItemConsistency:
+    """A score the items do not add up to means the reader and the file disagree."""
+
+    def test_score_that_moved_without_any_item_moving_is_flagged(self) -> None:
+        """What a renamed verdict field looks like: 9/10 -> 0/10 and not one flip."""
+        after = _published()
+        recall = after["groups"]["context_recall"]
+        recall["score"] = 0
+        for fact in recall["facts"]:
+            fact["kept"] = False  # a field this tool does not know
+        diff = cr.compare(_published(), after)
+        assert diff["flips"]["context_recall"] == {"gained": [], "lost": []}
+        assert diff["inconsistent_groups"] == {
+            "context_recall": {"candidate": {"score": 0, "items_passing": 9}}
+        }
+        assert diff["verdict"] == "suspicious"
+        assert "score 0, but 9 item(s) read as passing" in cr._render(diff)
+
+    def test_published_and_repeat_runs_are_consistent(self) -> None:
+        assert cr.compare(_published(), _published())["inconsistent_groups"] == {}
+        assert cr.compare(_repeat_run(), _repeat_run())["inconsistent_groups"] == {}
+
+    @pytest.mark.parametrize("path", sorted((REPO_ROOT / "docs" / "local-llm").glob("*/*/*.json")))
+    def test_every_published_file_reads_consistently(self, path: Path) -> None:
+        data = cr._load(path)
+        diff = cr.compare(data, data)
+        assert diff["inconsistent_groups"] == {}
+        assert diff["verdict"] == "comparable"
+
+
 class TestItemKey:
     PREFIX = "What is the retention period for the nightly incremental backups kept "
 

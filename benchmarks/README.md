@@ -142,6 +142,11 @@ and `added_groups`, each listing items by name:
 | single items missing from, or added to, a group both runs have | `suspicious` |
 | a group only the candidate has (e.g. `canary` was not run before) | reported, verdict unchanged |
 
+A group whose `score` is not the number of its items read as passing is listed
+under `inconsistent_groups` and makes the verdict `suspicious`: it means the
+file and this reader disagree about a field name (which would hide every flip
+in that group), or the file was edited by hand.
+
 An item on one side only is never counted as a flip. The optional `canary`
 group is compared whenever either run carries it: score row, per-item flips and
 the hallucination count before and after.
@@ -167,8 +172,8 @@ The tool only reads the two `results.json` files; it writes nothing outside `--o
   two questions with a long shared prefix. A key that occurs twice in one run
   gets ` #2`, ` #3`, ...;
 - new keys: `harness`, `attribution_rule`, `excused_changes`, `coverage`,
-  `added_items`, `added_groups`, `run_counts`, `canary` (`null` when neither run
-  has the group);
+  `added_items`, `added_groups`, `inconsistent_groups`, `run_counts`, `canary`
+  (`null` when neither run has the group);
 - `meta` has rows for `provider`, `temperature`, `seed` and `repeat`, and every
   row has `gate` (`harness_sha` is listed with `"gate": false`);
 - `scores` and `flips` get a `canary` entry when either run has the group, and a
