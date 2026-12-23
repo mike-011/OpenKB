@@ -20,7 +20,8 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
 # Optional: sampling parameters sent with the request body of `openkb query`,
 # `openkb chat` and the non-streaming REST /query. Not applied to compilation,
-# lint, skills or streaming REST requests. Use names your provider accepts.
+# lint, skills, REST /chat or streaming REST requests. Use names your provider
+# accepts.
 # generation:
 #   temperature: 0.2
 #   top_p: 0.9
