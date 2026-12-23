@@ -18,7 +18,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - Work is tracked on the project board — https://github.com/users/mike-011/projects/6/views/1 — not in chat. Read the board to see what is ready, in progress, in review or on hold.
 
 ## Dev commands
-- Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
+- Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api --python 3.12` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
 - Run CLI: `openkb <command>`  (entry point: `openkb.cli:cli`)
 - Test: `pytest`
 - Lint/format/types: `ruff check .` · `ruff format .` · `mypy openkb`
