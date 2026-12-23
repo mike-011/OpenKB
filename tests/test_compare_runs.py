@@ -471,6 +471,26 @@ class TestScoreItemConsistency:
         assert diff["verdict"] == "comparable"
 
 
+class TestReadOnly:
+    def test_inputs_are_left_untouched(self, tmp_path: Path) -> None:
+        before_bytes = PUBLISHED.read_bytes()
+        cand = tmp_path / "cand.json"
+        cand.write_text(json.dumps(_repeat_run()), encoding="utf-8")
+        cand_bytes = cand.read_bytes()
+        out = tmp_path / "out"
+        cr.main(["--baseline", str(PUBLISHED), "--candidate", str(cand), "--out", str(out)])
+        assert PUBLISHED.read_bytes() == before_bytes
+        assert cand.read_bytes() == cand_bytes
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["cand.json", "out"]
+        assert sorted(p.name for p in out.iterdir()) == ["diff.json", "report.md"]
+
+    def test_compare_does_not_mutate_its_arguments(self) -> None:
+        before, after = _published(), _repeat_run()
+        cr.compare(before, after)
+        assert before == _published()
+        assert after == _repeat_run()
+
+
 class TestItemKey:
     PREFIX = "What is the retention period for the nightly incremental backups kept "
 
