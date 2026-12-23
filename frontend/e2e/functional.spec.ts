@@ -31,7 +31,8 @@ import {
 // renders duplicate KB buttons and a second "New knowledge base" trigger),
 // dialogs are found via their portal role, and page-list entries match by
 // EXACT accessible name (a [[wikilink]] button contains the same stem as a
-// substring).
+// substring). Heading queries against fixture ids are exact for the same
+// reason: the rendered index page carries its own h1 "<kb> wiki" (#313).
 
 const HOME_COMPOSER = "Ask your knowledge base, or type / for commands…";
 
@@ -315,7 +316,11 @@ test.describe("KbDetail (overview, pages list, settings sheet)", () => {
     await openApp(page, `/#/kb/${KB_ALPHA}`);
     const main = page.locator("main");
 
-    await expect(page.getByRole("heading", { name: KB_ALPHA })).toBeVisible();
+    // Exact name: the rendered index page adds a second h1 "<kb> wiki", which a
+    // substring match would also hit (strict-mode violation, #313).
+    await expect(
+      page.getByRole("heading", { name: KB_ALPHA, exact: true }),
+    ).toBeVisible();
     const inv = FIXTURE_INVENTORY;
     const expected: Array<[string, string, string]> = [
       ["Index", "wiki root", "1"],
@@ -338,6 +343,11 @@ test.describe("KbDetail (overview, pages list, settings sheet)", () => {
     await expect(page.getByText("wiki/index.md", { exact: true })).toBeVisible();
     await expect(
       page.locator("p").filter({ hasText: "Everything here is plain Markdown." }),
+    ).toHaveCount(1);
+    // Both h1s are on the page now, so the page-title locator must still resolve
+    // to exactly one element: a non-exact name fails here every time (#313).
+    await expect(
+      page.getByRole("heading", { name: KB_ALPHA, exact: true }),
     ).toHaveCount(1);
   });
 
