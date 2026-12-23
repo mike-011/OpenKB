@@ -71,6 +71,7 @@ openkb-api = "openkb.api:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["contract: exercises the real pinned dependencies, offline"]
 
 [project.optional-dependencies]
 dev = [

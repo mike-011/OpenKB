@@ -1,9 +1,13 @@
 # Golden Principles
 
 Opinionated, mechanical rules that keep this agent-generated codebase legible
-and consistent for future agent runs. Enforced by CI where possible; the rest
-are honored by convention and checked in review. When a rule proves valuable,
-promote it into a lint (see `tests/test_file_size.py` for the pattern).
+and consistent for future agent runs. Enforced by CI where possible - the
+repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dep_pins.py`,
+`tests/test_message_lint.py`, `tests/test_workflow_lint.py`,
+`tests/test_docs_workflow.py`) checks size, pins, commit/PR-title shape,
+workflow hygiene and docs-vs-CI claims on every run; the rest are honored by
+convention and checked in review. When a rule proves valuable, promote it
+into that suite (see `tests/test_file_size.py` for the pattern).
 
 ## Data hygiene (secrets & personal infra) — hard rule (#77)
 Real IPs, DNS names, hostnames, logins, passwords, tokens and any
