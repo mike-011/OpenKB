@@ -14,7 +14,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - Both branches are protected: no direct pushes, a pull request is mandatory, the `check` and `web` checks must be green on the same revision, the branch must not be behind its target, and history stays linear.
 - The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
 - Only the owner merges. Green CI is not permission. Auto-merge is disabled.
-- Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
+- Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked on the project board — https://github.com/users/mike-011/projects/6/views/1 — not in chat. Read the board to see what is ready, in progress, in review or on hold.
 
 ## Dev commands
