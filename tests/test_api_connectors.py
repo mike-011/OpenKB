@@ -13,7 +13,7 @@ def _client(monkeypatch, token: str | None = "secret") -> TestClient:
         monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://localhost")
 
 
 def _auth(token: str = "secret") -> dict[str, str]:
@@ -92,3 +92,43 @@ def test_connector_round_trip(tmp_path, monkeypatch):
     page = kb / "wiki" / "keep.md"
     page.write_text("stay", encoding="utf-8")
     assert page.read_text(encoding="utf-8") == "stay"
+
+
+def test_sync_ignores_client_supplied_interactive_flag(tmp_path, monkeypatch):
+    """Regression for #245: a client must not be able to request a browser sign-in.
+
+    ``non_interactive: false`` in the request body once reached ``sync_bindings``
+    verbatim, so the server started an interactive sign-in (loopback callback
+    port, worker blocked up to 300 s). The REST router must always sync
+    non-interactively, whatever the client sends.
+    """
+    kb = _kb(tmp_path)
+    name = _use_kb(monkeypatch, kb)
+    client = _client(monkeypatch)
+    seen: list[bool] = []
+
+    def fake_sync(kb_dir, *, name=None, non_interactive=False, **kwargs):
+        seen.append(non_interactive)
+        return SyncOutcome(reports=[])
+
+    monkeypatch.setattr("openkb.api_connectors_router.sync_bindings", fake_sync)
+    synced = client.post(
+        "/api/v1/connectors/sync",
+        headers=_auth(),
+        json={"kb": name, "non_interactive": False},
+    )
+    assert synced.status_code == 200, synced.text
+    assert seen == [True]
+
+
+def test_sync_request_has_no_interactive_field():
+    """Regression for #245: the sync request model must not carry the switch.
+
+    The field existing at all made interactivity client-configurable; it is
+    dropped from the REST contract, and an incoming ``non_interactive`` key is
+    ignored like any unknown field.
+    """
+    from openkb.api_connectors_router import ConnectorSyncRequest
+
+    request = ConnectorSyncRequest.model_validate({"kb": "demo", "non_interactive": False})
+    assert not hasattr(request, "non_interactive")

@@ -55,7 +55,9 @@ openkb init -m gpt-5.4 -l ru
 > `printf 'gpt-5.4\n\nen\n' | openkb init` works in a script.
 
 `init` creates: `raw/`, `wiki/{summaries,concepts,entities,sources/images}`,
-`wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, and `.openkb/config.yaml`.
+`wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, `.openkb/config.yaml`, and a
+`.gitignore` that keeps `.env` — where API keys and refresh tokens land — out
+of version control.
 
 ---
 
@@ -143,7 +145,9 @@ tracebacks). The two differ only in scope and destination:
   successful compile) or `"skipped"` (a dedup hit that never ran the
   pipeline) — both have nothing left to debug. It is kept only on `"failed"`,
   the whole point of turning this on, so you can inspect it after the batch
-  finishes.
+  finishes. The file is created owner-only (`0600`), and credential values
+  (API keys, `Authorization` headers) are redacted to `***` before anything
+  is written — a kept failure log never persists secrets (#242).
 
 ### The `litellm:` block
 
@@ -250,6 +254,10 @@ LLM_API_KEY=your-key-here
 1. your shell environment
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
+
+OpenKB merges rotated tokens into `<kb>/.env` in place — comment lines in that
+file survive the merge — and refuses values containing line breaks, because
+the file is line-oriented.
 
 ---
 

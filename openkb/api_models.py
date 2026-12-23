@@ -72,12 +72,12 @@ class ChatSessionLoadResponse(BaseModel):
 
 class ChatSessionLoadRequest(BaseModel):
     kb: str = Field(..., min_length=1)
-    session_id: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class ChatSessionDeleteRequest(BaseModel):
     kb: str = Field(..., min_length=1)
-    session_id: str = Field(..., min_length=1)
+    session_id: str = Field(..., min_length=1, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class ChatSessionDeleteResponse(BaseModel):
@@ -138,6 +138,11 @@ class DocumentItem(BaseModel):
     type: str
     display_type: str
     pages: int | None = None
+    # Registered compile state (#224): "complete" or "partial". Partial docs
+    # carry the slugs of the concept/entity updates they still owe.
+    status: str = "complete"
+    missing_concepts: list[str] = []
+    missing_entities: list[str] = []
 
 
 class ListResponse(BaseModel):
@@ -225,6 +230,7 @@ class RecompileResponse(BaseModel):
     status: str
     total: int
     recompiled: int
+    partial: int = 0
     skipped: int
     docs: list[RecompileDocItem] = []
     targets: list[RecompileTargetItem] | None = None

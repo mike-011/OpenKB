@@ -90,3 +90,12 @@ metadata only (the extra's specifiers), no resolved version changes, so
    on the Python versions CI uses (3.11 container, 3.14 runner).
 3. Re-run `uv lock` with the uv version from `.github/workflows/ci.yml`, commit
    the lockfile, and keep the pip-based jobs and the lock on the same versions.
+
+## Enforcement
+
+`tests/test_dependency_pins.py` makes the exact-pin rule mechanical for every
+install-time requirement: each entry of `project.dependencies` and
+`project.optional-dependencies` must carry a single `==<version>` clause. The
+self-referential `openkb[web]` alias (the `api` extra pointing at the `web`
+extra) is the only exemption. A range or a bare name fails the gate before it
+can reach CI. `[build-system] requires` is outside the gate's scope.

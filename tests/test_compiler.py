@@ -2299,7 +2299,11 @@ class TestCompileConceptsPlan:
                 1,  # max_concurrency=1 for deterministic call ordering
             )
 
-        assert result is True, "the retry sweep should recover the failed concept"
+        from openkb.agent.compiler import CompileOutcome
+
+        assert result == CompileOutcome(True, [], []), (
+            "the retry sweep should recover the failed concept"
+        )
         assert (wiki / "concepts" / "beta.md").exists()
         assert (wiki / "concepts" / "alpha.md").exists(), "alpha must be written after its retry"
         assert "Recovered on retry." in (wiki / "concepts" / "alpha.md").read_text()
@@ -2333,8 +2337,53 @@ class TestCompileConceptsPlan:
                 1,
             )
 
-        assert result is False, "a concept that fails both attempts must be reported as incomplete"
+        from openkb.agent.compiler import CompileOutcome
+
+        assert result == CompileOutcome(False, ["ghost"], []), (
+            "a concept that fails both attempts must be reported as incomplete, "
+            "with its slug recorded as missing"
+        )
         assert not (wiki / "concepts" / "ghost.md").exists()
+
+    @pytest.mark.asyncio
+    async def test_compile_concepts_records_missing_concept_and_entity_slugs(self, tmp_path):
+        """(#224) The outcome names the planned updates that never generated —
+        both the concept and the entity side — so the registry can record
+        exactly what a targeted retry still owes."""
+        wiki = self._setup_wiki(tmp_path)
+        plan_response = json.dumps(
+            {
+                "create": [{"name": "ghost", "title": "Ghost"}],
+                "update": [],
+                "related": [],
+                "entities": {
+                    "create": [{"name": "ghost-ent", "title": "Ghost Ent", "type": "other"}],
+                    "update": [],
+                    "related": [],
+                },
+            }
+        )
+
+        async def always_fails(*args, **kwargs):
+            raise RuntimeError("simulated persistent gateway timeout")
+
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(side_effect=_mock_completion([plan_response]))
+            mock_litellm.acompletion = AsyncMock(side_effect=always_fails)
+            result = await _compile_concepts(
+                wiki,
+                tmp_path,
+                "gpt-4o-mini",
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": "d"},
+                "summary",
+                "test-doc",
+                1,
+            )
+
+        from openkb.agent.compiler import CompileOutcome
+
+        assert result == CompileOutcome(False, ["ghost"], ["ghost-ent"])
 
     def test_page_fields_maps_response_shapes(self):
         """Shared mapping used by all four page closures: object, single-element
@@ -3424,3 +3473,61 @@ class TestFrontmatterDashBoundary:
         assert 'type: "Concept"' in text
         # Must have a properly closed frontmatter block (two '---' occurrences).
         assert text.count("---") >= 2
+
+
+class TestSummaryResponseShapes:
+    """#209: the summary LLM response may come back as a JSON array — the
+    expected object wrapped in a single-element list, or a bare list of
+    strings. Parsing it must never crash the compile."""
+
+    _EMPTY_PLAN = json.dumps(
+        {
+            "concepts": {"create": [], "update": [], "related": []},
+            "entities": {"create": [], "update": [], "related": []},
+        }
+    )
+
+    def _kb_setup(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "sources").mkdir(parents=True)
+        (wiki / "summaries").mkdir(parents=True)
+        (wiki / "concepts").mkdir(parents=True)
+        (wiki / "index.md").write_text(
+            "# Index\n\n## Documents\n\n## Concepts\n\n## Explorations\n",
+            encoding="utf-8",
+        )
+        source_path = wiki / "sources" / "test-doc.md"
+        source_path.write_text("# Test Doc\n\nSome content.", encoding="utf-8")
+        (tmp_path / ".openkb").mkdir()
+        return source_path
+
+    async def _compile_with_summary_response(self, tmp_path, summary_response: str):
+        source_path = self._kb_setup(tmp_path)
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(
+                side_effect=_mock_completion([summary_response, self._EMPTY_PLAN])
+            )
+            mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([]))
+            mock_litellm.token_counter = MagicMock(return_value=50)
+            await compile_short_doc("test-doc", source_path, tmp_path, "gpt-4o-mini")
+
+    @pytest.mark.asyncio
+    async def test_object_wrapped_in_array_is_unwrapped(self, tmp_path):
+        """The ``[{...}]`` quirk (same as ``_parse_page_json`` handles) must
+        yield the object's description/content, not raw JSON in the page."""
+        await self._compile_with_summary_response(
+            tmp_path,
+            json.dumps(
+                [{"description": "Discusses transformers", "content": "# Summary\n\nBody."}]
+            ),
+        )
+        summary_text = (tmp_path / "wiki" / "summaries" / "test-doc.md").read_text(encoding="utf-8")
+        assert "# Summary" in summary_text
+        assert "Discusses transformers" in summary_text
+        assert "[{" not in summary_text
+
+    @pytest.mark.asyncio
+    async def test_array_of_scalars_does_not_crash(self, tmp_path):
+        await self._compile_with_summary_response(tmp_path, json.dumps(["Plain summary text."]))
+        summary_text = (tmp_path / "wiki" / "summaries" / "test-doc.md").read_text(encoding="utf-8")
+        assert "Plain summary text." in summary_text

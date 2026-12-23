@@ -18,35 +18,31 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - Work is tracked on the project board — https://github.com/users/mike-011/projects/6/views/1 — not in chat. Read the board to see what is ready, in progress, in review or on hold.
 
 ## Dev commands
-- Install: `pip install -e ".[dev]"`  (or `uv sync --extra dev` — plain `uv sync` skips the dev tools)
+- Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
 - Run CLI: `openkb <command>`  (entry point: `openkb.cli:cli`)
 - Test: `pytest`
 - Lint/format/types: `ruff check .` · `ruff format .` · `mypy openkb`
 
 ## Module map (openkb/)
-- `cli.py` — Click CLI entry point & command wiring *(large; see tech-debt)*.
-- `config.py` — config loading/validation (LiteLLM passthrough, env).
-- `converter.py` — document → markdown conversion (markitdown).
-- `url_ingest.py` — fetch & ingest URLs (trafilatura).
-- `source_cmd.py` — `openkb source` remote bindings (S3).
-- `connectors/` — list, download, and sync a remote prefix through `add_single_file` (S3, Google Drive, OneDrive).
-- `api_connectors_router.py` — REST mirror of `openkb source`.
-- `images.py` — figure/image extraction & handling.
-- `indexer.py` — PageIndex tree indexing for long docs.
-- `mutation.py` — crash-safe, serial KB mutations.
-- `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker).
-- `state.py` — run/session state tracking.
-- `frontmatter.py` — YAML frontmatter round-trip (OKF).
-- `schema.py` — page/content schema constants & helpers.
-- `lint.py` — structural wiki lint (broken links, orphans, index sync).
-- `tree_renderer.py`, `visualize.py`, `watcher.py` — rendering / graph / file watch.
-- `agent/compiler.py` — LLM wiki compiler *(large; see tech-debt)*.
-- `agent/linter.py` — semantic (LLM) wiki lint (contradictions, gaps, staleness).
-- `agent/chat.py`, `agent/chat_session.py` — chat over the wiki *(chat.py large)*.
-- `agent/query.py` — one-off query generator.
-- `agent/tools.py` — shared wiki read/write tool functions used by query/linter (and by chat indirectly via `query.build_chat_agent`).
-- `agent/skills.py`, `agent/skill_runner.py`, `skill/` — Skill Factory.
-- `deck/`, `templates/`, `prompts/` — deck output, templates, prompt assets.
+Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
+
+- **CLI & entry:** `cli.py` — Click CLI entry point & command wiring *(large; see tech-debt)*; `__main__.py` — `python -m openkb`.
+- **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `envfile.py` — `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
+- **Logging & state:** `log.py` — append-only wiki operation log (log.md); `log_redaction.py` — credential redaction for per-file debug logs; `state.py` — run/session state tracking.
+- **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs.
+- **KB core:** `mutation.py` — crash-safe, serial KB mutations; `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers.
+- **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
+- **Watch:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API.
+- **Sources:** `source_cmd.py` — `openkb source` bindings & sync (S3, Google Drive, OneDrive).
+- **connectors/ (remote backends):** `connectors/s3.py`, `connectors/gdrive.py`, `connectors/onedrive.py` — list & download; `connectors/backend.py` — shared backend interface; `connectors/oauth.py` — loopback OAuth sign-in; `connectors/credentials.py` — credential resolution.
+- **connectors/ (binding plumbing):** `connectors/model.py` — binding records & object identities; `connectors/store.py` — `connectors` list in `.openkb/config.yaml`; `connectors/state.py` — derived sync status (`.openkb/connector-state.json`); `connectors/sync.py` — sync bindings through `add_single_file`.
+- **REST API (core):** `api.py` — FastAPI REST service (query & chat); `api_helpers.py` — HTTP helpers & SSE streams; `api_models.py` — Pydantic request/response models; `api_config.py`/`api_config_router.py` — global & KB config endpoints; `api_kbs.py`/`api_kbs_router.py` — KB discovery & lifecycle; `api_security.py` — host validation & bind guard for the REST service; `kb_admin.py` — physical KB delete + registry cleanup.
+- **REST API (surfaces):** `api_documents_router.py`/`documents.py` — document source text; `api_pages_router.py` — wiki-page read/delete; `api_connectors_router.py` — REST mirror of `openkb source`; `api_graph.py` — knowledge-graph endpoints; `api_output.py` — path-validated `output/**.html` for the Workbench.
+- **agent/ (LLM agents):** `agent/compiler.py` — LLM wiki compiler *(large; see tech-debt)*; `agent/linter.py` — semantic (LLM) wiki lint (contradictions, gaps, staleness); `agent/chat.py`/`agent/chat_session.py` — chat over the wiki + session persistence *(chat.py large)*; `agent/query.py` — one-off query generator.
+- **agent/ (support):** `agent/tools.py` — shared wiki read/write tool functions used by query/linter (and by chat indirectly via `query.build_chat_agent`); `agent/skills.py`/`agent/skill_runner.py` — skill discovery & generic runner; `agent/ollama_adapter.py` — resilient Ollama wrapper (tool-call issues); `agent/_markdown.py` — terminal markdown rendering.
+- **skill/ — Skill Factory:** `skill/creator.py` — skill-create agent; `skill/generator.py` — shared `<kb>/output/<type>/` artifact generator; `skill/evaluator.py` — quality evaluation for compiled skills; `skill/validator.py` — deterministic structural validation; `skill/tools.py` — path-scoped IO tools for the agent; `skill/workspace.py` — iteration history & rollback; `skill/marketplace.py` — Claude Code plugin marketplace manifest.
+- **deck/, templates/, prompts/:** `deck/creator.py` — CLI/Generator wrapper around deck skills; `deck/validator.py` — deck structural validation; `templates/`, `prompts/` — template and prompt assets.
+- **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
 ## Hard invariants
 - Deps are pinned **exactly** (supply-chain caution). Vet before bumping.

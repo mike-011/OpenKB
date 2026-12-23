@@ -53,9 +53,9 @@ def is_release_stamp(stamp: str) -> bool:
 
 
 def channel() -> str:
-    """Channel marker — ``dev`` by default (Mike: all our builds are dev
-    builds for now), ``stable`` only when a build explicitly stamps it via
-    ``OPENKB_BUILD_CHANNEL=stable`` or the baked ``_build_channel`` file."""
+    """Channel marker — ``dev`` by default, ``stable`` only when a build
+    explicitly stamps it via ``OPENKB_BUILD_CHANNEL=stable`` or the baked
+    ``_build_channel`` file."""
     env = os.environ.get("OPENKB_BUILD_CHANNEL", "").strip()
     if env:
         return env

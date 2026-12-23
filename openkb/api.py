@@ -97,6 +97,7 @@ from openkb.api_models import (
 )
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
+from openkb.api_security import configure_trusted_hosts, ensure_safe_bind
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -164,6 +165,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="OpenKB API", lifespan=lifespan)
 
     _configure_cors(app)
+    configure_trusted_hosts(app)
     app.include_router(graph_router)
     app.include_router(output_router)
     app.include_router(config_router)
@@ -329,6 +331,7 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         session = _load_or_create_session(kb_dir, request.session_id)
         run_config = build_run_config_from_bundle(session.model, bundle)
+        config = resolve_effective_config(kb_dir)[0]
 
         if request.stream:
             return StreamingResponse(
@@ -341,7 +344,7 @@ def create_app() -> FastAPI:
             append_log(kb_dir / "wiki", "query", request.message)
             agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
             async for event in iter_chat_turn_events(
-                agent, session, request.message, run_config=run_config
+                agent, session, request.message, run_config=run_config, config=config
             ):
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
@@ -777,6 +780,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7566)
     parser.add_argument("--reload", action="store_true")
     args = parser.parse_args()
+    ensure_safe_bind(args.host)
 
     import uvicorn
 

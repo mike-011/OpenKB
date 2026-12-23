@@ -48,6 +48,12 @@ today: every build reports ``DEV``. The dev address is a private LAN value:
 it may live only in the repository secret and in the Telegram message to the
 private chat, never in repo files, ticket/PR text, commit messages or CI
 logs, so everything printed must mask it (see the ``main()`` masking test).
+
+Context-line rule (#248): the ``CI-Context:`` commit trailer is attacker-
+controlled on pull-request runs (any PR author, forks included), so it is
+honoured only for push events onto protected branches; every other event
+drops it. The ``context`` workflow_dispatch input is maintainer-controlled
+and always wins (see the commit-trailer trust-gate section).
 """
 
 import importlib.util
@@ -547,9 +553,14 @@ def test_context_from_commit_trailer():
 
 
 def test_resolve_context_prefers_explicit_input():
-    assert tn.resolve_context("from input", "CI-Context: from trailer") == "from input"
-    assert tn.resolve_context("", "CI-Context: from trailer") == "from trailer"
-    assert tn.resolve_context("  ", "no trailer") == ""
+    # Re-contracted for #248: the explicit dispatch input wins ALWAYS (it
+    # needs write access to run), but the commit trailer is honoured only
+    # when the caller reports a trusted source -- see the trust-gate section.
+    assert tn.resolve_context("from input", "CI-Context: from trailer", True) == "from input"
+    assert tn.resolve_context("from input", "CI-Context: from trailer", False) == "from input"
+    assert tn.resolve_context("", "CI-Context: from trailer", True) == "from trailer"
+    assert tn.resolve_context("", "CI-Context: from trailer", False) == ""
+    assert tn.resolve_context("  ", "no trailer", True) == ""
 
 
 def test_build_payload_targets_thread_without_token():
@@ -720,3 +731,183 @@ def test_main_builds_the_pr_block_from_the_api(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert NEUTRAL_DEV_URL not in out
     assert tn.REDACTED in out
+
+
+# --------------------------------------------- commit trailer trust gate (#248)
+#
+# The CI-Context trailer is free text inside the head commit message, so ANY
+# pull-request author -- forks included -- controls it; posted under the
+# bot's name (Telegram auto-links URLs) it is a spoofing vector. It is
+# therefore honoured ONLY for push events onto protected branches, where the
+# commit message passed server-side review (CONTRIBUTING: direct pushes are
+# rejected, every change lands via a PR merged by the owner). Every other
+# source drops the trailer; the explicit workflow_dispatch input stays
+# trusted because running a dispatch already needs write access.
+
+
+def test_branch_name_parses_refs_and_bare_names():
+    assert tn.branch_name("refs/heads/main") == "main"
+    assert tn.branch_name("main") == "main"
+    assert tn.branch_name("refs/heads/fix/topic") == "fix/topic"
+    # tags and other refs are not branches -- no branch, no gate pass
+    assert tn.branch_name("refs/tags/v0.6.0") == ""
+    assert tn.branch_name("refs/pull/5/merge") == ""
+    assert tn.branch_name("") == ""
+    assert tn.branch_name(None) == ""
+
+
+def test_commit_trailer_allowed_only_for_push_onto_a_protected_branch(monkeypatch):
+    calls: list[tuple[str, str, str]] = []
+
+    def fake_protected(repo, branch, token):
+        calls.append((repo, branch, token))
+        return branch == "main"
+
+    monkeypatch.setattr(tn, "fetch_branch_protected", fake_protected, raising=False)
+
+    assert tn.commit_trailer_allowed("push", "refs/heads/main", "org/repo", "tok")
+    assert tn.commit_trailer_allowed("push", "main", "org/repo", "tok")
+    # the attack: a pull-request run (forks included) never qualifies ...
+    assert not tn.commit_trailer_allowed("pull_request", "refs/heads/main", "org/repo", "tok")
+    # ... and neither does a push onto an unprotected branch, a tag ref or a
+    # missing/unknown event (fail closed)
+    assert not tn.commit_trailer_allowed("push", "refs/heads/topic", "org/repo", "tok")
+    assert not tn.commit_trailer_allowed("push", "refs/tags/v0.6.0", "org/repo", "tok")
+    assert not tn.commit_trailer_allowed("", "refs/heads/main", "org/repo", "tok")
+    assert not tn.commit_trailer_allowed("workflow_dispatch", "refs/heads/main", "org/repo", "tok")
+    # the protection lookup runs ONLY for push events onto a real branch
+    assert [branch for _, branch, _ in calls] == ["main", "main", "topic"]
+
+
+def test_fetch_branch_protected_reads_the_branch_object_and_fails_closed(monkeypatch):
+    answers = {
+        "main": {"protected": True},
+        "topic": {"protected": False},
+    }
+    requests: list = []
+
+    def fake_urlopen(request, timeout=None):
+        requests.append(request)
+        branch = request.full_url.rsplit("/", 1)[-1]
+        return _FakeResponse(answers.get(branch, []))
+
+    monkeypatch.setattr(tn.urllib.request, "urlopen", fake_urlopen)
+    assert tn.fetch_branch_protected("org/repo", "main", "fake-token") is True
+    assert tn.fetch_branch_protected("org/repo", "topic", "fake-token") is False
+    # unknown branch (the API answers []) fails closed ...
+    assert tn.fetch_branch_protected("org/repo", "gone", "fake-token") is False
+    # ... as does every missing input
+    assert tn.fetch_branch_protected("org/repo", "main", "") is False
+    assert tn.fetch_branch_protected("", "main", "fake-token") is False
+    assert tn.fetch_branch_protected("org/repo", "", "fake-token") is False
+    # slashed branch names are URL-encoded in the lookup path
+    assert tn.fetch_branch_protected("org/repo", "fix/topic", "fake-token") is False
+    assert [r.full_url for r in requests] == [
+        "https://api.github.com/repos/org/repo/branches/main",
+        "https://api.github.com/repos/org/repo/branches/topic",
+        "https://api.github.com/repos/org/repo/branches/gone",
+        "https://api.github.com/repos/org/repo/branches/fix%2Ftopic",
+    ]
+
+
+def _wire_main(monkeypatch, sent: list[dict], **env: str) -> None:
+    """Common ``main()`` wiring: fake send, recorded payload, clean env.
+
+    The head commit message always carries the attacker-shaped trailer so the
+    trust gate is what decides whether it reaches the message.
+    """
+
+    def fake_send(payload: dict, token: str) -> dict:
+        sent.append(payload)
+        return {"result": {"message_id": 77}}
+
+    monkeypatch.setattr(tn, "send", fake_send)
+    monkeypatch.setattr(tn, "fetch_run", lambda repo, run_id, token: {})
+    monkeypatch.setattr(tn, "fetch_pr_numbers", lambda repo, shas, token: [])
+    for name in (
+        "DRY_RUN",
+        "TELEGRAM_PROD_URL",
+        "DISPATCH_CONTEXT",
+        "TITLE",
+        "HEAD_MESSAGE",
+        "DISPLAY_TITLE",
+        "GITHUB_REF",
+        "BUILD_EVENT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "000000:fake-token-for-tests")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    monkeypatch.setenv("TELEGRAM_THREAD_ID", "111")
+    monkeypatch.setenv("TELEGRAM_DEV_URL", NEUTRAL_DEV_URL)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example-repo")
+    monkeypatch.setenv("BUILD_REF", "refs/heads/main")
+    monkeypatch.setenv("RUN_ID", "1234567890")
+    monkeypatch.setenv("RUN_URL", NEUTRAL_RUN_URL)
+    monkeypatch.setenv("RUN_NUMBER", "100")
+    monkeypatch.setenv("DISPATCH_CONCLUSION", "success")
+    monkeypatch.setenv("HEAD_MESSAGE", "fix: thing\n\nCI-Context: https://spam.example/advert\n")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_main_drops_the_commit_trailer_for_pull_request_runs(monkeypatch):
+    # The #248 repro: a PR author's commit message carries a CI-Context
+    # trailer; the run is a pull_request run, so the trailer must NOT become
+    # a free-text line under the bot's name.
+    sent: list[dict] = []
+    _wire_main(monkeypatch, sent, BUILD_EVENT="pull_request")
+    assert tn.main([]) == 0
+    lines = sent[0]["text"].splitlines()
+    assert len(lines) == 4, lines
+    assert lines[3].startswith("DEV: ")
+    assert "spam.example" not in sent[0]["text"]
+
+
+def test_main_honours_the_commit_trailer_on_a_push_to_a_protected_branch(monkeypatch):
+    sent: list[dict] = []
+    gate: list[tuple[str, str, str]] = []
+
+    def fake_protected(repo, branch, token):
+        gate.append((repo, branch, token))
+        return True
+
+    monkeypatch.setattr(tn, "fetch_branch_protected", fake_protected, raising=False)
+    _wire_main(monkeypatch, sent, BUILD_EVENT="push", BUILD_REF="refs/heads/main")
+    assert tn.main([]) == 0
+    lines = sent[0]["text"].splitlines()
+    assert len(lines) == 5, lines
+    assert lines[3].startswith("DEV: ")
+    assert lines[4] == "https://spam.example/advert"
+    # the trust decision is wired through the branch-protection lookup
+    assert gate == [("example-org/example-repo", "main", "fake-token")]
+
+
+def test_main_drops_the_commit_trailer_on_a_push_to_an_unprotected_branch(monkeypatch):
+    sent: list[dict] = []
+
+    def fake_protected(repo, branch, token):
+        return False
+
+    monkeypatch.setattr(tn, "fetch_branch_protected", fake_protected, raising=False)
+    _wire_main(monkeypatch, sent, BUILD_EVENT="push", BUILD_REF="refs/heads/feature")
+    assert tn.main([]) == 0
+    lines = sent[0]["text"].splitlines()
+    assert len(lines) == 4, lines
+    assert "spam.example" not in sent[0]["text"]
+
+
+def test_main_keeps_the_explicit_context_input_for_dispatch(monkeypatch):
+    # Behaviour pin (green before and after the fix): the workflow_dispatch
+    # `context` input is maintainer-controlled and keeps working unchanged.
+    sent: list[dict] = []
+    _wire_main(
+        monkeypatch,
+        sent,
+        BUILD_EVENT="workflow_dispatch",
+        DISPATCH_CONTEXT="from input",
+    )
+    assert tn.main([]) == 0
+    lines = sent[0]["text"].splitlines()
+    assert len(lines) == 5, lines
+    assert lines[4] == "from input"

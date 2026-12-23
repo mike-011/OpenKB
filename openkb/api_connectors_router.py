@@ -34,6 +34,7 @@ class ConnectorView(BaseModel):
     skipped: int = 0
     updated: int = 0
     failed: int = 0
+    removed: int = 0
     error: str | None = None
 
 
@@ -60,7 +61,6 @@ class ConnectorRemoveRequest(BaseModel):
 class ConnectorSyncRequest(BaseModel):
     kb: str = Field(..., min_length=1)
     name: str | None = None
-    non_interactive: bool = True
 
 
 class BindingSyncView(BaseModel):
@@ -71,6 +71,7 @@ class BindingSyncView(BaseModel):
     skipped: int
     updated: int
     failed: int
+    removed: int
     error: str | None = None
 
 
@@ -171,7 +172,7 @@ async def sync_connectors_endpoint(
         return sync_bindings(
             kb_dir,
             name=request.name,
-            non_interactive=request.non_interactive,
+            non_interactive=True,
         )
 
     try:
@@ -189,6 +190,7 @@ async def sync_connectors_endpoint(
                 skipped=item.skipped,
                 updated=item.updated,
                 failed=item.failed,
+                removed=item.removed,
                 error=item.error,
             )
             for item in outcome.reports

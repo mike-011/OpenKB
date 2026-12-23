@@ -16,7 +16,7 @@ def _client(monkeypatch, token: str | None = "secret") -> TestClient:
         monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://localhost")
 
 
 def _auth(token: str = "secret") -> dict[str, str]:
@@ -782,6 +782,56 @@ def test_unknown_chat_session_returns_404(monkeypatch, kb_dir):
     assert response.status_code == 404
 
 
+def test_sessions_delete_rejects_path_traversal_id(monkeypatch, kb_dir):
+    """Regression (#240): POST /chat/sessions/delete must not delete a *.json
+    outside the chats dir when session_id is an absolute path (reviewer repro
+    via TestClient)."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    victim = kb_dir / "victim.json"
+    victim.write_text("{}", encoding="utf-8")
+
+    response = client.post(
+        "/api/v1/chat/sessions/delete",
+        json={"kb": kb, "session_id": str(kb_dir / "victim")},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 422
+    assert victim.exists()
+
+
+def test_sessions_load_rejects_path_traversal_id(monkeypatch, kb_dir):
+    """Regression (#240): POST /chat/sessions/load must not return a
+    session-shaped JSON outside the chats dir (reviewer repro via TestClient)."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    victim = kb_dir / "victim.json"
+    victim.write_text(
+        json.dumps(
+            {
+                "id": "victim",
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "model": "gpt-4o-mini",
+                "user_turns": ["secret question"],
+                "assistant_texts": ["secret answer"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/api/v1/chat/sessions/load",
+        json={"kb": kb, "session_id": str(kb_dir / "victim")},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 422
+
+
 def test_list_endpoint_returns_empty_inventory(monkeypatch, kb_dir):
     client = _client(monkeypatch)
     kb = _use_named_kb(monkeypatch, kb_dir)
@@ -825,6 +875,9 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
     assert response.status_code == 200
     payload = response.json()
     assert payload["document_count"] == 2
+    # The per-document "status"/"missing_*" keys (the registered "partial"
+    # state, #224) are part of the document contract now; re-contracted from
+    # the pre-#224 five-key shape.
     assert payload["documents"] == [
         {
             "hash": "abc123",
@@ -832,6 +885,9 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
             "type": "pdf",
             "display_type": "short",
             "pages": 12,
+            "status": "complete",
+            "missing_concepts": [],
+            "missing_entities": [],
         },
         {
             "hash": "def456",
@@ -839,11 +895,39 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
             "type": "md",
             "display_type": "short",
             "pages": None,
+            "status": "complete",
+            "missing_concepts": [],
+            "missing_entities": [],
         },
     ]
     assert payload["summaries"] == ["paper"]
     assert payload["concepts"] == ["attention"]
     assert payload["reports"] == ["lint_20260101_000000.md"]
+
+
+def test_list_endpoint_exposes_partial_state(monkeypatch, kb_dir):
+    """(#224) A document registered with the ``partial`` state surfaces its
+    state and missing slugs through ``/api/v1/list``."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    hashes = {
+        "def456": {
+            "name": "notes.md",
+            "type": "md",
+            "status": "partial",
+            "missing_concepts": ["alpha"],
+            "missing_entities": ["ada"],
+        },
+    }
+    (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(hashes), encoding="utf-8")
+
+    response = client.post("/api/v1/list", json={"kb": kb}, headers=_auth())
+
+    assert response.status_code == 200
+    doc = response.json()["documents"][0]
+    assert doc["status"] == "partial"
+    assert doc["missing_concepts"] == ["alpha"]
+    assert doc["missing_entities"] == ["ada"]
 
 
 def test_list_endpoint_includes_entities(monkeypatch, kb_dir):
@@ -1542,7 +1626,7 @@ def test_cors_explicit_origins_keep_credentials(monkeypatch):
 def test_token_compare_digest_accepts_correct(monkeypatch, kb_dir):
     """compare_digest should accept the correct token and reject wrong ones."""
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     # Wrong token -> 401
     r = client.get("/api/v1/kbs", headers={"Authorization": "Bearer wrong"})
     assert r.status_code == 401
@@ -1594,7 +1678,7 @@ def test_concurrent_same_kb_lint_serialized(monkeypatch, kb_dir):
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": True}, headers=_auth()),
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": True}, headers=_auth()),
@@ -1637,7 +1721,7 @@ def test_concurrent_readonly_lint_not_serialized(monkeypatch, kb_dir):
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": False}, headers=_auth()),
                 client.post("/api/v1/lint", json={"kb": "test-kb", "fix": False}, headers=_auth()),
@@ -1686,7 +1770,7 @@ def test_query_endpoint_passes_kb_key_in_bundle(monkeypatch, kb_dir):
 
     monkeypatch.setattr("openkb.api.run_query", fake_run_query)
 
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     r = client.post(
         "/api/v1/query",
         json={"kb": kb, "question": "q", "stream": False},
@@ -1760,7 +1844,7 @@ def test_concurrent_same_kb_recompile_serialized(monkeypatch, kb_dir):
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post(
                     "/api/v1/recompile", json={"kb": "test-kb", "all_docs": True}, headers=_auth()
@@ -1821,7 +1905,7 @@ def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_fac
 
     async def main():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             r1, r2 = await asyncio.gather(
                 client.post(
                     "/api/v1/recompile", json={"kb": "kb-a", "all_docs": True}, headers=_auth()

@@ -34,6 +34,7 @@ LOOPBACK_HOST = "127.0.0.1"
 LOOPBACK_PORT = 7567
 CALLBACK_PATH = "/callback"
 SIGN_IN_TIMEOUT_SECONDS = 300
+CONNECTION_TIMEOUT_SECONDS = 1.0
 GDRIVE_REDIRECT_URI = "http://127.0.0.1:7567/callback"
 
 _AUTH_LOCK = threading.Lock()
@@ -45,7 +46,8 @@ class AuthRejected(ProviderError):
 
 
 class _CallbackResult:
-    def __init__(self) -> None:
+    def __init__(self, expected_state: str) -> None:
+        self.expected_state = expected_state
         self.query: dict[str, list[str]] | None = None
 
 
@@ -57,13 +59,23 @@ class _CallbackServer(HTTPServer):
 
 class _CallbackHandler(BaseHTTPRequestHandler):
     server: _CallbackServer
+    # A local connection that stalls mid-request must not block the wait
+    # loop past the sign-in deadline: drop it after a second of silence.
+    timeout = CONNECTION_TIMEOUT_SECONDS
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
         if parsed.path != CALLBACK_PATH:
             self.send_error(404)
             return
-        self.server.result.query = urllib.parse.parse_qs(parsed.query)
+        returned_state = (query.get("state") or [""])[0]
+        if returned_state != self.server.result.expected_state:
+            # Not this sign-in's browser callback (scanner hit, prefetch,
+            # stale tab): refuse it and keep waiting for the real one.
+            self.send_error(400, "Callback state does not match this sign-in")
+            return
+        self.server.result.query = query
         body = b"OpenKB sign-in complete. You can close this window."
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -229,7 +241,7 @@ def _sign_in_locked(
     }
     query.update(extra_params)
     url = authorize_url + "?" + urllib.parse.urlencode(query)
-    result = _CallbackResult()
+    result = _CallbackResult(state)
     try:
         server = _CallbackServer((host, port), result)
     except OSError as exc:

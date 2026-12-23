@@ -6,7 +6,7 @@ owner's request — issue #120) — **for any conclusion**, never silently.
 Implemented by
 [`.github/workflows/telegram-notify.yml`](../.github/workflows/telegram-notify.yml)
 + [`../.github/scripts/telegram_notify.py`](../.github/scripts/telegram_notify.py);
-behaviour is pinned down by `tests/test_telegram_notify.py` (40 tests).
+behaviour is pinned down by `tests/test_telegram_notify.py` (47 tests).
 
 Task events (new issues, board column moves) travel a separate, LLM-free path — see [`task-events-notify.md`](task-events-notify.md) (#122).
 
@@ -102,9 +102,19 @@ both come from the same run payload.)
   the printed output masks the address while the Telegram payload carries it).
 - Optional final line: an extra context string (deployment URL etc.),
   appended after the env line. Sources, first match wins:
-  1. `context` input on `workflow_dispatch`;
+  1. `context` input on `workflow_dispatch` — always honoured (running a
+     dispatch already needs write access);
   2. a `CI-Context:` trailer in the head commit message, e.g.
-     `CI-Context: PROD : https://example.com`.
+     `CI-Context: PROD : https://example.com` — honoured **only for push
+     events onto protected branches** (#248). The head commit message is
+     attacker-controlled on pull-request runs (any PR author, forks
+     included), so the trailer would otherwise be a free-text line posted
+     under the bot's name. The gate reads the triggering build's event
+     (`BUILD_EVENT`) and asks the GitHub API whether the branch is protected
+     (`GET /repos/{repo}/branches/{branch}` → `protected`, via
+     `commit_trailer_allowed()` / `fetch_branch_protected()`). Fail closed:
+     any other event, a tag or non-branch ref, a missing token or a failed
+     lookup means no trailer.
 
 ## Status mapping (all GitHub Actions conclusions)
 
@@ -163,9 +173,11 @@ otherwise each notification would trigger the next one forever.
      `<ENV URL masked …>`; the unit test
      `test_printed_output_masks_env_url_while_payload_carries_it` pins the
      split (payload carries it, stdout masks it).
-- Target `chat_id` / `message_thread_id` are set in the workflow's `env` block
-  (values taken from the owner's topic link; example placeholders elsewhere in
-  this doc: `-1001234567890`, thread `111`).
+- Target `chat_id` / `message_thread_id` come from repository secrets
+  (`TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_ALERTS` — the alerts group/topic)
+  wired into the workflow's `env` block; the IDs live only in those secrets
+  and are never committed (example placeholders elsewhere in this doc:
+  `-1001234567890`, thread `111`).
 - The job runs with `permissions: contents: read, actions: read` — it only
   checks out the repo and reads run metadata.
 

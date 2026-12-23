@@ -20,6 +20,12 @@ When NO pull request is associated with the run's commits, the PR block and
 its separating empty line are BOTH omitted -- the message keeps the earlier
 shape: title line, empty line, env line (then the optional context line).
 
+The optional context line comes from the ``context`` workflow_dispatch input
+(always trusted -- a dispatch needs write access) or a ``CI-Context:`` trailer
+in the head commit message. The trailer is attacker-controlled on
+pull-request runs (any PR author, forks included), so it is honoured only for
+push events onto protected branches -- see ``commit_trailer_allowed`` (#248).
+
 Env line = the environment label, a colon and the address (the old literal
 ``URL`` label is gone). Two labels exist: ``DEV`` for dev builds and ``PROD``
 for release builds (``PROD: http://ip.ad.dr.es:7566`` shape). ``PROD`` is
@@ -69,6 +75,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
 
@@ -77,6 +84,8 @@ GITHUB_API = "https://api.github.com"
 
 # Trailer honoured in the head commit message for an extra context line, e.g.
 #   CI-Context: PROD : https://example.com
+# Free text written by whoever authors the head commit -- honoured ONLY for
+# push events onto protected branches (commit_trailer_allowed, #248).
 CONTEXT_TRAILER = "ci-context"
 
 # GitHub's squash-merge suffix: a trailing " (#<digits>)" token at the END of
@@ -175,6 +184,21 @@ def context_from_commit(message: str | None) -> str:
 def is_release_ref(ref: str | None) -> bool:
     """True only for a version tag ref (``refs/tags/v…`` / bare ``v…``)."""
     return bool(RELEASE_REF_RE.match((ref or "").strip()))
+
+
+def branch_name(ref: str | None) -> str:
+    """Bare branch name of a branch ref, ``""`` for anything else.
+
+    Accepts both forms the workflow passes (``refs/heads/main`` and the bare
+    ``main`` of ``workflow_run.head_branch``); tags and pull refs are not
+    branches and yield ``""``.
+    """
+    text = (ref or "").strip()
+    if text.startswith("refs/heads/"):
+        return text[len("refs/heads/") :]
+    if text.startswith("refs/"):
+        return ""
+    return text
 
 
 def resolve_environment(
@@ -384,6 +408,21 @@ def github_json(path: str, token: str) -> object:
         return []
 
 
+def fetch_branch_protected(repo: str, branch: str, token: str) -> bool:
+    """True only when the GitHub API reports ``branch`` as protected (#248).
+
+    ``GET /repos/{repo}/branches/{branch}`` -> the branch object's
+    ``protected`` flag. Every degraded path answers False: missing token,
+    unknown branch, failed lookup (``github_json`` degrades to ``[]``) -- an
+    unverified branch never qualifies (fail closed).
+    """
+    if not (repo and branch and token):
+        return False
+    quoted = urllib.parse.quote(branch, safe="")
+    data = github_json(f"/repos/{repo}/branches/{quoted}", token)
+    return bool(isinstance(data, dict) and data.get("protected") is True)
+
+
 def fetch_pr_numbers(repo: str, shas: Sequence[str], token: str) -> list[int]:
     """PR numbers linked to ``shas`` via ``GET /repos/{repo}/commits/{sha}/pulls``.
 
@@ -406,10 +445,41 @@ def fetch_pr_numbers(repo: str, shas: Sequence[str], token: str) -> list[int]:
     return sorted(numbers)
 
 
-def resolve_context(explicit: str, commit_message: str) -> str:
-    """Dispatch input wins, then the CI-Context commit trailer."""
+def commit_trailer_allowed(event_name: str, ref: str, repo: str, token: str) -> bool:
+    """True only for a push event onto a protected branch (#248).
+
+    Trust gate for the ``CI-Context:`` commit trailer. The head commit message
+    is controlled by the PR author -- forks included -- so the trailer is a
+    free-text line under the bot's name from anyone who opens a PR. It is
+    honoured only where the commit message is trusted: a push onto a PROTECTED
+    branch, where the server rejects direct pushes and every change lands via
+    a reviewed pull request merged by the owner (CONTRIBUTING). Fail closed:
+    any other event, a tag or other non-branch ref, or a branch whose
+    protection cannot be verified -> not allowed.
+    """
+    if (event_name or "").strip().lower() != "push":
+        return False
+    branch = branch_name(ref)
+    if not branch:
+        return False
+    return fetch_branch_protected(repo, branch, token)
+
+
+def resolve_context(explicit: str, commit_message: str, trailer_trusted: bool) -> str:
+    """Dispatch input wins; the CI-Context commit trailer only when trusted.
+
+    ``explicit`` is the workflow_dispatch ``context`` input -- running a
+    dispatch needs write access, so it is always honoured. The commit trailer
+    is attacker-controlled for pull-request runs (see
+    ``commit_trailer_allowed``), so it counts only when ``trailer_trusted``
+    says the commit message passed server-side review (#248).
+    """
     explicit = (explicit or "").strip()
-    return explicit or context_from_commit(commit_message)
+    if explicit:
+        return explicit
+    if trailer_trusted:
+        return context_from_commit(commit_message)
+    return ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -458,7 +528,13 @@ def main(argv: list[str] | None = None) -> int:
         or run.get("name")
         or "GitHub Actions"
     )
-    context = resolve_context(env.get("DISPATCH_CONTEXT", ""), commit_message)
+    # Context line trust gate (#248): the commit trailer is free text any PR
+    # author can write, so it is honoured only for push events onto protected
+    # branches (the triggering build's own event via BUILD_EVENT). The
+    # explicit dispatch input is maintainer-controlled and always wins.
+    event_name = env.get("BUILD_EVENT", "").strip()
+    trailer_trusted = commit_trailer_allowed(event_name, build_ref, repo, github_token)
+    context = resolve_context(env.get("DISPATCH_CONTEXT", ""), commit_message, trailer_trusted)
     if not str(run.get("run_number") or "").strip():
         print("::warning::run_number unavailable; line 2 will omit the (#N) token")
 

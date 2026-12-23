@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -483,6 +483,91 @@ class TestResolveOllamaSettings:
             assert timeout == 600.0
         finally:
             set_timeout(None)
+
+
+class TestConfigToBehaviour:
+    """The ``ollama:`` block of the caller-supplied KB config must drive behaviour.
+
+    Regression tests for the dead-config defect (issue #173): the wrappers used
+    to call ``resolve_ollama_settings({})`` and silently ignored the documented
+    ``ollama:`` config block. Each test passes a config dict and asserts the
+    observable behaviour changes with it.
+    """
+
+    @staticmethod
+    def _make_agent() -> Any:
+        ms = MagicMock()
+        ms.extra_args = {}
+        tool = MagicMock()
+        tool.name = "read_file"
+        agent = MagicMock()
+        agent.tools = [tool]
+        agent.model_settings = ms
+        return agent
+
+    def test_config_tool_call_retries_drives_sync_budget(self) -> None:
+        """``ollama.tool_call_retries`` in config bounds run_with_retry()."""
+        from agents.exceptions import ModelBehaviorError
+
+        agent = self._make_agent()
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run_sync",
+            side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
+        ) as mock_run:
+            with pytest.raises(ModelBehaviorError):
+                run_with_retry(
+                    agent,
+                    "question",
+                    max_turns=5,
+                    config={"ollama": {"tool_call_retries": 1}},
+                )
+        # 1 initial attempt + exactly the 1 configured retry.
+        assert mock_run.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_config_tool_call_retries_drives_async_budget(self) -> None:
+        """``ollama.tool_call_retries`` in config bounds arun_with_retry()."""
+        from agents.exceptions import ModelBehaviorError
+
+        agent = self._make_agent()
+        with patch(
+            "openkb.agent.ollama_adapter.Runner.run",
+            new_callable=AsyncMock,
+            side_effect=ModelBehaviorError("Tool bad not found in agent wiki-query"),
+        ) as mock_run:
+            with pytest.raises(ModelBehaviorError):
+                await arun_with_retry(
+                    agent,
+                    "question",
+                    max_turns=5,
+                    config={"ollama": {"tool_call_retries": 2}},
+                )
+        # 1 initial attempt + exactly the 2 configured retries.
+        assert mock_run.await_count == 3
+
+    def test_config_kwarg_timeout_injected(self) -> None:
+        """``ollama.timeout`` in config reaches the agent's model settings."""
+        from agents.items import ToolCallItem
+
+        mock_result = MagicMock()
+        mock_result.new_items = [MagicMock(spec=ToolCallItem)]
+        agent = self._make_agent()
+        with patch("openkb.agent.ollama_adapter.Runner.run_sync", return_value=mock_result):
+            run_with_retry(agent, "question", max_turns=5, config={"ollama": {"timeout": 600}})
+        assert agent.model_settings.extra_args["timeout"] == 600
+
+    def test_streamed_config_timeout_injected(self) -> None:
+        """Same for run_streamed_with_retry()."""
+        from openkb.agent.ollama_adapter import run_streamed_with_retry
+
+        agent = self._make_agent()
+        mock_stream = MagicMock()
+        with patch("openkb.agent.ollama_adapter.Runner.run_streamed", return_value=mock_stream):
+            wrapper = run_streamed_with_retry(
+                agent, "question", max_turns=5, config={"ollama": {"timeout": 700}}
+            )
+        assert wrapper is not None
+        assert agent.model_settings.extra_args["timeout"] == 700
 
 
 class TestHasToolCalls:

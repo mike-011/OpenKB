@@ -182,3 +182,63 @@ class TestRunQueryRouting:
         mock_swr.assert_called_once()
         assert events
         assert events[-1]["event"] == "final"
+
+
+class TestKbConfigToBehaviour:
+    """The KB's ``ollama:`` block must reach the adapter and change behaviour.
+
+    Regression for the dead-config defect (issue #173): the wrappers resolved
+    settings from ``{}`` and the documented ``ollama:`` block in the KB's
+    ``.openkb/config.yaml`` had no effect. End-to-end through ``run_query``.
+    """
+
+    @pytest.mark.asyncio
+    async def test_kb_ollama_block_drives_retry_budget_and_timeout(self, tmp_path: Any) -> None:
+        from agents.exceptions import ModelBehaviorError
+
+        from openkb.agent.query import run_query
+
+        (tmp_path / "wiki").mkdir()
+        (tmp_path / ".openkb").mkdir()
+        (tmp_path / ".openkb" / "config.yaml").write_text(
+            "ollama:\n  timeout: 600\n  tool_call_retries: 1\n", encoding="utf-8"
+        )
+
+        captured: list[Any] = []
+
+        async def failing_run(agent: Any, *args: Any, **kwargs: Any) -> Any:
+            captured.append(agent)
+            raise ModelBehaviorError("Tool get_topics not found in agent wiki-query")
+
+        with patch("openkb.agent.ollama_adapter.Runner.run", side_effect=failing_run):
+            with pytest.raises(ModelBehaviorError):
+                await run_query("Q?", tmp_path, "ollama/gemma4:12b")
+
+        # ollama.tool_call_retries: 1 -> exactly 1 initial attempt + 1 retry.
+        assert len(captured) == 2
+        # ollama.timeout: 600 -> injected into the agent's model settings.
+        agent = captured[0]
+        assert agent.model_settings.extra_args["timeout"] == 600
+
+    @pytest.mark.asyncio
+    async def test_iter_events_forwards_config_to_adapter(self, tmp_path: Any) -> None:
+        from openkb.agent.query import build_query_agent, iter_agent_response_events
+
+        (tmp_path / "wiki").mkdir()
+        (tmp_path / ".openkb").mkdir()
+        agent = build_query_agent(str(tmp_path / "wiki"), "ollama/gemma4:12b")
+        mock_stream = MagicMock()
+        mock_stream.final_output = "ans"
+        mock_stream.stream_events = lambda: _empty_events()
+        config = {"ollama": {"timeout": 600, "tool_call_retries": 1}}
+
+        with patch(
+            "openkb.agent.query.run_streamed_with_retry",
+            return_value=mock_stream,
+        ) as mock_swr:
+            events = [
+                event async for event in iter_agent_response_events(agent, "q", config=config)
+            ]
+
+        assert events
+        assert mock_swr.call_args.kwargs.get("config") is config

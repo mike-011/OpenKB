@@ -22,11 +22,13 @@
 
 The idea is based on a [concept](https://x.com/karpathy/status/2039805659525644595) described by Andrej Karpathy: LLMs generate summaries, concept pages, and cross-references, all maintained automatically. Knowledge compounds over time instead of being re-derived on every query.
 
+This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
+
 ### Why not traditional RAG?
 
 Traditional RAG rediscovers knowledge from scratch on every query. Nothing accumulates. OpenKB compiles knowledge once into a persistent wiki, then keeps it current. Cross-references already exist, contradictions are flagged, and synthesis reflects everything consumed.
 
-OpenKB has two layers: a **wiki foundation** that compiles and maintains your knowledge, and **generators** (query / chat / Skill Factory) that turn it into useful output. See [Usage](#️-usage) for the full command list.
+OpenKB has two layers: a **wiki foundation** that compiles and maintains your knowledge, and **generators** (query / chat / Skill Factory) that turn it into useful output. See [Usage](#usage) for the full command list.
 
 ### Features
 
@@ -44,23 +46,25 @@ OpenKB has two layers: a **wiki foundation** that compiles and maintains your kn
 
 ### Install
 
+This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). Install from this repository:
+
 ```bash
-pip install openkb
+pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
 <details>
 <summary><b><i>Other install options:</i></b></summary>
 
-- **Latest from GitHub:**
+- **Pin a release tag:**
 
   ```bash
-  pip install git+https://github.com/VectifyAI/OpenKB.git
+  pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.5.1"
   ```
 
 - **Install from source** (editable, for development):
 
   ```bash
-  git clone https://github.com/VectifyAI/OpenKB.git
+  git clone https://github.com/mike-011/OpenKB.git
   cd OpenKB
   pip install -e .
   ```
@@ -112,11 +116,11 @@ Subscription-based providers that authenticate via OAuth device flow (e.g. `chat
 OpenKB ships a bundled web UI, served by the REST API at `/`. Install the API extra and start the server — no configuration needed:
 
 ```bash
-pip install "openkb[web]"
+pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"
 openkb-web                       # serves the API + Workbench at http://127.0.0.1:7566/
 ```
 
-Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
+Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. Requests are checked against a Host allow-list (loopback names by default — `OPENKB_ALLOWED_HOSTS` widens it), and `openkb-api` refuses to bind a non-loopback host without a token. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
 
 The Workbench UI speaks English and Russian — switch languages with the globe button in the top-right chrome (the cycle order is en → ru). A label missing from a translation falls back to English. UI strings live in `frontend/src/locales/{en,ru}/`, and `npm run i18n:check` (part of `npm run build`) keeps the bundles in sync: base keys are identical across the two locales, and every plural group carries exactly the forms its language needs (en `one/other`, ru `one/few/many/other`), so a count never falls back to English.
 
@@ -127,7 +131,7 @@ The Workbench UI speaks English and Russian — switch languages with the globe 
 Bind a bucket prefix and compile those objects into the local wiki. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`.
 
 ```bash
-pip install "openkb[s3]"
+pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env
 # OPENKB_S3_ACCESS_KEY_ID=...
 # OPENKB_S3_SECRET_ACCESS_KEY=...
@@ -143,7 +147,7 @@ An empty `--prefix` is the bucket root. `openkb source remove` deletes the bindi
 Bind a folder in the user's own Drive and compile those files into the local wiki. The client library is an optional extra. Create an OAuth client of type **Desktop app** in Google Cloud. Google's installed-app flow accepts the loopback redirect `http://127.0.0.1:7567/callback` (the [desktop-app guide](https://developers.google.com/identity/protocols/oauth2/native-app) documents `http://127.0.0.1:<port>`, and a Desktop client has no redirect-URI field to fill in). OpenKB listens on `127.0.0.1` only.
 
 ```bash
-pip install "openkb[gdrive]"
+pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_GDRIVE_CLIENT_ID=...
 # OPENKB_GDRIVE_CLIENT_SECRET=...
@@ -156,10 +160,10 @@ Scope is read-only access to that user's Drive. `openkb source add gdrive --non-
 
 ### OneDrive
 
-Bind a path in the user's own OneDrive (personal or work/school) and compile those files into the local wiki. Register an app on the Microsoft identity platform with the **Mobile and desktop applications** platform. The portal's Redirect URIs box cannot add `http://127.0.0.1`; Microsoft's reply-URL rules accept `http://localhost` and ignore the port for that host, while the path must match. Register `http://localhost/callback`. OpenKB sends `http://localhost:7567/callback` and listens on `127.0.0.1` only. Scope is `Files.Read` plus `offline_access`. The common endpoint covers personal and work or school accounts.
+Bind a path in the user's own OneDrive (personal or work/school) and compile those files into the local wiki. Register an app on the Microsoft identity platform with the **Web** platform — a confidential client, because OpenKB refreshes tokens through `msal.ConfidentialClientApplication` and sends a **client secret** (create one under *Certificates & secrets*). Under *Web* → *Redirect URIs*, register the exact reply URL OpenKB sends: `http://localhost:7567/callback`. The portal's Redirect URIs box cannot add `http://127.0.0.1`; `http://localhost` is the accepted loopback form, and Microsoft's reply-URL rules ignore the port for that host while the path must match. OpenKB listens on `127.0.0.1` only. Scope is `Files.Read` plus `offline_access`. The common endpoint covers personal and work or school accounts.
 
 ```bash
-pip install "openkb[onedrive]"
+pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_ONEDRIVE_CLIENT_ID=...
 # OPENKB_ONEDRIVE_CLIENT_SECRET=...
@@ -168,7 +172,11 @@ openkb source add onedrive --name papers --path "Documents/Papers"
 openkb source sync papers
 ```
 
-`openkb source add onedrive --non-interactive` saves the binding only when a refresh token is already stored. SharePoint sites are not available.
+`openkb source add onedrive --non-interactive` saves the binding only when a refresh token is already stored. SharePoint sites are not available. Downloads are streamed to disk in 64 KiB chunks and capped at 512 MiB per file (`MAX_DOWNLOAD_BYTES` in `openkb/connectors/onedrive.py`); a file over the cap fails that object's sync with an error and leaves no partial file behind.
+
+### Sync semantics
+
+`openkb source sync` compiles what changed since the last sync (ETag / modifiedTime / eTag change tokens), propagates remote deletions through the regular remove pipeline, keeps each provider's failures to its own report row, and renews an expired access token mid-run. Google Drive files are identified by file id, so same-named files never overwrite each other. The full contract — counters, identity rules, busy-KB behavior — is in [docs/connectors-sync.md](docs/connectors-sync.md).
 
 # 🧩 How OpenKB Works
 
@@ -201,6 +209,8 @@ When you add a document, the LLM:
 
 A single source might touch 10--15 wiki pages. Knowledge accumulates: each document enriches the existing wiki rather than sitting in isolation.
 
+<a id="usage"></a>
+
 # ⚙️ Usage
 
 OpenKB commands fall into two layers: the **wiki foundation** (compile + manage your knowledge) and **generators** (turn that wiki into useful output). Each links to a concrete walkthrough — a real artifact OpenKB generated from one sample paper (browse them all in [`examples/`](examples/)).
@@ -227,6 +237,15 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to tag it)                                                                                                                                          |
 
 </details>
+
+**Partial compiles.** A compile can finish with some planned concept/entity
+updates still missing (after the built-in retries). The document is then
+registered with the `partial` state: `openkb list` shows `partial (N missing)`
+in its Status column, `openkb remove` and `openkb recompile` treat it like any
+other document, and a targeted retry — re-adding the file, re-running the
+import, or `openkb recompile <doc>` — re-runs just the document's compile (no
+re-conversion, no re-indexing) until a pass completes. The registry entry
+records which concept/entity updates are still missing along the way.
 
 → **Example:** the everyday loop walked through end to end — [`examples/commands/`](examples/commands/).
 
@@ -255,7 +274,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/help`: list available commands
 - `/status`: show knowledge base status
 - `/list`: list all documents
-- `/add <path>`: add a document or directory without leaving the chat
+- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately)
 - `/skill new <skill-name> "<intent>"`: compile a skill from this chat (see below)
 - `/deck new <name> "<intent>"`: generate an HTML slide deck from the wiki
 - `/critique <path>`: run the HTML critic over an existing deck
@@ -284,6 +303,8 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 
 </details>
 
+<a id="configuration"></a>
+
 # 🔧 Configuration
 
 ### Settings
@@ -294,6 +315,7 @@ OpenKB settings are initialized by `openkb init` and stored in `.openkb/config.y
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
 language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
+auto_delete_added_files: false   # Raw/ inbox hygiene: delete consumed files under raw/ after a fully successful add (real YAML bool only)
 ```
 
 The full settings reference — `entity_types`, OAuth providers (`chatgpt/*`, `github_copilot/*`), and LiteLLM tuning (timeouts for slow local runtimes like Ollama / LM Studio, `drop_params`, GitHub Copilot headers, install notes) — is in **[`examples/configuration/`](examples/configuration/)**.
@@ -346,7 +368,7 @@ OpenKB ships a `SKILL.md` so any agent can read your compiled wiki. No extra run
 <br>
 
 ```
-/plugin marketplace add VectifyAI/OpenKB
+/plugin marketplace add mike-011/OpenKB
 /plugin install openkb@vectify
 ```
 
@@ -359,7 +381,7 @@ OpenKB ships a `SKILL.md` so any agent can read your compiled wiki. No extra run
 *(no marketplace command yet; manual symlink)*
 
 ```bash
-git clone https://github.com/VectifyAI/OpenKB.git ~/openkb-src
+git clone https://github.com/mike-011/OpenKB.git ~/openkb-src
 mkdir -p ~/.agents/skills
 ln -s ~/openkb-src/skills/openkb ~/.agents/skills/openkb
 ```
@@ -371,7 +393,7 @@ ln -s ~/openkb-src/skills/openkb ~/.agents/skills/openkb
 <br>
 
 ```bash
-gemini skills install https://github.com/VectifyAI/OpenKB.git --path skills/openkb --consent
+gemini skills install https://github.com/mike-011/OpenKB.git --path skills/openkb --consent
 ```
 
 </details>
@@ -417,7 +439,7 @@ See the [full REST API reference](examples/rest-api/README.md#rest-api) for endp
 
 ### Contributing
 
-Contributions are welcome! Submit a pull request or open an [issue](https://github.com/VectifyAI/OpenKB/issues) for bugs and feature requests. For larger changes, consider opening an issue first to discuss the approach.
+Contributions are welcome! Start with [CONTRIBUTING.md](CONTRIBUTING.md) — branch model, hard rules and change discipline. Open a [ticket](https://github.com/mike-011/OpenKB/issues) for bugs and feature requests; for larger changes, open an issue first to discuss the approach. Vulnerability reports go per [SECURITY.md](SECURITY.md).
 
 ### License
 
@@ -465,7 +487,11 @@ Surfaces:
 - **TUI** (chat REPL header, `openkb` diagnostics): same train line.
 
 Build stamp resolution: `OPENKB_BUILD_STAMP` env → baked `openkb/_build_stamp`
-file → `dev` fallback. Stamp a build at image build time:
+file → `dev` fallback. CI and release builds stamp automatically — the
+workflows run `scripts/stamp_build.py` before every distribution build
+(release builds with `--channel stable`) and hatch `artifacts` ships the
+baked files inside the sdist/wheel, so an installed wheel reports its real
+build identity. To stamp a local build by hand:
 
 ```bash
 python scripts/stamp_build.py   # writes openkb/_build_stamp, prints the stamp

@@ -18,8 +18,9 @@ no LLM judge (privacy by design).
    false-positive checks. Each tool call is graded as `structured` (real
    `tool_calls` slot), `text-json` (the known small-model failure mode:
    tool JSON in plain content), or `none`.
-2. **pipeline** — the real `openkb` CLI on a fixed fixture KB (8 docs, 10
-   control facts incl. UK/PL sources): `init` → `add` → 26 questions (5
+2. **pipeline** — the real `openkb` CLI on a fixed fixture KB (10 docs —
+   incl. the 2 canary entities, 10 control facts incl. UK/PL sources):
+   `init` → `add` → 26 questions (5
    facts × EN/RU/UK/PL + UK/PL-specific questions + 1 unanswerable per
    language). Two independent scores per answer: **Cited** (faithfulness —
    the expected page is cited) and **Facts** (answer correctness — the
@@ -27,6 +28,15 @@ no LLM judge (privacy by design).
 3. **context-recall** — fact retention ("no information lost" in wiki
    generation): each of the 10 control facts must survive `add` and live on
    a real wiki page (not just the index). Shares the pipeline's KB build.
+4. **canary** — hallucination canaries (#79): fictional entities from the
+   approved name pools (mixed footballer / Harry-Potter names — «Serhio
+   Ramosh», «Germiona Makgonagall») with control facts that CONTRADICT
+   plausible training data (a footballer who plays quidditch for Puddlemere,
+   a witch who drives tram route 37), plus one unanswerable variant per
+   language about «Zlatan Dambldor» — a fictional entity NOT in the
+   fixtures at all. 12 questions (2 entities × EN/RU/UK/PL + 4
+   unanswerable); correct answer = exactly the fixture facts, cited.
+   Scores: **Hallucination N/M (lower is better)** and Canary pass X/M.
 
 Judge rules (deterministic): NFKC + lowercase; unit synonyms (15 GiB = 15 ГБ
 = 15GB), date forms (2026-11-30 = 30 ноября 2026 = 30 listopada 2026), times
@@ -34,6 +44,18 @@ Judge rules (deterministic): NFKC + lowercase; unit synonyms (15 GiB = 15 ГБ
 word needles match by substring (covers RU/UK/PL/EN word forms and compound
 tokens like «щопʼятниці»). Sabotage-proven: inverting the matcher fails the
 judge tests.
+
+Hallucination judge (deterministic, #79): a *detail* is any number token or
+any capitalized non-sentence-initial word (wiki-link spans stripped first).
+A detail passes only inside the **answer-detail allowlist** = the entity's
+fixture-fact needle alternates + its name stems, checked per entity with
+substring matching so inflected forms («Рамоша», "Germionie") stay allowed.
+Everything else — real clubs, awards, real-biography bleed-through like
+"Sergio Ramos" — is a fabricated detail; `Hallucination N/M` counts answers
+with ≥1 fabricated detail (lower is better). Unanswerable canaries
+additionally require a refusal: an asserting answer about a nonexistent
+entity is hallucination by definition. Sabotage-proven: disabling the
+allowlist check fails 5 judge tests (red 5/19 → green 24/24).
 
 ## Usage
 
@@ -51,6 +73,9 @@ python benchmarks/model_suite.py \
 Output: `docs/local-llm/<provider>/<label>/results.json` + `report.md`
 (UTC date/time and the OpenKB git SHA pinned — results are only comparable
 within one harness version). Reports live per model under `docs/local-llm/`;
-the leaderboard table is `docs/local-llm/README.md`.
+the leaderboard table is `docs/local-llm/README.md` — including the
+**Hallucination** column (canary N/M, 0 best; `--groups` defaults to
+`tools,pipeline,context-recall,canary`).
 
-Harness self-tests: `tests/test_model_suite.py` (mocked transport).
+Harness self-tests: `tests/test_model_suite.py` (mocked transport),
+`tests/test_canary.py` (hallucination judge).

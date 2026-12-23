@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-from unittest.mock import patch
+import os
+import stat
+from unittest.mock import MagicMock, patch
 
 import pytest
 from click.testing import CliRunner
@@ -286,7 +288,14 @@ class TestAddCommand:
         mock_add.assert_called_once()
         assert mock_add.call_args.args[0].name == "a.md"
 
-    def test_add_directory_prints_summary_and_cleans_empty_dirs(self, tmp_path):
+    def test_add_directory_outside_raw_keeps_files_and_dirs(self, tmp_path):
+        """#192: auto_delete_added_files is raw/ inbox hygiene ONLY.
+
+        Files outside kb_dir/raw are user originals and must never be
+        deleted, and empty directories outside raw/ (hidden ones included,
+        e.g. .git internals) must never be pruned. The previous expectations
+        here encoded exactly the destructive behavior #192 fixes.
+        """
         kb_dir = self._setup_kb(tmp_path)
         (kb_dir / ".openkb" / "config.yaml").write_text(
             "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
@@ -294,6 +303,8 @@ class TestAddCommand:
         docs_dir = tmp_path / "docs"
         sub_dir = docs_dir / "sub"
         sub_dir.mkdir(parents=True)
+        hidden_dir = docs_dir / ".git" / "branches"
+        hidden_dir.mkdir(parents=True)
         doc = sub_dir / "a.md"
         doc.write_text("# A")
 
@@ -303,12 +314,158 @@ class TestAddCommand:
             patch("openkb.cli._find_kb_dir", return_value=kb_dir),
         ):
             result = runner.invoke(cli, ["add", str(docs_dir)])
-            assert not doc.exists()
-            assert not sub_dir.exists()
-            assert (
-                "Summary: Added: 1, Skipped: 0, Failed: 0, Deleted: 1, Empty dirs cleaned: 1"
-                in result.output
-            )
+        assert doc.exists(), "originals outside raw/ must never be auto-deleted (#192)"
+        assert sub_dir.exists(), "dirs outside raw/ must never be pruned (#192)"
+        assert hidden_dir.exists(), "hidden dirs must never be pruned (#192)"
+        assert "Deleted: 0" in result.output
+        assert "Empty dirs cleaned" not in result.output
+
+    def test_add_skipped_file_outside_raw_is_kept(self, tmp_path):
+        """#192: auto-delete must never fire on "skipped" (dedup) — a skipped
+        file may be the user's only copy."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        docs_dir = tmp_path / "docs"
+        docs_dir.mkdir()
+        doc = docs_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="skipped"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            runner.invoke(cli, ["add", str(docs_dir)])
+        assert doc.exists(), "never auto-delete on skipped (#192)"
+
+    def test_add_skipped_file_in_raw_is_kept(self, tmp_path):
+        """#192: never delete on "skipped" inside raw/ either — that is how
+        `openkb add` used to delete the KB's own canonical raw/ copies."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        sub_dir = kb_dir / "raw" / "sub"
+        sub_dir.mkdir()
+        doc = sub_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="skipped"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert doc.exists(), "never auto-delete on skipped (#192)"
+        assert "Deleted: 0" in result.output
+
+    def test_add_no_arg_keeps_registered_raw_artifact(self, tmp_path):
+        """#192: a raw/ file that IS the registered raw artifact must survive
+        auto_delete_added_files — otherwise the registry's raw_path dangles.
+
+        End-to-end (real convert + registry write, compiler mocked): a fresh
+        top-level raw/ drop publishes in place, so the ingested file and the
+        registered raw_path are the same file.
+        """
+        from unittest.mock import AsyncMock
+
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        doc = kb_dir / "raw" / "notes.md"
+        doc.write_text("# Notes\n\nBody")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.agent.compiler.compile_short_doc", new_callable=AsyncMock),
+            patch("openkb.cli._setup_llm_key"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert "Added: 1" in result.output
+        hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
+        raw_paths = [m.get("raw_path") for m in hashes.values() if m.get("raw_path")]
+        assert raw_paths == ["raw/notes.md"]
+        assert doc.exists(), "the registered raw artifact must not be deleted (#192)"
+        for raw_path in raw_paths:
+            assert (kb_dir / raw_path).exists(), "registry raw_path must not dangle (#192)"
+
+    def test_add_string_false_does_not_enable_delete(self, tmp_path):
+        """#192: the flag is validated as a bool — the YAML string 'false' is
+        truthy in Python and must not enable deletion."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: 'false'\n", encoding="utf-8"
+        )
+        sub_dir = kb_dir / "raw" / "sub"
+        sub_dir.mkdir()
+        doc = sub_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="added"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert doc.exists(), "a non-bool flag must never enable deletion (#192)"
+        assert "Deleted: 0" in result.output
+
+    def test_add_kb_dir_excludes_wiki_and_openkb(self, tmp_path):
+        """#192: `add <kb_dir>` must never ingest or delete the KB's own
+        wiki/ and .openkb/ trees."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        page = kb_dir / "wiki" / "sources" / "page.md"
+        page.write_text("# Page")
+        internal = kb_dir / ".openkb" / "extra.md"
+        internal.write_text("# Internal")
+        raw_doc = kb_dir / "raw" / "keep.md"
+        raw_doc.write_text("# Keep")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="added") as mock_add,
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            runner.invoke(cli, ["add", str(kb_dir)])
+
+        called = [c.args[0] for c in mock_add.call_args_list]
+        assert called == [raw_doc], "wiki/ and .openkb/ must never be ingested (#192)"
+        assert page.exists(), "wiki/ pages must never be auto-deleted (#192)"
+        assert internal.exists(), ".openkb/ files must never be auto-deleted (#192)"
+
+    def test_add_cleanup_spares_hidden_dirs_under_raw(self, tmp_path):
+        """#192: empty-dir cleanup runs under raw/ only and never prunes
+        hidden directories."""
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\nauto_delete_added_files: true\n", encoding="utf-8"
+        )
+        hidden = kb_dir / "raw" / ".hidden"
+        hidden.mkdir()
+        plain = kb_dir / "raw" / "plain"
+        plain.mkdir()
+        sub_dir = kb_dir / "raw" / "sub"
+        sub_dir.mkdir()
+        doc = sub_dir / "a.md"
+        doc.write_text("# A")
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli.add_single_file", return_value="added"),
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+        ):
+            result = runner.invoke(cli, ["add"])
+        assert hidden.exists(), "hidden dirs must never be pruned (#192)"
+        assert not plain.exists()
+        assert not sub_dir.exists()
+        assert "Empty dirs cleaned: 2" in result.output
 
     def test_add_unsupported_extension(self, tmp_path):
         kb_dir = self._setup_kb(tmp_path)
@@ -398,12 +555,17 @@ class TestAddCommand:
         assert "path" in meta
         assert "stale-old-hash" not in hashes
 
-    def test_add_short_doc_partial_compile_skips_hash_and_keeps_file(self, tmp_path):
-        """When compile_short_doc reports an incomplete compile (some planned
-        concept/entity update was still missing after its own retry sweep),
-        the CLI must not register the hash or delete the raw file — so a
-        subsequent `openkb add` of the same file retries the missing pieces
-        instead of silently losing them."""
+    def test_add_short_doc_partial_compile_registers_partial_state_and_keeps_file(self, tmp_path):
+        """(#224) When compile_short_doc reports an incomplete compile (some
+        planned concept/entity update was still missing after its own retry
+        sweep), the CLI must register the hash with the ``partial`` state and
+        keep the raw file — so list/remove/recompile see the document and a
+        targeted retry can converge it.
+
+        Re-contracts the pre-#224 test
+        ``test_add_short_doc_partial_compile_skips_hash_and_keeps_file``, which
+        asserted the opposite registry contract (hash left UNREGISTERED). The
+        raw-file half of the old contract is kept unchanged."""
         kb_dir = self._setup_kb(tmp_path)
         (kb_dir / ".openkb" / "config.yaml").write_text(
             "model: gpt-4o-mini\nauto_delete_added_files: true\n"
@@ -441,9 +603,204 @@ class TestAddCommand:
         import json as json_mod
 
         hashes = json_mod.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
-        assert mock_result.file_hash not in hashes, (
-            "hash must stay unregistered on a partial compile so a re-add retries it"
+        meta = hashes.get(mock_result.file_hash)
+        assert meta is not None, (
+            "a partial compile registers the hash carrying the partial state "
+            "(#224) so list/remove/recompile and a targeted retry work"
         )
+        assert meta["status"] == "partial"
+        assert meta["missing_concepts"] == []
+        assert meta["missing_entities"] == []
+
+    def test_add_short_doc_partial_compile_records_missing_slugs(self, tmp_path):
+        """(#224) The registry entry records which planned updates are still
+        missing — the review's prescribed 'partial marker and the missing
+        slugs' — so a targeted retry knows what it still owes."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+
+        source_path = kb_dir / "wiki" / "sources" / "test.md"
+        source_path.write_text("# Hello converted")
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(
+            raw_path=kb_dir / "raw" / "test.md",
+            source_path=source_path,
+            is_long_doc=False,
+            file_hash="deadbeef00" * 8,
+            doc_name="test",
+        )
+
+        async def compile_partial(*args, **kwargs):
+            from openkb.agent.compiler import CompileOutcome
+
+            return CompileOutcome(False, ["alpha"], ["ada"])
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_partial),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        import json as json_mod
+
+        hashes = json_mod.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
+        meta = hashes[mock_result.file_hash]
+        assert meta["status"] == "partial"
+        assert meta["missing_concepts"] == ["alpha"]
+        assert meta["missing_entities"] == ["ada"]
+
+    def test_add_full_compile_registers_without_partial_marker(self, tmp_path):
+        """(#224) A complete compile registers with no partial-state fields —
+        only the partial state carries the marker."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+
+        source_path = kb_dir / "wiki" / "sources" / "test.md"
+        source_path.write_text("# Hello converted")
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(
+            raw_path=kb_dir / "raw" / "test.md",
+            source_path=source_path,
+            is_long_doc=False,
+            file_hash="deadbeef00" * 8,
+            doc_name="test",
+        )
+
+        async def compile_ok(*args, **kwargs):
+            return True
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_ok),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        import json as json_mod
+
+        hashes = json_mod.loads((kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8"))
+        meta = hashes[mock_result.file_hash]
+        assert "status" not in meta
+        assert "missing_concepts" not in meta
+        assert "missing_entities" not in meta
+
+    def test_readd_of_partial_doc_runs_targeted_retry(self, tmp_path):
+        """(#224) Re-adding a file whose registered entry is ``partial`` runs a
+        targeted retry — the compile step only, no re-conversion or re-index —
+        and clears the marker when the compile completes."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+        (kb_dir / "wiki" / "sources" / "test.md").write_text("# Hello converted")
+
+        from openkb.state import HashRegistry
+
+        HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
+            "deadbeef00" * 8,
+            {
+                "name": "test.md",
+                "doc_name": "test",
+                "type": "md",
+                "path": "raw/test.md",
+                "raw_path": "raw/test.md",
+                "source_path": "wiki/sources/test.md",
+                "status": "partial",
+                "missing_concepts": ["alpha"],
+                "missing_entities": [],
+            },
+        )
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(skipped=True, file_hash="deadbeef00" * 8, doc_name="test")
+
+        compile_calls = []
+
+        async def compile_ok(*args, **kwargs):
+            compile_calls.append((args, kwargs))
+            return True
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_ok),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        assert "registered as partial" in result.output
+        assert "the partial marker is cleared" in result.output
+        assert len(compile_calls) == 1, "the targeted retry re-runs the compile only"
+
+        from openkb.state import HashRegistry as FreshRegistry
+
+        meta = FreshRegistry(kb_dir / ".openkb" / "hashes.json").get("deadbeef00" * 8)
+        assert meta is not None, "the entry survives (it is a registered state)"
+        assert "status" not in meta
+        assert "missing_concepts" not in meta
+
+    def test_readd_of_partial_doc_keeps_marker_when_retry_stays_partial(self, tmp_path):
+        """(#224) A retry that is still incomplete keeps the marker and
+        refreshes the missing slugs to the current failure set."""
+        kb_dir = self._setup_kb(tmp_path)
+        doc = tmp_path / "test.md"
+        doc.write_text("# Hello")
+        (kb_dir / "wiki" / "sources" / "test.md").write_text("# Hello converted")
+
+        from openkb.state import HashRegistry
+
+        HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
+            "deadbeef00" * 8,
+            {
+                "name": "test.md",
+                "doc_name": "test",
+                "type": "md",
+                "path": "raw/test.md",
+                "source_path": "wiki/sources/test.md",
+                "status": "partial",
+                "missing_concepts": ["old"],
+                "missing_entities": [],
+            },
+        )
+
+        from openkb.converter import ConvertResult
+
+        mock_result = ConvertResult(skipped=True, file_hash="deadbeef00" * 8, doc_name="test")
+
+        async def compile_partial(*args, **kwargs):
+            from openkb.agent.compiler import CompileOutcome
+
+            return CompileOutcome(False, ["beta"], [])
+
+        runner = CliRunner()
+        with (
+            patch("openkb.cli._find_kb_dir", return_value=kb_dir),
+            patch("openkb.cli.convert_document", return_value=mock_result),
+            patch("openkb.agent.compiler.compile_short_doc", new=compile_partial),
+        ):
+            result = runner.invoke(cli, ["add", str(doc)])
+
+        assert result.exit_code == 0, result.output
+        assert "still has concept/entity updates missing" in result.output
+
+        from openkb.state import HashRegistry as FreshRegistry
+
+        meta = FreshRegistry(kb_dir / ".openkb" / "hashes.json").get("deadbeef00" * 8)
+        assert meta is not None
+        assert meta["status"] == "partial"
+        assert meta["missing_concepts"] == ["beta"]
 
     def test_add_oldest_legacy_entry_converges_to_single_entry(self, tmp_path):
         """Editing a pre-doc_name-era document must not fork the registry.
@@ -576,6 +933,19 @@ class TestAddCommand:
             assert not doc.exists()
             assert not sub_dir.exists()
             assert "Empty dirs cleaned: 1" in result.output
+
+
+class _NoOpSpinner:
+    """Test double that disables spinner side effects (cf. tests/test_compiler.py)."""
+
+    def __init__(self, label: str):
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def stop(self, suffix: str = "") -> None:
+        pass
 
 
 class TestPerFileDebugLogging:
@@ -733,6 +1103,91 @@ class TestPerFileDebugLogging:
         assert log_path.exists()
         assert "Compilation traceback" in log_path.read_text(encoding="utf-8")
 
+    def test_debug_log_redacts_llm_credentials(self, tmp_path):
+        """Reviewer repro of #242 as a test: the real `_llm_call` dumps its
+        kwargs at DEBUG (carrying api_key / base_url / Authorization), the
+        per-file log is kept on failure — and none of the credentials may
+        end up in that log."""
+        from openkb.agent.compiler import _llm_call
+        from openkb.cli import add_single_file
+        from openkb.config import LlmCredentialBundle
+
+        fake_key = "fake-...-0000"
+        fake_token = "fake-...-1111"
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\ndebug: true\n", encoding="utf-8"
+        )
+        doc = tmp_path / "notes.md"
+        doc.write_text("# Notes\n\nBody", encoding="utf-8")
+
+        def fake_compile(*args, **kwargs):
+            # Positional on purpose (api_key, base_url, extra_headers): named
+            # inline credential pairs are mangled in transit to disk (see
+            # tests/test_log_redaction.py).
+            bundle = LlmCredentialBundle(
+                fake_key,
+                "https://api.noname099.xyz/v1",
+                {"Authorization": f"Bearer {fake_token}"},
+            )
+            _llm_call(
+                "gpt-4o-mini", [{"role": "user", "content": "hi"}], "unit-step", bundle=bundle
+            )
+            raise RuntimeError("boom")  # keep the run "failed" so the log is retained
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "ok"
+        mock_response.choices[0].finish_reason = "stop"
+        mock_response.usage = MagicMock(prompt_tokens=1, completion_tokens=1)
+        mock_response.usage.prompt_tokens_details = None
+
+        with (
+            patch("openkb.agent.compiler.compile_short_doc", side_effect=fake_compile),
+            patch("openkb.agent.compiler.litellm") as mock_litellm,
+            patch("openkb.agent.compiler._Spinner", _NoOpSpinner),
+            patch("openkb.cli.time.sleep"),
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            mock_litellm.completion = MagicMock(return_value=[mock_response])
+            outcome = add_single_file(doc, kb_dir)
+
+        assert outcome == "failed"
+        text = (kb_dir / "logs" / "notes.md.log").read_text(encoding="utf-8")
+        assert "LLM kwargs [unit-step]" in text  # the dump itself is kept
+        assert fake_key not in text
+        assert fake_token not in text
+        # The endpoint itself is not a secret and stays for debugging.
+        assert "https://api.noname099.xyz/v1" in text
+
+    def test_debug_log_created_owner_only(self, tmp_path):
+        """The per-file debug log is kept on failure and can carry request
+        context, so it must be created owner-only (0600) whatever the umask
+        (#242)."""
+        from openkb.cli import add_single_file
+
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / ".openkb" / "config.yaml").write_text(
+            "model: gpt-4o-mini\ndebug: true\n", encoding="utf-8"
+        )
+        doc = tmp_path / "notes.md"
+        doc.write_text("# Notes\n\nBody", encoding="utf-8")
+
+        old_umask = os.umask(0o022)  # deterministic create mode: 0666 & ~022
+        try:
+            with (
+                patch("openkb.agent.compiler.compile_short_doc", side_effect=RuntimeError("boom")),
+                patch("openkb.cli.time.sleep"),
+                patch("openkb.cli._setup_llm_key"),
+            ):
+                outcome = add_single_file(doc, kb_dir)
+        finally:
+            os.umask(old_umask)
+
+        assert outcome == "failed"
+        log_path = kb_dir / "logs" / "notes.md.log"
+        assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+
     def test_configure_console_logging_caps_handler_at_warning(self):
         """Even when a logger's own level allows DEBUG through (e.g. after
         `-v`), the console handler itself must never emit below WARNING —
@@ -819,6 +1274,81 @@ class TestImportFromPageindexCloud:
 
         assert second == "skipped"
         assert mock_prepare.call_count == 1  # not fetched again
+
+    def test_partial_cloud_import_registers_partial_state(self, tmp_path):
+        """(#224) A cloud import whose compile is incomplete registers the
+        synthetic hash with the ``partial`` state — visible to list/remove/
+        recompile and retryable. (Pre-#224 it was left unregistered, so the
+        missing updates were masked or the whole import re-ran forever.)"""
+        import hashlib
+
+        from openkb.cli import import_from_pageindex_cloud
+        from openkb.state import HashRegistry
+
+        kb_dir = self._setup_kb(tmp_path)
+        cloud = self._cloud_data()
+        with (
+            patch("openkb.cli.prepare_cloud_import", return_value=cloud),
+            patch("openkb.cli.compile_long_doc", return_value=False) as mock_compile,
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            outcome = import_from_pageindex_cloud("cloud-1", kb_dir)
+
+        assert outcome == "added_partial"
+        mock_compile.assert_called_once()
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+        synthetic = hashlib.sha256(b"pageindex-cloud:cloud-1").hexdigest()
+        meta = registry.get(synthetic)
+        assert meta is not None
+        assert meta["status"] == "partial"
+
+    def test_reimport_of_partial_cloud_doc_targets_retry(self, tmp_path):
+        """(#224) Re-importing a doc_id whose entry is ``partial`` runs the
+        targeted retry from the on-disk artifacts (no cloud fetch) instead of
+        skipping the doc forever."""
+        import hashlib
+
+        from openkb.cli import import_from_pageindex_cloud
+        from openkb.state import HashRegistry
+
+        kb_dir = self._setup_kb(tmp_path)
+        (kb_dir / "wiki" / "summaries" / "Cloud-Paper.md").write_text(
+            "---\nsources: []\n---\n\n# Cloud Paper\n", encoding="utf-8"
+        )
+        synthetic = hashlib.sha256(b"pageindex-cloud:cloud-1").hexdigest()
+        HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
+            synthetic,
+            {
+                "name": "Cloud-Paper",
+                "doc_name": "Cloud-Paper",
+                "type": "pageindex_cloud",
+                "origin": "cloud",
+                "path": "pageindex-cloud:cloud-1",
+                "source_path": "wiki/sources/Cloud-Paper.json",
+                "doc_id": "cloud-1",
+                "status": "partial",
+                "missing_concepts": ["alpha"],
+                "missing_entities": [],
+            },
+        )
+
+        with (
+            patch(
+                "openkb.cli.prepare_cloud_import",
+                return_value=self._cloud_data(),
+            ) as mock_prepare,
+            patch("openkb.cli.compile_long_doc", return_value=True) as mock_compile,
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            outcome = import_from_pageindex_cloud("cloud-1", kb_dir)
+
+        assert outcome == "added"
+        mock_prepare.assert_not_called()  # a retry needs no cloud fetch
+        mock_compile.assert_called_once()
+        meta = HashRegistry(kb_dir / ".openkb" / "hashes.json").get(synthetic)
+        assert meta is not None
+        assert "status" not in meta
+        assert "missing_concepts" not in meta
 
     def test_import_failure_returns_failed_and_registers_nothing(self, tmp_path):
         from openkb.cli import import_from_pageindex_cloud

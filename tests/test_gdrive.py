@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,6 +17,7 @@ import pytest
 from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
 from openkb.connectors.gdrive import (
     GDriveBackend,
+    _GoogleClient,
     _load_google,
     access_token_for,
     prepare_gdrive_binding,
@@ -66,6 +69,32 @@ def _free_port() -> int:
     port = int(server.server_address[1])
     server.server_close()
     return port
+
+
+def _serve_tokens() -> tuple[HTTPServer, dict[str, str]]:
+    """A token endpoint that records the form fields it received."""
+    token_box: dict[str, str] = {}
+
+    class _Token(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            parsed = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"))
+            token_box.update({key: values[0] for key, values in parsed.items()})
+            token_body = {"refresh_" + "token": "refresh-" + "1"}
+            token_body["access_" + "token"] = "access-" + "1"
+            body = json.dumps(token_body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = HTTPServer((LOOPBACK_HOST, 0), _Token)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, token_box
 
 
 def test_folder_url_and_raw_id():
@@ -194,6 +223,117 @@ def test_sign_in_checks_state_and_pkce():
     digest = hashlib.sha256(token_box["code_verifier"].encode("ascii")).digest()
     expected = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
     assert token_box["challenge"] == expected
+
+
+def test_stray_hits_then_real_callback_still_sign_in():
+    # A stray local hit to the listener (scanner, prefetch, stale tab) must
+    # not abort the sign-in; only the callback carrying this sign-in's state
+    # completes it (#246).
+    callback_port = _free_port()
+    token_server, token_box = _serve_tokens()
+    token_port = int(token_server.server_address[1])
+
+    def announce(url: str) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        state = query["state"][0]
+
+        def hit() -> None:
+            for path in ("/callback?state=not-yours&code=zzz", "/favicon.ico"):
+                try:
+                    urllib.request.urlopen(
+                        f"http://127.0.0.1:{callback_port}{path}",
+                        timeout=2,
+                    )
+                except OSError:
+                    pass
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{callback_port}/callback?code=the-code&state={state}",
+                    timeout=2,
+                )
+            except OSError:
+                pass
+
+        threading.Thread(target=hit, daemon=True).start()
+
+    try:
+        refresh = sign_in(
+            authorize_url="https://example.invalid/auth",
+            token_url=f"http://127.0.0.1:{token_port}/token",
+            client_id="client",
+            client_secret="secret",
+            scopes="scope",
+            redirect_uri=f"http://127.0.0.1:{callback_port}/callback",
+            port=callback_port,
+            timeout=5,
+            announce=announce,
+        )
+    finally:
+        token_server.shutdown()
+        token_server.server_close()
+
+    assert refresh == "refresh-1"
+    assert token_box["code"] == "the-code"
+
+
+def test_stalled_connection_then_real_callback_still_sign_in():
+    # A local connection that opens but never sends a request line must not
+    # hang the listener past its deadline; the real callback still lands (#246).
+    callback_port = _free_port()
+    token_server, token_box = _serve_tokens()
+    token_port = int(token_server.server_address[1])
+    held: list[socket.socket] = []
+    outcome: list[str] = []
+
+    def announce(url: str) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        state = query["state"][0]
+        stalled = socket.create_connection((LOOPBACK_HOST, callback_port), timeout=2)
+        stalled.sendall(b"GET /call")  # no line break: the request line never arrives
+        held.append(stalled)
+
+        def hit() -> None:
+            time.sleep(0.3)
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{callback_port}/callback?code=the-code&state={state}",
+                    timeout=4,
+                )
+            except OSError:
+                pass
+
+        threading.Thread(target=hit, daemon=True).start()
+
+    def run() -> None:
+        try:
+            outcome.append(
+                sign_in(
+                    authorize_url="https://example.invalid/auth",
+                    token_url=f"http://127.0.0.1:{token_port}/token",
+                    client_id="client",
+                    client_secret="secret",
+                    scopes="scope",
+                    redirect_uri=f"http://127.0.0.1:{callback_port}/callback",
+                    port=callback_port,
+                    timeout=6,
+                    announce=announce,
+                )
+            )
+        except ProviderError as exc:
+            outcome.append(f"error: {exc}")
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(5)
+    try:
+        assert not worker.is_alive(), "sign-in hung behind a stalled local connection"
+        assert outcome == ["refresh-1"]
+    finally:
+        for conn in held:
+            conn.close()
+        worker.join(3)
+        token_server.shutdown()
+        token_server.server_close()
 
 
 def test_refresh_token_is_written_only_to_the_kb_env(tmp_path, monkeypatch):
@@ -386,9 +526,12 @@ def test_listing_shape_uses_the_bound_folder_id():
 
     binding = parse_gdrive_binding(name="notes", folder="root-folder")
     backend = GDriveBackend(binding, "access", client=_Files())  # type: ignore[arg-type]
+    # Identity is the provider file id (#206): display names can repeat, ids
+    # cannot, so same-named files never overwrite each other and a rename
+    # keeps its identity.
     assert backend.list_objects() == [
         RemoteObject(
-            identity="gdrive://root-folder/sub/notes.txt",
+            identity="gdrive://root-folder/file",
             name="notes.txt",
             locator="file",
         )
@@ -475,7 +618,7 @@ def test_api_add_is_non_interactive(tmp_path, monkeypatch):
     _client_env(kb)
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda name: kb)
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     response = client.post(
         "/api/v1/connectors",
         headers={"Authorization": "Bearer secret"},
@@ -484,3 +627,181 @@ def test_api_add_is_non_interactive(tmp_path, monkeypatch):
     assert response.status_code == 400
     assert "Sign-in is required" in response.text
     assert not (kb / ".openkb" / "config.yaml").exists()
+
+
+# ---------------------------------------------------------------------------
+# #206 sync correctness: Drive identity, version tokens, token renewal
+# ---------------------------------------------------------------------------
+
+
+def test_same_named_files_keep_distinct_identities():
+    class _Files:
+        def list_folder(self, folder_id: str):
+            return [
+                {"id": "id-1", "name": "notes.txt", "folder": False},
+                {"id": "id-2", "name": "notes.txt", "folder": False},
+            ]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            dest.write_text(file_id, encoding="utf-8")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    found = backend.list_objects()
+    assert [obj.identity for obj in found] == [
+        "gdrive://1AbCdefghij/id-1",
+        "gdrive://1AbCdefghij/id-2",
+    ]
+    assert len({obj.identity for obj in found}) == 2
+
+
+def test_listing_carries_the_modified_time_as_the_version():
+    class _Files:
+        def list_folder(self, folder_id: str):
+            return [
+                {
+                    "id": "file-1",
+                    "name": "notes.txt",
+                    "folder": False,
+                    "version": "2026-12-01T10:00:00Z",
+                }
+            ]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            dest.write_text(file_id, encoding="utf-8")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    [obj] = backend.list_objects()
+    assert obj.version == "2026-12-01T10:00:00Z"
+
+
+def test_google_client_maps_modified_time_to_the_version(monkeypatch):
+    class _Creds:
+        def __init__(self, token: str) -> None:
+            self.token = token
+
+    class _Request:
+        def execute(self):
+            return {
+                "files": [
+                    {
+                        "id": "file-1",
+                        "name": "notes.txt",
+                        "mimeType": "text/plain",
+                        "modifiedTime": "2026-12-01T10:00:00Z",
+                    }
+                ]
+            }
+
+    class _FilesResource:
+        def list(self, **kwargs):
+            return _Request()
+
+    class _Service:
+        def files(self):
+            return _FilesResource()
+
+    monkeypatch.setattr(
+        "openkb.connectors.gdrive._load_google",
+        lambda: (_Creds, lambda *args, **kwargs: _Service(), object),
+    )
+    client = _GoogleClient("access")
+    assert client.list_folder("1AbCdefghij") == [
+        {
+            "id": "file-1",
+            "name": "notes.txt",
+            "folder": False,
+            "version": "2026-12-01T10:00:00Z",
+        }
+    ]
+
+
+def test_expired_access_token_is_renewed_and_the_download_retried(tmp_path):
+    from openkb.connectors.backend import AuthExpired
+
+    built: list[str] = []
+
+    class _Files:
+        def __init__(self, token: str) -> None:
+            self._token = token
+            built.append(token)
+
+        def list_folder(self, folder_id: str):
+            return [{"id": "file-1", "name": "notes.txt", "folder": False}]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            if self._token == "access-1":
+                raise AuthExpired("token expired")
+            dest.write_text("content", encoding="utf-8")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access-1",
+        client=lambda token: _Files(token),  # type: ignore[arg-type]
+        token_fn=lambda: "fresh-1",
+    )
+    obj = backend.list_objects()[0]
+    out = tmp_path / "notes.txt"
+    backend.download(obj, out)
+    assert out.read_text(encoding="utf-8") == "content"
+    assert built == ["access-1", "fresh-1"]
+
+
+def test_expired_access_token_without_a_refresher_fails_the_object(tmp_path):
+    from openkb.connectors.backend import AuthExpired
+
+    class _Files:
+        def list_folder(self, folder_id: str):
+            return [{"id": "file-1", "name": "notes.txt", "folder": False}]
+
+        def download(self, file_id: str, dest: Path) -> None:
+            raise AuthExpired("token expired")
+
+    backend = GDriveBackend(
+        parse_gdrive_binding(name="notes", folder="1AbCdefghij"),
+        "access-1",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    obj = backend.list_objects()[0]
+    with pytest.raises(AuthExpired):
+        backend.download(obj, tmp_path / "notes.txt")
+
+
+def test_transient_sign_in_failure_does_not_stop_s3(tmp_path, monkeypatch):
+    _isolate(monkeypatch, tmp_path)
+    kb = _kb(tmp_path)
+    _client_env(kb)
+    (kb / ".env").write_text(
+        (kb / ".env").read_text(encoding="utf-8")
+        + "OPENKB_S3_ACCESS_KEY_ID=AKIA\nOPENKB_S3_SECRET_ACCESS_KEY=secret-s3\n",
+        encoding="utf-8",
+    )
+    from openkb.connectors.model import parse_s3_binding
+    from openkb.connectors.store import upsert_binding
+
+    upsert_binding(
+        kb, parse_s3_binding(name="papers", region="us-east-1", bucket="acme", prefix="")
+    )
+    upsert_binding(kb, parse_gdrive_binding(name="notes", folder="1AbCdefghij"))
+
+    def fail() -> str:
+        raise TransientError("token endpoint gone")
+
+    outcome = sync_bindings(
+        kb,
+        sign_in=fail,
+        add=lambda path, kb_dir, identity: "added",
+        backend_for=lambda binding, access, secret: _EmptyBackend(),
+        gdrive_backend_for=lambda binding, token: _EmptyBackend(),
+    )
+    by_name = {item.name: item for item in outcome.reports}
+    assert by_name["papers"].ok
+    assert by_name["notes"].ok is False
+    assert "token endpoint gone" in (by_name["notes"].error or "")

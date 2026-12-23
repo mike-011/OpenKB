@@ -26,11 +26,12 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import litellm
 
 from openkb import frontmatter
+from openkb.agent.ollama_adapter import is_ollama_backend
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
     get_extra_headers,
@@ -42,6 +43,35 @@ from openkb.locks import atomic_write_text
 from openkb.schema import INDEX_SEED, get_agents_md
 
 logger = logging.getLogger(__name__)
+
+
+class CompileOutcome(NamedTuple):
+    """Result of one compile pass over a document (#224).
+
+    ``complete`` is ``True`` iff every planned concept/entity update was
+    written (after the deferred retry sweep). When it is ``False``, the
+    sanitized slugs of the updates that never generated are listed in
+    ``missing_concepts`` / ``missing_entities`` — both may be empty when the
+    failure happened before the plan was known (e.g. an unparseable plan),
+    i.e. "missing but unnamed".
+
+    The registry records this on the document's entry (``status: "partial"``
+    plus the two slug lists), which is what makes ``list``/``remove``/
+    ``recompile`` and a targeted retry work on partial documents.
+
+    Truthiness mirrors ``complete`` so ``if compile_ok:`` call sites keep
+    their pre-#224 meaning. Legacy returns (``None`` = nothing planned,
+    bare ``bool`` from old test doubles) are coerced by
+    ``openkb.cli._normalize_compile_outcome``.
+    """
+
+    complete: bool
+    missing_concepts: list[str]
+    missing_entities: list[str]
+
+    def __bool__(self) -> bool:
+        return self.complete
+
 
 # ---------------------------------------------------------------------------
 # Prompt templates
@@ -261,14 +291,25 @@ Return ONLY the Markdown content (no frontmatter, no code fences).
 # ---------------------------------------------------------------------------
 
 
-def _should_retry_exception(exc: Exception) -> bool:
+def _should_retry_exception(exc: Exception, *, stream_phase: bool = False) -> bool:
     """Determine whether an exception is retryable (transient error).
+
+    This classifier drives the retry loops in ``_llm_call`` /
+    ``_llm_call_async`` (#195): a ``False`` here means the error is raised on
+    the first attempt, not just logged differently.
+
+    ``stream_phase`` marks a failure that surfaced while the response stream
+    was being consumed — the request was accepted and answered, and the
+    stream then died mid-flight or arrived empty. Whatever its type name,
+    that is a transport hiccup — except for the known-permanent errors below,
+    which keep their verdict.
 
     Returns True for temporary API/network errors that may succeed on retry:
     - Timeout (client-side or server-side)
     - APIError 5xx (server errors)
     - RateLimitError (429)
     - ConnectionError / ServiceUnavailableError
+    - stream-consumption failures (see ``stream_phase``)
 
     Returns False for permanent errors that won't be fixed by retry:
     - TruncatedResponseError (model hit max_tokens)
@@ -279,7 +320,32 @@ def _should_retry_exception(exc: Exception) -> bool:
     """
     exc_type_name = type(exc).__name__
 
+    # ===== NOT RETRYABLE (permanent errors) =====
+    # Checked first so they keep their verdict even in the stream phase.
+
+    # Model hit max_tokens limit
+    if isinstance(exc, TruncatedResponseError):
+        return False
+
+    # Content validation failures
+    if "ValueError" in exc_type_name or "TypeError" in exc_type_name:
+        return False
+
+    # Authentication failures
+    if "Auth" in exc_type_name or "Permission" in exc_type_name:
+        return False
+
+    # Bad parameters/requests
+    if "BadRequest" in exc_type_name or "Invalid" in exc_type_name:
+        return False
+
     # ===== RETRYABLE (transient errors) =====
+
+    # Stream transport failure: the provider call succeeded and the stream
+    # then died mid-flight or arrived empty — a transient hiccup whatever the
+    # exception type is.
+    if stream_phase:
+        return True
 
     # Timeout (network/gateway timeout)
     if "Timeout" in exc_type_name:
@@ -303,27 +369,25 @@ def _should_retry_exception(exc: Exception) -> bool:
     if "ServiceUnavailable" in exc_type_name:
         return True
 
-    # ===== NOT RETRYABLE (permanent errors) =====
-
-    # Model hit max_tokens limit
-    if isinstance(exc, TruncatedResponseError):
-        return False
-
-    # Content validation failures
-    if "ValueError" in exc_type_name or "TypeError" in exc_type_name:
-        return False
-
-    # Authentication failures
-    if "Auth" in exc_type_name or "Permission" in exc_type_name:
-        return False
-
-    # Bad parameters/requests
-    if "BadRequest" in exc_type_name or "Invalid" in exc_type_name:
-        return False
-
     # ===== UNKNOWN: Conservative approach =====
     # Don't retry errors we don't recognize
     return False
+
+
+# Exponential backoff schedule for stream re-attempts (see
+# _retry_backoff_seconds): base * 2 ** failed_attempt, capped.
+_RETRY_BACKOFF_BASE_SECONDS = 2.0
+_RETRY_BACKOFF_MAX_SECONDS = 30.0
+
+
+def _retry_backoff_seconds(attempt: int) -> float:
+    """Seconds to wait after failed attempt ``attempt`` (0-based) before the
+    next one: 2s, 4s, 8s, ... capped at 30s.
+
+    Used by the retry loops in ``_llm_call`` / ``_llm_call_async`` so a
+    transient provider hiccup gets real wall-clock time to clear (#195).
+    """
+    return min(_RETRY_BACKOFF_BASE_SECONDS * (2**attempt), _RETRY_BACKOFF_MAX_SECONDS)
 
 
 def _cached_text(text: str) -> list[dict]:
@@ -637,8 +701,11 @@ def _llm_call(
     :func:`_merge_stream_chunks` so callers see the same shape as before.
 
     Transient errors (Timeout, 5xx, 429) are retried with a bounded budget
-    (LiteLLM ``num_retries`` + 2 stream re-attempts); permanent errors
-    (4xx, truncation, validation) are raised immediately.
+    (LiteLLM ``num_retries`` + 2 stream re-attempts) and exponential backoff
+    between the stream re-attempts; permanent errors (4xx, truncation,
+    validation) are raised immediately. The retry decision comes from
+    :func:`_should_retry_exception` and drives this loop (#195) — it is not
+    just log wording.
     """
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
@@ -650,9 +717,12 @@ def _llm_call(
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
-    else:
-        # For Ollama (ollama_chat) the LiteLLM provider does not read
-        # OPENAI_API_BASE; pass api_base explicitly from the environment.
+    elif is_ollama_backend(model):
+        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE;
+        # pass api_base explicitly from the environment — but only for
+        # Ollama models. Every other provider resolves its endpoint from
+        # its own env vars; forcing api_base would misroute its requests
+        # whenever OPENAI_API_BASE is exported (#243).
         import os as _os
 
         _api_base = _os.environ.get("OPENAI_API_BASE") or _os.environ.get("OLLAMA_API_BASE")
@@ -680,16 +750,28 @@ def _llm_call(
     # _compile_concepts is the next retry tier above this one.
     attempts = 3
     for attempt in range(attempts):
+        stream_phase = False
         try:
             stream = litellm.completion(model=model, messages=messages, stream=True, **kwargs)
+            # Everything below is stream transport: the request was accepted
+            # and answered, so a failure here is a mid-flight hiccup (#195).
+            stream_phase = True
             chunks = _consume_stream(stream, step_name, t0)
             if not chunks:
                 raise RuntimeError(f"LLM [{step_name}] stream produced no chunks")
             response = _merge_stream_chunks(chunks, messages)
             break
         except Exception as exc:
-            if attempt == attempts - 1 or isinstance(exc, _NON_RETRYABLE_LLM_ERRORS):
-                if _should_retry_exception(exc):
+            # The classifier drives the loop (#195): permanent errors (auth,
+            # bad request, truncation, unknown types) fail fast on the first
+            # attempt; only transient ones — including stream-transport
+            # failures — are retried. _NON_RETRYABLE_LLM_ERRORS stays a hard
+            # block on top of the classifier's decision.
+            retryable = _should_retry_exception(exc, stream_phase=stream_phase) and not isinstance(
+                exc, _NON_RETRYABLE_LLM_ERRORS
+            )
+            if attempt == attempts - 1 or not retryable:
+                if retryable:
                     logger.warning(
                         "LLM [%s] failed with transient error after %d attempts: %s",
                         step_name,
@@ -706,13 +788,16 @@ def _llm_call(
                     )
                 spinner.stop("failed")
                 raise
+            delay = _retry_backoff_seconds(attempt)
             logger.warning(
-                "LLM [%s] attempt %d/%d failed: %s; retrying...",
+                "LLM [%s] attempt %d/%d failed: %s; retrying in %.1fs...",
                 step_name,
                 attempt + 1,
                 attempts,
                 exc,
+                delay,
             )
+            time.sleep(delay)
     content = response.choices[0].message.content or ""
     truncated = _warn_if_truncated(response, step_name, kwargs.get("max_tokens"))
 
@@ -740,8 +825,9 @@ async def _llm_call_async(
 
     See ``_llm_call`` for why ``stream=True`` is used.
 
-    Transient errors are retried with the same bounded budget; permanent
-    errors are raised immediately.
+    Transient errors are retried with the same bounded budget and exponential
+    backoff; permanent errors are raised immediately — the classifier drives
+    this loop exactly as in ``_llm_call`` (#195).
     """
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
@@ -753,9 +839,12 @@ async def _llm_call_async(
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
-    else:
-        # For Ollama (ollama_chat) the LiteLLM provider does not read
-        # OPENAI_API_BASE; pass api_base explicitly from the environment.
+    elif is_ollama_backend(model):
+        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE;
+        # pass api_base explicitly from the environment — but only for
+        # Ollama models. Every other provider resolves its endpoint from
+        # its own env vars; forcing api_base would misroute its requests
+        # whenever OPENAI_API_BASE is exported (#243).
         import os as _os
 
         _api_base = _os.environ.get("OPENAI_API_BASE") or _os.environ.get("OLLAMA_API_BASE")
@@ -781,10 +870,14 @@ async def _llm_call_async(
     # _compile_concepts is the next retry tier above this one.
     attempts = 3
     for attempt in range(attempts):
+        stream_phase = False
         try:
             stream = await litellm.acompletion(
                 model=model, messages=messages, stream=True, **kwargs
             )
+            # Everything below is stream transport: the request was accepted
+            # and answered, so a failure here is a mid-flight hiccup (#195).
+            stream_phase = True
             if hasattr(stream, "__aiter__"):
                 chunks = await _consume_stream_async(stream, step_name, t0)
             else:
@@ -794,8 +887,16 @@ async def _llm_call_async(
             response = _merge_stream_chunks(chunks, messages)
             break
         except Exception as exc:
-            if attempt == attempts - 1 or isinstance(exc, _NON_RETRYABLE_LLM_ERRORS):
-                if _should_retry_exception(exc):
+            # The classifier drives the loop (#195): permanent errors (auth,
+            # bad request, truncation, unknown types) fail fast on the first
+            # attempt; only transient ones — including stream-transport
+            # failures — are retried. _NON_RETRYABLE_LLM_ERRORS stays a hard
+            # block on top of the classifier's decision.
+            retryable = _should_retry_exception(exc, stream_phase=stream_phase) and not isinstance(
+                exc, _NON_RETRYABLE_LLM_ERRORS
+            )
+            if attempt == attempts - 1 or not retryable:
+                if retryable:
                     logger.warning(
                         "LLM [%s] failed with transient error after %d attempts: %s",
                         step_name,
@@ -811,13 +912,16 @@ async def _llm_call_async(
                         exc_info=True,
                     )
                 raise
+            delay = _retry_backoff_seconds(attempt)
             logger.warning(
-                "LLM [%s] attempt %d/%d failed: %s; retrying...",
+                "LLM [%s] attempt %d/%d failed: %s; retrying in %.1fs...",
                 step_name,
                 attempt + 1,
                 attempts,
                 exc,
+                delay,
             )
+            await asyncio.sleep(delay)
     content = response.choices[0].message.content or ""
     truncated = _warn_if_truncated(response, step_name, kwargs.get("max_tokens"))
 
@@ -1979,7 +2083,7 @@ async def _compile_concepts(
     rewrite_summary: bool = False,
     entity_types: list[str] | None = None,
     bundle=None,
-) -> bool:
+) -> CompileOutcome | None:
     """Shared Steps 2-4: concepts plan → generate/update → index.
 
     Uses ``_CONCEPTS_PLAN_USER`` to get a plan with create/update/related
@@ -1989,10 +2093,11 @@ async def _compile_concepts(
     summary is rewritten by the LLM after concepts are finalized so its
     wikilinks reflect the actual concept pages on disk.
 
-    Returns ``True`` when every planned concept and entity was written
-    (after the deferred retry sweep), ``False`` if any are still missing —
-    the caller uses this to decide whether the source document can be
-    considered fully compiled.
+    Returns a :class:`CompileOutcome` — ``complete=True`` when every planned
+    concept and entity was written (after the deferred retry sweep), and the
+    missing slugs named when any are still absent (#224). ``None`` (the
+    plan-call context-window fallback path) means nothing was planned, which
+    callers treat as complete.
     """
     source_file = f"summaries/{doc_name}.md"
 
@@ -2106,7 +2211,8 @@ async def _compile_concepts(
         _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
         # Unparseable plan output means nothing was even attempted — treat as
         # incomplete (not a "nothing to do" success) so the caller retries.
-        return False
+        # The missing slugs are unknown (the plan never parsed), hence empty.
+        return CompileOutcome(False, [], [])
 
     # Fallback: if LLM returns a flat list, treat all items as "create".
     # The new plan contract nests concepts under a "concepts" key alongside
@@ -2128,7 +2234,7 @@ async def _compile_concepts(
         _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
         # Same as above: a scalar plan is a malformed-response case, not a
         # deliberate "no concepts here" plan — treat as incomplete.
-        return False
+        return CompileOutcome(False, [], [])
 
     if isinstance(parsed, list):
         plan = {"create": _filter_concept_items(parsed, "list"), "update": [], "related": []}
@@ -2215,7 +2321,7 @@ async def _compile_concepts(
         # were planned and all got dropped as malformed (original_total > 0,
         # already warned above), that's real content loss — report incomplete
         # so the caller retries instead of silently accepting it.
-        return original_total == 0
+        return CompileOutcome(original_total == 0, [], [])
 
     # Build the whitelist of valid wikilink targets the LLM may emit. It
     # combines what already exists on disk with what *this* round will
@@ -2713,12 +2819,28 @@ async def _compile_concepts(
         entity_meta=entity_meta,
     )
 
-    # True only if every planned concept and entity survived the retry sweep
-    # above. Callers (compile_short_doc/compile_long_doc → add_single_file)
-    # use this to avoid registering the source hash / deleting the raw file
-    # when some planned updates are still missing, so the next `openkb add`
-    # of the same file retries them instead of silently losing them.
-    return len(pending_writes) >= total and len(entity_pending) >= etotal
+    # Complete only if every planned concept and entity survived the retry
+    # sweep above. Callers (compile_short_doc/compile_long_doc →
+    # add_single_file) use this to carry the ``partial`` registered state
+    # (#224) when some planned updates are still missing, so the document
+    # stays visible to list/remove/recompile and a targeted retry can
+    # converge the missing pieces instead of silently losing them. The
+    # missing slugs are the plan items whose generation failed twice.
+    missing_concepts = [
+        _sanitize_concept_name(item["name"])
+        for (kind, item), r in zip(concept_task_items, results)
+        if isinstance(r, Exception)
+    ]
+    missing_entities = [
+        _sanitize_concept_name(item["name"])
+        for (kind, item), r in zip(entity_task_items, entity_results)
+        if isinstance(r, Exception)
+    ]
+    return CompileOutcome(
+        len(pending_writes) >= total and len(entity_pending) >= etotal,
+        missing_concepts,
+        missing_entities,
+    )
 
 
 async def compile_short_doc(
@@ -2728,14 +2850,16 @@ async def compile_short_doc(
     model: str,
     max_concurrency: int = DEFAULT_COMPILE_CONCURRENCY,
     bundle=None,
-) -> bool:
+) -> CompileOutcome | None:
     """Compile a short document using a multi-step LLM pipeline with caching.
 
     Step 1: Build base context A (schema + doc content), generate summary.
     Steps 2-4: Delegated to ``_compile_concepts``.
 
-    Returns ``True`` iff every planned concept/entity update was written
-    (see ``_compile_concepts``); ``False`` signals a partial compile.
+    Returns a :class:`CompileOutcome` whose ``complete`` is True iff every
+    planned concept/entity update was written (see ``_compile_concepts``);
+    ``complete=False`` (with the missing slugs named) signals a partial
+    compile. ``None`` = LLM ingestion skipped (unprocessable stub written).
     """
     from openkb.config import resolve_effective_config
 
@@ -2811,10 +2935,18 @@ async def compile_short_doc(
         _write_unprocessable_stub(wiki_dir, doc_name, str(exc))
         return
     try:
-        summary_parsed = _parse_json(summary_raw)
+        # `_parse_page_json` unwraps the single-element `[{...}]` array some
+        # models wrap the object in, and returns None for valid JSON of any
+        # other shape (e.g. a top-level array — #209), so a malformed shape
+        # degrades to the raw-text fallback below instead of crashing on
+        # `.get()`.
+        summary_parsed = _parse_page_json(summary_raw)
+    except (json.JSONDecodeError, ValueError):
+        summary_parsed = None
+    if summary_parsed is not None:
         doc_brief = summary_parsed.get("description", "")
         summary = summary_parsed.get("content", summary_raw)
-    except (json.JSONDecodeError, ValueError):
+    else:
         doc_brief = ""
         summary = summary_raw
 
@@ -2850,14 +2982,16 @@ async def compile_long_doc(
     doc_description: str = "",
     max_concurrency: int = DEFAULT_COMPILE_CONCURRENCY,
     bundle=None,
-) -> bool:
+) -> CompileOutcome | None:
     """Compile a long (PageIndex) document's concepts and index.
 
     The summary page is already written by the indexer. This function
     generates concept pages and updates the index.
 
-    Returns ``True`` iff every planned concept/entity update was written
-    (see ``_compile_concepts``); ``False`` signals a partial compile.
+    Returns a :class:`CompileOutcome` whose ``complete`` is True iff every
+    planned concept/entity update was written (see ``_compile_concepts``);
+    ``complete=False`` (with the missing slugs named) signals a partial
+    compile (#224).
     """
     from openkb.config import resolve_effective_config
 

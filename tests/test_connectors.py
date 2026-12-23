@@ -124,6 +124,26 @@ def test_state_refuses_a_credential(tmp_path):
     assert read_state(kb) == {}
 
 
+def test_state_refuses_a_credential_with_quotes(tmp_path):
+    # json.dumps escapes a double quote inside strings, so a raw substring
+    # scan of the serialized document misses this secret (#246).
+    secret = "tok" + chr(34) + "-quoted" + chr(34) + "-9"
+    kb = _kb(tmp_path)
+    with pytest.raises(SecretInStateError):
+        update_state(kb, "papers", {"error": "leaked " + secret}, secrets=[secret])
+    assert read_state(kb) == {}
+
+
+def test_state_refuses_a_non_ascii_credential(tmp_path):
+    # json.dumps escapes non-ASCII to \\uXXXX by default, so a raw substring
+    # scan of the serialized document misses this secret (#246).
+    secret = "\u0441\u0435\u043a\u0440\u0435\u0442-\u0442\u043e\u043a\u0435\u043d-7"
+    kb = _kb(tmp_path)
+    with pytest.raises(SecretInStateError):
+        update_state(kb, "papers", {"error": "leaked " + secret}, secrets=[secret])
+    assert read_state(kb) == {}
+
+
 def test_state_write_times_out_while_add_holds_the_lock(tmp_path):
     assert LOCK_TIMEOUT_SECONDS == 30
     kb = _kb(tmp_path)
@@ -297,3 +317,179 @@ def test_missing_boto3_names_the_extra():
             _load_boto3()
     else:
         pytest.skip("boto3 is installed in this environment")
+
+
+# ---------------------------------------------------------------------------
+# #206 sync correctness: change detection, deletion propagation, report safety
+# ---------------------------------------------------------------------------
+
+
+def _seeded(kb: Path, monkeypatch, identity: str) -> None:
+    monkeypatch.delenv("OPENKB_S3_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("OPENKB_S3_SECRET_ACCESS_KEY", raising=False)
+    upsert_binding(kb, _binding(prefix=""))
+    HashRegistry(kb / ".openkb" / "hashes.json").add(
+        "old",
+        {"doc_name": "a", "path": identity, "name": "a.txt"},
+    )
+
+
+def test_s3_listing_carries_the_etag_as_the_version(tmp_path):
+    class _Paginator:
+        def paginate(self, **kwargs):
+            yield {"Contents": [{"Key": "notes.txt", "ETag": '"etag-1"'}]}
+
+    class _Client:
+        def get_paginator(self, name):
+            return _Paginator()
+
+    backend = S3Backend(_binding(prefix=""), "a", "b", client=_Client())
+    found = backend.list_objects()
+    assert [(item.identity, item.version) for item in found] == [("s3://acme/notes.txt", "etag-1")]
+
+
+def test_sync_downloads_only_when_the_remote_version_changes(tmp_path, monkeypatch):
+    kb = _kb(tmp_path)
+    _creds(kb)
+    identity = s3_object_identity("acme", "docs/a.txt")
+    _seeded(kb, monkeypatch, identity)
+    backend = _Backend([RemoteObject(identity=identity, name="a.txt", version="etag-1")])
+    adds: list[str] = []
+
+    def add(path: Path, kb_dir: Path, identity: str) -> str:
+        adds.append(identity)
+        return "added"
+
+    outcome = sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    assert outcome.reports[0].updated == 1
+    assert backend.downloads == 1
+
+    outcome = sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    assert outcome.reports[0].skipped == 1
+    assert backend.downloads == 1, "an unchanged object must not be downloaded again"
+    assert adds == [identity]
+    assert read_state(kb)["papers"]["versions"] == {identity: "etag-1"}
+
+    backend.objects = [RemoteObject(identity=identity, name="a.txt", version="etag-2")]
+    outcome = sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    assert outcome.reports[0].updated == 1
+    assert backend.downloads == 2
+    assert adds == [identity, identity]
+
+
+def test_partial_compiles_are_retried_even_at_the_same_version(tmp_path, monkeypatch):
+    kb = _kb(tmp_path)
+    _creds(kb)
+    identity = s3_object_identity("acme", "docs/a.txt")
+    _seeded(kb, monkeypatch, identity)
+    backend = _Backend([RemoteObject(identity=identity, name="a.txt", version="etag-1")])
+
+    def add(path: Path, kb_dir: Path, identity: str) -> str:
+        return "added_partial"
+
+    outcome = sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    assert outcome.reports[0].updated == 1
+    sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    assert backend.downloads == 2, "a partial compile must be retried, never skipped"
+
+
+def test_busy_kb_keeps_the_sync_report(tmp_path, monkeypatch):
+    kb = _kb(tmp_path)
+    _creds(kb)
+    identity = s3_object_identity("acme", "docs/a.txt")
+    _seeded(kb, monkeypatch, identity)
+    backend = _Backend([RemoteObject(identity=identity, name="a.txt")])
+
+    def busy(*_args, **_kwargs):
+        raise KbBusyError(
+            "knowledge base is busy (another `openkb add` or sync is running); "
+            "retry when it finishes"
+        )
+
+    monkeypatch.setattr("openkb.connectors.sync.update_state", busy)
+    outcome = sync_bindings(
+        kb,
+        add=lambda path, kb_dir, identity: "added",
+        backend_for=lambda *_args: backend,
+    )
+    report = outcome.reports[0]
+    assert report.added + report.updated == 1, "the finished work must stay in the report"
+    assert report.ok is True
+    assert "busy" in (report.error or "")
+
+
+def test_remote_deletion_removes_the_compiled_document(tmp_path, monkeypatch):
+    kb = _kb(tmp_path)
+    _creds(kb)
+    identity = s3_object_identity("acme", "docs/a.txt")
+    _seeded(kb, monkeypatch, identity)
+    backend = _Backend([RemoteObject(identity=identity, name="a.txt", version="etag-1")])
+
+    def add(path: Path, kb_dir: Path, identity: str) -> str:
+        return "added"
+
+    def remove(kb_dir: Path, doc_id: str) -> str:
+        removed.append(doc_id)
+        return "removed"
+
+    removed: list[str] = []
+    sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    backend.objects = []
+    outcome = sync_bindings(kb, add=add, backend_for=lambda *_args: backend, remove=remove)
+    report = outcome.reports[0]
+    assert report.removed == 1
+    assert report.failed == 0
+    assert removed == ["a"]
+    assert read_state(kb)["papers"]["versions"] == {}
+
+
+def test_deletion_runs_the_real_remove_pipeline_by_default(tmp_path, monkeypatch):
+    kb = _kb(tmp_path)
+    _creds(kb)
+    identity = s3_object_identity("acme", "docs/a.txt")
+    _seeded(kb, monkeypatch, identity)
+    (kb / "wiki" / "index.md").write_text("# Knowledge Base Index\n", encoding="utf-8")
+    (kb / "wiki" / "log.md").write_text("# Log\n", encoding="utf-8")
+    (kb / "wiki" / "summaries" / "a.md").write_text(
+        "---\nsources: []\nbrief: x\n---\n# A\n", encoding="utf-8"
+    )
+    HashRegistry(kb / ".openkb" / "hashes.json").add(
+        "old",
+        {"name": "a.txt", "doc_name": "a", "type": "txt", "path": identity},
+    )
+    backend = _Backend([RemoteObject(identity=identity, name="a.txt", version="etag-1")])
+
+    def add(path: Path, kb_dir: Path, identity: str) -> str:
+        return "skipped"
+
+    sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    backend.objects = []
+    outcome = sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+    assert outcome.reports[0].removed == 1
+    assert HashRegistry(kb / ".openkb" / "hashes.json").get("old") is None
+    assert not (kb / "wiki" / "summaries" / "a.md").exists()
+
+
+def test_versions_survive_a_failed_listing(tmp_path, monkeypatch):
+    kb = _kb(tmp_path)
+    _creds(kb)
+    identity = s3_object_identity("acme", "docs/a.txt")
+    _seeded(kb, monkeypatch, identity)
+    backend = _Backend([RemoteObject(identity=identity, name="a.txt", version="etag-1")])
+
+    def add(path: Path, kb_dir: Path, identity: str) -> str:
+        return "added"
+
+    sync_bindings(kb, add=add, backend_for=lambda *_args: backend)
+
+    class _Broken:
+        def list_objects(self):
+            raise TransientError("listing gone")
+
+        def download(self, obj, dest):  # pragma: no cover - never reached
+            raise AssertionError("no download expected")
+
+    outcome = sync_bindings(kb, add=add, backend_for=lambda *_args: _Broken())
+    assert outcome.reports[0].ok is False
+    assert "listing gone" in (outcome.reports[0].error or "")
+    assert read_state(kb)["papers"]["versions"] == {identity: "etag-1"}

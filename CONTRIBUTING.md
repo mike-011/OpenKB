@@ -40,13 +40,13 @@ On sensitive data specifically: the value goes into neither the body nor a comme
 
 # If you found a problem
 
-Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later.
+Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
 
 Describe what is wrong, where exactly, and what it risks. If you know how to fix it, propose the fix — but do not mix the finding with the repair. Fix it separately: cut a branch, follow the usual flow, and reference the finding's ticket in the pull request description. That way it is visible who found the issue and who fixed it, and both credits stay intact.
 
 # Working locally
 
-Everything installs with one command: `uv sync --extra dev`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found.
+Everything installs with one command: `uv sync --extra dev --extra api`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 
 Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
 
@@ -97,5 +97,7 @@ A hotfix is the single exception to "nothing reaches `main` except through `dev`
 # Language and pace
 
 Everything in this repository is in English: tickets, pull requests, commits, documentation. That way any contributor and any agent can read it, whatever their native language.
+
+The rule dates from the contribution flow itself — written down in #142 (`7c09aef`) and shipped in v0.5.1 (`f17f5e9`, #143), December 2026 — and governs what comes next, not what came before. The commit subjects of 24 November 2026 (`d9733f1`, `b039f6b`, `a797106`, `3ccacf9`) are in Russian and predate the rule; `85bc6b8` from the same series was flagged as partly affected. It is all recorded as accepted in #167: rewriting history to translate four subjects would break every hash after them, and the rule was never meant to reach backwards.
 
 And about pace. There are no deadlines here. This is not a job but a contribution: you do it when you have the time and the connection. If you missed a date, then there was no date.

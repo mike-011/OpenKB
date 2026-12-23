@@ -15,6 +15,7 @@ from openkb.connectors.onedrive import (
     LOOPBACK_HOST,
     ONEDRIVE_REDIRECT_URI,
     OneDriveBackend,
+    _GraphClient,
     _load_msal,
     access_token_for,
     download_graph_file,
@@ -57,6 +58,17 @@ def test_redirect_uri_uses_localhost_while_the_listener_stays_loopback():
     assert ONEDRIVE_REDIRECT_URI == "http://localhost:7567/callback"
     assert LOOPBACK_HOST == "127.0.0.1"
     assert LOOPBACK_PORT == 7567
+
+
+def test_readme_documents_the_client_model_the_code_uses():
+    """The README registration steps must describe the model the code implements (#174)."""
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    section = readme.read_text(encoding="utf-8").split("### OneDrive", 1)[1]
+    # The code sends a client secret (msal.ConfidentialClientApplication), so
+    # the registration cannot be the secret-less "Mobile and desktop" platform.
+    assert "Mobile and desktop" not in section
+    assert "client secret" in section.lower()
+    assert ONEDRIVE_REDIRECT_URI in section
 
 
 def test_path_rejects_root_and_parent_segments():
@@ -122,6 +134,99 @@ def test_download_strips_authorization_on_a_cross_host_redirect(tmp_path: Path):
         file_server.server_close()
     assert seen["auth"] is None
     assert dest.read_bytes() == b"pdf-bytes"
+
+
+class _FakeResponse:
+    """Stand-in for an urllib response that refuses an unbounded ``read()``."""
+
+    def __init__(self, body: bytes, *, declared_length: str | None, allow_unbounded: bool) -> None:
+        self._body = body
+        self._allow_unbounded = allow_unbounded
+        self._offset = 0
+        self.read_sizes: list[int] = []
+        self.headers = {"Content-Length": declared_length}
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            if not self._allow_unbounded:
+                raise AssertionError("whole-body read: the download must stream in bounded chunks")
+            size = len(self._body) - self._offset
+        self.read_sizes.append(size)
+        chunk = self._body[self._offset : self._offset + size]
+        self._offset += len(chunk)
+        return chunk
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class _FakeOpener:
+    def __init__(self, response: _FakeResponse) -> None:
+        self._response = response
+
+    def open(self, request: object, timeout: float | None = None) -> _FakeResponse:
+        return self._response
+
+
+def _fake_download(monkeypatch, response: _FakeResponse) -> None:
+    opener = _FakeOpener(response)
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_handlers: opener)
+
+
+def test_download_streams_in_bounded_chunks(tmp_path: Path, monkeypatch):
+    body = b"x" * 200_000
+    response = _FakeResponse(body, declared_length=str(len(body)), allow_unbounded=False)
+    _fake_download(monkeypatch, response)
+    dest = tmp_path / "a.pdf"
+    download_graph_file("http://noname099.xyz/content", "token", dest)
+    assert dest.read_bytes() == body
+    assert len(response.read_sizes) >= 2
+    # Bounded reads only: one chunk is DOWNLOAD_CHUNK_BYTES (64 KiB), never a
+    # whole-body read into RAM.
+    assert all(0 < size <= 64 * 1024 for size in response.read_sizes)
+
+
+def test_download_refuses_a_declared_length_over_the_cap_without_reading(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr("openkb.connectors.onedrive.MAX_DOWNLOAD_BYTES", 1024, raising=False)
+    response = _FakeResponse(b"y" * 2048, declared_length="2048", allow_unbounded=True)
+    _fake_download(monkeypatch, response)
+    dest = tmp_path / "a.pdf"
+    with pytest.raises(ProviderError, match="download cap"):
+        download_graph_file("http://noname099.xyz/content", "token", dest)
+    assert response.read_sizes == []
+    assert not dest.exists()
+
+
+def test_download_rejects_an_oversize_body_without_a_content_length(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("openkb.connectors.onedrive.MAX_DOWNLOAD_BYTES", 1024, raising=False)
+    body = b"z" * 4096
+
+    class _Stream(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Stream)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    dest = tmp_path / "a.pdf"
+    try:
+        with pytest.raises(ProviderError, match="download cap"):
+            download_graph_file(f"http://127.0.0.1:{port}/file", "token", dest)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not dest.exists()
 
 
 def test_non_interactive_add_does_not_save(tmp_path, monkeypatch):
@@ -347,7 +452,7 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
 
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda name: kb)
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
-    response = TestClient(create_app()).post(
+    response = TestClient(create_app(), base_url="http://localhost").post(
         "/api/v1/connectors",
         headers={"Authorization": "Bearer secret"},
         json={
@@ -360,3 +465,68 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     assert response.status_code == 400
     assert "Sign-in is required" in response.text
     assert not (kb / ".openkb" / "config.yaml").exists()
+
+
+# ---------------------------------------------------------------------------
+# #206 sync correctness: version tokens and token renewal
+# ---------------------------------------------------------------------------
+
+
+def test_walk_carries_the_etag_as_the_version():
+    class _Files:
+        def list_children(self, folder_path: str):
+            return [{"name": "a.txt", "folder": False, "version": "etag-7"}]
+
+        def download(self, file_path: str, dest: Path) -> None:  # pragma: no cover
+            raise AssertionError("no download expected")
+
+    backend = OneDriveBackend(
+        parse_onedrive_binding(name="papers", path="Documents/Papers"),
+        "access",
+        client=_Files(),  # type: ignore[arg-type]
+    )
+    [obj] = backend.list_objects()
+    assert obj.version == "etag-7"
+
+
+def test_graph_client_maps_the_etag_to_the_version(monkeypatch):
+    monkeypatch.setattr("openkb.connectors.onedrive._load_msal", lambda: object())
+    monkeypatch.setattr(
+        "openkb.connectors.onedrive._request_json",
+        lambda url, token: {"value": [{"name": "a.txt", "file": {}, "eTag": "etag-7"}]},
+    )
+    client = _GraphClient("access")
+    assert client.list_children("Documents/Papers") == [
+        {"name": "a.txt", "folder": False, "version": "etag-7"}
+    ]
+
+
+def test_expired_access_token_is_renewed_and_the_download_retried(tmp_path):
+    from openkb.connectors.backend import AuthExpired
+
+    built: list[str] = []
+
+    class _Files:
+        def __init__(self, token: str) -> None:
+            self._token = token
+            built.append(token)
+
+        def list_children(self, folder_path: str):
+            return [{"name": "a.txt", "folder": False}]
+
+        def download(self, file_path: str, dest: Path) -> None:
+            if self._token == "access-1":
+                raise AuthExpired("token expired")
+            dest.write_text("content", encoding="utf-8")
+
+    backend = OneDriveBackend(
+        parse_onedrive_binding(name="papers", path="Documents/Papers"),
+        "access-1",
+        client=lambda token: _Files(token),  # type: ignore[arg-type]
+        token_fn=lambda: "fresh-1",
+    )
+    obj = backend.list_objects()[0]
+    out = tmp_path / "a.txt"
+    backend.download(obj, out)
+    assert out.read_text(encoding="utf-8") == "content"
+    assert built == ["access-1", "fresh-1"]

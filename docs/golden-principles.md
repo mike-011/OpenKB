@@ -16,7 +16,8 @@ approved fake pools instead — and must not be a calque of real infra:
 - site addresses: fictional domains (`noname099.xyz`, `denegv2030.net`)
 Bench report output masks LAN endpoints automatically
 (`benchmarks.model_suite.mask_endpoint`). Examples in tests must use pool
-values too.
+values too — enforced by `tests/test_lan_pool.py`, where a deliberate negative
+input carries a `lan-pool-exempt` marker comment on its line.
 
 ## Public repo, private planning board
 The repository is public; the project board
@@ -38,13 +39,20 @@ only in board fields or internal chat.
 ## I/O and state
 - **All wiki file writes go through `openkb/locks.py` / `openkb/mutation.py`**
   (atomic, crash-safe). No ad-hoc writes to the wiki tree.
-- **Log through `openkb/log.py`**, not bare `print`, for anything diagnostic.
+- **Record wiki operations through `openkb/log.py`** — `append_log` appends to
+  the wiki operations log (`log.md`); it is not a diagnostics facility. For
+  diagnostics use the stdlib `logging` module, not bare `print`.
 
 ## Size and shape
 <a id="file-size"></a>
 - **Keep modules focused and under 800 lines** (enforced by
-  `tests/test_file_size.py`). Split large modules into focused units by
-  responsibility. Existing over-limit files are grandfathered (with reasons)
+  `tests/test_file_size.py` over `openkb/`, `benchmarks/` and `scripts/`).
+  Split large modules into focused units by responsibility. `tests/` and
+  `.github/` are excluded on purpose (#214): test catalogs grow with
+  coverage, and workflow glue is sized by the workflows it serves. The
+  covered and excluded directories are declared and self-tested in the
+  test — every top-level directory holding `*.py` must be declared in or
+  out of scope. Existing over-limit files are grandfathered (with reasons)
   in the test's `_GRANDFATHERED` set and additionally tracked in
   `docs/internal/tech-debt.md` *(maintainer-local, not in git)*.
 

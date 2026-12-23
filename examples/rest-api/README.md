@@ -21,6 +21,7 @@ Optional environment variables:
 
 - `OPENKB_KB_ROOT` — where REST-created knowledge bases are stored (default `~/.config/openkb/kbs`).
 - `OPENKB_API_TOKEN` — set it to require bearer auth (see [Authentication](#authentication-and-common-behavior)); leave unset for open local use.
+- `OPENKB_ALLOWED_HOSTS` — comma-separated Host-header allow-list (default `localhost,127.0.0.1,::1`; `*` disables the check); see [Host-header validation](#host-header-validation).
 
 > **From a source checkout?** The built bundle (`openkb/web/`) is git-ignored, so an editable install (`pip install -e ".[web]"`) has no UI until you build it once: `cd frontend && npm install && npm run build` (outputs to `openkb/web/`). Or run the Vite dev server with `npm run dev` (it proxies `/api` to a running `openkb-web`). Without the bundle, `openkb-web` serves only the REST API under `/api/v1` and `/` returns a 404.
 
@@ -71,9 +72,25 @@ variable:
 
   A missing or wrong token is rejected with `401`.
 
-> **Exposing the server?** Always set `OPENKB_API_TOKEN` when binding to a
-> non-loopback host (e.g. `--host 0.0.0.0`) — otherwise the API, and every KB
-> it can reach, is world-open. `openkb-web` prints a warning in that case.
+> **Exposing the server?** A non-loopback bind (e.g. `--host 0.0.0.0`)
+> requires `OPENKB_API_TOKEN`: without one, `openkb-api` refuses to start
+> (exit code 2). This keeps the unauthenticated (local-first) API off
+> reachable interfaces.
+
+### Host-header validation
+
+Requests are checked against a Host allow-list (Starlette
+`TrustedHostMiddleware`) to block DNS-rebinding: a request whose `Host`
+header is not on the list is rejected with `400 Invalid host header`. The
+default list is `localhost,127.0.0.1,::1`; `OPENKB_ALLOWED_HOSTS`
+(comma-separated, `*` disables the check) overrides it when the API is
+reached through a real DNS name or a reverse proxy (same contract as
+Django's `ALLOWED_HOSTS`).
+
+> **Known limitation:** the underlying middleware strips the Host port with
+> a naive split, so a bracketed IPv6-literal host (`Host: [::1]:7566`) can
+> never match an allow-list entry — explicit `http://[::1]` URLs get `400`.
+> Use `localhost`/`127.0.0.1` URLs, or set `OPENKB_ALLOWED_HOSTS=*`.
 
 `OPENKB_KB_ROOT` is optional. It controls where REST-created knowledge bases
 are stored. If unset, OpenKB uses `~/.config/openkb/kbs`.
@@ -84,8 +101,9 @@ example, `postman-kb` resolves to `$OPENKB_KB_ROOT/postman-kb`.
 Common status codes across all endpoints:
 
 - `200` — success.
-- `400` — invalid request body, unknown `kb`, or a KB that isn't an OpenKB dir
-  (missing `.openkb/` or `wiki/`).
+- `400` — invalid request body, unknown `kb`, a KB that isn't an OpenKB dir
+  (missing `.openkb/` or `wiki/`), or a `Host` header outside
+  `OPENKB_ALLOWED_HOSTS` (see [Host-header validation](#host-header-validation)).
 - `401` — missing or wrong bearer token (only when `OPENKB_API_TOKEN` is set).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
@@ -160,7 +178,8 @@ Request (`InitRequest`):
 | `openai_api_base` | string | no       | `null`  | OpenAI-compatible gateway URL |
 
 `api_key` and `openai_api_base` are written to the KB-local `.env` when the KB
-is created; secret values are not echoed back in the response.
+is created; secret values are not echoed back in the response. The KB gets a
+`.gitignore` keeping `.env` out of version control.
 
 When `model`, `api_key`, and `openai_api_base` are all omitted (the Workbench's
 default), the new KB inherits the operator's project-root `config.yaml` and LLM
@@ -280,7 +299,10 @@ Authorization: Bearer test-token
 Request (`KbRequest`): `kb`.
 
 Response (`ListResponse`, `200`): `documents`
-(`[{hash, name, type, display_type, pages}]`), `document_count`, `summaries`,
+(`[{hash, name, type, display_type, pages, status, missing_concepts,
+missing_entities}]` — `status` is `complete` or `partial`, the registered
+compile state of the document; a `partial` document carries the slugs of the
+concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
 
 #### Status
@@ -383,7 +405,9 @@ Request (`RecompileRequest`):
 | `stream`         | bool   | no       | `false` | SSE vs single JSON                |
 
 Response (`RecompileResponse`, `200`): `status` (`done`), `total`, `recompiled`,
-`skipped`, `docs` (each `{name, doc_name, type, status, elapsed, message}`),
+`partial` (documents left with concept/entity updates still missing),
+`skipped`, `docs` (each `{name, doc_name, type, status, elapsed, message}`;
+`status` is `ok`, `partial`, `error` or `skipped`),
 `targets`/`candidates` (present for plans/ambiguity). Errors: `404` no match,
 `409` ambiguous (with `candidates`), `500` otherwise. Stream events: `start`,
 `plan` (`{targets}`), `doc` (per-document result), `final`, `error`, `done`.
