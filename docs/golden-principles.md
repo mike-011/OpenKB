@@ -68,9 +68,10 @@ only in board fields or internal chat.
      the old behavior first). Never delete or weaken a test for a green run.
   3. **Docs** — update `docs/`, README, config examples, and test counts
      whenever behavior or interfaces change.
-  4. **Commit** — conventional message (`feat(agent):`, `fix(cli):`,
-     `test(agent):`, `docs:`, `style:`), one logical change per commit, the
-     ticket referenced in the body. Enforced in CI by
+  4. **Commit** — conventional message of one of the
+     [commit types](#commit-types), one logical change per commit, the
+     ticket referenced in the body ([placement](#ticket-reference)).
+     Enforced by the `check` job in CI:
      `scripts/commit_lint.py` (PR title + every commit of the PR; the
      ticket rule is skipped for dependency pull requests — the one
      documented exception, CONTRIBUTING.md "Dependency updates").
@@ -78,10 +79,27 @@ only in board fields or internal chat.
   5. **Evidence** — CI run link(s) and test counts from a real run, pasted
      into the PR (checklist: `.github/pull_request_template.md`). A claim
      without run output is not evidence.
-- **Branch naming**: `type/short-description`; branches that switch or tune
+- <a id="commit-types"></a>**Commit types** — this is the canonical list:
+  `feat`, `fix`, `docs`, `ci`, `test`, `chore`, `style`, `refactor`, `perf`,
+  `build`, `revert`, `sec`, `bench`, `release`. The subject reads
+  `type(scope)?: description`, with exactly one type: combined forms such as
+  `ci+fix:` are invalid.
+- <a id="ticket-reference"></a>**Ticket reference** — every commit body
+  carries `Refs #N` or `Fixes #N`. The squash commit body is assembled from
+  the commit messages, so keep those lines when editing it in the merge
+  dialog, and repeat the reference in the pull request description. The
+  `(#N)` suffix of a squash subject is the pull request number and does not
+  satisfy the rule.
+- **Branch naming**: `type/short-description`, where the prefix is the commit
+  type; branches that switch or tune
   an LLM model carry the model suffix (e.g. `feat/openkb-mimo-v2.6-flash`).
 - **Production first**: anything touching production (deployed KBs, configs,
   model endpoints) needs explicit owner approval before execution.
+
+## History
+Branch protection was enabled on 2026-12-13. Direct pushes made before that
+date (among them 85bc6b8, b3e7884, 572e57d, ef5763e, 6a64c05, 7b817b7) are
+accepted history and are not rewritten to satisfy these rules (#166).
 
 ## Docs
 - **`AGENTS.md` is a map, not a manual.** Keep it short; deep/local docs live
