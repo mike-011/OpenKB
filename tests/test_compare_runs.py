@@ -165,6 +165,88 @@ class TestControlFacts:
         assert diff["flips"]["context_recall"] == {"gained": ["ip-monitor"], "lost": []}
 
 
+def _canary_row(cid: str, *, unanswerable: bool = False, ok: bool = True, **over) -> dict:
+    """One canary question as ``canary_verdict`` in model_suite.py writes it."""
+    row = {
+        "id": cid,
+        "q": f"question about {cid}?",
+        "lang": "en",
+        "entity": "quillfeather-works",
+        "unanswerable": unanswerable,
+        "latency_s": 12.0,
+        "answer_excerpt": "...",
+        "refusal": unanswerable and ok,
+        "cited": None if unanswerable else ok,
+        "facts_ok": None if unanswerable else ok,
+        "fabricated": [] if ok else ["founded in 1987"],
+        "hallucinated": not ok,
+        "pass": ok,
+        "note": "",
+    }
+    row.update(over)
+    return row
+
+
+def _canary_group(rows: list[dict]) -> dict:
+    return {
+        "questions": rows,
+        "score": sum(1 for r in rows if r["pass"]),
+        "total": len(rows),
+        "hallucination": {"score": sum(1 for r in rows if r["hallucinated"]), "total": len(rows)},
+    }
+
+
+CANARY_IDS = [f"c{n:02d}" for n in range(1, 9)]
+
+
+class TestCanary:
+    def test_canary_collapse_is_not_comparable_to_a_clean_run(self) -> None:
+        """8/8 -> 0/8 with hallucination 0 -> 8 used to be ``comparable`` (#389)."""
+        before, after = _published(), _published()
+        before["groups"]["canary"] = _canary_group([_canary_row(c) for c in CANARY_IDS])
+        after["groups"]["canary"] = _canary_group([_canary_row(c, ok=False) for c in CANARY_IDS])
+        diff = cr.compare(before, after)
+        assert diff["scores"]["canary"]["baseline"]["score"] == 8
+        assert diff["scores"]["canary"]["candidate"]["score"] == 0
+        assert diff["flips"]["canary"] == {"gained": [], "lost": CANARY_IDS}
+        hall = diff["canary"]["hallucination"]
+        assert (hall["baseline"]["score"], hall["candidate"]["score"]) == (0, 8)
+        assert hall["newly_hallucinated"] == CANARY_IDS
+        assert set(CANARY_IDS) <= set(diff["unexpected_changes"])
+        assert diff["verdict"] == "suspicious"
+        report = cr._render(diff)
+        assert "| canary | 8/8 (100.0%) | 0/8 (0.0%) | -100.0 pp |" in report
+        assert "hallucinated answers: 0/8 -> 8/8" in report
+
+    def test_new_hallucination_without_a_pass_flip_is_still_unexpected(self) -> None:
+        """An answer that already failed (no citation) and now also invents a detail."""
+        failing = _canary_row("c01", ok=True, cited=False)
+        failing["pass"] = False
+        worse = dict(failing, hallucinated=True, fabricated=["founded in 1987"])
+        before, after = _published(), _published()
+        before["groups"]["canary"] = _canary_group([failing])
+        after["groups"]["canary"] = _canary_group([worse])
+        diff = cr.compare(before, after)
+        assert diff["flips"]["canary"] == {"gained": [], "lost": []}
+        assert diff["canary"]["hallucination"]["newly_hallucinated"] == ["c01"]
+        assert "c01" in diff["unexpected_changes"]
+        assert diff["verdict"] == "suspicious"
+
+    def test_canary_group_that_did_not_run_is_missing_evidence(self) -> None:
+        before, after = _published(), _published()
+        before["groups"]["canary"] = _canary_group([_canary_row(c) for c in CANARY_IDS])
+        diff = cr.compare(before, after)
+        assert "canary" in diff["missing_groups"]
+        assert diff["verdict"] == "not-comparable"
+
+    def test_runs_without_a_canary_group_get_no_canary_section(self) -> None:
+        diff = cr.compare(_published(), _published())
+        assert "canary" not in diff["scores"]
+        assert diff["canary"] is None
+        assert diff["verdict"] == "comparable"
+        assert "canary" not in cr._render(diff).lower()
+
+
 class TestCli:
     def test_writes_diff_and_report(self, tmp_path: Path) -> None:
         base = tmp_path / "base.json"

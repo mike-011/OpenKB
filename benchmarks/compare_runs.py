@@ -18,7 +18,9 @@ flagged suspicious.
 
 The vocabulary follows the suite's own groups: ``tools`` (tool-call
 structure), ``pipeline`` (grounded queries, one unanswerable per language) and
-``context_recall`` (control facts that must survive wiki generation).
+``context_recall`` (control facts that must survive wiki generation). The
+optional ``canary`` group (fictional entities; hallucination count) is compared
+whenever either run carries it.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 GROUP_KEYS = ("tools", "pipeline", "context_recall")
+# The canary group is optional: the published runs predate it.
+CANARY = "canary"
 
 # Metadata that must match for a comparison to mean anything. A different model,
 # context window or harness is a different series, not a delta.
@@ -84,6 +88,25 @@ def _recall_items(groups: dict[str, Any]) -> dict[str, bool]:
     return out
 
 
+def _canary_items(groups: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for row in (groups.get(CANARY) or {}).get("questions") or []:
+        key = str(row.get("id") or f"{row.get('lang', '??')}:{row.get('q', '')}")
+        out[key] = {
+            "pass": bool(row.get("pass")),
+            "hallucinated": bool(row.get("hallucinated")),
+            "unanswerable": bool(row.get("unanswerable")),
+        }
+    return out
+
+
+def _hallucination(group: dict[str, Any] | None) -> dict[str, int] | None:
+    if not group:
+        return None
+    hall = group.get("hallucination") or {}
+    return {"score": int(hall.get("score") or 0), "total": int(hall.get("total") or 0)}
+
+
 def _flips(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]:
     """Items whose boolean verdict changed, split by direction."""
     gained: list[str] = []
@@ -119,7 +142,9 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         }
 
     scores: dict[str, Any] = {}
-    for name in GROUP_KEYS:
+    has_canary = bool(bg.get(CANARY) or cg.get(CANARY))
+    group_names = (*GROUP_KEYS, CANARY) if has_canary else GROUP_KEYS
+    for name in group_names:
         bs, bt = _score(bg, name)
         cs, ct = _score(cg, name)
         scores[name] = {
@@ -131,12 +156,15 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     b_tools, c_tools = _tools_items(bg), _tools_items(cg)
     b_pipe, c_pipe = _pipeline_items(bg), _pipeline_items(cg)
     b_recall, c_recall = _recall_items(bg), _recall_items(cg)
+    b_canary, c_canary = _canary_items(bg), _canary_items(cg)
 
     details = {
         "tools": _flips(b_tools, c_tools),
         "pipeline": _flips(b_pipe, c_pipe),
         "context_recall": _flips(b_recall, c_recall),
     }
+    if has_canary:
+        details[CANARY] = _flips(b_canary, c_canary)
 
     # The fabrication check only exists for the unanswerable question of each
     # language, so those are the items a judge fix is allowed to move.
@@ -154,6 +182,28 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         if item not in allowed
     ]
 
+    # Canary answers are about fictional entities, so any movement there is the
+    # model's doing: a pass flip, and equally an answer that starts inventing
+    # details while its pass verdict stays the same (it already failed).
+    canary: dict[str, Any] | None = None
+    if has_canary:
+        shared = sorted(set(b_canary) & set(c_canary))
+        newly = [
+            k for k in shared if c_canary[k]["hallucinated"] and not b_canary[k]["hallucinated"]
+        ]
+        cleared = [
+            k for k in shared if b_canary[k]["hallucinated"] and not c_canary[k]["hallucinated"]
+        ]
+        canary = {
+            "hallucination": {
+                "baseline": _hallucination(bg.get(CANARY)),
+                "candidate": _hallucination(cg.get(CANARY)),
+                "newly_hallucinated": newly,
+                "no_longer_hallucinated": cleared,
+            }
+        }
+        unexpected += details[CANARY]["gained"] + details[CANARY]["lost"] + newly
+
     # An item that is in the baseline and absent from the candidate is not a
     # flip — it is a hole. A shorter eval set, a group that failed to run and a
     # dropped control fact all look the same here, and treating them as "no
@@ -163,13 +213,14 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         ("tools", b_tools, c_tools),
         ("pipeline", b_pipe, c_pipe),
         ("context_recall", b_recall, c_recall),
+        (CANARY, b_canary, c_canary),
     ):
         missing = sorted(set(before) - set(after))
         if missing:
             holes[name] = missing
     groups_missing = [
         name
-        for name in GROUP_KEYS
+        for name in group_names
         if (bg.get(name) or {}).get("total") and not (cg.get(name) or {}).get("total")
     ]
 
@@ -187,6 +238,7 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
         "scores": scores,
         "flips": details,
         "fabricated": {"before": fabricated_before, "after": fabricated_after},
+        "canary": canary,
         "unexpected_changes": sorted(set(unexpected)),
         "missing_items": holes,
         "missing_groups": groups_missing,
@@ -242,13 +294,30 @@ def _render(diff: dict[str, Any]) -> str:
         if item not in fab["before"]:
             lines.append(f"  - newly accepted: {item}")
 
+    canary = diff.get("canary")
+    if canary:
+        hall = canary["hallucination"]
+
+        def count(side: dict[str, int] | None) -> str:
+            return f"{side['score']}/{side['total']}" if side else "not run"
+
+        lines += [
+            "",
+            "## Canary (fictional entities)",
+            "",
+            f"- hallucinated answers: {count(hall['baseline'])} -> {count(hall['candidate'])} "
+            "(lower is better)",
+        ]
+        lines += [f"  - newly hallucinated: {item}" for item in hall["newly_hallucinated"]]
+        lines += [f"  - no longer hallucinated: {item}" for item in hall["no_longer_hallucinated"]]
+
     if diff["unexpected_changes"]:
         lines += [
             "",
             "## Unexpected changes",
             "",
             "These items moved although a judge fix has no business touching them — "
-            "tool-call structure and control facts are judged by different code:",
+            "tool-call structure, control facts and canary answers are judged by different code:",
             "",
         ]
         lines += [f"- {item}" for item in diff["unexpected_changes"]]
