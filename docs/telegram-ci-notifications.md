@@ -161,6 +161,31 @@ or suppress a notification.
 The notify workflow does **not** list itself as a `workflow_run` source —
 otherwise each notification would trigger the next one forever.
 
+## Delivery retries (#389)
+
+The alert is sent through the same bounded-retry sender as the board alerts
+(`scripts/telegram_send.py`, see
+[`task-events-notify.md`](task-events-notify.md#send-retries-204)) — the
+notify job checks out the whole repository, so the helper is always present
+at the same revision as the script:
+
+- HTTP **429** waits exactly Telegram's `retry_after` (capped at 120 s);
+  HTTP 5xx, network errors and read timeouts wait 2 s;
+- **3 attempts** in all, so the worst case is about four minutes of waiting
+  — the job cannot hang;
+- other 4xx (bad chat id, parse error) fail immediately;
+- every retried attempt logs one line
+  (`sendMessage attempt 1/3 failed: HTTP 429; retrying in 35s`); when the
+  attempts run out the run ends **red** with the HTTP status and Telegram's
+  own error text. The bot token and the message text never appear in those
+  lines;
+- a retry after a timeout can deliver the alert twice (the first answer was
+  lost, not the message). Accepted on purpose: a duplicate is harmless, a
+  lost alert is not.
+
+Before this, a CI alert got one attempt — a merge-result alert answered with
+429 while the bot was rate limited was simply lost.
+
 ## Configuration
 
 - Bot: `@sysadminodua_bot`. Token is **only** in the repository secret

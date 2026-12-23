@@ -64,9 +64,16 @@ and always wins (see the commit-trailer trust-gate section).
 """
 
 import importlib.util
+import io
 import json
 import re
+import time
+import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
+
+import yaml
 
 _SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "telegram_notify.py"
 _spec = importlib.util.spec_from_file_location("telegram_notify", _SCRIPT)
@@ -1032,3 +1039,145 @@ def test_main_keeps_the_explicit_context_input_for_dispatch(monkeypatch):
     lines = sent[0]["text"].splitlines()
     assert len(lines) == 5, lines
     assert lines[4] == "from input"
+
+
+# ------------------------------------------------ bounded send retries (#389)
+#
+# The CI alert used ONE send attempt: while the same bot is rate limited (the
+# board watcher floods it), a merge-result alert answered with HTTP 429 was
+# lost with a red notify run. The send now goes through the shared bounded
+# helper (scripts/telegram_send.py): 429 waits the server's retry_after,
+# capped, a few attempts, then a loud non-zero exit.
+
+_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "telegram-notify.yml"
+_BOT_TOKEN = "000000:" + "fake-token-for-tests"
+_OK_BODY = json.dumps({"ok": True, "result": {"message_id": 77}}).encode("utf-8")
+_SECRET_TITLE = "fix: Hermione repairs the Polyjuice retry"
+
+
+def _rate_limited(retry_after):
+    payload = {
+        "ok": False,
+        "error_code": 429,
+        "description": f"Too Many Requests: retry after {retry_after}",
+        "parameters": {"retry_after": retry_after},
+    }
+    return urllib.error.HTTPError(
+        "https://api.telegram.org/bot<masked>/sendMessage",
+        429,
+        "Too Many Requests",
+        Message(),
+        io.BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+
+
+class _Telegram:
+    """Fake urlopen for sendMessage: results in call order, texts recorded."""
+
+    def __init__(self, *results):
+        self.queue = list(results)
+        self.texts: list[str] = []
+
+    def __call__(self, request, timeout=None):
+        self.texts.append(json.loads(request.data)["text"])
+        item = self.queue.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return io.BytesIO(item)
+
+
+def _wire_network(monkeypatch, telegram, waits):
+    """The REAL send path against a fake Telegram; sleeps recorded, not slept."""
+    monkeypatch.setattr(urllib.request, "urlopen", telegram)
+    monkeypatch.setattr(time, "sleep", waits.append)
+
+
+def _wire_real_send(monkeypatch, telegram, waits):
+    real_send = tn.send
+    _wire_main(monkeypatch, [], BUILD_EVENT="workflow_dispatch", TITLE=_SECRET_TITLE)
+    monkeypatch.setattr(tn, "send", real_send)  # _wire_main stubbed it out
+    _wire_network(monkeypatch, telegram, waits)
+
+
+def test_main_retries_a_rate_limited_alert_and_delivers_it_once(monkeypatch, capsys):
+    telegram = _Telegram(_rate_limited(35), _OK_BODY)
+    waits: list[float] = []
+    _wire_real_send(monkeypatch, telegram, waits)
+    assert tn.main([]) == 0
+    assert waits == [35.0]  # the server's retry_after, exactly
+    assert len(telegram.texts) == 2  # two attempts ...
+    assert len(set(telegram.texts)) == 1  # ... of ONE message
+    out = capsys.readouterr().out
+    assert "message_id=77" in out
+    assert "attempt 1/3 failed: HTTP 429; retrying in 35s" in out
+
+
+def test_main_persistent_rate_limit_exits_non_zero_with_a_clear_line(monkeypatch, capsys):
+    telegram = _Telegram(*[_rate_limited(600) for _ in range(3)])
+    waits: list[float] = []
+    _wire_real_send(monkeypatch, telegram, waits)
+    try:
+        tn.main([])
+    except SystemExit as exc:
+        failure = str(exc.code)
+        assert exc.code not in (0, None)  # a string code = exit status 1
+    else:
+        raise AssertionError("a lost alert must fail the notify run loudly")
+    assert len(telegram.texts) == 3
+    # bounded: every wait capped, so the job cannot hang on one flood wait
+    assert waits == [120.0, 120.0]
+    assert "sendMessage failed: HTTP 429" in failure
+    assert "Too Many Requests" in failure
+    captured = capsys.readouterr()
+    send_lines = [line for line in captured.out.splitlines() if "sendMessage" in line]
+    assert len(send_lines) == 2  # one line per retried attempt
+    for line in [failure, *send_lines]:
+        assert _BOT_TOKEN not in line
+        assert _SECRET_TITLE not in line  # never the message body
+    assert _BOT_TOKEN not in captured.out + captured.err
+
+
+def test_send_retries_a_read_timeout_too(monkeypatch):
+    telegram = _Telegram(TimeoutError("The read operation timed out"), _OK_BODY)
+    waits: list[float] = []
+    _wire_network(monkeypatch, telegram, waits)
+    body = tn.send({"text": "hi"}, _BOT_TOKEN)
+    assert body["result"]["message_id"] == 77
+    assert len(telegram.texts) == 2
+
+
+def test_send_permanent_error_is_not_retried(monkeypatch):
+    bad = urllib.error.HTTPError(
+        "https://api.telegram.org/bot<masked>/sendMessage",
+        400,
+        "Bad Request",
+        Message(),
+        io.BytesIO(b'{"ok": false, "description": "chat not found"}'),
+    )
+    telegram = _Telegram(bad)
+    waits: list[float] = []
+    _wire_network(monkeypatch, telegram, waits)
+    try:
+        tn.send({"text": "hi"}, _BOT_TOKEN)
+    except SystemExit as exc:
+        assert "HTTP 400" in str(exc.code)
+    else:
+        raise AssertionError("a permanent failure must exit")
+    assert len(telegram.texts) == 1
+    assert waits == []
+
+
+def test_notify_workflow_checkout_ships_the_shared_send_helper():
+    """The script imports scripts/telegram_send.py: the checkout must be whole."""
+    assert (Path(__file__).resolve().parents[1] / "scripts" / "telegram_send.py").is_file()
+    data = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    steps = data["jobs"]["notify"]["steps"]
+    checkouts = [
+        step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert len(checkouts) == 1
+    options = checkouts[0].get("with", {})
+    assert "sparse-checkout" not in options
+    assert "path" not in options
+    runs = [str(step.get("run", "")) for step in steps]
+    assert any("python3 .github/scripts/telegram_notify.py" in run for run in runs)

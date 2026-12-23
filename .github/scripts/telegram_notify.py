@@ -83,6 +83,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+# The shared bounded-retry sender lives in scripts/ (#389). The notify
+# workflow checks the whole repository out (no sparse checkout -- pinned by
+# test_notify_workflow_checkout_ships_the_shared_send_helper), so the sibling
+# tree is always there at the same revision as this file.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+from telegram_send import send_message  # noqa: E402
 
 TELEGRAM_API = "https://api.telegram.org"
 GITHUB_API = "https://api.github.com"
@@ -387,25 +396,20 @@ def build_payload(chat_id: str, thread_id: str, text: str) -> dict:
 
 
 def send(payload: dict, token: str) -> dict:
-    """POST to Telegram sendMessage; return the response JSON (has message_id)."""
-    request = urllib.request.Request(
-        f"{TELEGRAM_API}/bot{token}/sendMessage",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        # Never echo the request URL: it contains the bot token.
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise SystemExit(f"sendMessage failed: HTTP {exc.code} {detail}") from None
-    except urllib.error.URLError as exc:
-        raise SystemExit(f"sendMessage failed: {exc.reason}") from None
-    if not body.get("ok"):
-        raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
-    return body
+    """POST to Telegram sendMessage; return the response JSON (has message_id).
+
+    Goes through the shared bounded-retry sender (``scripts/telegram_send.py``,
+    #389) -- the policy the board alerts already use. A CI alert used to get
+    ONE attempt, so an HTTP 429 while the bot was rate limited lost it. Now:
+    429 waits the server's ``retry_after`` (capped at 120 s), 5xx / network
+    errors / read timeouts wait 2 s, three attempts in all -- at most ~4 min
+    of waiting, so the job cannot hang. Exhausted or permanent failures raise
+    ``SystemExit`` (red run) with the HTTP status and Telegram's own error
+    text; the request URL (it carries the bot token) and the message text are
+    never part of a retry or failure line. A retry after a timeout can
+    duplicate the alert -- accepted: a duplicate is fine, a loss is not.
+    """
+    return send_message(token, payload)
 
 
 def fetch_run(repo: str, run_id: str, token: str) -> dict:

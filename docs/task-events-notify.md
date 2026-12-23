@@ -174,7 +174,9 @@ the current board.
 
 ## Send retries (#204)
 
-Each `sendMessage` is attempted up to **3 times** on transient failures:
+One sender, `scripts/telegram_send.py`, serves both the task/board alerts
+and the CI alerts (`.github/scripts/telegram_notify.py`, #389). Each
+`sendMessage` is attempted up to **3 times** on transient failures:
 HTTP 429 waits exactly the server's `retry_after` (capped at 120 s so one
 flood wait cannot pin the job), HTTP 5xx and network errors wait 2 s between
 attempts. Permanent errors (other 4xx — bad chat id, parse error) fail
