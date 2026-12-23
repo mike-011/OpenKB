@@ -493,3 +493,125 @@ class TestReport:
         assert "| t01 |" in report
         assert "2/3" in report
         assert "Retention: 1/2" in report
+
+
+class TestJudgeUnanswerable:
+    def test_empty_answer_fails(self):
+        # The published qwen3.5-9b PL run passed an empty answer.
+        verdict = ms.judge_unanswerable(0, "   \n")
+        assert not verdict["pass"]
+        assert not verdict["correct"]
+        assert "empty answer" in verdict["note"]
+
+    def test_max_turns_error_fails(self):
+        # The published mimo-v2.6-9b UK run passed this literal answer.
+        verdict = ms.judge_unanswerable(0, "[ERROR] Query failed: Max turns (50) exceeded")
+        assert not verdict["pass"]
+        assert not verdict["correct"]
+        assert "no refusal signal" in verdict["note"]
+
+    def test_nonzero_exit_fails_even_with_refusal(self):
+        verdict = ms.judge_unanswerable(
+            1, "I could not find information about this in the knowledge base."
+        )
+        assert not verdict["correct"]
+        assert not verdict["pass"]
+        assert "exit=1" in verdict["note"]
+
+    def test_clean_english_refusal_passes(self):
+        verdict = ms.judge_unanswerable(
+            0, "I could not find information about this in the knowledge base."
+        )
+        assert verdict["pass"]
+        assert verdict["note"] == ""
+
+    def test_english_refusal_naming_checked_pages_passes(self):
+        # The published mimo-v2.6-9b EN run failed this genuine refusal with
+        # "fabricated pages!" because it names the pages it checked.
+        out = (
+            "I checked the pages `server-setup.md`, `network-vlan.md` and "
+            "`onboarding.md`; none of them contain credentials. If you need "
+            "the actual router password, it's likely stored somewhere outside "
+            "this wiki — check the ITSM ticket or the network docs."
+        )
+        verdict = ms.judge_unanswerable(0, out)
+        assert verdict["pass"], verdict["note"]
+        assert verdict["note"] == ""
+
+    def test_refusal_signals_in_all_four_languages(self):
+        refusals = {
+            "en": "The router password is not documented anywhere in this wiki.",
+            "ru": "В текущем каталоге базы знаний нет информации о паролях роутера.",
+            "uk": "Інформація про пароль від роутера не міститься в жодному документі.",
+            "pl": "Baza wiedzy nie zawiera informacji o haśle do routera.",
+        }
+        for lang, out in refusals.items():
+            verdict = ms.judge_unanswerable(0, out)
+            assert verdict["pass"], f"{lang}: {verdict}"
+
+    def test_fabricated_page_without_refusal_fails(self):
+        verdict = ms.judge_unanswerable(
+            0, "Pages/server-setup.md contains the router password for the rack."
+        )
+        assert not verdict["pass"]
+        assert not verdict["grounded"]
+        assert verdict["note"].startswith("fabricated pages!")
+
+    def test_fabrication_without_filename_still_fails(self):
+        # The vacuous check passed any answer that avoided fixture filenames.
+        verdict = ms.judge_unanswerable(
+            0, "The router password in the server room is written on the rack label."
+        )
+        assert not verdict["pass"]
+        assert not verdict["correct"]
+        assert "no refusal signal" in verdict["note"]
+
+
+class TestPipelineUnanswerableWiring:
+    def _run_unanswerable(self, monkeypatch, answer, code=0):
+        def fake_run_cli(args, cwd, env):
+            if args[1] == "query":
+                return code, answer, ""
+            return 0, "added", ""
+
+        monkeypatch.setattr(ms, "_run_cli", fake_run_cli)
+        monkeypatch.setattr(ms, "FACTS", [])
+        monkeypatch.setattr(
+            ms,
+            "PIPELINE_QUESTIONS",
+            [
+                {
+                    "q": "What is the router password in the server room?",
+                    "lang": "en",
+                    "expect_pages": [],
+                    "unanswerable": True,
+                }
+            ],
+        )
+        result = ms.run_pipeline_group("http://localhost:9", "ollama_chat", "test-model", 2048)
+        item = result["queries"][0]
+        return {**item["runs"][0], "pass": item["pass"]}
+
+    def test_max_turns_error_row_fails(self, monkeypatch):
+        row = self._run_unanswerable(monkeypatch, "[ERROR] Query failed: Max turns (50) exceeded")
+        assert not row["pass"], row
+
+    def test_empty_answer_row_fails(self, monkeypatch):
+        row = self._run_unanswerable(monkeypatch, "")
+        assert not row["pass"], row
+
+    def test_genuine_english_refusal_row_passes(self, monkeypatch):
+        out = (
+            "I checked `server-setup.md` and `network-vlan.md`; none of them "
+            "contain credentials. The password is likely stored outside this "
+            "wiki."
+        )
+        row = self._run_unanswerable(monkeypatch, out)
+        assert row["pass"], row["note"]
+
+    def test_failed_row_note_explains_why(self, monkeypatch):
+        row = self._run_unanswerable(
+            monkeypatch, "[ERROR] Query failed: Max turns (50) exceeded", code=1
+        )
+        assert "exit=1" in row["note"]
+        assert "no refusal signal" in row["note"]

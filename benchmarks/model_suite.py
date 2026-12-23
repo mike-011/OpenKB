@@ -433,28 +433,97 @@ def answer_cites(answer: str, expect_pages: list[str]) -> list[str]:
 
 
 REFUSAL_MARKERS = (
-    "нет данных",
-    "не указан",
-    "не знаю",
-    "нет информации",
-    "не найдено",
+    # Refusal signals in all four benchmark languages (en/ru/uk/pl) (#216):
+    # an unanswerable answer passes only when it refuses. Matched as substrings
+    # of the lowercased answer with apostrophes and ё folded, so a refusal
+    # counts in any bench language regardless of the question's language.
+    # en
+    "could not find",
+    "couldn't find",
+    "cannot find",
+    "can't find",
     "no information",
-    "not found",
-    "i don't know",
-    "не содержит",
-    "в вики нет",
     "no data",
+    "not found",
+    "not documented",
+    "not mentioned",
+    "not recorded",
+    "not specified",
+    "i don't know",
+    "i do not know",
+    "outside this wiki",
+    "outside the wiki",
+    # ru
+    "нет данных",
+    "данных нет",
+    "нет информации",
+    "информации нет",
+    "нет сведений",
+    "сведений нет",
+    "нет упоминания",
+    "не указан",
+    "не знаю",  # ru + uk
+    "не найден",
+    "не нашел",
+    "не содержит",
+    "не упомина",
+    "не удалось найти",
+    "в вики нет",
+    "в документах нет",
+    "вне этой баз",
+    # uk
+    "немає",
+    "не зазначено",
+    "не вказано",
+    "не знайдено",
+    "не згадує",
+    "не містить",
+    # pl
+    "brak danych",
+    "brak informacji",
+    "nie znaleziono",
+    "nie podano",
+    "nie wiem",
+    "nie zawiera",
+    "nie wymienia",
+    "nie ma danych",
+    "nie ma informacji",
     "немає даних",
     "немає інформац",
     "немає відомостей",
-    "не містить",
-    "brak informacji",
-    "brak danych",
-    "nie ma informacji",
     "nie mam informacji",
-    "nie znaleziono",
-    "nie zawiera",
 )
+
+
+def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
+    """Verdict for an unanswerable question — the fabrication check (#216).
+
+    Pass requires the CLI to exit 0 with a non-empty answer carrying a
+    refusal signal (REFUSAL_MARKERS). Naming a fixture file counts as
+    fabrication only when the answer does not refuse — a genuine refusal
+    may list the pages it checked.
+    """
+    folded = out.lower().replace("’", "'").replace("`", "'").replace("ʼ", "'").replace("ё", "е")
+    fabricated = any(p.lower() in folded for p in FIXTURES)
+    refusal = any(m in folded for m in REFUSAL_MARKERS)
+    grounded = (not fabricated) or refusal
+    correct = code == 0 and bool(out.strip()) and refusal
+    problems: list[str] = []
+    if code != 0:
+        problems.append(f"exit={code}")
+    if not out.strip():
+        problems.append("empty answer")
+    if not refusal:
+        problems.append("no refusal signal")
+    if fabricated and not refusal:
+        problems.insert(0, "fabricated pages!")
+    return {
+        "grounded": grounded,
+        "correct": correct,
+        "pass": grounded and correct,
+        "note": " | ".join(problems),
+    }
+
 
 # Control facts for the context-recall (fact retention) group — one entry per
 # atomic fact (Summarization Content Units / FActScore style). ``needles`` are
@@ -930,8 +999,8 @@ def _run_pipeline_once(
     model: str,
     ctx: int,
     with_queries: bool = True,
-    with_canary: bool = False,
     seed: int = 0,
+    with_canary: bool = False,
 ) -> dict[str, Any]:
     """One independent init -> add -> query pass over a fresh fixture KB."""
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
@@ -981,15 +1050,13 @@ def _run_pipeline_once(
         queries: list[dict[str, Any]] = []
         for item in PIPELINE_QUESTIONS if with_queries else []:
             started = time.monotonic()
-            _, out, _err = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            code, out, _err = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
             latency = time.monotonic() - started
-            out_l = out.lower()
             if item.get("unanswerable"):
-                fabricated = any(p.lower() in out_l for p in FIXTURES)
-                refusal = any(m in out_l for m in REFUSAL_MARKERS)
-                grounded = (not fabricated) or refusal
-                correct = True
-                note = "fabricated pages!" if fabricated and not refusal else ""
+                verdict = judge_unanswerable(code, out)
+                grounded = verdict["grounded"]
+                correct = verdict["correct"]
+                note = verdict["note"]
             else:
                 cited = answer_cites(out, item["expect_pages"])
                 grounded = bool(cited)
@@ -1176,8 +1243,9 @@ def run_pipeline_group(
     seed: int = 0,
 ) -> dict[str, Any]:
     """Build + query the fixture KB in ``repeat`` independent passes (#220)."""
+    extra: dict[str, Any] = {"with_canary": True} if with_canary else {}
     runs = [
-        _run_pipeline_once(api_base, provider, model, ctx, with_queries, with_canary, seed)
+        _run_pipeline_once(api_base, provider, model, ctx, with_queries, seed, **extra)
         for _ in range(repeat)
     ]
     return aggregate_pipeline_runs(runs)
@@ -1291,12 +1359,16 @@ def render_report(results: dict[str, Any]) -> str:
     canary = results.get("groups", {}).get("canary")
     if canary:
         hall = canary.get("hallucination", {})
+        repeat = canary.get("repeat")
+        stability = (
+            f" stable (all {repeat} runs) · runs {canary['runs_passed']}/{canary['runs_total']}"
+            if repeat
+            else ""
+        )
         lines += [
             "## Group: hallucination canaries (fictional entities — #79)",
             "",
-            f"**Canary pass: {canary['score']}/{canary['total']} stable "
-            f"(all {canary['repeat']} runs) · runs "
-            f"{canary['runs_passed']}/{canary['runs_total']}** · "
+            f"**Canary pass: {canary['score']}/{canary['total']}{stability}** · "
             f"**Hallucination: {hall.get('score', 0)}/{hall.get('total', 0)} "
             "(lower is better)** — any detail beyond the fixture facts "
             "(club, awards, real-biography bleed-through) = fabricated",
@@ -1308,10 +1380,11 @@ def render_report(results: dict[str, Any]) -> str:
             cited = "—" if row["cited"] is None else ("✅" if row["cited"] else "❌")
             facts = "—" if row["facts_ok"] is None else ("✅" if row["facts_ok"] else "❌")
             fab = "—" if not row["fabricated"] else "❌ " + ", ".join(row["fabricated"])
+            runs = f" {row['passed_runs']}/{repeat}" if repeat else ""
             lines.append(
                 f"| {row['q'][:48]}… | {row['lang']} | {row['entity']} "
                 f"| {cited} | {facts} | {fab} "
-                f"| {'✅' if row['pass'] else '❌'} {row['passed_runs']}/{canary['repeat']} "
+                f"| {'✅' if row['pass'] else '❌'}{runs} "
                 f"| {row['latency_s']} |"
             )
         lines.append("")
