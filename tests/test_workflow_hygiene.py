@@ -27,7 +27,9 @@ _LONG_JOBS = {("mutation.yml", "mutmut"): 180}
 @pytest.mark.parametrize(("workflow", "name", "job"), _JOBS, ids=[f"{w}:{n}" for w, n, _ in _JOBS])
 def test_job_has_a_timeout(workflow, name, job):
     minutes = job.get("timeout-minutes")
-    assert isinstance(minutes, int) and 0 < minutes <= _LONG_JOBS.get((workflow, name), 30), f"{workflow}:{name}: {minutes!r}"
+    assert isinstance(minutes, int) and 0 < minutes <= _LONG_JOBS.get((workflow, name), 30), (
+        f"{workflow}:{name}: {minutes!r}"
+    )
 
 
 def test_smoke_jobs_pin_the_helper_packages():
