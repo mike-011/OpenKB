@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
 from openkb.api_models import GraphRequest, GraphResponse
+from openkb.api_output import ARTIFACT_HEADERS
 
 graph_router = APIRouter()
 
@@ -42,4 +43,4 @@ async def graph_html_endpoint(
     from openkb.visualize import build_graph, render_html
 
     html = await run_in_threadpool(lambda: render_html(build_graph(kb_dir / "wiki")))
-    return HTMLResponse(content=html)
+    return HTMLResponse(content=html, headers=ARTIFACT_HEADERS)

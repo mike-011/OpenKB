@@ -582,7 +582,7 @@ class TestBuildNudgeMessage:
     def test_attempt_1_contains_read_file(self) -> None:
         msg = _build_nudge_message(["read_file", "get_page_content"], 1)
         assert "read_file" in msg
-        assert "summaries/index.md" in msg
+        assert "path 'index.md'" in msg
 
     def test_attempt_2_more_forceful(self) -> None:
         msg = _build_nudge_message(["read_file"], 2)
@@ -790,7 +790,7 @@ class TestNoToolsCalledRetry:
         nudge1 = captured_inputs[1][-1]["content"]  # type: ignore[index]
         nudge2 = captured_inputs[2][-1]["content"]  # type: ignore[index]
         nudge3 = captured_inputs[3][-1]["content"]  # type: ignore[index]
-        assert "summaries/index.md" in nudge1
+        assert "path 'index.md'" in nudge1
         assert "MUST" in nudge2
         assert "IMPORTANT" in nudge3
 
@@ -1360,3 +1360,11 @@ class TestSanitizeRequiresToolCallShape:
         ):
             out = await arun_with_retry(agent, "q", max_retries=1, timeout=5)
         assert out.final_output == answer
+
+
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_nudge_names_a_catalog_that_exists(attempt):
+    """#198: the catalog is wiki/index.md; there is no summaries/index.md."""
+    msg = _build_nudge_message(["read_file"], attempt)
+    assert "index.md" in msg
+    assert "summaries/" not in msg

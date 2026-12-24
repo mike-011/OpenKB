@@ -12,13 +12,15 @@ extra, the way tests/test_file_size.py guards the module line limit.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# The two docs that document the contributor dev setup. User-facing installs
-# (README's `pip install openkb`, examples/) serve a different audience and
-# are out of scope here.
+# The two docs that document the contributor dev setup. User-facing install
+# commands are covered separately, at the end of this file (#170).
 _DOCS = ("CONTRIBUTING.md", "AGENTS.md")
 
 # Commands live in inline `code spans` and ```fenced blocks``` alike.
@@ -112,3 +114,63 @@ def test_documented_dev_install_includes_api_extra():
             "docs stop documenting a dev install on purpose, update _DOCS in "
             "this test instead."
         )
+
+
+# `openkb` on PyPI belongs to the upstream project (#170), so a registry install
+# gives the reader somebody else's package. The fork installs from git, a wheel
+# file or a checkout: every other `openkb` requirement is a mistake.
+_REGISTRY_INSTALL = re.compile(
+    r"(?:pip3?|uv tool) install\s+(?:-{1,2}[A-Za-z0-9][\w=-]*\s+)*(?:\\?[\"'])?"
+    r"openkb(?![\w-])(?:\[[^\]]*\])?(?!\[)(?! @ )"
+)
+
+
+def _registry_installs(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if _REGISTRY_INSTALL.search(line)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "pip install openkb",
+        'pip install "openkb[s3]"',
+        "uv tool install openkb --prerelease=allow",
+        "pip install --pre openkb",
+        '"hint": "pip install \\"openkb[s3]\\""',
+    ],
+)
+def test_registry_install_is_detected(line):
+    assert _registry_installs(line) == [line]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"',
+        'pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.5.1"',
+        'pip install "openkb[web] @ file://${WHL}"',
+        'pip install -e ".[web]"',
+    ],
+)
+def test_fork_install_is_accepted(line):
+    assert _registry_installs(line) == []
+
+
+def test_no_tracked_file_installs_openkb_from_the_registry():
+    names = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=_REPO_ROOT, capture_output=True, check=True
+    ).stdout.decode()
+    problems = []
+    for name in filter(None, names.split("\0")):
+        if name.startswith("tests/"):
+            continue
+        try:
+            text = (_REPO_ROOT / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        problems.extend(f"{name}: {line}" for line in _registry_installs(text))
+    assert not problems, (
+        "These install `openkb` from PyPI, which is the upstream package (#170). "
+        'Use `pip install "openkb[...] @ git+https://github.com/mike-011/OpenKB.git"`:\n'
+        + "\n".join(problems)
+    )
