@@ -3,7 +3,7 @@
 LLM call sites dump their request kwargs at DEBUG level (``LLM kwargs [...]``
 in ``openkb/agent/compiler.py``), and those kwargs carry ``api_key``,
 ``base_url`` and ``Authorization``. Per-file debug logs
-(``openkb.cli._per_file_debug_log``) are kept on failure, so anything that
+(``openkb.debug_log.per_file_debug_log``) are kept on failure, so anything that
 reaches a log file can persist on disk — credentials must be redacted by one
 logging filter before any handler formats a record (``openkb.log_redaction``).
 """
