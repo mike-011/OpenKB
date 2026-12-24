@@ -15,7 +15,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
 - Only the owner merges. Green CI is not permission. Auto-merge is disabled.
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
-- Work is tracked on the project board — https://github.com/users/mike-011/projects/6/views/1 — not in chat. Read the board to see what is ready, in progress, in review or on hold.
+- Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
 
 ## Dev commands
 - Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api --python 3.12` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
@@ -30,6 +30,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `entity_types.py` — entity-type vocabulary and its config resolution; `llm_endpoint.py` — the one LLM `api_base` resolver; `envfile.py` — `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
 - **Logging & state:** `log.py` — append-only wiki operation log (log.md); `log_redaction.py` — credential redaction for per-file debug logs; `state.py` — run/session state tracking.
 - **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs.
+- `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.
 - **KB core:** `mutation.py` — crash-safe, serial KB mutations; `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers.
 - **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
 - **Watch:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API.

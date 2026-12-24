@@ -7,8 +7,11 @@ Everything that controls how OpenKB talks to your LLM lives in two places:
 
 ## Install
 
+This fork is not published to PyPI (the `openkb` name there is the upstream
+project), so install it from this repository:
+
 ```bash
-pip install openkb
+pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
 OpenKB pins a **pre-release** of its PageIndex dependency
@@ -16,8 +19,8 @@ OpenKB pins a **pre-release** of its PageIndex dependency
 can't resolve `pageindex`, allow pre-releases:
 
 ```bash
-uv tool install openkb --prerelease=allow   # uv
-pip install --pre openkb                     # pip
+uv tool install "openkb @ git+https://github.com/mike-011/OpenKB.git" --prerelease=allow   # uv
+pip install --pre "openkb @ git+https://github.com/mike-011/OpenKB.git"                     # pip
 ```
 
 If `openkb` isn't found *after* a successful install, the console-script directory

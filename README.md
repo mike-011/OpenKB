@@ -113,10 +113,12 @@ Subscription-based providers that authenticate via OAuth device flow (e.g. `chat
 
 ### Knowledge Workbench (Web UI)
 
-OpenKB ships a bundled web UI, served by the REST API at `/`. Install the API extra and start the server — no configuration needed:
+OpenKB ships a web UI, served by the REST API at `/`. The built UI is not stored in git, so build it once from a checkout (needs Node.js), then start the server — no configuration needed:
 
 ```bash
-pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"
+git clone https://github.com/mike-011/OpenKB.git && cd OpenKB
+(cd frontend && npm install && npm run build)
+pip install ".[web]"
 openkb-web                       # serves the API + Workbench at http://127.0.0.1:7566/
 ```
 

@@ -15,7 +15,7 @@ import {
 import { getGraph, getPage } from "@/api/wiki"
 import { listKbs } from "@/api/kb"
 import { runDeckCommand, runSkillCommand } from "@/api/artifacts"
-import type { SseEvent } from "@/api/client"
+import { ApiError, type SseEvent } from "@/api/client"
 import {
   foldSseEvent, initialTurnState, listSessions, loadSession, markToolStepsDone,
   stepsFromTrace, streamChat,
@@ -436,7 +436,17 @@ export default function ChatSession() {
           }
         }
       }
-    } catch (e) {
+    } catch (caught) {
+      let e = caught
+      // The server has no such session in this KB: say so once and forget the
+      // id, so the next message starts a new session instead of repeating (#421).
+      if (e instanceof ApiError && e.status === 404 && e.message.startsWith("Chat session not found")) {
+        sessionIdRef.current = null
+        msgsSessionIdRef.current = null
+        // Leave the dead id's URL too, or a reload would reopen it.
+        navigate("/chat/new", { replace: true, state: { kbId: activeKb } })
+        e = new Error(t("chat:errors.sessionElsewhere"))
+      }
       // A user-initiated abort (Stop button or navigate-away unmount) is a CLEAN
       // stop, not a failure: settle the turn with whatever streamed so far and
       // NO error toast. Everything else keeps the real error handling below.
@@ -636,6 +646,25 @@ export default function ChatSession() {
   // only ever called when a live controller exists.
   const stopTurn = () => abortRef.current?.abort()
 
+  // A session lives inside one KB, so another KB cannot continue it (#421):
+  // switching with a conversation open starts a new chat in the chosen KB.
+  const switchKb = (next: string) => {
+    if (next === kbRef.current) return
+    const hasConversation = sessionIdRef.current !== null || msgs.some((m) => m.role === "assistant")
+    setKb(next)
+    if (!hasConversation) return
+    abortRef.current?.abort()
+    abortRef.current = null
+    sessionIdRef.current = null
+    msgsSessionIdRef.current = null
+    setRunning(false)
+    setStoppable(false)
+    setMsgs([])
+    setPanel(CLOSED_PANEL)
+    setPanelArtifact(null)
+    navigate("/chat/new", { state: { kbId: next } })
+  }
+
   const firstUser = msgs.find((m) => m.role === "user") as Extract<Msg, { role: "user" }> | undefined
   const title = firstUser?.text.slice(0, 24) || t("chat:newSession")
 
@@ -699,7 +728,7 @@ export default function ChatSession() {
           )}
           <ChatInput
             kbId={kb}
-            onKbChange={setKb}
+            onKbChange={switchKb}
             onSend={send}
             disabled={running}
             placeholder={t("chat:inputPlaceholder")}
