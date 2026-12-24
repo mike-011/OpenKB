@@ -15,7 +15,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
 - Only the owner merges. Green CI is not permission. Auto-merge is disabled.
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
-- Work is tracked on the project board — https://github.com/users/mike-011/projects/6/views/1 — not in chat. Read the board to see what is ready, in progress, in review or on hold.
+- Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
 
 ## Dev commands
 - Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api --python 3.12` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
