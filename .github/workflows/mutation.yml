@@ -4,7 +4,7 @@ name: Mutation testing
 # workflow only from the default branch, so it checks out `dev` itself.
 on:
   schedule:
-    - cron: "17 5 * * 0"  # Sundays; done by 09:00 (about 90 min, 180 at most)
+    - cron: "17 5 * * 6"  # Saturdays; done by 09:00 (about 90 min, 180 at most)
       timezone: "Europe/Berlin"
   workflow_dispatch:
 
