@@ -31,6 +31,16 @@ metrics) and `results.json` (raw data).
 | qwen3-14b | Ollama | 13 | 22 | 9 | — | second only to the cloud model on answers | [report](ollama/qwen3-14b-ctx32768/report.md) |
 | qwen3.5-9b | Ollama | 13 | 7 | 9 | — | tools fine, answers weak | [report](ollama/qwen3.5-9b-ctx32768/report.md) |
 
+**Harness commits.** The rows above come from four harness versions, recorded
+as `harness_sha` in each `results.json`, so they are not strictly comparable.
+Three of them (`c3c0a8b`, `9328525`, `a79a414`) are pull request commits that
+a squash merge left out of the branch history. To check one out, fetch those
+pull requests first:
+
+```bash
+git fetch origin refs/pull/78/head refs/pull/85/head
+```
+
 The **Hallucination** column (#79): N/M is the share of answers with at least
 one invented detail beyond the facts in the fixtures (the #79 canaries; lower
 is better). Runs made before the canaries existed show "—", and the column
