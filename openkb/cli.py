@@ -1572,7 +1572,8 @@ def add(ctx, path, from_pageindex_cloud):
 
     Exit code is 0 when every file was added or skipped, and 1 when any file
     failed or was left ``added_partial`` (both count under "Failed:" in the
-    batch summary) — and when a URL could not be fetched.
+    batch summary) — and when a URL could not be fetched, PATH does not exist
+    or a named file has an unsupported type.
     """
     # Keep the batch console quiet even under `-v`: DEBUG detail goes to the
     # per-file `logs/<file>.log` instead (see `_per_file_debug_log`), and the
@@ -1633,7 +1634,7 @@ def add(ctx, path, from_pageindex_cloud):
         target = Path(path)
         if not target.exists():
             click.echo(f"Path does not exist: {path}")
-            return
+            ctx.exit(1)
 
     if target.is_dir():
         # Never ingest the KB's own wiki/ pages or .openkb/ internals (#192).
@@ -1680,7 +1681,7 @@ def add(ctx, path, from_pageindex_cloud):
                 f"Unsupported file type: {target.suffix}. "
                 f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
             )
-            return
+            ctx.exit(1)
         outcome = add_single_file(target, kb_dir)
         _delete_if_auto_cleanup_enabled(target, outcome, config, kb_dir)
         if outcome in ("failed", "added_partial"):
