@@ -288,3 +288,10 @@ The tool only reads the two `results.json` files; it writes nothing outside `--o
   score row carries `runs_passed` / `runs_total` for a repeat-schema run.
 
 Tests: `tests/test_compare_runs.py`.
+
+## Document pack
+
+`benchmarks/pack/` holds invented documents in several languages, built from one
+template, with questions and expected facts. CI adds them to a knowledge base
+with a faked model (`tests/test_document_pack.py`). The suite above does not use
+them yet. How to add a language: `benchmarks/pack/README.md`.
