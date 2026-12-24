@@ -165,7 +165,10 @@ export async function* apiStream(
   })
   if (res.status === 401) unauthorizedHandler?.()
   if (!res.ok || !res.body) {
-    throw new ApiError(res.status, `${res.status} ${res.statusText}`)
+    // Keep the server's reason, as apiFetch does: callers act on it (#421).
+    const body = (await res.json().catch(() => null)) as { detail?: unknown } | null
+    const detail = typeof body?.detail === "string" ? body.detail : `${res.status} ${res.statusText}`
+    throw new ApiError(res.status, detail)
   }
 
   const reader = res.body.getReader()

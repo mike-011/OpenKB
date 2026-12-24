@@ -10,7 +10,6 @@ import warnings
 warnings.filterwarnings("ignore")
 
 import asyncio
-import contextlib
 import json
 import logging
 from dataclasses import dataclass
@@ -66,6 +65,8 @@ from openkb.config import (
     set_timeout,
     resolve_per_request_overrides,
 )
+from openkb.debug_log import debug_requested
+from openkb.debug_log import per_file_debug_log as _per_file_debug_log
 from openkb.add_coordinator import _cleanup_staging_dirs
 from openkb.converter import (
     _registry_path,
@@ -80,7 +81,6 @@ from openkb.indexer import (
 )
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
-from openkb.log_redaction import SecretRedactingFilter
 from openkb.mutation import publish_staged_tree
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 
@@ -92,10 +92,6 @@ warnings.filterwarnings("ignore")
 load_dotenv()  # load from cwd (covers running inside the KB dir)
 
 logger = logging.getLogger(__name__)
-
-# Name of the per-KB directory that holds per-file debug logs (see
-# ``_per_file_debug_log``), a sibling of raw/, sources/, wiki/.
-DEBUG_LOGS_DIRNAME = "logs"
 
 
 def _configure_console_logging(console_level: int = logging.WARNING) -> None:
@@ -122,66 +118,6 @@ def _configure_console_logging(console_level: int = logging.WARNING) -> None:
     for existing_handler in root_logger.handlers:
         existing_handler.setLevel(console_level)
     root_logger.setLevel(logging.WARNING)
-
-
-@contextlib.contextmanager
-def _per_file_debug_log(kb_dir: Path, file_path: Path, *, enabled: bool):
-    """Redirect DEBUG logging for one ``add``-pipeline file to its own log file.
-
-    When ``enabled`` (from ``-v``/``--verbose`` or the KB's ``debug: true``
-    config key — see ``_add_single_file_locked``), every ``openkb.*`` log
-    record produced while this context is active (conversion, PageIndex
-    indexing, LLM compilation) is additionally written to
-    ``kb_dir/logs/<file_path.name>.log``, overwriting any log from a previous
-    run of the same file. The console is untouched: ``_configure_console_logging``
-    already caps its handler at WARNING, so this is purely additive. Records
-    are redacted (API keys, Authorization headers) by a
-    :class:`~openkb.log_redaction.SecretRedactingFilter` on the handler, and
-    the file is created ``0600`` — the log is kept on failure and must never
-    persist credentials or be readable by other users (#242). A no-op
-    (yields ``None`` immediately) when ``enabled`` is falsy, so callers can use
-    this unconditionally without branching.
-
-    Yields the log file's path (or ``None`` when disabled) so the caller can
-    decide, once the outcome of the add is known and this context has already
-    closed the file handler, whether to keep or delete it — see
-    ``_add_single_file_locked``, which deletes it only on ``"added"``.
-    """
-    if not enabled:
-        yield None
-        return
-
-    logs_dir = kb_dir / DEBUG_LOGS_DIRNAME
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    log_path = logs_dir / f"{file_path.name}.log"
-
-    openkb_logger = logging.getLogger("openkb")
-    previous_level = openkb_logger.level
-    openkb_logger.setLevel(logging.DEBUG)
-
-    # The log is kept on failure and can carry request context, so it must
-    # never be group/world-readable: create it owner-only (0600) before the
-    # handler opens it, and force the mode even if an earlier run left a
-    # laxer-mode file behind (#242). FileHandler alone would create it with
-    # the process umask (0664 in the reviewer's repro).
-    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.close(fd)
-    os.chmod(log_path, 0o600)
-
-    file_handler = logging.FileHandler(log_path, mode="w", encoding="utf-8")
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s: %(message)s"))
-    # One redaction filter at the handler covers every call site — e.g. the
-    # `LLM kwargs` DEBUG dump would otherwise persist credentials (#242).
-    # Handler filters also see child-logger records, logger filters do not.
-    file_handler.addFilter(SecretRedactingFilter())
-    openkb_logger.addHandler(file_handler)
-    try:
-        yield log_path
-    finally:
-        openkb_logger.removeHandler(file_handler)
-        file_handler.close()
-        openkb_logger.setLevel(previous_level)
 
 
 _KNOWN_PROVIDER_KEYS = (
@@ -894,9 +830,7 @@ def _add_single_file_locked(
     (not an exact match) — partial compiles deserve debugging.
     """
     config = resolve_effective_config(kb_dir)[0]
-    debug_enabled = bool(config.get("debug")) or logging.getLogger("openkb").isEnabledFor(
-        logging.DEBUG
-    )
+    debug_enabled = bool(config.get("debug")) or debug_requested()
     with _per_file_debug_log(kb_dir, file_path, enabled=debug_enabled) as log_path:
         outcome = _add_single_file_locked_impl(
             file_path, kb_dir, config, stage=stage, bundle=bundle, identity=identity
@@ -1921,12 +1855,17 @@ def _cleanup_pageindex(
     if not (openkb_dir / "pageindex.db").exists():
         return False, "no PageIndex state"
 
-    from pageindex import PageIndexClient
+    from openkb.config import resolve_credential_bundle
+    from openkb.indexer import PageIndexClient, _build_index_config
 
     _setup_llm_key(kb_dir)
     config = resolve_effective_config(kb_dir)[0]
     model = config.get("model", DEFAULT_CONFIG.get("model", "gpt-5.4"))
-    client = PageIndexClient(model=model, storage_path=str(openkb_dir))
+    client = PageIndexClient(
+        model=model,
+        storage_path=str(openkb_dir),
+        index_config=_build_index_config(config, resolve_credential_bundle(kb_dir)),
+    )
     col = client.collection()
 
     if doc_id is None:
