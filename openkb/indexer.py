@@ -105,10 +105,8 @@ def _normalize_page_content(raw_pages: Any) -> list[dict[str, Any]]:
         if page_number < 1:
             page_number = index
 
-        content = item.get("content", item.get("markdown", item.get("text", "")))
-        if content is None:
-            content = ""
-        content = str(content).strip()
+        raw_content = item.get("content", item.get("markdown", item.get("text", "")))
+        content = "" if raw_content is None else str(raw_content).strip()
 
         images = item.get("images", [])
         if not isinstance(images, list):

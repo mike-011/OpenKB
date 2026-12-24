@@ -30,7 +30,7 @@ def flock(fh: IO, *, exclusive: bool, timeout: float | None = None) -> None:
 
     - **POSIX** — ``fcntl.flock``; the call blocks indefinitely until acquired.
     - **Windows** — shared locks use the Win32 ``LockFileEx`` API (``pywin32``,
-      which portalocker pulls in automatically on Windows), so concurrent
+      which the ``portalocker[win32]`` dependency pulls in), so concurrent
       readers are honoured; exclusive locks use ``msvcrt.locking``, which
       retries for ~10s and then raises rather than blocking indefinitely.
 
@@ -43,7 +43,7 @@ def flock(fh: IO, *, exclusive: bool, timeout: float | None = None) -> None:
     if timeout is None:
         portalocker.lock(fh, flags)
         return
-    # portalocker 3.2's lock() has no timeout argument. Poll the non-blocking
+    # portalocker.lock() has no timeout argument. Poll the non-blocking
     # flag until the deadline, then raise the same LockException a contended
     # non-blocking acquire raises.
     deadline = time.monotonic() + timeout
