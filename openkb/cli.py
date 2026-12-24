@@ -1855,12 +1855,17 @@ def _cleanup_pageindex(
     if not (openkb_dir / "pageindex.db").exists():
         return False, "no PageIndex state"
 
-    from pageindex import PageIndexClient
+    from openkb.config import resolve_credential_bundle
+    from openkb.indexer import PageIndexClient, _build_index_config
 
     _setup_llm_key(kb_dir)
     config = resolve_effective_config(kb_dir)[0]
     model = config.get("model", DEFAULT_CONFIG.get("model", "gpt-5.4"))
-    client = PageIndexClient(model=model, storage_path=str(openkb_dir))
+    client = PageIndexClient(
+        model=model,
+        storage_path=str(openkb_dir),
+        index_config=_build_index_config(config, resolve_credential_bundle(kb_dir)),
+    )
     col = client.collection()
 
     if doc_id is None:
