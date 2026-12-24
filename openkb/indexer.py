@@ -9,13 +9,33 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from pageindex import IndexConfig, PageIndexClient
+from pageindex import IndexConfig
+from pageindex import PageIndexClient as _PageIndexClient
 
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
 logger = logging.getLogger(__name__)
+
+
+class PageIndexClient(_PageIndexClient):
+    """The pinned client, accepting credentials forwarded in ``llm_params``.
+
+    The library checks for a provider key in the environment while it
+    constructs, so a KB with its own ``LLM_API_KEY``, or a gateway that
+    authenticates by header, was rejected before ``llm_params`` were ever used
+    (#201). Exporting the key instead would leak it between KBs served by one
+    process, so the check is skipped for this instance only.
+    """
+
+    def _init_local(
+        self, model=None, retrieve_model=None, storage_path=None, storage=None, index_config=None
+    ) -> None:
+        params = getattr(index_config, "llm_params", None) or {}
+        if params.get("api_key") or params.get("extra_headers"):
+            self._validate_llm_provider = lambda model: None
+        super()._init_local(model, retrieve_model, storage_path, storage, index_config)
 
 
 @dataclass

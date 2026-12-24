@@ -13,9 +13,12 @@ the contract enforced here is a privilege split:
 Each test is a red regression for one clause of review finding #252.
 """
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "publish.yml"
@@ -100,3 +103,37 @@ def test_pip_installs_are_pinned():
                         f"job {name!r} installs unpinned requirement {token!r} "
                         "— pin it with == (exact-pin policy)"
                     )
+
+
+def _guard_step() -> dict:
+    """The first step of the first job: nothing may run before the ref check."""
+    jobs = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    return jobs["build"]["steps"][0]
+
+
+@pytest.mark.parametrize(
+    ("ref", "allowed"),
+    [
+        ("refs/tags/v0.5.1", True),
+        ("refs/tags/v0.2.0rc1", True),
+        ("refs/heads/main", False),
+        ("refs/heads/v1-hotfix", False),
+        ("refs/tags/nightly", False),
+    ],
+)
+def test_release_runs_only_on_a_version_tag(ref, allowed):
+    """#183: dispatched from a branch, the workflow would name the release after it."""
+    step = _guard_step()
+    assert "run" in step, "the first build step must be the ref guard"
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "GITHUB_REF": ref},
+        capture_output=True,
+    )
+    assert (result.returncode == 0) is allowed
+
+
+def test_publish_job_waits_for_the_guarded_build():
+    jobs = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["publish"]["needs"] == "build"
+    assert "if" not in jobs["publish"], "an `if:` could run publish after a failed guard"

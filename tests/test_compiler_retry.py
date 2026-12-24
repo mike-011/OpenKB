@@ -685,14 +685,19 @@ class TestIsWorthRegenerating:
             TruncatedResponseError("hit the length limit"),
             TimeoutError("gateway timeout"),
             _exc(litellm.InternalServerError),
-            _exc(litellm.ContextWindowExceededError),  # pinned by the sweep recovery test
         ],
     )
     def test_fresh_sample_may_help(self, exc):
         assert retry_policy.is_worth_regenerating(exc) is True
 
     @pytest.mark.parametrize(
-        "cls", [litellm.AuthenticationError, litellm.NotFoundError, litellm.BadRequestError]
+        "cls",
+        [
+            litellm.AuthenticationError,
+            litellm.NotFoundError,
+            litellm.BadRequestError,
+            litellm.ContextWindowExceededError,  # same prompt, same overflow (#196)
+        ],
     )
     def test_rejected_request_is_not_regenerated(self, cls):
         assert retry_policy.is_worth_regenerating(_exc(cls)) is False

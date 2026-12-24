@@ -385,3 +385,14 @@ def test_ci_lints_the_merge_result_on_push():
     )
     assert '--range "$BEFORE..$AFTER"' in workflow
     assert "if: github.event_name == 'push'" in workflow
+
+
+def test_blank_pr_title_is_treated_as_absent(tmp_path, monkeypatch):
+    # The CI workflow exports PR_TITLE on push runs too, where the expression
+    # `github.event.pull_request.title` evaluates to an empty string. A blank
+    # title is not a title to lint: only the commits in the range are (#389).
+    repo = _init_repo(tmp_path)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "fix(x): real fix\n\nFixes #2")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PR_TITLE", "")
+    assert cl.main(["--range", "HEAD"]) == 0

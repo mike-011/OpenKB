@@ -79,7 +79,7 @@
     "path": "Path",
     "pathHint": "Path from your drive root, such as Documents/Papers",
     "onedriveTokenHint": "Sign in once with openkb source add onedrive if this knowledge base has no refresh token yet.",
-    "missingExtra": "Install the s3 extra on the server: pip install \"openkb[s3]\"",
+    "missingExtra": "Install the s3 extra on the server: pip install \"openkb[s3] @ git+https://github.com/mike-011/OpenKB.git\"",
     "formError": "Could not save the binding: {{error}}"
   }
 }

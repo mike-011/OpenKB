@@ -48,6 +48,21 @@ function loadWidth(): number {
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /**
+ * Show artifact HTML in a tab we opened, without giving it the app's origin.
+ * The HTML is model output, and a blob: URL inherits the origin that made it:
+ * navigating the tab there would let its scripts read the API token from
+ * localStorage (#236). A sandboxed frame without `allow-same-origin` gets an
+ * opaque origin, exactly like the docked preview.
+ */
+function showSandboxed(tab: Window, url: string): void {
+  const frame = tab.document.createElement("iframe")
+  frame.setAttribute("sandbox", "allow-scripts")
+  frame.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0"
+  frame.src = url
+  tab.document.body.replaceChildren(frame)
+}
+
+/**
  * Claude-style docked artifact panel: a non-modal, resizable right column that
  * renders the active artifact's self-contained HTML in a sandboxed iframe. The
  * panel enter/exit springs (via AnimatePresence in the parent); switching the
@@ -164,14 +179,14 @@ export default function ArtifactPanel({
   useEffect(() => () => resizeCleanup.current?.(), [])
 
   // Open the active artifact full-screen in a new tab. Open the tab SYNCHRONOUSLY
-  // (inside the click gesture) to dodge popup blockers, then set its location once
-  // the authenticated blob resolves.
+  // (inside the click gesture) to dodge popup blockers, then frame the artifact
+  // once the authenticated blob resolves.
   const openInNewTab = () => {
     const w = window.open("", "_blank")
     fetchArtifactHtml(active, t)
       .then((url) => {
-        if (w) w.location.href = url
-        // The tab owns the URL now; revoke generously once it has loaded.
+        if (w) showSandboxed(w, url)
+        // The frame owns the URL now; revoke generously once it has loaded.
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
       })
       .catch((e) => {
