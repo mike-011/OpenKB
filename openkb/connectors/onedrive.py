@@ -73,7 +73,8 @@ def _load_msal() -> Any:
         import msal  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ProviderError(
-            'OneDrive support is not installed. Install it with: pip install "openkb[onedrive]"'
+            "OneDrive support is not installed. Install it with: "
+            'pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"'
         ) from exc
     return msal
 
