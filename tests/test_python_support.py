@@ -83,6 +83,14 @@ def test_contributing_states_the_same_range():
     assert [match.group(1), match.group(2)] == [versions[0], versions[-1]]
 
 
+def test_readme_states_the_range_before_the_install_command():
+    versions = _declared_versions()
+    text = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    install = text.split("### Install", 1)[1]
+    before_first_command = install.split("```", 1)[0]
+    assert f"Python {versions[0]}–{versions[-1]}" in before_first_command
+
+
 def test_ci_runs_the_lowest_and_highest_supported_versions():
     versions = _declared_versions()
     ci = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
