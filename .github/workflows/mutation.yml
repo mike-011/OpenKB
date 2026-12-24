@@ -1,0 +1,47 @@
+name: Mutation testing
+
+# Report only (#42): surviving mutants do not fail the run. GitHub schedules a
+# workflow only from the default branch, so it checks out `dev` itself.
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation
+  cancel-in-progress: false
+
+jobs:
+  mutmut:
+    runs-on: ubuntu-latest
+    # About 24,000 mutants; 80 minutes expected on four cores.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        with:
+          ref: dev
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.10.2"
+          enable-cache: true
+
+      - run: uv sync --locked --extra dev --extra api --extra mutation --python 3.12
+
+      - run: uv run --no-sync mutmut run
+
+      - name: Report
+        run: |
+          uv run --no-sync mutmut export-cicd-stats
+          {
+            echo '```json'
+            cat mutants/mutmut-cicd-stats.json
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync mutmut results
