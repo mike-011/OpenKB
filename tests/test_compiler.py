@@ -2279,11 +2279,7 @@ class TestCompileConceptsPlan:
                 # this deterministic) fails hard enough to survive the
                 # stream-level retry budget and reach the sweep (non-retryable
                 # class short-circuits the inner retries — one call per attempt).
-                import litellm as _litellm
-
-                raise _litellm.ContextWindowExceededError(
-                    "simulated persistent provider failure", "test", "test"
-                )
+                raise ValueError("simulated unusable output")
             mock_resp = MagicMock()
             mock_resp.choices = [MagicMock()]
             mock_resp.choices[0].message.content = beta_response if idx == 1 else alpha_response
@@ -2325,7 +2321,13 @@ class TestCompileConceptsPlan:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "error_name",
-        ["AuthenticationError", "PermissionDeniedError", "NotFoundError", "BadRequestError"],
+        [
+            "AuthenticationError",
+            "PermissionDeniedError",
+            "NotFoundError",
+            "BadRequestError",
+            "ContextWindowExceededError",
+        ],
     )
     async def test_retry_sweep_skips_a_request_the_provider_rejected(self, tmp_path, error_name):
         """(#389) A 401/403/404/400 is a verdict on the request itself: a

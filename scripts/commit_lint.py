@@ -242,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    title = args.pr_title if args.pr_title is not None else os.environ.get("PR_TITLE")
+    raw_title = args.pr_title if args.pr_title is not None else os.environ.get("PR_TITLE")
+    title = raw_title.strip() if raw_title and raw_title.strip() else None
     if title is None and not args.range_spec:
         parser.error("nothing to lint: pass --range BASE..HEAD and/or --pr-title (or set PR_TITLE)")
 

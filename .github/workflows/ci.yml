@@ -26,6 +26,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
@@ -125,6 +126,7 @@ jobs:
   # cannot quietly revert to mock-only coverage.
   contract-extras:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
@@ -148,12 +150,13 @@ jobs:
   # publish.yml after a release tag is pushed. Mirrors the release build step.
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: "20"
 
@@ -179,6 +182,7 @@ jobs:
   # wheels, missing deps and missing extras (#46 class).
   container-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
@@ -203,7 +207,7 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/.github/scripts:/smoke:ro" python:3.11-slim sh -c '
             set -e
             WHL=$(ls /dist/openkb-*.whl)
-            pip install -q httpx "openkb[web,api,s3,gdrive,onedrive] @ file://${WHL}"
+            pip install -q httpx==0.28.1 "openkb[web,api,s3,gdrive,onedrive] @ file://${WHL}"
             openkb --help > /dev/null
             python /smoke/boot_smoke.py
           '
@@ -213,12 +217,13 @@ jobs:
   # Studio shell (load, SPA fallback, API wiring). No LLM calls.
   web-e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: "20"
 
@@ -236,12 +241,11 @@ jobs:
         run: |
           (cd frontend && npm ci && npm run build)
           uv build --wheel
-          python3 -m pip install -q uvicorn httpx "openkb[web,api] @ file://$(ls $PWD/dist/openkb-*.whl)"
+          python3 -m pip install -q uvicorn==0.47.0 httpx==0.28.1 "openkb[web,api] @ file://$(ls $PWD/dist/openkb-*.whl)"
 
       - name: Install Playwright chromium
         working-directory: frontend
         run: |
-          npm ci
           npx playwright install --with-deps chromium
 
       - name: Run UI e2e
