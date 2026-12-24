@@ -303,7 +303,7 @@ Authorization: Bearer test-token
 | `files`  | File | one or more documents |
 
 Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
-`.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`. `stream: true` emits per-file
+`.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`, `.sh`, `.bat`, `.cmd`. `stream: true` emits per-file
 SSE events (`uploaded`, `file_start`, `file_done`, `final`); `stream: false`
 returns one JSON body. `400` if no files are uploaded.
 
