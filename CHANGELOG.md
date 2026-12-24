@@ -1,0 +1,139 @@
+# Changelog
+
+All notable changes to this fork of OpenKB are recorded here. One section per release,
+newest first; the section for a tag is the text of that release.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
+project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-releases
+(`0.6.0rc1` sorts below `0.6.0`).
+
+## [Unreleased]
+
+Nothing yet.
+
+## [0.6.0-rc1] — 2026-12-23
+
+Release candidate, tagged on `dev`. ~30 commits since `0.5.1`: the reviewed
+audit work landed, the benchmark judge was repaired, and a tool now diffs two leaderboard
+runs.
+
+### Added
+
+- `benchmarks/compare_runs.py` — diff two `results.json` runs, write `diff.json` and
+  `report.md`, and return a verdict: `comparable`, `suspicious` or `not-comparable`
+  (`--strict` exits non-zero on the last two). A missing item or group counts as lost
+  evidence, never as "no change".
+- `benchmarks/canary.py`, `benchmarks/refusal.py`, `benchmarks/scrub.py` — the
+  hallucination canaries, the shared refusal-marker fold and the endpoint scrubber
+  split out of the harness.
+- `openkb/agent/retry_policy.py` — one retry policy: one classifier, one backoff, one
+  provider-call budget, driven by the real litellm exception classes.
+- `openkb/llm_endpoint.py` — one pure LLM-endpoint resolver used by the CLI and the
+  REST API.
+- `openkb/api_security.py` (host allow-list, bind guard, CSRF Origin check, SPA
+  fallback, upload size limit), `openkb/log_redaction.py`, `openkb/entity_types.py`.
+- `scripts/commit_lint.py`, `scripts/telegram_send.py`, `scripts/state_repo.py` and
+  `tests/contract/` (the suite against the real pinned dependencies).
+- Docs: `docs/llm-retry-policy.md`, `docs/connectors-sync.md`,
+  `docs/contract-tests.md`, `docs/onedrive-smoke-test.md`.
+
+### Changed
+
+- `openkb add` returns **exit code 1** when any file failed to add (was 0); `-v` prints
+  what failed.
+- The REST API refuses state-changing requests that carry a foreign `Origin` (default
+  ports normalised, CORS headers on the guard's own error responses), narrows the SPA
+  fallback, and enforces the upload limit both on a declared `Content-Length` and while
+  a chunked body streams.
+- Local LLM auto-detection is skipped whenever any `*_API_KEY` is configured; non-local
+  models need `OPENKB_LOCAL_AUTODETECT=1`. Non-LLM keys no longer disable detection.
+- `publish.yml` is split into an untrusted `build` job and a privileged `publish` job
+  (OIDC + GitHub Release, no build steps); it runs on manual dispatch only while the
+  fork cannot own `openkb` on PyPI.
+- CI checks the merge result on `dev` as well as `main`; dependabot targets `dev` with
+  minor/patch groups and individual major PRs.
+- Frontend dependencies are exact-pinned, with a production `npm audit` gate.
+
+### Fixed
+
+- Benchmark judge: the unanswerable check requires exit 0, non-empty output and a
+  refusal signal (the `correct = True` default is gone); a repeat protocol `--repeat
+  N` (N≥3) with temperature 0 and a recorded seed; the canary group combines with
+  repeat (a row passes only if every pass passes); dotted-quad addresses stay atomic;
+  Polish diacritics and month dates are preserved; ordinal dates (`November 30th, 2026`)
+  are no longer read as numbers; stored output scrubs endpoint identifiers; `--ctx`
+  scope is reported honestly; the report's sampling line is scoped per group.
+- Agent: a retried stream result is reassigned and the attempt boundary marked;
+  ungrounded output is replaced only when it parses as tool-call JSON; the prompt
+  catalog is capped and refreshed after `/add`; quoted FTS terms are handled.
+- Connectors: Google Drive downloads are capped at 512 MiB; OneDrive downloads stream
+  and are size-capped; incremental sync propagates deletions with per-source isolation;
+  connector SDK adapters are executed against stub modules in tests.
+- Notifications: board-watch self-chain removed (ticks are triggered externally), state
+  moved to a private state repository, per-message delivery state with `retry_after`-aware
+  sends and a retry for a timed-out send; the idle-warning stop date is computed from the
+  last activity and stays true on and after the auto-disable day; message bodies stay out
+  of the run log; release refs accept only `refs/tags/v…`; CI alerts get the same bounded
+  retry as board alerts.
+- Rules and CI: commit discipline is linted on the PR title and on the merge result; the
+  message lint shares one rule set with the dependency exemption; a blank `PR_TITLE` on
+  a push run is treated as absent.
+
+### Security
+
+- Foreign `Origin` rejected on state-changing routes; host allow-list and refusal to
+  bind a non-loopback host without authentication.
+- `session_id` validated before it is joined into a path; sign-in listener, env merge
+  and secret guard hardened.
+- Credentials are redacted in per-file debug logs, which are created `0600`; personal
+  identifiers dropped from shipped docstrings; Telegram chat and topic ids live in
+  repository secrets only.
+- es-toolkit raised 1.49.0 → 1.53.1 (GHSA-mc5p-3gj7-h877); 20 transitive frontend
+  packages bumped inside existing ranges.
+
+### Documentation
+
+- One canonical rule set (`CONTRIBUTING.md` → `docs/golden-principles.md`) for commit
+  types, ticket references and the English-only rule; `AGENTS.md` module map names
+  every module; `SECURITY.md` states supported versions; supported Python documented as
+  3.10–3.13 with `uv sync --extra dev --extra api --python 3.12`; notification docs
+  carry no literal topic numbers.
+
+### Dependencies at this tag
+
+- Python direct (149 packages resolved in `uv.lock`): pageindex 0.3.0.dev3, markitdown
+  [docx,pptx,xlsx,xls] 0.1.8b1, trafilatura 2.0.0, click 8.4.0, watchdog 6.0.0,
+  litellm 1.98.0, openai-agents 0.17.3, openai 2.44.0, pyyaml 6.0.3, python-dotenv 1.2.2,
+  json-repair 0.59.10, prompt_toolkit 3.0.52, rich 15.0.0, portalocker 3.2.0.
+  Extras: fastapi 0.139.0, starlette 1.0.0, uvicorn 0.47.0, python-multipart 0.0.29,
+  opentelemetry-api 1.45.2 (web/api); boto3 1.43.124 (s3);
+  google-api-python-client 2.201.0, google-auth 2.62.1 (gdrive); msal 1.39.0 (onedrive);
+  pytest 9.0.3, pytest-asyncio 1.3.0, httpx 0.28.1, ruff 0.9.7, mypy 1.15.0 (dev).
+- Frontend direct (exact pins): react 19.2.7, react-dom 19.2.7, react-router 7.18.5,
+  vite 7.3.6, typescript 5.9.3, tailwindcss 3.4.19, mermaid 11.17.2, katex 0.18.2,
+  zod 4.6.6, @playwright/test 1.65.1.
+- `tenacity` left the Python lock (no longer required by the resolved litellm build).
+
+### Upgrade notes
+
+- `openkb add` exit code 1 on a partial add; a client that sends a foreign `Origin`
+  (or runs behind a proxy that rewrites it) is refused on state-changing routes;
+  local auto-detection is gated as described above.
+- Benchmark numbers from before this tag are **not comparable** to numbers after it —
+  the judge changed; re-run the suite and diff against the old file with
+  `compare_runs.py`.
+
+### Not in this release
+
+- The full leaderboard re-run on the pinned harness (`8face85`) is still to be executed.
+- The `openkb/config.py` package split is an open proposal, not landed.
+
+## Earlier releases
+
+- [v0.5.1](https://github.com/mike-011/OpenKB/releases/tag/v0.5.1) — documentation and CI
+  hygiene (contribution flow, ticket template, security policy, dependabot config).
+- [v0.5.0](https://github.com/mike-011/OpenKB/releases/tag/v0.5.0) — first release after
+  the Knowledge Workbench line.
+
+[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.6.0-rc1..dev
+[0.6.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.6.0-rc1
