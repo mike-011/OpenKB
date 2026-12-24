@@ -49,7 +49,7 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 # Working locally
 
-**Supported Python: 3.10–3.13** (matching the `pyproject.toml` classifiers).
+**Supported Python: 3.11–3.13** (matching the `pyproject.toml` classifiers and `requires-python = ">=3.11,<3.14"`).
 
 Everything installs with one command: `uv sync --extra dev --extra api --python 3.12`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 

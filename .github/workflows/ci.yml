@@ -117,6 +117,37 @@ jobs:
           TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
           COMMIT_RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
 
+  # Supported-Python matrix (#397): the declared range must actually work at
+  # both ends. `check` runs 3.12 only, so a break on the lowest (3.11) or
+  # highest (3.13) supported version went unnoticed. This job installs the
+  # locked dev+api set on each end, imports the package and runs the suite.
+  python-versions:
+    name: python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.10.2"
+          enable-cache: true
+
+      - name: Install (locked)
+        run: uv sync --locked --extra dev --extra api --python ${{ matrix.python-version }}
+
+      - name: Import check
+        run: uv run --no-sync python -c "import sys, openkb, litellm; print(sys.version)"
+
+      - name: Pytest
+        run: uv run --no-sync pytest
+
   # Contract tests against the REAL pinned dependency surface (tests/contract,
   # #227). The `check` job's dev+api install has no connector SDKs, so the
   # gdrive/onedrive halves of test_connector_sdk_contract.py importorskip
@@ -226,6 +257,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: "20"
+
+      # The runner's default python3 can be newer than requires-python allows,
+      # and the wheel is installed into it (#397).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:

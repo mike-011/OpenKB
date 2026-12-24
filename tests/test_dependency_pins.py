@@ -27,8 +27,8 @@ _PYPROJECT = _PKG.parent / "pyproject.toml"
 
 try:
     import tomllib
-except ModuleNotFoundError:  # Python 3.10: stdlib tomllib arrived in 3.11
-    import tomli as tomllib  # pragma: no cover - only reached on 3.10
+except ModuleNotFoundError:  # stdlib tomllib arrived in 3.11; kept for older interpreters
+    import tomli as tomllib  # pragma: no cover - not reached on a supported version
 
 # name[extras]==version with exactly one `==` clause. Anything else — a range
 # operator, a bare name, a second clause after a comma — fails to match.
