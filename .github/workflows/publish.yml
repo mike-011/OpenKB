@@ -1,11 +1,14 @@
 name: Publish to PyPI
 
-# Release flow:
+# Release flow (nothing is triggered by pushing a tag):
 #   1. `git tag -a vX.Y.Z -m "Release X.Y.Z" && git push origin vX.Y.Z`
-#   2. This workflow builds the package (hatch-vcs derives the version from
-#      the tag automatically — pyproject.toml has no static version field),
-#      publishes to PyPI via OIDC trusted publishing, and creates a GitHub
-#      Release with auto-generated notes.
+#   2. Actions → "Publish to PyPI" → Run workflow, and select that TAG, not a
+#      branch (CLI: `gh workflow run publish.yml --ref vX.Y.Z`). A run on any
+#      other ref fails in its first step (#183).
+#   3. The workflow builds the package (hatch-vcs derives the version from
+#      the tag — pyproject.toml has no static version field), publishes to
+#      PyPI via OIDC trusted publishing, and creates a GitHub Release with
+#      auto-generated notes.
 #
 # The work is split into two jobs on purpose (#252): `build` runs untrusted
 # code (npm lifecycle scripts, Python build backend hooks) with a read-only
@@ -39,6 +42,18 @@ jobs:
     permissions:
       contents: read
     steps:
+      # `workflow_dispatch` accepts any ref, and the release below is named
+      # after it: refuse everything but a version tag before doing anything.
+      - name: Require a version tag
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v[0-9]*) ;;
+            *)
+              echo "::error::Run this workflow on a vX.Y.Z tag, not on $GITHUB_REF"
+              exit 1
+              ;;
+          esac
+
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
           fetch-depth: 0   # hatch-vcs needs full history + tags
