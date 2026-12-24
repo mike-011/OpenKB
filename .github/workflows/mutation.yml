@@ -1,10 +1,10 @@
 name: Mutation testing
 
-# Report only (#42): surviving mutants do not fail the run. GitHub schedules a
+# Weekly, report only (#42): surviving mutants do not fail the run. GitHub schedules a
 # workflow only from the default branch, so it checks out `dev` itself.
 on:
   schedule:
-    - cron: "17 1 * * *"
+    - cron: "17 1 * * 0"  # Sundays
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,7 @@ jobs:
   mutmut:
     runs-on: ubuntu-latest
     # About 24,000 mutants; 80 minutes expected on four cores.
-    timeout-minutes: 350
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
