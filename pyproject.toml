@@ -56,6 +56,9 @@ dependencies = [
     "prompt_toolkit==3.0.52",
     "rich==15.0.0",
     "portalocker==3.2.0",
+    # Imported directly (#191); versions are the ones uv.lock already resolved.
+    "pydantic==2.13.4",
+    "pymupdf==1.27.2.3",
 ]
 
 [project.urls]
@@ -116,7 +119,7 @@ web = [
 api = ["openkb[web]"]
 # Cloud SDKs stay out of the core install. Tests mock the client and do not
 # import boto3, so CI's `uv sync --locked --extra dev --extra api` is unchanged.
-s3 = ["boto3==1.43.124"]
+s3 = ["boto3==1.43.124", "botocore==1.43.127"]
 # Tests mock the Drive client and do not import it, so CI stays on dev+api.
 gdrive = ["google-api-python-client==2.201.0", "google-auth==2.62.1"]
 # Tests mock Graph and do not import msal, so CI stays on dev+api.
