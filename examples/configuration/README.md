@@ -71,7 +71,7 @@ The file `init` writes is small; everything else is optional. This is the shippe
 
 ```yaml
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
-language: en                     # Wiki output language
+language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and
@@ -89,6 +89,14 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #           for Amazon Bedrock Claude, which rejects the request when
 #           parallel_tool_calls is sent at all (any value). See #175.
 # parallel_tool_calls: null
+
+# Optional: sampling parameters sent with the request body of `openkb query`,
+# `openkb chat` and the non-streaming REST /query. Not applied to compilation,
+# lint, skills, REST /chat or streaming REST requests. Use names your provider
+# accepts.
+# generation:
+#   temperature: 0.2
+#   top_p: 0.9
 
 # Optional: override the entity-type vocabulary used for entity pages.
 # Omit this key to use the default 7 types
@@ -109,13 +117,37 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #     Editor-Version: vscode/1.95.0
 #     Copilot-Integration-Id: vscode-chat
 
+# Optional: Ollama-specific tuning for local models (issue #205).
+# Only applies when model is an ollama/... or ollama_chat/... model.
+# ollama:
+#   timeout: 300              # per-request timeout (s) for Ollama models.
+#                             # Default 300. Raise for slow local hardware
+#                             # (e.g. 12B models on a single GPU may take
+#                             # 60-130s per tool-calling turn).
+#                             # Falls back to litellm.timeout, then to 300.
+#   tool_call_retries: 3      # max retries when a model hallucinates a tool
+#                             # name (e.g. calls 'get_topics' instead of
+#                             # 'read_file'). Default 3. Increase for very
+#                             # small models that need more correction.
+#
 # Optional: enable detailed per-file debug logging without passing `-v` on
 # every command. Each processed file gets its own log at
 # logs/<file-name>.<ext>.log (created next to raw/, sources/, wiki/) with the
 # full LLM request/response dump and tracebacks; the console keeps showing
 # only the normal status lines and WARNING+ messages. Handy for unattended
 # batch `add` runs where you only want to dig into the log after a failure.
+# Credential values (API keys, Authorization headers) are redacted and the
+# file is created 0600, so a kept failure log never persists secrets.
 # debug: true
+
+# Optional: raw/ inbox hygiene for `openkb add` (issue #192). When true, a
+# file under raw/ is deleted after a FULLY successful add ("added") — never
+# on a skip/duplicate, a partial compile or a failure; never outside raw/;
+# and never the registered raw artifact the registry's raw_path points at.
+# Empty directories are pruned under raw/ only (hidden ones are spared).
+# Must be a real YAML bool — the string 'false' is rejected as invalid and
+# treated as false (nothing is deleted).
+# auto_delete_added_files: true
 ```
 
 | Key | Default | What it does |
@@ -128,6 +160,9 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | `entity_types` | 7 defaults | Custom vocabulary for entity pages. `other` is always kept. |
 | `debug` | `false` | Enable per-file debug logging to `logs/<file>.log` (see below) without needing `-v` on every command. |
 | `litellm:` | – | A pass-through block for LiteLLM. See below. |
+| `generation` | unset | A mapping of sampling parameters sent in the request body by `openkb query`, `openkb chat` and the non-streaming REST `/query`. Compilation, lint, skills, REST `/chat` and streaming REST requests ignore it. |
+| `ollama:` | – | `timeout` and `tool_call_retries` for `ollama/` and `ollama_chat/` models. |
+| `auto_delete_added_files` | `false` | **Destructive.** `openkb add` deletes a file under `raw/` after it was added completely; never after a skip, a partial compile or a failure, and never outside `raw/`. Must be a real YAML boolean. |
 
 ### Debug logging
 
