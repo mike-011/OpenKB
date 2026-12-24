@@ -237,6 +237,7 @@ export function sourcesFromHistory(history: unknown): Source[] | null {
  * Real backend event shapes (verified against `openkb/api_helpers.py`):
  *   - `delta`     → `{ text }`            (incremental answer text)
  *   - `tool_call` → `{ name, arguments }` (arguments is a JSON string)
+ *   - `reset`     → `{ attempt, reason }` (the attempt is being retried)
  *   - `final`     → query: `{ answer, saved_path }`;
  *                   chat:  `{ answer, session_id, turn_count }`
  *   - `error`     → `{ message }`
@@ -264,6 +265,10 @@ export function foldSseEvent(state: ChatTurnState, event: SseEvent, kb: string):
       ]
       return { ...state, reading: src, sources: mergeSource(state.sources, src), steps }
     }
+    case "reset":
+      // The attempt is being retried: its text and reads are not part of the
+      // answer (#394). Files it wrote stay — they exist on disk.
+      return { ...state, answer: "", steps: [], sources: [], reading: null }
     case "final": {
       const histSources = sourcesFromHistory(data.history)
       const authoritative = typeof data.answer === "string" && data.answer ? data.answer : ""
