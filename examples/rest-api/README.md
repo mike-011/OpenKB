@@ -7,7 +7,7 @@ This guide covers the OpenKB REST API (FastAPI) and the bundled Knowledge Workbe
 ## Knowledge Workbench (Web UI)
 
 
-OpenKB ships a bundled web single-page app — the **Knowledge Workbench** — served directly by the REST server at `/`, so you get a full browser interface with no separate frontend process. The built UI (`openkb/web/`) is not stored in git, so build it once from a checkout (needs Node.js):
+OpenKB ships a bundled web single-page app — the **Knowledge Workbench** — served directly by the REST server at `/`, so you get a full browser interface with no separate frontend process. The built UI (`openkb/web/`) is not stored in git, so build it once from a checkout (needs Node.js 22.22+):
 
 ```bash
 # 1. Build the UI and install with the API extra
