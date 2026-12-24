@@ -1092,7 +1092,7 @@ def _run_pipeline_once(
         queries: list[dict[str, Any]] = []
         for item in PIPELINE_QUESTIONS if with_queries else []:
             started = time.monotonic()
-            code, out, _err = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            code, out, _err = _run_cli(["openkb", "query", item["q"]], kb, env)
             latency = time.monotonic() - started
             if item.get("unanswerable"):
                 verdict = judge_unanswerable(code, out)
@@ -1127,7 +1127,7 @@ def _run_pipeline_once(
         canary_rows: list[dict[str, Any]] = []
         for item in CANARY_QUESTIONS if with_canary else []:
             started = time.monotonic()
-            _, out, _err = _run_cli(["openkb", "query", "--raw", item["q"]], kb, env)
+            _, out, _err = _run_cli(["openkb", "query", item["q"]], kb, env)
             latency = time.monotonic() - started
             canary_rows.append(
                 {
