@@ -58,7 +58,8 @@ def _load_google():
         from googleapiclient.http import MediaIoBaseDownload  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ProviderError(
-            'Google Drive support is not installed. Install it with: pip install "openkb[gdrive]"'
+            "Google Drive support is not installed. Install it with: "
+            'pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"'
         ) from exc
     return Credentials, build, MediaIoBaseDownload
 
