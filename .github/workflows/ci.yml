@@ -46,15 +46,20 @@ jobs:
       # pull requests — the one documented exception (CONTRIBUTING.md
       # "Dependency updates": the pull request itself is the record); the
       # subject rule applies to them like to everyone else. Only the
-      # computed enum reaches the shell, never the actor login.
+      # computed enum reaches the shell, never the actor login. A release
+      # pull request (into main) carries squashed dependency commits that
+      # have no ticket and another pull-request author, so there they are
+      # exempted per commit, as on push (#395).
       - name: Commit lint (PR title + commits)
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
+          TICKETLESS_AUTHOR: ${{ github.base_ref == 'main' && 'dependabot[bot]' || '' }}
         run: |
           python3 scripts/commit_lint.py \
             --tickets "$TICKETS" \
+            --ticketless-author "$TICKETLESS_AUTHOR" \
             --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
 
       # The same gate on what actually landed (#165): the squash message is
@@ -115,6 +120,7 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
+          TICKETLESS_AUTHOR: ${{ github.base_ref == 'main' && 'dependabot[bot]' || '' }}
           COMMIT_RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
 
   # Supported-Python matrix (#397): the declared range must actually work at
