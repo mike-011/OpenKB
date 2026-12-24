@@ -24,14 +24,14 @@ none were called, the adapter retries with an escalating **nudge message**:
 ### Attempt 1 (gentle)
 ```
 You answered without reading any wiki files. You have tools available.
-Call read_file with path 'summaries/index.md' first to see what
+Call read_file with path 'index.md' first to see what
 documents exist, then answer the question.
 ```
 
 ### Attempt 2 (firm)
 ```
 You MUST use the read_file tool. Do NOT answer without reading files
-first. Start with read_file(path='summaries/index.md').
+first. Start with read_file(path='index.md').
 Available tools: search, read_file, get_page_content, get_image.
 ```
 

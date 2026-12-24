@@ -79,7 +79,7 @@
     "path": "Путь",
     "pathHint": "Путь от корня вашего диска, например Documents/Papers",
     "onedriveTokenHint": "Войдите один раз через openkb source add onedrive, если у этой базы ещё нет токена обновления.",
-    "missingExtra": "Установите расширение s3 на сервере: pip install \"openkb[s3]\"",
+    "missingExtra": "Установите расширение s3 на сервере: pip install \"openkb[s3] @ git+https://github.com/mike-011/OpenKB.git\"",
     "formError": "Не удалось сохранить привязку: {{error}}"
   }
 }

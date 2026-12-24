@@ -113,10 +113,12 @@ Subscription-based providers that authenticate via OAuth device flow (e.g. `chat
 
 ### Knowledge Workbench (Web UI)
 
-OpenKB ships a bundled web UI, served by the REST API at `/`. Install the API extra and start the server — no configuration needed:
+OpenKB ships a web UI, served by the REST API at `/`. The built UI is not stored in git, so build it once from a checkout (needs Node.js), then start the server — no configuration needed:
 
 ```bash
-pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"
+git clone https://github.com/mike-011/OpenKB.git && cd OpenKB
+(cd frontend && npm install && npm run build)
+pip install ".[web]"
 openkb-web                       # serves the API + Workbench at http://127.0.0.1:7566/
 ```
 
@@ -264,6 +266,8 @@ A "generator" reads from the compiled wiki and produces something usable: an ans
 ### (i) 💬 Query & Chat — *ask the wiki*
 
 `openkb query "..."` answers a single question with a grounded, cited answer from your wiki. `openkb chat` is interactive, an ongoing multi-turn session over the same wiki (`--resume`, `--list`, `--delete` to manage sessions). → Walked through with real saved output in **[`examples/commands/`](examples/commands/)** (query) and **[`examples/chat/`](examples/chat/)** (chat).
+
+To answer, the agent reads the wiki through tools: full-text `search`, `list_directory`, `read_file`, `read_files` (several pages in one call, so fewer round trips), `get_page_content` for pages of long documents and `get_image`.
 
 Inside a chat, type `/` to access slash commands (Tab to complete).
 
