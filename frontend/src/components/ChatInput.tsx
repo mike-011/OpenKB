@@ -41,7 +41,8 @@ interface Props {
   /** Selected KB *name* (the real KB identifier; there is no "auto" scope). */
   kbId: string
   onKbChange?: (id: string) => void
-  onSend: (text: string, command: SlashCommand | null) => void
+  /** Return `false` to refuse the message: the composer then keeps it. */
+  onSend: (text: string, command: SlashCommand | null) => void | boolean
   autoFocus?: boolean
   placeholder?: string
   disabled?: boolean
@@ -90,7 +91,7 @@ export default function ChatInput({
   const send = () => {
     if (disabled) return
     if (!value.trim() && !cmd) return
-    onSend(value.trim(), cmd)
+    if (onSend(value.trim(), cmd) === false) return
     setValue("")
     setCmd(null)
     taRef.current?.focus()

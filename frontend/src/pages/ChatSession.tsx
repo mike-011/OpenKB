@@ -321,6 +321,9 @@ export default function ChatSession() {
   // are this session" and does NOT clobber the just-finished turn (including its
   // turn.artifacts open-cards); a genuine switch to a different session reloads.
   const msgsSessionIdRef = useRef<string | null>(null)
+  // True while the restore effect is loading a saved session. A message sent
+  // then would be overwritten by the restored turns, so `send` refuses it (#432).
+  const restoringRef = useRef(false)
   // Pending deferred unmount-abort timer — see the abort-on-unmount effect. Held
   // so a React 18 StrictMode dev remount can cancel it before it fires.
   const pendingUnmountAbort = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -581,8 +584,14 @@ export default function ChatSession() {
         if (!cancelled) toast.error(t("chat:errors.loadSession", { error: errMsg(e) }))
       }
     }
-    void restore()
-    return () => { cancelled = true }
+    restoringRef.current = true
+    void restore().finally(() => {
+      if (!cancelled) restoringRef.current = false
+    })
+    return () => {
+      cancelled = true
+      restoringRef.current = false
+    }
     // Keyed on `id` only: KB, location.state, and t are read as "latest at run
     // time"; listing them would re-restore on unrelated changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -634,7 +643,7 @@ export default function ChatSession() {
 
   const send = (text: string, command: SlashCommand | null) => {
     // A selected command may carry no text (e.g. `/visualize` takes no args).
-    if (running || !kbRef.current || (!text.trim() && !command)) return
+    if (running || restoringRef.current || !kbRef.current || (!text.trim() && !command)) return false
     setMsgs((m) => [...m, { id: nid(), role: "user", text, command: command?.cmd }])
     void runTurn(text, command)
   }
