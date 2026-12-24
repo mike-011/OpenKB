@@ -54,7 +54,7 @@ dependencies = [
     "json-repair==0.64.10",
     "prompt_toolkit==3.0.53",
     "rich==15.0.0",
-    "portalocker==3.2.0",
+    "portalocker[win32]==4.5.0",
     # Imported directly (#191); versions are the ones uv.lock already resolved.
     "pydantic==2.14.4",
     "pymupdf==1.27.2.3",
