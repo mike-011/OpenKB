@@ -65,6 +65,14 @@ Upstream stopped moving in July 2026, so dependency fixes no longer arrive on th
 
 The configuration is `.github/dependabot.yml` and it is commented line by line — each block says why it looks the way it does. If you change a group there, change this section too, otherwise the two drift apart.
 
+Dependabot reads that file from `main`, the default branch: a change to it has no effect until it is there, so it goes into `main` and, as with a hotfix, into `dev` as the same change.
+
+Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
+
+- `boto3` and `botocore` have their own group and arrive together.
+- `litellm` is excluded from the Python group and arrives alone. It stays at 1.100.5 until `pageindex` stops calling `litellm.get_api_key` (#460); its red pull request is the reminder.
+- `pageindex`, `openai-agents`, and `fastapi` with `starlette` are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
+
 Three kinds of pull request arrive, and they are handled differently.
 
 **A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, and the GitHub Actions the workflows use. It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
