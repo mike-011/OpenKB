@@ -62,6 +62,13 @@ no version bump is introduced by this change.
   install through `google-api-core`; pinning it explicitly keeps a future
   `fastapi` bump into the telemetry line from reintroducing the crash.
 
+**2026-12-24:** the dependency group moved `starlette` to 1.11.2, `uvicorn` to
+0.58.0, `python-multipart` to 0.0.37, `opentelemetry-api` to 1.46.2 and `httpx`
+to 0.29.0. `fastapi` stays at 0.139.0, which has no telemetry hook, so the
+crash above has no code path. **Before `fastapi` is bumped, repeat the boot
+check:** `opentelemetry-api` no longer holds back the incompatible signature.
+The bullets above describe the set as first pinned.
+
 ## Verification performed for this pin set
 
 Reproduction and fix were both run against a wheel built from `main` (b3e7884)
