@@ -8,7 +8,9 @@ compiler skip ``add``, so a break between the two shows only here (#465).
 from __future__ import annotations
 
 import json
+import os
 import re
+from unittest import mock
 
 import pytest
 from click.testing import CliRunner
@@ -121,8 +123,10 @@ def run(tmp_path, monkeypatch, model):
         assert result.exit_code == 0, result.output
         return result.output
 
-    invoke("add", str(tmp_path / "inbox"))
-    return invoke
+    # `add` exports the API key to the process; do not leave it to other tests.
+    with mock.patch.dict(os.environ):
+        invoke("add", str(tmp_path / "inbox"))
+        yield invoke
 
 
 def _pages(wiki):
