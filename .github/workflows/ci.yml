@@ -124,6 +124,7 @@ jobs:
   python-versions:
     name: python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
