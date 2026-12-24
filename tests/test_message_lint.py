@@ -205,10 +205,14 @@ def _commit_range() -> str | None:
 
 
 def _lint_git_range(
-    rng: str, *, require_ticket: bool = True, repo: Path = _REPO_ROOT
+    rng: str,
+    *,
+    require_ticket: bool = True,
+    ticketless_author: str | None = None,
+    repo: Path = _REPO_ROOT,
 ) -> list[tuple[str, list[str]]]:
     """Lint every non-merge commit of the range; returns (subject, problems)."""
-    proc = _git("log", "--no-merges", "--format=%s%x00%b%x00%x1e", rng, repo=repo)
+    proc = _git("log", "--no-merges", "--format=%an%x00%s%x00%b%x00%x1e", rng, repo=repo)
     if proc.returncode != 0:
         raise AssertionError(f"git log {rng} failed: {proc.stderr.strip()}")
     violations: list[tuple[str, list[str]]] = []
@@ -217,8 +221,9 @@ def _lint_git_range(
         if not record.strip():
             continue
         parts = record.split("\x00")
-        subject, body = parts[0], (parts[1] if len(parts) > 1 else "")
-        problems = lint_message(subject, body, require_ticket=require_ticket)
+        author, subject, body = parts[0], parts[1], (parts[2] if len(parts) > 2 else "")
+        exempt = bool(ticketless_author) and author == ticketless_author
+        problems = lint_message(subject, body, require_ticket=require_ticket and not exempt)
         if problems:
             violations.append((subject, problems))
     return violations
@@ -443,6 +448,46 @@ def test_tickets_optional_still_flags_a_bad_subject_in_the_range(tmp_path):
     assert [subject for subject, _ in flagged] == ["Bump vite"]
 
 
+def test_a_release_range_exempts_dependency_commits_by_author(tmp_path):
+    # #395: squashed dependency commits keep dependabot as their author, and
+    # inside a dev -> main range the pull request author is somebody else.
+    repo = _throwaway_repo(tmp_path, "chore: baseline\n\nRefs #1")
+    for author, subject in (
+        ("dependabot[bot]", "chore(deps): bump vite from 1.0.0 to 2.0.0"),
+        ("Harry Potter", "fix(x): no ticket"),
+        ("dependabot[bot]", "Bump vite"),
+    ):
+        subprocess.run(
+            [
+                "git",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                subject,
+                f"--author={author} <lint@noname099.xyz>",
+            ],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+    flagged = _lint_git_range("HEAD~3..HEAD", ticketless_author="dependabot[bot]", repo=repo)
+    # The human commit still needs a ticket; the subject rule still binds all.
+    assert sorted(subject for subject, _ in flagged) == ["Bump vite", "fix(x): no ticket"]
+    assert len(_lint_git_range("HEAD~3..HEAD", repo=repo)) == 3
+
+
+def test_ci_exempts_dependency_authors_only_on_pull_requests_into_main():
+    workflow = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    steps = workflow["jobs"]["check"]["steps"]
+    lint_step = next(s for s in steps if s.get("name") == "Commit lint (PR title + commits)")
+    pytest_step = next(s for s in steps if "pytest" in str(s.get("run", "")))
+    value = lint_step["env"]["TICKETLESS_AUTHOR"]
+    assert "github.base_ref == 'main'" in value and "'dependabot[bot]'" in value
+    assert pytest_step["env"]["TICKETLESS_AUTHOR"] == value
+    assert "--ticketless-author" in lint_step["run"]
+
+
 def test_pr_title_from_the_environment(monkeypatch):
     title = "chore(deps): bump es-toolkit from 1.53.0 to 1.54.0 in /frontend"
     monkeypatch.setenv("PR_TITLE", title)
@@ -464,7 +509,11 @@ def test_commits_in_the_range_follow_the_message_rules():
             "no commit range to lint here (CI feeds COMMIT_RANGE on pull_request "
             "only; local runs need origin/dev)"
         )
-    violations = _lint_git_range(rng, require_ticket=_require_ticket())
+    violations = _lint_git_range(
+        rng,
+        require_ticket=_require_ticket(),
+        ticketless_author=os.environ.get("TICKETLESS_AUTHOR") or None,
+    )
     if violations:
         lines = "\n".join(
             f"  - {subject!r}:\n" + "\n".join(f"      * {p}" for p in problems)

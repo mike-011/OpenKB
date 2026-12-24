@@ -46,7 +46,7 @@ OpenKB has two layers: a **wiki foundation** that compiles and maintains your kn
 
 ### Install
 
-This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). Install from this repository:
+This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). Install from this repository (needs Python 3.11–3.13):
 
 ```bash
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
