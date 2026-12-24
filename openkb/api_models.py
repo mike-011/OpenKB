@@ -22,7 +22,10 @@ class QueryResponse(BaseModel):
 class ChatRequest(BaseModel):
     kb: str = Field(..., min_length=1)
     message: str = Field(..., min_length=1)
-    session_id: str | None = None
+    # Same rule as the load/delete requests (#240): an id that cannot name a
+    # session file is a 422 here, not an unhandled ValueError (500) later.
+    # ``None`` (or omitted) still starts a new session.
+    session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     stream: bool = True
 
 
