@@ -545,7 +545,9 @@ must be `> 0`). `watch/stop` and `watch/status` take only `kb`.
 All three return `WatchStatusResponse`: `kb`, `active` (bool), `started_at`
 (epoch or `null`), `raw_dir`, `debounce`, `counters` (`{added, updated, failed,
 ...}`), `recent_events` (`[{ts, event, data}]`). `watch/stop` returns `404` if
-no watcher is active for that KB.
+no watcher is active for that KB. A document that is still being added when
+watching stops is finished in the background; `active` is already `false`.
+`watch/start` works at once: new files are added after that document.
 
 `GET /api/v1/watch/events` is always SSE. Query params: `kb` (required),
 `max_events` (int, `>=1`, stop after N events), `timeout_seconds` (float, `>=0`,

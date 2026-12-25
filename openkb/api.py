@@ -586,9 +586,8 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No active watcher for KB: {request.kb}",
             )
-        # Return the real post-stop status. If the worker was mid-compile and
-        # entered draining mode, status() reports active=True; otherwise it
-        # reports active=False after the watcher has been removed.
+        # active=False in both cases: the watcher is gone, or its worker still
+        # finishes a document but new files are no longer noticed.
         return WatchStatusResponse(**registry.status(request.kb))
 
     @app.post("/api/v1/watch/status", response_model=WatchStatusResponse)
