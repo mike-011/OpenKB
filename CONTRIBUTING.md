@@ -20,7 +20,7 @@ The merge result is checked once more after the merge: every squash commit on `d
 
 There is exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server.
 
-And the main rule: **only the repository owner merges**. Green checks are not permission, only a precondition. An agent or an outside contributor prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
+And the main rule: **who merges depends on the class of the change** ([golden principles](docs/golden-principles.md#autonomy-classes)). Tests, documentation, CI infrastructure and UI fixes against the design contract may be merged by their author once the conditions of that class are met. Everything else waits for the repository owner: there, green checks are not permission, only a precondition. An outside contributor always prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
 
 # Change discipline
 

@@ -121,7 +121,21 @@ only in board fields or internal chat.
 - **Production first**: anything touching production (deployed KBs, configs,
   model endpoints) needs explicit owner approval before execution.
 
-## History
+## Who merges
+<a id="autonomy-classes"></a>
+The repository owner set three classes in #109. The class of a pull request
+decides who may merge it:
+
+| Class | What it covers | Merge |
+| --- | --- | --- |
+| A | Tests, documentation, CI infrastructure | The author, once CI is green and the evidence is in the pull request |
+| B | UI fixes against the design contract (text stays inside its frame, what looks like a button is a button, an ID is not a name) | The author, once CI is green and the fix was checked in the running application |
+| C | Production config, models, security, new features that change behaviour | Only with the owner's explicit consent |
+
+A pull request that is not clearly A or B is C, and one that mixes classes
+takes the strictest. A change to these merge rules is itself C. Branch
+protection applies to every class, and auto-merge stays disabled.
+
 Branch protection was enabled on 2026-12-13. Direct pushes made before that
 date (among them 85bc6b8, b3e7884, 572e57d, ef5763e, 6a64c05, 7b817b7) are
 accepted history and are not rewritten to satisfy these rules (#166).

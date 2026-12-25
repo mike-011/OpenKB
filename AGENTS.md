@@ -13,7 +13,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - `main` is stable and moves only at a release; `dev` is the integration branch. Feature work branches off `dev` and returns to `dev`.
 - Both branches are protected: no direct pushes, a pull request is mandatory, the `check` and `web` checks must be green on the same revision, the branch must not be behind its target, and history stays linear.
 - The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
-- Only the owner merges. Green CI is not permission. Auto-merge is disabled.
+- Who merges depends on the change class (`docs/golden-principles.md`, "Who merges"); when in doubt, only the owner. Auto-merge is disabled.
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
 
