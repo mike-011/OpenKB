@@ -46,6 +46,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
 ## Hard invariants
+- Do the simplest thing that closes the ticket; nothing "for later" (`docs/golden-principles.md#keep-it-simple`).
 - Deps are pinned **exactly** (supply-chain caution). Vet before bumping.
 - Wiki writes go through `locks.py` / `mutation.py` (never ad-hoc).
 - Modules stay < 800 lines (`tests/test_file_size.py`); grandfathered files are in tech-debt.
