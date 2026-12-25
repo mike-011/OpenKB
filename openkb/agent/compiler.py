@@ -990,8 +990,8 @@ def _summary_fields(raw: str) -> tuple[str, str]:
 
     Markdown is taken as the summary. A JSON object gives ``description`` and
     ``content``; if the text is under another key, the single other text value
-    is taken, and so is an array with one text. JSON without any usable text raises ``ValueError``: it must not
-    become the body of the summary page.
+    is taken, and so is an array with one text. JSON without any usable text
+    raises ``ValueError``: it must not become the body of the summary page.
     """
     try:
         parsed = _parse_json(raw)
