@@ -30,6 +30,23 @@ def _has_line_separator(value: str) -> bool:
     return value != "".join(value.splitlines())
 
 
+_PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_./:@%+=,-]*")
+_EXPANSION_RE = re.compile(r"\$\{[^}]*\}")
+
+
+def _assignment(key: str, value: str) -> str:
+    """``KEY=value`` in a form python-dotenv reads back unchanged (#607).
+
+    A value with anything but plain characters is put in single quotes:
+    unquoted, a `` #`` would start a comment, spaces at the ends would be
+    lost and a leading quote would make the line unreadable.
+    """
+    if _PLAIN_VALUE_RE.fullmatch(value):
+        return f"{key}={value}"
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"{key}='{escaped}'"
+
+
 def _assignment_key(raw: str) -> str | None:
     """The env key a line assigns, or ``None`` for comments/blank/other lines."""
     line = raw.strip()
@@ -60,6 +77,10 @@ def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
     before the file is touched: ``.env`` is line-oriented, so such a value
     would inject extra ``KEY=VALUE`` lines.
 
+    A value is written so that python-dotenv reads back exactly what was
+    given (see :func:`_assignment`). A value with ``${...}`` cannot be written
+    that way and is refused too.
+
     The file is tightened to ``0o600`` before the replace. ``atomic_write_text``
     copies the target's current mode onto its temp file, so the renamed result
     is already ``0600``.
@@ -69,6 +90,9 @@ def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
             raise ValueError(f"invalid .env key: {key!r}")
         if value is not None and _has_line_separator(value):
             raise ValueError(f"env value for {key} must not contain a line separator")
+        if value is not None and _EXPANSION_RE.search(value):
+            # python-dotenv expands ${NAME} in every value, quoted or not.
+            raise ValueError(f"env value for {key} must not contain ${{...}}")
     lines: list[str] = []
     if env_path.exists():
         lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -80,12 +104,12 @@ def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
             written.add(line_key)
             updated = updates[line_key]
             if updated is not None:
-                kept.append(f"{line_key}={updated}")
+                kept.append(_assignment(line_key, updated))
             continue
         kept.append(raw)
     for key, value in updates.items():
         if value is not None and key not in written:
-            kept.append(f"{key}={value}")
+            kept.append(_assignment(key, value))
     env_path.parent.mkdir(parents=True, exist_ok=True)
     env_path.touch(mode=0o600, exist_ok=True)
     env_path.chmod(0o600)

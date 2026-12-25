@@ -116,7 +116,8 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
         # Interrupt (KeyboardInterrupt / SystemExit): best-effort rollback for
         # its side-effects only. Do NOT raise DirtyRollbackError — propagate the
         # interrupt so the user's abort is honored. Any retained journal or
-        # orphaned staging is recovered next run by the drain + reaper.
+        # orphaned staging is recovered next run by the drain, which also
+        # removes leftover staging folders (``remove_stale_staging``).
         _rollback_snapshot(plan, snapshot)
         raise
     finally:
