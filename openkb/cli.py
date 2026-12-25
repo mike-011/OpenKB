@@ -1481,6 +1481,12 @@ def init(model, language):
         hide_input=True,
         show_default=False,
     ).strip()
+    if api_key and not _stdin_is_tty():
+        # A script may have meant the line as a model name (#648). Never print it.
+        click.echo(
+            "The line read for the key question was taken as the LLM API key. "
+            "Set the model and the language with --model and --language."
+        )
     if language is None and _stdin_is_tty():
         language = _coerce_language(
             click.prompt(
