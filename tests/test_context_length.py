@@ -16,16 +16,15 @@ from openkb.agent import compiler
 from openkb.agent.linter import build_lint_agent
 from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.cli import _setup_llm_key
-from openkb.config import LlmCredentialBundle, resolve_credential_bundle, resolve_model_settings
+from openkb.config import LlmCredentialBundle, resolve_credential_bundle
 from openkb.context_length import (
     MIN_CONTEXT_LENGTH,
-    context_params,
+    context_guard,
     ensure_fits,
     get_context_length,
     resolve_context_length,
     set_context_length,
 )
-from openkb.indexer import _build_index_config
 
 OLLAMA = "ollama_chat/some-local-model"
 OTHER = "openai/some-local-model"
@@ -58,22 +57,16 @@ def test_unset_is_silent_and_changes_nothing(caplog):
     assert resolve_context_length({}) is None
     assert resolve_context_length({"context_length": None}) is None
     assert not caplog.records
-    assert context_params(OLLAMA) == {}
+    assert context_guard(OLLAMA) is None
     ensure_fits(OLLAMA, [{"role": "user", "content": "word " * 50_000}])
-
-
-def test_only_ollama_is_told_the_length():
-    set_context_length(65536)
-    assert context_params(OLLAMA) == {"num_ctx": 65536}
-    assert context_params(OTHER) == {}
-    assert resolve_model_settings(OLLAMA)["extra_args"] == {"num_ctx": 65536}
-    assert resolve_model_settings(OTHER)["extra_args"] is None
 
 
 def test_a_rest_request_uses_its_own_value_and_not_the_process_one():
     set_context_length(65536)
-    assert context_params(OLLAMA, LlmCredentialBundle(context_length=131072)) == {"num_ctx": 131072}
-    assert context_params(OLLAMA, LlmCredentialBundle()) == {}
+    assert get_context_length() == 65536
+    assert get_context_length(LlmCredentialBundle(context_length=131072)) == 131072
+    assert get_context_length(LlmCredentialBundle()) is None
+    assert context_guard(OLLAMA, LlmCredentialBundle()) is None
 
 
 def test_the_config_reaches_the_cli_and_the_bundle(kb_dir, monkeypatch):
@@ -85,12 +78,6 @@ def test_the_config_reaches_the_cli_and_the_bundle(kb_dir, monkeypatch):
     _configure(kb_dir)
     _setup_llm_key(kb_dir)
     assert get_context_length() is None
-
-
-def test_pageindex_is_told_the_length():
-    bundle = LlmCredentialBundle(context_length=65536)
-    assert _build_index_config({"model": OLLAMA}, bundle).llm_params == {"num_ctx": 65536}
-    assert _build_index_config({"model": OTHER}, bundle).llm_params is None
 
 
 def test_a_request_that_cannot_fit_is_not_sent():
@@ -148,19 +135,57 @@ def ollama():
     server.server_close()
 
 
+def _agents(root, bundle):
+    return (
+        build_query_agent(str(root), OLLAMA, bundle=bundle),
+        build_lint_agent(str(root), OLLAMA, bundle=bundle),
+    )
+
+
 @pytest.mark.parametrize("length", [65536, None])
 @pytest.mark.asyncio
-async def test_ollama_receives_the_length_over_the_wire(ollama, tmp_path, length, monkeypatch):
+async def test_the_length_is_never_sent_to_the_server(ollama, tmp_path, length, monkeypatch):
     url, received = ollama
-    # ollama_adapter sets this for real runs; it must not drop num_ctx.
-    monkeypatch.setattr(litellm, "drop_params", True)
+    monkeypatch.setattr(litellm, "drop_params", True)  # as ollama_adapter does
     bundle = LlmCredentialBundle(base_url=url, context_length=length)
     compiler._llm_call(OLLAMA, MESSAGES, "summary", bundle=bundle)
     await compiler._llm_call_async(OLLAMA, MESSAGES, "concept", bundle=bundle)
     config = build_run_config_from_bundle(OLLAMA, bundle)
-    for agent in (
-        build_query_agent(str(tmp_path), OLLAMA, bundle=bundle),
-        build_lint_agent(str(tmp_path), OLLAMA, bundle=bundle),
-    ):
+    for agent in _agents(tmp_path, bundle):
         await Runner.run(agent, "hello", run_config=config)
-    assert [body.get("options", {}).get("num_ctx") for body in received] == [length] * 4
+    assert len(received) == 4
+    assert "num_ctx" not in json.dumps(received)
+    assert "65536" not in json.dumps(received)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.asyncio
+async def test_a_question_or_chat_that_is_too_long_is_not_sent(
+    ollama, tmp_path, streamed, monkeypatch
+):
+    url, received = ollama
+    monkeypatch.setattr(litellm, "drop_params", True)
+    bundle = LlmCredentialBundle(base_url=url, context_length=MIN_CONTEXT_LENGTH)
+    config = build_run_config_from_bundle(OLLAMA, bundle)
+    history = [
+        {"role": "user", "content": "word " * 20_000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "and now?"},
+    ]
+    for agent in _agents(tmp_path, bundle):
+        with pytest.raises(litellm.ContextWindowExceededError, match="start a new chat"):
+            if streamed:
+                async for _ in Runner.run_streamed(
+                    agent, history, run_config=config
+                ).stream_events():
+                    pass
+            else:
+                await Runner.run(agent, history, run_config=config)
+    assert received == []
+
+
+@pytest.mark.asyncio
+async def test_an_embedded_image_does_not_count_as_text():
+    guard = context_guard(OLLAMA, LlmCredentialBundle(context_length=MIN_CONTEXT_LENGTH))
+    image = {"type": "input_image", "image_url": "data:image/png;base64," + "A1b2" * 50_000}
+    await guard.on_llm_start(None, None, "Answer.", [{"role": "user", "content": [image]}])

@@ -40,7 +40,6 @@ from openkb.config import (
     resolve_entity_types,
 )
 from openkb.context_length import (
-    context_params,
     ensure_fits,
     limit_text,
     resolve_context_length,
@@ -621,7 +620,6 @@ def _llm_call(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
-    kwargs = {**context_params(model, bundle), **kwargs}
     ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
@@ -756,7 +754,6 @@ async def _llm_call_async(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
-    kwargs = {**context_params(model, bundle), **kwargs}
     ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)

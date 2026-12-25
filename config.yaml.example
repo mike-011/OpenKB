@@ -2,13 +2,12 @@ model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
 language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
-# Optional: how many tokens your model server accepts in one request. Set it for
-# local models: OpenKB cannot find it out by itself. There is no upper limit.
-#   - A document that cannot fit is not sent; the message names this option.
-#   - Ollama is told to use exactly this length. Without it Ollama uses its own
-#     default and silently cuts off what does not fit. Mind the GPU memory.
-#   - Other servers (vLLM, llama.cpp, LM Studio, Ollama through /v1) fix the
-#     length when they start. Set the same number here; it is only a limit.
+# Optional: how many tokens OpenKB may send to the model in one request. Set the
+# same length here as on your model server, or a smaller one. This is a limit
+# inside OpenKB only: it is never sent to the server and changes nothing there.
+# Longer documents, questions and chats are refused with a message that names
+# this option. At least 8192, no upper limit. Omit it for no limit; most cloud
+# models do not need it. Tokens are estimated, so leave a little room.
 # context_length: 65536
 
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and

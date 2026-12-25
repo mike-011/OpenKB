@@ -39,7 +39,6 @@ def _production_index_config() -> IndexConfig:
         base_url=None,
         extra_headers=None,
         timeout=None,
-        context_length=None,
     )
     return _build_index_config({"concurrency": 2}, bundle)
 

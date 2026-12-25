@@ -104,7 +104,6 @@ class _FakeBundle:
         self.base_url = base_url
         self.extra_headers = extra_headers or {}
         self.timeout = timeout
-        self.context_length = None
 
 
 class TestBuildIndexConfigLlmParams:

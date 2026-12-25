@@ -9,7 +9,7 @@ from agents.model_settings import ModelSettings
 
 from openkb.agent.tools import list_wiki_files, read_wiki_file
 from openkb.config import LlmCredentialBundle, resolve_model_settings
-from openkb.context_length import llm_extra_args
+from openkb.context_length import context_guard
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
@@ -89,13 +89,14 @@ def build_lint_agent(
                 bundle.parallel_tool_calls if bundle.parallel_tool_calls_explicit else None
             ),
             "extra_headers": bundle.extra_headers or None,
-            "extra_args": llm_extra_args(model, bundle),
+            "extra_args": {"timeout": bundle.timeout} if bundle.timeout is not None else None,
         }
     else:
-        model_settings = resolve_model_settings(model, default_parallel_tool_calls=None)
+        model_settings = resolve_model_settings(default_parallel_tool_calls=None)
 
     return Agent(
         name="wiki-linter",
+        hooks=context_guard(model, bundle),
         instructions=instructions,
         tools=[list_files, read_file],
         model=f"litellm/{model}",

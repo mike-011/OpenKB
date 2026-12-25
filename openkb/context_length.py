@@ -1,19 +1,17 @@
-"""The ``context_length:`` option: how many tokens the model server accepts.
+"""The ``context_length:`` option: how much OpenKB may send in one request.
 
-Providers rarely report it, and LiteLLM's model table does not know most local
-models, so the administrator states it. OpenKB then refuses a request that
-cannot fit before sending it, and asks Ollama for exactly this length. Without
-it Ollama uses its own default and silently cuts off what does not fit.
+A limit inside OpenKB only. It is never sent to the model server: the
+administrator sets the length there and writes the same number, or a smaller
+one, here. A request that would be longer is refused before it is sent.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Iterator
 
 import litellm
-
-from openkb.config import get_timeout
+from agents import AgentHooks
 
 logger = logging.getLogger(__name__)
 
@@ -54,46 +52,59 @@ def get_context_length(bundle=None) -> int | None:
     return bundle.context_length if bundle is not None else _runtime_context_length
 
 
-def context_params(model: str, bundle=None) -> dict[str, int]:
-    """Request parameters that set the context length.
-
-    Only Ollama lets the client choose it. Other servers fix it when they
-    start, and some reject the unknown parameter.
-    """
-    from openkb.agent.ollama_adapter import is_ollama_backend
-
-    length = get_context_length(bundle)
-    return {"num_ctx": length} if length is not None and is_ollama_backend(model) else {}
+def limit_text(length: int) -> str:
+    """Name the limit and where to change it."""
+    return f"context_length {length} in config.yaml"
 
 
-def llm_extra_args(model: str, bundle=None) -> dict[str, Any] | None:
-    """Agents-SDK ``ModelSettings.extra_args``: the timeout and the context length."""
-    timeout = bundle.timeout if bundle is not None else get_timeout()
-    args: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
-    return {**args, **context_params(model, bundle)} or None
-
-
-def ensure_fits(model: str, messages: list[dict], bundle=None) -> None:
-    """Raise ``ContextWindowExceededError`` when *messages* cannot fit.
-
-    Does nothing unless ``context_length`` is set. The token count is an
-    estimate: the model's own tokenizer is usually not available here.
-    """
-    length = get_context_length(bundle)
-    if length is None:
-        return
-    tokens = litellm.token_counter(model=model, messages=messages)
+def _refuse_if_longer(tokens: int, length: int, model: str, advice: str = "") -> None:
     if tokens > length:
         raise litellm.ContextWindowExceededError(
-            message=f"about {tokens} tokens > {limit_text(length)}",
+            message=f"about {tokens} tokens > {limit_text(length)}{advice}",
             model=model,
             llm_provider="",
         )
 
 
-def limit_text(length: int) -> str:
-    """Name the limit and where to change it."""
-    return (
-        f"context_length {length} in config.yaml "
-        "(raise it if your model server was started with more)"
-    )
+def ensure_fits(model: str, messages: list[dict], bundle=None) -> None:
+    """Raise ``ContextWindowExceededError`` when *messages* are too long.
+
+    Does nothing unless ``context_length`` is set. The token count is an
+    estimate: the model's own tokenizer is usually not available here.
+    """
+    length = get_context_length(bundle)
+    if length is not None:
+        _refuse_if_longer(litellm.token_counter(model=model, messages=messages), length, model)
+
+
+def _texts(value: Any) -> Iterator[str]:
+    """Every string in agent input items, except embedded images."""
+    if isinstance(value, str):
+        if not value.startswith("data:"):
+            yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _texts(item)
+
+
+class _ContextGuard(AgentHooks):
+    """Checks every request of an agent: question, history and pages read."""
+
+    def __init__(self, model: str, length: int) -> None:
+        self.model = model
+        self.length = length
+
+    async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
+        text = "\n".join(_texts([system_prompt or "", input_items]))
+        tokens = litellm.token_counter(model=self.model, text=text)
+        advice = "; ask a narrower question or start a new chat"
+        _refuse_if_longer(tokens, self.length, self.model, advice)
+
+
+def context_guard(model: str, bundle=None) -> AgentHooks | None:
+    """Agent hooks that enforce ``context_length``; ``None`` when it is unset."""
+    length = get_context_length(bundle)
+    return None if length is None else _ContextGuard(model, length)
