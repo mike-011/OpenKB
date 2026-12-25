@@ -95,19 +95,38 @@ def test_valid_entity_type_does_not_raise_on_other_shapes():
 
 
 def test_names_with_the_same_file_name_get_distinct_names():
-    update = [{"name": "C", "title": "C"}]
-    create = [{"name": "C++", "title": "C++"}, {"name": "C#"}, {"name": "c"}, {"name": "go"}]
+    update = [{"name": "A-B", "title": "A-B"}]
+    create = [{"name": "A/B", "title": "A/B"}, {"name": "A B"}, {"name": "a-b"}, {"name": "go"}]
 
     compiler._distinct_file_names([update, create])
 
-    assert update == [{"name": "C", "title": "C"}]
-    # "c" is another file on Linux; it is not a repeat of "C".
+    assert update == [{"name": "A-B", "title": "A-B"}]
+    # "a-b" is another file on Linux; it is not a repeat of "A-B".
     assert create == [
-        {"name": "C-2", "title": "C++"},
-        {"name": "C-3", "title": "C#"},
-        {"name": "c"},
+        {"name": "A-B-2", "title": "A/B"},
+        {"name": "A-B-3", "title": "A B"},
+        {"name": "a-b"},
         {"name": "go"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("name", "file_name"),
+    [
+        ("C++", "Cpp"),
+        ("c++", "cpp"),
+        ("C#", "Csharp"),
+        ("F#", "Fsharp"),
+        ("C", "C"),
+        ("Google+", "Googleplus"),
+        ("g++ compiler", "gpp-compiler"),
+        ("#1 priority", "1-priority"),
+        ("A + B", "A---B"),
+        ("attention", "attention"),
+    ],
+)
+def test_signs_that_belong_to_a_name_stay_readable(name, file_name):
+    assert compiler._sanitize_concept_name(name) == file_name
 
 
 def test_a_repeated_name_is_dropped():
@@ -156,5 +175,6 @@ def test_compile_writes_both_pages_and_an_entity_with_a_list_type(tmp_path, monk
     outcome = asyncio.run(compiler.compile_short_doc("doc", source, kb_dir, "fake/m"))
 
     assert outcome is not None and outcome.complete
-    assert sorted(p.name for p in (kb_dir / "wiki" / "concepts").iterdir()) == ["C-2.md", "C.md"]
+    pages = sorted(p.name for p in (kb_dir / "wiki" / "concepts").iterdir())
+    assert pages == ["Cpp.md", "Csharp.md"]
     assert 'type: "Organization"' in (kb_dir / "wiki" / "entities" / "acme.md").read_text("utf-8")

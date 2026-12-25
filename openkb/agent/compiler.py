@@ -1081,9 +1081,11 @@ def _valid_entity_type(obj: dict | None, valid_types: frozenset) -> str | None:
 def _distinct_file_names(groups: list[list[dict]]) -> None:
     """Give plan items that would share a page file distinct names (#612).
 
-    ``C++`` and ``C#`` both sanitize to ``C``; the second page would overwrite
-    the first. An item whose file name is taken gets ``-2``, ``-3``, … at its
-    name (its title is kept); a plain repeat of the same name is dropped.
+    ``A/B`` and ``A B`` both sanitize to ``A-B``; the second page would
+    overwrite the first. An item whose file name is taken gets ``-2``, ``-3``,
+    … at its name (its title is kept); a plain repeat of the same name is
+    dropped. This is the last resort: the usual cases (``C++``, ``C#``) get
+    readable names in ``_sanitize_concept_name``.
     """
     taken: dict[str, str] = {}
     for group in groups:
@@ -1400,11 +1402,17 @@ _SAFE_NAME_RE = re.compile(r"[^\w\-]")
 # A file name may have 255 bytes on the usual file systems. The page adds
 # ".md", and an atomic write adds a prefix and a suffix of its own.
 _MAX_NAME_BYTES = 200
+# "++", "+" and "#" directly after a letter or digit are part of the name.
+_SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)")
+_SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
 
 
 def _sanitize_concept_name(name: str) -> str:
     """Sanitize a concept name for safe use as a filename."""
     name = unicodedata.normalize("NFKC", name)
+    # Names that differ only in these signs must not share a file (#612):
+    # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
+    name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
     sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
     if len(sanitized.encode("utf-8")) > _MAX_NAME_BYTES:
         # Cut at a character, not in the middle of one (#612).
