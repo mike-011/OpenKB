@@ -2114,7 +2114,8 @@ def test_page_endpoint_returns_content(monkeypatch, kb_dir):
     response = client.post("/api/v1/page", json={"kb": kb, "path": "concepts/a"}, headers=_auth())
 
     assert response.status_code == 200
-    assert response.json() == {"path": "concepts/a", "content": "# A\n\nHello."}
+    body = response.json()
+    assert (body["path"], body["content"]) == ("concepts/a", "# A\n\nHello.")
 
 
 def test_page_endpoint_404_on_missing_page(monkeypatch, kb_dir):
@@ -3379,6 +3380,28 @@ def test_edit_page_preserves_frontmatter_and_demotes_dead_links(monkeypatch, kb_
     assert "Edited, links [[concepts/bar]]" in saved  # good link kept
     assert "[[concepts/ghost]]" not in saved  # dead link demoted to text
     assert "Original body." not in saved  # body replaced
+
+
+def test_edit_page_refuses_when_the_page_has_changed(monkeypatch, kb_dir):
+    """(#579) A save must not overwrite a version the user has never seen."""
+    page = kb_dir / "wiki" / "concepts" / "foo.md"
+    page.write_text("---\ntype: Concept\n---\nold\n", encoding="utf-8")
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    ref = {"kb": kb, "path": "concepts/foo"}
+    version = client.post("/api/v1/page", json=ref, headers=_auth()).json()["version"]
+    edit = {**ref, "content": "mine\n", "version": version}
+
+    page.write_text("---\ntype: Concept\n---\nnewer\n", encoding="utf-8")
+    r = client.put("/api/v1/page", json=edit, headers=_auth())
+    assert r.status_code == 409
+    assert "newer" in page.read_text(encoding="utf-8")
+
+    # Only the frontmatter is different: it is kept, so the edit is safe.
+    page.write_text("---\ntype: Concept\nsources: [a, b]\n---\nold\n", encoding="utf-8")
+    r = client.put("/api/v1/page", json=edit, headers=_auth())
+    assert r.status_code == 200, r.text
+    assert page.read_text(encoding="utf-8") == "---\ntype: Concept\nsources: [a, b]\n---\nmine\n"
 
 
 def test_edit_page_not_found_returns_404(monkeypatch, kb_dir):
