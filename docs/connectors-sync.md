@@ -20,7 +20,8 @@ removed` counters.
      the registry already had that identity, `skipped` when `add` dedups
      (identical content already in the KB);
    - a failed or *partial* compile is counted `failed` and is retried on the
-     next sync — its version is deliberately not pinned;
+     next sync — it is recorded without a version, so a remote deletion before
+     that still removes its document;
    - objects with unsupported extensions are counted `skipped`.
 3. **Propagate deletions.** An identity that the last completed sync
    recorded and the listing no longer shows is removed through the regular
