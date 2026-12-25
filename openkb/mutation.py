@@ -217,17 +217,21 @@ class MutationSnapshot:
                 else:
                     shutil.rmtree(target, ignore_errors=True)  # new dir, no backup
                 continue
-            # Non-hardlinked (file, or copied dir): unconditional remove + restore.
-            if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
-            else:
-                target.unlink(missing_ok=True)
+            # Non-hardlinked (file, or copied dir). The live path is replaced
+            # only once the restored copy is complete (#605): a copy that
+            # fails must not leave an empty place where the content was.
             if backup is None:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    target.unlink(missing_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             if backup.is_dir():
-                shutil.copytree(backup, target)
+                _restore_dir_by_swap(backup, target)
             else:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
                 _copy_file_atomic(backup, target)
         self.write_journal("rolled_back")
 
@@ -255,6 +259,33 @@ class MutationSnapshot:
             logger.warning("Mutation journal cleanup failed: %s", exc)
             return exc
         return None
+
+
+def _restore_dir_by_swap(backup: Path, target: Path) -> None:
+    """Replace ``target`` with a copy of ``backup``, complete or not at all.
+
+    The copy is built next to ``target`` and renamed into place. If the copy
+    fails (a full disk), ``target`` is left as it was. Leftovers of an earlier
+    try that was stopped are removed first.
+    """
+    for stale in target.parent.glob(f".{target.name}.restore-*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    tag = uuid.uuid4().hex[:8]
+    fresh = target.with_name(f".{target.name}.restore-new-{tag}")
+    try:
+        shutil.copytree(backup, fresh)
+    except BaseException:
+        shutil.rmtree(fresh, ignore_errors=True)
+        raise
+    if target.is_dir() and not target.is_symlink():
+        old = target.with_name(f".{target.name}.restore-old-{tag}")
+        os.replace(target, old)
+        os.replace(fresh, target)
+        shutil.rmtree(old, ignore_errors=True)
+    else:
+        target.unlink(missing_ok=True)
+        os.replace(fresh, target)
+    _fsync_directory(target.parent)
 
 
 def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
@@ -428,11 +459,16 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
             # loudly so it can't leak forever re-doing the same failing rollback.
             snapshot.attempts += 1
             if snapshot.attempts >= MAX_ROLLBACK_ATTEMPTS:
-                snapshot.discard()
+                # Stop trying, but never delete the backup (#605): it may be
+                # the only copy of what the rollback could not restore. The
+                # journal is renamed so that no later command picks it up.
+                kept = journal_path.with_suffix(".gave-up")
+                os.replace(journal_path, kept)
                 messages.append(
                     f"GAVE UP on {snapshot.operation} journal {journal_path.name} after "
                     f"{snapshot.attempts} failed rollback(s): {type(exc).__name__}: {exc}. "
-                    f"The KB may be in a partially-rolled-back state — manual review needed."
+                    f"The KB may be in a partially-rolled-back state — manual review needed. "
+                    f"The backup is kept in {snapshot.backup_dir}, the journal as {kept}."
                 )
             else:
                 snapshot.write_journal("active")  # persist incremented attempts
