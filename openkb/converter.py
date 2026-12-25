@@ -49,6 +49,7 @@ def _registry_path(path: Path, kb_dir: Path) -> str:
 _WORD_CHAR_RE = re.compile(r"\w")
 _SUFFIX_LEN = 8
 _MAX_STEM_LEN = 40
+_JOINERS = "\u200c\u200d"  # zero-width non-joiner and joiner
 
 
 def _hyphenate_unsafe(text: str) -> str:
@@ -57,10 +58,18 @@ def _hyphenate_unsafe(text: str) -> str:
     ``\\w`` does not match combining marks, so the vowel signs of Hindi, Tamil
     and similar scripts are kept here (#631). A mark is kept only after a kept
     letter or digit: the variation selector of an emoji goes with the emoji.
+
+    A zero-width joiner or non-joiner never becomes a hyphen. It stays between
+    two letters, where Persian and Sinhala need it (#643), and is removed
+    anywhere else.
     """
     chars: list[str] = []
     in_word = False
-    for char in text:
+    for index, char in enumerate(text):
+        if char in _JOINERS:
+            if in_word and _WORD_CHAR_RE.match(text, index + 1):
+                chars.append(char)
+            continue
         in_word = bool(_WORD_CHAR_RE.match(char)) or (
             in_word and unicodedata.category(char) in ("Mn", "Mc")
         )
@@ -81,7 +90,7 @@ def _sanitize_stem(stem: str) -> str:
     cleaned = _hyphenate_unsafe(normalized).strip("-") or "document"
     if len(cleaned) > _MAX_STEM_LEN:
         digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
-        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-')}-{digest}"
+        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-' + _JOINERS)}-{digest}"
     return cleaned
 
 
