@@ -21,10 +21,11 @@ chrome into the LLM and produce noisy summaries.
 from __future__ import annotations
 
 import re
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import click
 
@@ -39,6 +40,27 @@ _MAX_FILENAME_STEM = 80
 def looks_like_url(s: str) -> bool:
     """Cheap check used by ``openkb add`` to branch into URL ingest."""
     return s.startswith(("http://", "https://"))
+
+
+def _ascii_url(url: str) -> str:
+    """Return ``url`` in ASCII, the only thing ``urllib`` accepts (#632).
+
+    A non-Latin host name gets its IDNA form (``xn--…``). Other characters are
+    percent-encoded. ``%`` is printable ASCII and stays, so a link that is
+    already encoded is not encoded twice.
+    """
+    url = url.strip()
+    host = urlparse(url).netloc
+    if not host.isascii():
+        # Not the "idna" codec: it turns "ß" into "ss", which is another name.
+        labels = unicodedata.normalize("NFKC", host).lower().replace("\u3002", ".")
+        ascii_host = re.sub(
+            r"[^.:@]+",
+            lambda m: m[0] if m[0].isascii() else "xn--" + m[0].encode("punycode").decode(),
+            labels,
+        )
+        url = url.replace(host, ascii_host, 1)
+    return re.sub(r"[^!-~]+", lambda m: quote(m[0]), url)
 
 
 def _sniff_content_type(head: bytes, declared: str) -> str:
@@ -232,11 +254,13 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
 
     click.echo(f"Downloading: {url}")
 
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": _USER_AGENT, "Accept": "*/*"},
-    )
     try:
+        # Every later step, trafilatura included, must use this same address.
+        url = _ascii_url(url)
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": _USER_AGENT, "Accept": "*/*"},
+        )
         response = urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS)
     except urllib.error.HTTPError as exc:
         click.echo(f"  [ERROR] HTTP {exc.code} {exc.reason}", err=True)
