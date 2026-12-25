@@ -37,6 +37,7 @@ from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
+    _is_registered_raw_artifact,
     initialize_kb,
     iter_recompile,
     run_remove_for_api,
@@ -376,8 +377,13 @@ async def _add_saved_file(
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
     if item.status == "skipped":
-        saved_path.unlink(missing_ok=True)
-        item.saved_path = None
+        # A running watch may have added this very file first (#574): then it is
+        # the original of the document, not a spare copy.
+        if _is_registered_raw_artifact(saved_path, kb_dir):
+            item.saved_path = str(saved_path)
+        else:
+            saved_path.unlink(missing_ok=True)
+            item.saved_path = None
     return item
 
 

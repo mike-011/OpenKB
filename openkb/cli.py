@@ -1080,7 +1080,8 @@ def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult
     lock and handles cloud import / registry dedup) so the API and CLI share a
     single ingest code path. Maps the ``Literal`` status to a message-bearing
     ``AddFileResult``; on ``skipped`` the caller (api._add_saved_file) deletes
-    the freshly uploaded raw copy to avoid orphaning it.
+    the freshly uploaded raw copy to avoid orphaning it, unless a running watch
+    has registered that file as the document's original.
     """
     status_str = add_single_file(file_path, kb_dir, bundle=bundle)
     if status_str == "skipped":
