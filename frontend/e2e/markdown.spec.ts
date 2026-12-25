@@ -70,7 +70,7 @@ test("__bold__ and escaped characters", async ({ page }) => {
 
 test("a link to another wiki file opens that page", async ({ page }) => {
   const main = await show(page, "See [other](concepts/vectorless-retrieval-algorithm-notes.md).");
-  await main.getByRole("button", { name: "other" }).click();
+  await main.getByRole("button", { name: "other", exact: true }).click();
   await expect(
     main.getByRole("heading", { name: "Vectorless retrieval algorithm notes" }),
   ).toBeVisible();
@@ -82,9 +82,9 @@ test("a link is resolved from the folder of the page", async ({ page }) => {
   FIXTURE_PAGES[key] = "# Start page\n\n[back](../index.md)";
   try {
     const main = await show(page, `[go](${key}.md)`);
-    await main.getByRole("button", { name: "go" }).click();
-    await main.getByRole("button", { name: "back" }).click();
-    await expect(main.getByRole("button", { name: "go" })).toBeVisible();
+    await main.getByRole("button", { name: "go", exact: true }).click();
+    await main.getByRole("button", { name: "back", exact: true }).click();
+    await expect(main.getByRole("button", { name: "go", exact: true })).toBeVisible();
   } finally {
     FIXTURE_PAGES[key] = concept;
   }
@@ -127,5 +127,5 @@ test("one page with all forms", async ({ page }) => {
   await expect(main.locator("hr")).toHaveCount(1);
   await expect(main.locator("ul ul li")).toHaveText("nested");
   await expect(main.locator("table td")).toHaveCount(2);
-  await expect(main.getByRole("button", { name: "file" })).toBeVisible();
+  await expect(main.getByRole("button", { name: "file", exact: true })).toBeVisible();
 });
