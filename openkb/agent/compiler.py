@@ -942,6 +942,32 @@ def _parse_page_json(text: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+# Answers about the task instead of a description, lower case, no final dot.
+_NOT_A_DESCRIPTION = frozenset(
+    {
+        "n/a",
+        "no change",
+        "no change from previous output",
+        "no changes",
+        "no description",
+        "none",
+        "not applicable",
+        "null",
+        "same as before",
+        "same as previous",
+        "unchanged",
+    }
+)
+
+
+def _clean_description(value: object) -> str:
+    """Return a model's description as one line, or "" if it is not one."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    return "" if text.lower().strip(".!()[]") in _NOT_A_DESCRIPTION else text
+
+
 def _page_fields(raw: str) -> tuple[str, str, dict | None]:
     """Map a page LLM response to ``(brief, content, obj)``.
 
@@ -963,7 +989,7 @@ def _page_fields(raw: str) -> tuple[str, str, dict | None]:
         return "", raw, None
     if obj is None:
         return "", "", None
-    return obj.get("description", ""), (obj.get("content") or ""), obj
+    return _clean_description(obj.get("description")), (obj.get("content") or ""), obj
 
 
 def _filter_concept_items(items: list, label: str) -> list[dict]:
@@ -2876,7 +2902,7 @@ async def compile_short_doc(
     except (json.JSONDecodeError, ValueError):
         summary_parsed = None
     if summary_parsed is not None:
-        doc_brief = summary_parsed.get("description", "")
+        doc_brief = _clean_description(summary_parsed.get("description"))
         summary = summary_parsed.get("content", summary_raw)
     else:
         doc_brief = ""
