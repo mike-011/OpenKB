@@ -163,15 +163,12 @@ export interface RemoveResult {
 /**
  * Remove one document from a KB via `POST /api/v1/remove`.
  *
- * `identifier` is resolved by the backend (`_resolve_doc_identifier`) against
- * the original filename first (`metadata['name']`), then the slug
- * (`doc_name`), then a case-insensitive substring — so passing a document's
- * exact original `name` gives a deterministic single hit. A 404 means no
- * match; a 409 means the identifier matched multiple documents. Both surface
- * as an `ApiError` from `apiFetch`.
+ * `hash` is the one from `/list`. A name would not do: the backend falls back to
+ * a match by a part of the name, and two documents can have the same name. A 404
+ * (`ApiError`) means the document is already gone.
  */
-export function removeDocument(kb: string, identifier: string): Promise<RemoveResult> {
-  return apiFetch<RemoveResult>("/api/v1/remove", { body: { kb, identifier } })
+export function removeDocument(kb: string, hash: string): Promise<RemoveResult> {
+  return apiFetch<RemoveResult>("/api/v1/remove", { body: { kb, identifier: hash } })
 }
 
 export function watchStart(kb: string, debounce?: number): Promise<WatchStatus> {

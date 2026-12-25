@@ -178,6 +178,8 @@ class LintResponse(BaseModel):
 
 class RemoveRequest(BaseModel):
     kb: str = Field(..., min_length=1)
+    # The `hash` from /list names exactly one document. A file name also works,
+    # but falls back to a match by a part of the name.
     identifier: str = Field(..., min_length=1)
     keep_raw: bool = False
     keep_empty: bool = False
