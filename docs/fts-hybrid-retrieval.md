@@ -20,8 +20,7 @@ flash-tier cloud models. The agent's tool set is now
   cannot break the expression), and punctuated terms (`gpt-4`, `v0.5.1`,
   `foo.py`) match as adjacency phrases.
 - A word of six letters or more is searched without its last two letters, so
-  other endings are found too (`администратора` finds `администратор`,
-  `serwerów` finds `serwera`). Names with digits or underscores stay whole.
+  other endings are found too (`serwerów` finds `serwera`). Names with digits or underscores stay whole.
   Measured on 461 labelled Ukrainian questions over 41 documents: the right
   document is first for 86 % instead of 75 %, the right page is among the first
   five for 69 % instead of 61 %.
