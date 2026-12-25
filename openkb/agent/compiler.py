@@ -1540,16 +1540,15 @@ def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
     fm_prefix = fm_block[: -len(closing)]
     fm_lines = fm_prefix.split("\n")
 
-    for i, line in enumerate(fm_lines):
-        if not line.lstrip().startswith("sources:"):
-            continue
-        items = _parse_yaml_list_value(line)
-        if items is None:
+    if any(line.lstrip().startswith("sources:") for line in fm_lines):
+        found = frontmatter.find_list(fm_lines, "sources")
+        if found is None:
             return text
+        start, end, items = found
         if source_file in items:
             return text
         items.insert(0, source_file)
-        fm_lines[i] = _yaml_list_line("sources", items)
+        fm_lines[start:end] = [_yaml_list_line("sources", items)]
         return "\n".join(fm_lines) + closing + body
 
     fm_lines.insert(1, _yaml_list_line("sources", [source_file]))
@@ -1581,19 +1580,15 @@ def _remove_source_from_frontmatter(text: str, source_file: str) -> tuple[str, b
     fm_prefix = fm_block[: -len(closing)]
     fm_lines = fm_prefix.split("\n")
 
-    for i, line in enumerate(fm_lines):
-        if not line.lstrip().startswith("sources:"):
-            continue
-        items = _parse_yaml_list_value(line)
-        if items is None:
-            return text, False
-        if source_file not in items:
-            return text, False
-        items.remove(source_file)
-        fm_lines[i] = _yaml_list_line("sources", items)
-        return "\n".join(fm_lines) + closing + body, len(items) == 0
-
-    return text, False
+    found = frontmatter.find_list(fm_lines, "sources")
+    if found is None:
+        return text, False
+    start, end, items = found
+    if source_file not in items:
+        return text, False
+    items.remove(source_file)
+    fm_lines[start:end] = [_yaml_list_line("sources", items)]
+    return "\n".join(fm_lines) + closing + body, len(items) == 0
 
 
 def _add_related_link(

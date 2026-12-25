@@ -53,6 +53,44 @@ def parse_list_value(line: str) -> list[str] | None:
     return [str(x) for x in parsed]
 
 
+def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | None:
+    """Find the list ``key`` in frontmatter lines: ``(start, end, items)``.
+
+    ``fm_lines[start:end]`` are the lines that hold the list, so a caller can
+    replace them with one :func:`list_line`. Both YAML forms are read (#611):
+    ``key: ["a", "b"]`` on one line, and the form over several lines that
+    editors such as Obsidian write::
+
+        key:
+          - a
+          - b
+
+    Returns ``None`` when there is no ``key:`` line or its value is not a list.
+    """
+    for start, line in enumerate(fm_lines):
+        if not line.lstrip().startswith(f"{key}:"):
+            continue
+        end = start + 1
+        if line.partition(":")[2].strip():
+            items = parse_list_value(line)
+            return None if items is None else (start, end, items)
+        while end < len(fm_lines) and fm_lines[end].lstrip().startswith("- "):
+            end += 1
+        if end == start + 1:
+            return None
+        return start, end, [_scalar(entry.lstrip()[2:]) for entry in fm_lines[start + 1 : end]]
+    return None
+
+
+def _scalar(text: str) -> str:
+    """One YAML scalar as text (quotes removed); the raw text if it is not one."""
+    try:
+        value = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return text.strip()
+    return text.strip() if isinstance(value, (list, dict)) or value is None else str(value)
+
+
 def split(text: str) -> tuple[str, str] | None:
     """Split ``text`` into ``(frontmatter_block, body)``.
 
