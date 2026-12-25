@@ -1314,10 +1314,7 @@ def _write_summary(
     wiki_dir: Path, doc_name: str, summary: str, doc_type: str = "short", description: str = ""
 ) -> None:
     """Write summary page with frontmatter."""
-    parts = frontmatter.split(summary)
-    if parts is not None:
-        _, summary = parts
-        summary = summary.lstrip("\n")
+    summary = frontmatter.strip_generated(summary)
     summaries_dir = wiki_dir / "summaries"
     summaries_dir.mkdir(parents=True, exist_ok=True)
     ext = "md" if doc_type == "short" else "json"
@@ -1357,11 +1354,63 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
 _SAFE_NAME_RE = re.compile(r"[^\w\-]")
 
 
+# A file name may have 255 bytes on the usual file systems. The page adds
+# ".md", and an atomic write adds a prefix and a suffix of its own.
+_MAX_NAME_BYTES = 200
+
+
 def _sanitize_concept_name(name: str) -> str:
     """Sanitize a concept name for safe use as a filename."""
     name = unicodedata.normalize("NFKC", name)
     sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
+    if len(sanitized.encode("utf-8")) > _MAX_NAME_BYTES:
+        # Cut at a character, not in the middle of one (#612).
+        cut = sanitized.encode("utf-8")[:_MAX_NAME_BYTES].decode("utf-8", errors="ignore")
+        sanitized = cut.strip("-")
     return sanitized or "unnamed-concept"
+
+
+def _valid_entity_type(obj: dict | None, valid_types: frozenset) -> str | None:
+    """The ``type`` of an entity answer if it is one of ``valid_types``.
+
+    A model may send a list or a number here; those are not hashable or not
+    text and must not raise (#612).
+    """
+    value = obj.get("type") if obj else None
+    return value if isinstance(value, str) and value in valid_types else None
+
+
+def _distinct_file_names(groups: list[list[dict]]) -> None:
+    """Give plan items that would share a page file distinct names (#612).
+
+    ``C++`` and ``C#`` both sanitize to ``C``; the second page would overwrite
+    the first. An item whose file name is taken gets ``-2``, ``-3``, … at its
+    name (its title is kept); a plain repeat of the same name is dropped.
+    """
+    taken: dict[str, str] = {}
+    for group in groups:
+        for item in list(group):
+            slug = _sanitize_concept_name(item["name"])
+            if slug not in taken:
+                taken[slug] = item["name"]
+                continue
+            if taken[slug].casefold() == item["name"].casefold():
+                # By identity: list.remove() would take the first equal dict.
+                group[:] = [other for other in group if other is not item]
+                continue
+            item.setdefault("title", item["name"])
+            n = 2
+            while f"{slug}-{n}" in taken:
+                n += 1
+            logger.warning(
+                "Plan names %r and %r lead to the same file name; the second becomes %s-%d",
+                taken[slug],
+                item["name"],
+                slug,
+                n,
+            )
+            taken[f"{slug}-{n}"] = item["name"]
+            item["name"] = f"{slug}-{n}"
 
 
 _yaml_kv_line = frontmatter.kv_line
@@ -1386,8 +1435,7 @@ def _write_concept(
         if source_file not in existing:
             existing = _prepend_source_to_frontmatter(existing, source_file)
         # Strip frontmatter from LLM content to avoid duplicate blocks
-        clean_parts = frontmatter.split(content)
-        clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+        clean = frontmatter.strip_generated(content)
         # Replace body with LLM rewrite (prompt asks for full rewrite, not delta)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
@@ -1427,9 +1475,7 @@ def _write_concept(
             existing = fm_block + body
         atomic_write_text(path, existing)
     else:
-        clean_parts = frontmatter.split(content)
-        if clean_parts is not None:
-            content = clean_parts[1].lstrip("\n")
+        content = frontmatter.strip_generated(content)
         fm_lines = [
             _yaml_kv_line("type", "Concept"),
             _yaml_list_line("sources", [source_file]),
@@ -1466,8 +1512,7 @@ def _write_entity(
         return
 
     # Strip any frontmatter the LLM body may carry.
-    clean_parts = frontmatter.split(content)
-    clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+    clean = frontmatter.strip_generated(content)
 
     def _build_entity_frontmatter(sources: list[str]) -> str:
         fm_lines = [_yaml_list_line("sources", sources)]
@@ -2172,6 +2217,9 @@ async def _compile_concepts(
         }
         entities_plan = _parse_entities_plan(parsed, valid_types)
 
+    _distinct_file_names([plan["update"], plan["create"]])
+    _distinct_file_names([entities_plan["update"], entities_plan["create"]])
+
     create_items = plan["create"]
     update_items = plan["update"]
     related_items = plan["related"]
@@ -2373,7 +2421,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2411,7 +2459,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2651,9 +2699,7 @@ async def _compile_concepts(
                 )
             candidate = rewrite_raw.strip()
             # Strip frontmatter if the model added one anyway.
-            cand_parts = frontmatter.split(candidate)
-            if cand_parts is not None:
-                candidate = cand_parts[1].lstrip("\n")
+            candidate = frontmatter.strip_generated(candidate)
             # Safety net: strip any wikilink the rewrite emitted that is
             # not in the whitelist.
             candidate, summary_ghosts = strip_ghost_wikilinks(candidate, known_targets)
