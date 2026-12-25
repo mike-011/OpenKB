@@ -322,6 +322,8 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 auto_delete_added_files: false   # Raw/ inbox hygiene: delete consumed files under raw/ after a fully successful add (real YAML bool only)
 ```
 
+**Local models:** set `context_length` (for example `65536`) to the number of tokens your model server accepts. OpenKB cannot find it out by itself. Documents that do not fit are then reported and not sent, and Ollama is told to use this length.
+
 The full settings reference — `entity_types`, OAuth providers (`chatgpt/*`, `github_copilot/*`), and LiteLLM tuning (timeouts for slow local runtimes like Ollama / LM Studio, `drop_params`, GitHub Copilot headers, install notes) — is in **[`examples/configuration/`](examples/configuration/)**.
 
 ### PageIndex Setup

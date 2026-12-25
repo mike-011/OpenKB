@@ -13,6 +13,7 @@ from pageindex import IndexConfig
 from pageindex import PageIndexClient as _PageIndexClient
 
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.context_length import context_params
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
@@ -187,7 +188,8 @@ def _build_index_config(config: dict[str, Any], bundle=None) -> IndexConfig:
     working against a pinned PageIndex that predates it (``IndexConfig``
     forbids unknown kwargs).
 
-    ``bundle``'s ``api_key``/``base_url``/``extra_headers``/``timeout`` (the
+    ``bundle``'s ``api_key``/``base_url``/``extra_headers``/``timeout`` and, for
+    Ollama, the configured context length (the
     same credentials ``compiler.py``'s own LLM calls use — see
     :func:`openkb.config.resolve_credential_bundle`) are forwarded as
     PageIndex's own per-call ``llm_params`` (see #219): without this,
@@ -221,6 +223,7 @@ def _build_index_config(config: dict[str, Any], bundle=None) -> IndexConfig:
                 "base_url": bundle.base_url,
                 "extra_headers": bundle.extra_headers,
                 "timeout": bundle.timeout,
+                **context_params(str(config.get("model", "")), bundle),
             }.items()
             if value or (key == "timeout" and value is not None)
         }

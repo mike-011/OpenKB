@@ -23,6 +23,7 @@ from openkb.agent.tools import (
     write_kb_file,
 )
 from openkb.config import LlmCredentialBundle, resolve_model_settings
+from openkb.context_length import llm_extra_args
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
@@ -276,10 +277,10 @@ def build_query_agent(
                 bundle.parallel_tool_calls if bundle.parallel_tool_calls_explicit else False
             ),
             "extra_headers": bundle.extra_headers or None,
-            "extra_args": {"timeout": bundle.timeout} if bundle.timeout is not None else None,
+            "extra_args": llm_extra_args(model, bundle),
         }
     else:
-        model_settings = resolve_model_settings()
+        model_settings = resolve_model_settings(model)
     if generation_params:
         model_settings = {**model_settings, "extra_body": generation_params}
 

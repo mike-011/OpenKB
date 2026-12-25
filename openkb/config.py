@@ -310,13 +310,6 @@ def get_timeout() -> float | None:
     return _runtime_timeout
 
 
-def get_timeout_extra_args() -> dict[str, float] | None:
-    """Timeout as Agents-SDK ``ModelSettings.extra_args`` (it has no ``timeout``
-    field), or ``None``. The LiteLLM provider forwards it to the completion call.
-    """
-    return {"timeout": _runtime_timeout} if _runtime_timeout is not None else None
-
-
 # Process-wide agent ``parallel_tool_calls`` as ``(value, was_explicit)``, set
 # from config by the CLI and read when building agents. ``(None, False)`` = not
 # configured, so each agent falls back to its own default (resolve_model_settings).
@@ -334,7 +327,9 @@ def get_parallel_tool_calls() -> tuple[bool | None, bool]:
     return _runtime_parallel_tool_calls
 
 
-def resolve_model_settings(*, default_parallel_tool_calls: bool | None = False) -> dict[str, Any]:
+def resolve_model_settings(
+    model: str = "", *, default_parallel_tool_calls: bool | None = False
+) -> dict[str, Any]:
     """Assemble the agents-SDK ``ModelSettings`` kwargs from the process-wide LLM
     runtime settings — the single place tool-using agent builders wire them in.
 
@@ -344,11 +339,13 @@ def resolve_model_settings(*, default_parallel_tool_calls: bool | None = False) 
     the SDK forwards an explicit ``False`` even without tools, which strict
     OpenAI-compatible endpoints reject.
     """
+    from openkb.context_length import llm_extra_args
+
     value, was_explicit = get_parallel_tool_calls()
     parallel_tool_calls = value if was_explicit else default_parallel_tool_calls
     return {
         "extra_headers": get_extra_headers() or None,
-        "extra_args": get_timeout_extra_args(),
+        "extra_args": llm_extra_args(model),
         "parallel_tool_calls": parallel_tool_calls,
     }
 
@@ -370,6 +367,7 @@ class LlmCredentialBundle:
     timeout: float | None = None
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit: bool = False
+    context_length: int | None = None
 
 
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
@@ -389,6 +387,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # One pure resolver for key + endpoint (#222) — the same decision the CLI
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
+    from openkb.context_length import resolve_context_length
     from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
@@ -398,6 +397,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     timeout: float | None = None
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit = False
+    context_length: int | None = None
     config_path = kb_dir / ".openkb" / "config.yaml"
     if config_path.exists():
         config = load_config(config_path)
@@ -407,6 +407,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         # server runs multiple KBs in one process, so they cannot be isolated.
         extra_headers, timeout, _ = resolve_per_request_overrides(config)
         parallel_tool_calls, parallel_tool_calls_explicit = resolve_parallel_tool_calls(config)
+        context_length = resolve_context_length(config)
 
     return LlmCredentialBundle(
         key,  # api_key field (first dataclass slot)
@@ -415,6 +416,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         timeout=timeout,
         parallel_tool_calls=parallel_tool_calls,
         parallel_tool_calls_explicit=parallel_tool_calls_explicit,
+        context_length=context_length,
     )
 
 
