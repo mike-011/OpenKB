@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -94,6 +95,38 @@ def test_initialize_kb_writes_gitignore_for_env(tmp_path, monkeypatch):
 
         initialize_kb(tmp_path / "kb")
     assert ".env" in (tmp_path / "kb" / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+
+def _wiki_of_the_user(kb):
+    (kb / "wiki").mkdir(parents=True)
+    texts = {f"wiki/{name}.md": f"my {name}" for name in ("AGENTS", "index")}
+    for name, text in texts.items():
+        (kb / name).write_text(text, encoding="utf-8")
+    return texts
+
+
+def test_init_keeps_an_existing_wiki(tmp_path):
+    """(#568) For example a wiki kept in git without .openkb/."""
+    runner = CliRunner()
+    with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
+        texts = _wiki_of_the_user(Path.cwd())
+        result = runner.invoke(cli, ["init"], input="\n")
+
+        assert result.exit_code == 0, result.output
+        assert {name: Path(name).read_text(encoding="utf-8") for name in texts} == texts
+        assert "kept as they are: wiki/AGENTS.md, wiki/index.md\n" in result.output
+        assert Path("wiki/log.md").is_file()  # was missing
+
+
+def test_initialize_kb_keeps_an_existing_wiki(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    texts = _wiki_of_the_user(tmp_path / "kb")
+    with patch("openkb.cli.register_kb"):
+        from openkb.cli import initialize_kb
+
+        result = initialize_kb(tmp_path / "kb")
+    assert {name: (tmp_path / "kb" / name).read_text("utf-8") for name in texts} == texts
+    assert result["kept"] == list(texts)
 
 
 def test_init_schema_content(tmp_path):

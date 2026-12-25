@@ -72,7 +72,6 @@ from openkb.api_models import (
     DeckListResponse,
     DeckRequest,
     DeckResponse,
-    EnvWritten,
     InitRequest,
     InitResponse,
     KbConfigPatchRequest,
@@ -246,12 +245,7 @@ def create_app() -> FastAPI:
                 detail=f"Init failed: {exc}",
             ) from exc
 
-        return InitResponse(
-            kb=kb_name,
-            created=bool(result["created"]),
-            env_written=EnvWritten(**result["env_written"]),
-            message=str(result["message"]),
-        )
+        return InitResponse(kb=kb_name, **result)
 
     @app.post("/api/v1/add", response_model=AddResponse)
     async def add_endpoint(

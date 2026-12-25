@@ -1425,6 +1425,27 @@ def _gitignore_env(kb_dir: Path) -> None:
         atomic_write_text(path, ".env\n")
 
 
+def _create_wiki(kb_dir: Path) -> list[str]:
+    """Create ``raw/`` and ``wiki/`` in ``kb_dir``; return the files kept as they are.
+
+    The folder may already hold a wiki, for example a clone without ``.openkb/``
+    (#568). Its index, log and rules must not be replaced by empty ones.
+    """
+    for name in ("raw", "wiki/sources/images", "wiki/summaries", "wiki/concepts", "wiki/entities"):
+        (kb_dir / name).mkdir(parents=True, exist_ok=True)
+    kept = []
+    for name, text in (
+        ("wiki/AGENTS.md", AGENTS_MD),
+        ("wiki/index.md", INDEX_SEED),
+        ("wiki/log.md", "# Operations Log\n\n"),
+    ):
+        if (kb_dir / name).exists():
+            kept.append(name)
+        else:
+            atomic_write_text(kb_dir / name, text)
+    return kept
+
+
 @cli.command()
 @click.option(
     "--model",
@@ -1491,17 +1512,9 @@ def init(ctx, model, language):
         )
     if not language:
         language = DEFAULT_CONFIG["language"]
-    # Create directory structure
-    (root / "raw").mkdir(exist_ok=True)
-    (root / "wiki/sources/images").mkdir(parents=True, exist_ok=True)
-    (root / "wiki/summaries").mkdir(parents=True, exist_ok=True)
-    (root / "wiki/concepts").mkdir(parents=True, exist_ok=True)
-    (root / "wiki/entities").mkdir(parents=True, exist_ok=True)
-
-    # Write wiki files
-    atomic_write_text(root / "wiki/AGENTS.md", AGENTS_MD)
-    atomic_write_text(root / "wiki/index.md", INDEX_SEED)
-    atomic_write_text(root / "wiki/log.md", "# Operations Log\n\n")
+    kept = _create_wiki(root)
+    if kept:
+        click.echo(f"Already there, kept as they are: {', '.join(kept)}")
 
     # Create .openkb/ state directory
     openkb_dir.mkdir()
@@ -4173,15 +4186,7 @@ def initialize_kb(
         raise FileExistsError(f"Knowledge base already initialized: {kb_dir}")
 
     kb_dir.mkdir(parents=True, exist_ok=True)
-    (kb_dir / "raw").mkdir(exist_ok=True)
-    (kb_dir / "wiki" / "sources" / "images").mkdir(parents=True, exist_ok=True)
-    (kb_dir / "wiki" / "summaries").mkdir(parents=True, exist_ok=True)
-    (kb_dir / "wiki" / "concepts").mkdir(parents=True, exist_ok=True)
-    (kb_dir / "wiki" / "entities").mkdir(parents=True, exist_ok=True)
-
-    atomic_write_text(kb_dir / "wiki" / "AGENTS.md", AGENTS_MD)
-    atomic_write_text(kb_dir / "wiki" / "index.md", INDEX_SEED)
-    atomic_write_text(kb_dir / "wiki" / "log.md", "# Operations Log\n\n")
+    kept = _create_wiki(kb_dir)
 
     openkb_dir.mkdir()
     # Seed config.yaml: an explicit model wins; otherwise inherit the
@@ -4251,6 +4256,7 @@ def initialize_kb(
             "api_key": "LLM_API_KEY" in env_pairs,
             "openai_api_base": "OPENAI_API_BASE" in env_pairs,
         },
+        "kept": kept,
         "message": "Knowledge base initialized.",
     }
 

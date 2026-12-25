@@ -34,6 +34,8 @@ export interface InitResponse {
   kb: string
   created: boolean
   env_written: { api_key: boolean; openai_api_base: boolean }
+  /** Wiki files that were already in the folder. */
+  kept?: string[]
   message: string
 }
 

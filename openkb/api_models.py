@@ -107,6 +107,7 @@ class InitResponse(BaseModel):
     kb: str
     created: bool
     env_written: EnvWritten
+    kept: list[str] = []  # wiki files that were already in the folder
     message: str
 
 
