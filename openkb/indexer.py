@@ -23,11 +23,16 @@ from openkb.tree_renderer import render_summary_md
 
 logger = logging.getLogger(__name__)
 
-# How a PDF is indexed locally, in this order. "flash" reads the chapters from
-# the layout and asks the model only for the summaries; it refuses a PDF in
-# which it finds no structure. "standard" then builds the structure with the
-# model, as PageIndex 0.3 did for every document.
+# How a PDF is indexed locally. "flash" reads the chapters from the layout and
+# asks the model only for the summaries. "standard" builds the structure with
+# the model, as PageIndex 0.3 did for every document.
+#
+# Measured on the test PDFs (#590): with an embedded table of contents flash
+# gave the better tree for half the calls; without one it lost chapters that
+# standard found. So the first mode depends on the PDF, and the other one is
+# the fallback when the first fails.
 _LOCAL_MODES = ("flash", "standard")
+_MIN_TOC_ENTRIES = 3
 
 
 @dataclass
@@ -286,6 +291,19 @@ def _check_summaries(structure: list) -> None:
     )
 
 
+def _local_modes(pdf_path: Path) -> tuple[str, ...]:
+    """The modes to try for ``pdf_path``, the better one for it first."""
+    try:
+        import pymupdf
+
+        with pymupdf.open(pdf_path) as pdf:
+            has_toc = len(pdf.get_toc(simple=True)) >= _MIN_TOC_ENTRIES
+    except Exception:
+        logger.debug("Could not read the table of contents of %s", pdf_path.name, exc_info=True)
+        has_toc = False
+    return _LOCAL_MODES if has_toc else _LOCAL_MODES[::-1]
+
+
 def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """Index ``pdf_path`` on this machine; returns ``(doc_id, tree)``.
 
@@ -298,22 +316,23 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     _check_model(config.get("model", "gpt-5.4"), _index_backend(bundle) or {})
     staging = kb_dir / ".openkb" / "staging"
     staging.mkdir(parents=True, exist_ok=True)
-    last_error: Exception | None = None
-    for mode in _LOCAL_MODES:
+    errors: list[tuple[str, Exception]] = []
+    for mode in _local_modes(pdf_path):
         with tempfile.TemporaryDirectory(prefix="pageindex-", dir=staging) as store:
             client = _local_client(config, bundle, store, mode)
             try:
                 doc_id = client.submit_document(str(pdf_path), mode=mode)["doc_id"]
             except PageIndexAPIError as exc:
                 logger.warning("PageIndex mode %r failed for %s: %s", mode, pdf_path.name, exc)
-                last_error = exc
+                errors.append((mode, exc))
                 continue
             logger.info("PageIndex indexed %s as %s (mode %s)", pdf_path.name, doc_id, mode)
             tree = _fetch_tree(client, doc_id, pdf_path.stem)
             # Only here: the cloud makes its own summaries.
             _check_summaries(tree["structure"])
             return doc_id, tree
-    raise RuntimeError(f"Failed to index {pdf_path.name}: {last_error}") from last_error
+    causes = "; ".join(f"mode {mode!r}: {exc}" for mode, exc in errors)
+    raise RuntimeError(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
 
 
 def _index_in_cloud(

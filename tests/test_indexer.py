@@ -147,6 +147,9 @@ class TestIndexLongDocumentLocally:
     @pytest.fixture(autouse=True)
     def _no_cloud_key(self, monkeypatch):
         monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
+        # The fake PDF cannot be opened; these tests take the order for a PDF
+        # with a table of contents. TestLocalModes covers the choice itself.
+        monkeypatch.setattr("openkb.indexer._local_modes", lambda path: ("flash", "standard"))
 
     def _index(self, kb_dir, pdf_path, client_cls, pages=None, **kwargs):
         with (
@@ -294,6 +297,60 @@ class TestIndexLongDocumentLocally:
         kwargs = client_cls.call_args.kwargs
         assert kwargs["model"] == "openai/kb-model"
         assert kwargs["index_backend"] == {"api_key": "sk-kb", "api_base": "https://gw/v1"}
+
+
+class TestLocalModes:
+    """Which mode is tried first (numbers in #590)."""
+
+    def _pdf(self, tmp_path, toc_entries):
+        import pymupdf
+
+        pdf = pymupdf.open()
+        for number in range(1, 6):
+            pdf.new_page().insert_text((72, 72), f"Page {number}")
+        pdf.set_toc([[1, f"Chapter {n}", n] for n in range(1, toc_entries + 1)])
+        path = tmp_path / "doc.pdf"
+        pdf.save(path)
+        return path
+
+    def test_a_pdf_with_a_table_of_contents_starts_with_the_fast_mode(self, tmp_path):
+        from openkb.indexer import _local_modes
+
+        assert _local_modes(self._pdf(tmp_path, 3)) == ("flash", "standard")
+
+    @pytest.mark.parametrize("entries", [0, 2])
+    def test_a_pdf_without_one_starts_with_the_classic_mode(self, tmp_path, entries):
+        from openkb.indexer import _local_modes
+
+        assert _local_modes(self._pdf(tmp_path, entries)) == ("standard", "flash")
+
+    def test_an_unreadable_pdf_starts_with_the_classic_mode(self, tmp_path):
+        from openkb.indexer import _local_modes
+
+        broken = tmp_path / "broken.pdf"
+        broken.write_bytes(b"%PDF-1.4 fake")
+        assert _local_modes(broken) == ("standard", "flash")
+
+    def test_the_fast_mode_is_the_fallback_when_the_classic_mode_fails(
+        self, kb_dir, sample_tree, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
+        classic = _fake_client("pi-classic", sample_tree)
+        classic.submit_document.side_effect = PageIndexAPIError("Processing failed")
+        fast = _fake_client("pi-fast", sample_tree)
+        client_cls = MagicMock(side_effect=[classic, fast])
+
+        with (
+            patch("openkb.indexer.PageIndexLocalClient", client_cls),
+            patch("openkb.images.convert_pdf_to_pages", return_value=_fake_pages()),
+        ):
+            result = index_long_document(_pdf(tmp_path), kb_dir)
+
+        assert result.doc_id == "pi-fast"
+        classic.submit_document.assert_called_once_with(
+            str(tmp_path / "sample.pdf"), mode="standard"
+        )
+        fast.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"), mode="flash")
 
 
 class TestIndexLongDocumentInCloud:
