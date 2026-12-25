@@ -410,6 +410,7 @@ class KbDeleteResponse(BaseModel):
     deleted: bool
     kb: str
     path: str
+    kept: list[str] = []  # names of files and folders that stay
 
 
 class MetaResponse(BaseModel):

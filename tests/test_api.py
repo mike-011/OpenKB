@@ -3290,6 +3290,24 @@ def test_delete_kb_rejects_non_kb_target(monkeypatch, tmp_path):
     assert plain.exists()
 
 
+def test_delete_kb_reports_files_that_stay(monkeypatch, tmp_path):
+    from openkb.config import register_kb_alias
+
+    _isolate_global(monkeypatch, tmp_path)
+    kb = _make_kb(tmp_path / "mykb")
+    (kb / "thesis.docx").write_text("x", encoding="utf-8")
+    register_kb_alias("mixed-kb", kb)
+    client = _client(monkeypatch)
+
+    resp = client.post(
+        "/api/v1/kb/delete", json={"kb": "mixed-kb", "confirm_name": "mixed-kb"}, headers=_auth()
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["kept"] == ["thesis.docx"]
+    assert [p.name for p in kb.iterdir()] == ["thesis.docx"]
+
+
 # --- POST /api/v1/page/delete ------------------------------------------------
 
 
