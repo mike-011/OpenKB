@@ -84,7 +84,7 @@ dev = [
     "mypy==2.5.0",
     "types-PyYAML==6.0.12.20260518",
 ]
-# Nightly mutation testing (.github/workflows/mutation.yml); not part of `dev`.
+# Weekly mutation testing (.github/workflows/mutation.yml); not part of `dev`.
 mutation = ["mutmut==3.10.0"]
 # The Knowledge Workbench Web UI is served by this FastAPI server. `web` is the
 # canonical extra; `api` is a backwards-compatible alias so anything that
