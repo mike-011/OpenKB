@@ -725,6 +725,26 @@ def _llm_call(
     return content.strip()
 
 
+def _llm_call_whole(
+    model: str, messages: list[dict], step_name: str, *, bundle=None, **kwargs
+) -> str:
+    """``_llm_call`` for an answer that is only usable whole (#609).
+
+    The summary, the overview and the plan are what everything after them is
+    built on; the JSON repair would turn a cut-off answer into a shorter but
+    valid one. A cut-off answer gets one fresh try, then
+    :class:`TruncatedResponseError` is raised.
+    """
+    try:
+        return _llm_call(
+            model, messages, step_name, raise_on_truncation=True, bundle=bundle, **kwargs
+        )
+    except TruncatedResponseError:
+        return _llm_call(
+            model, messages, step_name, raise_on_truncation=True, bundle=bundle, **kwargs
+        )
+
+
 async def _llm_call_async(
     model: str,
     messages: list[dict],
@@ -2063,55 +2083,71 @@ async def _compile_concepts(
         ).replace("__ENTITY_TYPES__", types_str),
     }
     try:
-        plan_raw = _llm_call(
-            model,
-            [system_msg, doc_msg, summary_msg, concepts_plan_user_msg],
-            "concepts-plan",
-            response_format=_JSON_RESPONSE_FORMAT,
-            bundle=bundle,
-        )
-    except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
-        # The existing concept/entity index grows with the KB (see
-        # _read_concept_briefs/_read_entity_briefs) and is added on top of the
-        # already-cached document — a doc that was fine for the summary call
-        # can still blow the window here once the index gets large enough.
-        # Retry once without the full document: the plan prompt already asks
-        # the model to work "based on the summary above" (see
-        # _CONCEPTS_PLAN_USER), so dropping doc_msg usually shrinks the
-        # prompt back under the window without losing the plan's intent.
-        logger.warning(
-            "concepts plan exceeded context window for %s: %s; retrying with summary as source",
-            doc_name,
-            exc,
-        )
-        sys.stdout.write(
-            f"    [WARN] concepts plan exceeded context window for {doc_name} — "
-            "retrying with the summary as source instead of the full document.\n"
-        )
-        sys.stdout.flush()
         try:
-            plan_raw = _llm_call(
+            plan_raw = _llm_call_whole(
                 model,
-                [system_msg, summary_msg, concepts_plan_user_msg],
+                [system_msg, doc_msg, summary_msg, concepts_plan_user_msg],
                 "concepts-plan",
                 response_format=_JSON_RESPONSE_FORMAT,
                 bundle=bundle,
             )
-        except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as retry_exc:
-            # Still too large even with just the summary (e.g. the existing
-            # concept/entity index alone is huge) — the summary itself
-            # already exists (unlike the doc-too-large case above), so it's
-            # kept — same fallback as an unparseable/empty plan, just
-            # skipping concept/entity generation for this doc.
-            logger.warning("Skipping concept/entity extraction for %s: %s", doc_name, retry_exc)
-            if rewrite_summary:
-                _write_v1_summary_stripped()
-            _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
-            # Unlike a malformed plan below, this request is deterministically
-            # over-window (the concept/entity index plus the summary already
-            # overflow it), so no retry can ever succeed — the doc is fully
-            # handled as a summary-only page: complete, never None.
-            return CompileOutcome(True, [], [])
+        except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
+            # The existing concept/entity index grows with the KB (see
+            # _read_concept_briefs/_read_entity_briefs) and is added on top of the
+            # already-cached document — a doc that was fine for the summary call
+            # can still blow the window here once the index gets large enough.
+            # Retry once without the full document: the plan prompt already asks
+            # the model to work "based on the summary above" (see
+            # _CONCEPTS_PLAN_USER), so dropping doc_msg usually shrinks the
+            # prompt back under the window without losing the plan's intent.
+            logger.warning(
+                "concepts plan exceeded context window for %s: %s; retrying with summary as source",
+                doc_name,
+                exc,
+            )
+            sys.stdout.write(
+                f"    [WARN] concepts plan exceeded context window for {doc_name} — "
+                "retrying with the summary as source instead of the full document.\n"
+            )
+            sys.stdout.flush()
+            try:
+                plan_raw = _llm_call_whole(
+                    model,
+                    [system_msg, summary_msg, concepts_plan_user_msg],
+                    "concepts-plan",
+                    response_format=_JSON_RESPONSE_FORMAT,
+                    bundle=bundle,
+                )
+            except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as retry_exc:
+                # Still too large even with just the summary (e.g. the existing
+                # concept/entity index alone is huge) — the summary itself
+                # already exists (unlike the doc-too-large case above), so it's
+                # kept — same fallback as an unparseable/empty plan, just
+                # skipping concept/entity generation for this doc.
+                logger.warning("Skipping concept/entity extraction for %s: %s", doc_name, retry_exc)
+                if rewrite_summary:
+                    _write_v1_summary_stripped()
+                _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
+                # Unlike a malformed plan below, this request is deterministically
+                # over-window (the concept/entity index plus the summary already
+                # overflow it), so no retry can ever succeed — the doc is fully
+                # handled as a summary-only page: complete, never None.
+                return CompileOutcome(True, [], [])
+
+    except TruncatedResponseError as exc:
+        # Cut off twice (#609). A repaired half plan would silently drop the
+        # concepts after the cut, so nothing is generated and the document is
+        # reported as incomplete, like an unparseable plan below.
+        logger.warning("concepts plan cut off for %s: %s", doc_name, exc)
+        sys.stdout.write(
+            f"    [WARN] concepts plan for {doc_name} was cut off at the length limit — "
+            "no concept pages generated. Raise the output limit of the model.\n"
+        )
+        sys.stdout.flush()
+        if rewrite_summary:
+            _write_v1_summary_stripped()
+        _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
+        return CompileOutcome(False, [], [])
 
     try:
         parsed = _parse_json(plan_raw)
@@ -2622,6 +2658,9 @@ async def _compile_concepts(
                         summary_rewrite_user_msg,
                     ],
                     "summary-rewrite",
+                    # A cut-off rewrite must not replace the full first
+                    # version (#609): it raises, and v1 is kept below.
+                    raise_on_truncation=True,
                     bundle=bundle,
                 )
             except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
@@ -2647,6 +2686,9 @@ async def _compile_concepts(
                     model,
                     [system_msg, summary_msg, known_targets_msg, summary_rewrite_user_msg],
                     "summary-rewrite",
+                    # A cut-off rewrite must not replace the full first
+                    # version (#609): it raises, and v1 is kept below.
+                    raise_on_truncation=True,
                     bundle=bundle,
                 )
             candidate = rewrite_raw.strip()
@@ -2850,7 +2892,7 @@ async def compile_short_doc(
     # v2 (with a whitelist of known wikilink targets) inside
     # _compile_concepts before being written to disk.
     try:
-        summary_raw = _llm_call(
+        summary_raw = _llm_call_whole(
             model,
             [system_msg, doc_msg],
             "summary",
@@ -2970,7 +3012,7 @@ async def compile_long_doc(
     }
 
     # --- Step 1: Generate overview ---
-    overview = _llm_call(model, [system_msg, doc_msg], "overview", bundle=bundle)
+    overview = _llm_call_whole(model, [system_msg, doc_msg], "overview", bundle=bundle)
 
     # --- Steps 2-4: Concept plan → generate/update → index ---
     try:
