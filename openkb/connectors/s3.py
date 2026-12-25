@@ -1,4 +1,4 @@
-"""Amazon S3 list and download. boto3 is imported only when a client is built."""
+"""S3 and S3-compatible list and download. boto3 is imported only when a client is built."""
 
 from __future__ import annotations
 
@@ -16,10 +16,41 @@ def _load_boto3():
         import boto3  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ProviderError(
-            "Amazon S3 support is not installed. Install it with: "
+            "S3 support is not installed. Install it with: "
             'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
         ) from exc
     return boto3
+
+
+def client_kwargs(binding: S3Binding) -> dict[str, object]:
+    """Keyword arguments for ``boto3.client("s3", ...)`` apart from the keys.
+
+    Amazon S3 (no endpoint) keeps the botocore defaults. A custom endpoint
+    (Cloudflare R2, MinIO, Hetzner, ...) gets a config the S3-compatible
+    providers share: SigV4, path-style addressing (``https://host/bucket/key``
+    needs no per-bucket DNS name, which a local or self-hosted server lacks),
+    and checksums only where the operation requires them, since not every
+    provider implements the newer flexible checksums.
+    """
+    kwargs: dict[str, object] = {"region_name": binding.region}
+    if not binding.endpoint_url:
+        return kwargs
+    try:
+        from botocore.config import Config  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ProviderError(
+            "S3 support is not installed. Install it with: "
+            'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
+        ) from exc
+
+    kwargs["endpoint_url"] = binding.endpoint_url
+    kwargs["config"] = Config(
+        signature_version="s3v4",
+        s3={"addressing_style": "path"},
+        request_checksum_calculation="when_required",
+        response_checksum_validation="when_required",
+    )
+    return kwargs
 
 
 def _raise_translated(exc: Exception) -> None:
@@ -65,9 +96,9 @@ class S3Backend:
         boto3 = _load_boto3()
         return boto3.client(
             "s3",
-            region_name=self._binding.region,
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
+            **client_kwargs(self._binding),
         )
 
     def list_objects(self) -> list[RemoteObject]:

@@ -60,6 +60,7 @@ def _parse_item(item: object) -> Binding | None:
                 region=str(item.get("region", "")),
                 bucket=str(item.get("bucket", "")),
                 prefix=str(item.get("prefix", "") or ""),
+                endpoint_url=str(item.get("endpoint_url", "") or ""),
             )
         if provider == "gdrive":
             return parse_gdrive_binding(
