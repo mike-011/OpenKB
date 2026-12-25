@@ -29,6 +29,12 @@
       "failed": "Failed"
     }
   },
+  "uploadConflict": {
+    "title": "Replace existing documents?",
+    "description": "The knowledge base already has documents with these names. Replace updates them with your files. Keep both adds your files as further documents.",
+    "replace": "Replace",
+    "keepBoth": "Keep both"
+  },
   "docs": {
     "heading": "Uploaded documents · {{count}}",
     "empty": "No documents yet · they compile into the KB automatically after upload",

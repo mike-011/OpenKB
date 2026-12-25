@@ -301,11 +301,19 @@ Authorization: Bearer test-token
 | `kb`     | Text | `postman-kb`          |
 | `stream` | Text | `true` or `false`     |
 | `files`  | File | one or more documents |
+| `on_conflict` | Text | `keep_both` (default) or `replace` |
 
 Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
 `.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`. `stream: true` emits per-file
 SSE events (`uploaded`, `file_start`, `file_done`, `final`); `stream: false`
 returns one JSON body. `400` if no files are uploaded.
+
+`on_conflict` says what happens to a changed file that has the name of a
+document. `keep_both` adds it as another document (`paper-1.md`). `replace`
+makes it the new version of that document; if adding it fails, the old version
+stays. `replace` answers `failed` for that file and changes nothing when several
+documents have the name, or when the document comes from a connected source.
+A file sent again after a failed upload uses its original name.
 
 Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
 MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)

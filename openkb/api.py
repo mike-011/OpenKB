@@ -7,7 +7,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import litellm
 from agents import set_tracing_disabled
@@ -257,6 +257,7 @@ def create_app() -> FastAPI:
     async def add_endpoint(
         kb: str = Form(...),
         stream: str = Form("true"),
+        on_conflict: Literal["keep_both", "replace"] = Form("keep_both"),
         files: list[UploadFile] = File(default=[]),
         _: None = Depends(require_bearer_token),
     ) -> Any:
@@ -267,13 +268,12 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No files uploaded.",
             )
-        # Reserve unique raw paths under the lock so concurrent same-name
-        # uploads cannot race on _unique_raw_path and overwrite each other,
-        # then stream the bodies outside it so a large or slow upload does not
-        # block other same-KB mutations (lint/recompile/other adds).
+        # Reserve paths under the lock so concurrent same-name uploads cannot
+        # overwrite each other, then stream the bodies outside it so a large or
+        # slow upload does not block other same-KB mutations.
         async with _kb_mutation_lock(kb):
-            reserved = _reserve_add_uploads(resolved_kb_dir, files)
-        saved_uploads = await _write_add_uploads(reserved, files)
+            reserved = _reserve_add_uploads(resolved_kb_dir, files, on_conflict)
+        saved_uploads = await _write_add_uploads(reserved, files, resolved_kb_dir)
         if _parse_stream_form(stream):
             return StreamingResponse(
                 _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle),

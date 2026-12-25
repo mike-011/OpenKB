@@ -34,6 +34,13 @@ from openkb.api_models import (
     SkillRequest,
 )
 from openkb.api_security import SpaStaticFiles, configured_cors_origins
+from openkb.api_uploads import (
+    discard_upload,
+    raw_candidates,
+    replace_document,
+    reserve_replacement,
+    settle_upload,
+)
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -183,21 +190,12 @@ def _safe_upload_name(filename: str | None) -> str:
 
 
 def _unique_raw_path(raw_dir: Path, filename: str) -> Path:
-    candidate = raw_dir / filename
-    if not candidate.exists():
-        return candidate
-
-    stem = candidate.stem
-    suffix = candidate.suffix
-    counter = 1
-    while True:
-        candidate = raw_dir / f"{stem}-{counter}{suffix}"
-        if not candidate.exists():
-            return candidate
-        counter += 1
+    return next(path for path in raw_candidates(raw_dir, filename) if not path.exists())
 
 
-def _reserve_upload_path(raw_dir: Path, upload: UploadFile) -> tuple[Path, str]:
+def _reserve_upload_path(
+    raw_dir: Path, upload: UploadFile, *, replace: bool = False
+) -> tuple[Path, str]:
     """Validate an upload's name/type and reserve a unique raw path for it.
 
     Synchronous and fast: allocates via :func:`_unique_raw_path` and creates an
@@ -215,6 +213,8 @@ def _reserve_upload_path(raw_dir: Path, upload: UploadFile) -> tuple[Path, str]:
                 f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
             ),
         )
+    if replace and (new_version := reserve_replacement(raw_dir.parent, original_name)):
+        return new_version, original_name
     saved_path = _unique_raw_path(raw_dir, original_name)
     saved_path.touch()
     return saved_path, original_name
@@ -281,8 +281,13 @@ def _model_payload(model: BaseModel) -> dict[str, Any]:
 def _reserve_add_uploads(
     kb_dir: Path,
     files: list[UploadFile],
+    on_conflict: str = "keep_both",
 ) -> list[tuple[Path, str]]:
     """Reserve a unique raw path (with a placeholder) for each upload.
+
+    With ``on_conflict="replace"`` a file named like a document becomes its new
+    version. Only the first one of each name: two files of one request must not
+    replace each other.
 
     Fast and synchronous so the caller can hold the per-KB mutation lock for
     this step alone: that makes :func:`_unique_raw_path`'s ``exists()`` check
@@ -294,10 +299,12 @@ def _reserve_add_uploads(
     reserved: list[tuple[Path, str]] = []
     try:
         for upload in files:
-            reserved.append(_reserve_upload_path(raw_dir, upload))
+            names = {name for _, name in reserved}
+            replace = on_conflict == "replace" and _safe_upload_name(upload.filename) not in names
+            reserved.append(_reserve_upload_path(raw_dir, upload, replace=replace))
     except Exception:
         for saved_path, _ in reserved:
-            saved_path.unlink(missing_ok=True)
+            discard_upload(saved_path, kb_dir)
         raise
     return reserved
 
@@ -305,6 +312,7 @@ def _reserve_add_uploads(
 async def _write_add_uploads(
     reserved: list[tuple[Path, str]],
     files: list[UploadFile],
+    kb_dir: Path,
 ) -> list[tuple[Path, str]]:
     """Stream each upload's body into its reserved path, outside the lock.
 
@@ -318,7 +326,7 @@ async def _write_add_uploads(
             request_bytes += await _write_upload(saved_path, upload, request_bytes)
     except Exception:
         for saved_path, _ in reserved:
-            saved_path.unlink(missing_ok=True)
+            discard_upload(saved_path, kb_dir)
         raise
     return reserved
 
@@ -373,7 +381,10 @@ async def _stream_add_uploads(
 async def _add_saved_file(
     kb_dir: Path, saved_path: Path, original_name: str, *, bundle=None
 ) -> AddFileItem:
-    result = await run_in_threadpool(_add_for_api, saved_path, kb_dir, bundle=bundle)
+    result = await run_in_threadpool(replace_document, saved_path, kb_dir, bundle=bundle)
+    if result is None:
+        saved_path = await run_in_threadpool(settle_upload, saved_path, original_name, kb_dir)
+        result = await run_in_threadpool(_add_for_api, saved_path, kb_dir, bundle=bundle)
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
     if item.status == "skipped":
