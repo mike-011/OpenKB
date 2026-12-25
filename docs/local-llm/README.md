@@ -27,6 +27,8 @@
 | qwen3-14b | Ollama | 13 | 22 | 9 | второй после облака по ответам | [report](ollama/qwen3-14b-ctx32768/report.md) |
 | qwen3.5-9b | Ollama | 13 | 7 | 9 | тулы ок, ответы слабые | [report](ollama/qwen3.5-9b-ctx32768/report.md) |
 
+| _матрица v2 (EN/RU/UK/PL) — прогон 2026-12-24, harness `b901265`_ | | | | | | |
+| ornith-9b | Ollama | 13 | 9 | 9 | ctx 262144 ✓ (первый рунг лестницы, 28 ток/с); факты ок, цитаты слабые | [report](ollama/ornith-9b-ctx32768/report.md) |
 Старые результаты v1 (одна RU/EN-матрица) пережиты; все модели перегоняются
 под 4 языка + context-recall (см. benchmarks/README.md).
 
