@@ -597,6 +597,8 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     _isolate(monkeypatch, tmp_path)
     kb = _kb(tmp_path)
     _client_env(kb)
+    settings = kb / ".openkb" / "config.yaml"
+    settings.touch()
     monkeypatch.chdir(kb)
     result = CliRunner().invoke(
         cli,
@@ -613,7 +615,7 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     )
     assert result.exit_code != 0
     assert "Sign-in is required" in result.output
-    assert not (kb / ".openkb" / "config.yaml").exists()
+    assert settings.read_text(encoding="utf-8") == ""
 
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda name: kb)
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
@@ -629,7 +631,7 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     )
     assert response.status_code == 400
     assert "Sign-in is required" in response.text
-    assert not (kb / ".openkb" / "config.yaml").exists()
+    assert settings.read_text(encoding="utf-8") == ""
 
 
 # ---------------------------------------------------------------------------

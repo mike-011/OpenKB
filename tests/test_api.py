@@ -419,6 +419,7 @@ def test_init_endpoint_rejects_existing_kb(monkeypatch, tmp_path):
     root = tmp_path / "api-kbs"
     kb_dir = root / "existing-kb"
     (kb_dir / ".openkb").mkdir(parents=True)
+    (kb_dir / ".openkb" / "config.yaml").touch()
     monkeypatch.setenv("OPENKB_KB_ROOT", str(root))
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_PATH", tmp_path / "global.yaml")
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", tmp_path)
