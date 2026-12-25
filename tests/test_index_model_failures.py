@@ -1,0 +1,109 @@
+"""A long PDF whose model calls fail (#589), with the real PageIndex.
+
+PageIndex goes on with an empty text when a call has failed ten times, so
+OpenKB has to notice it.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import litellm
+import pymupdf
+import pytest
+
+from openkb.indexer import _check_summaries, index_long_document
+
+
+def _answer(prompt: str) -> str:
+    """What PageIndex needs to build a flat tree of a document without contents."""
+    if "generate the tree structure" in prompt or "hierarchical tree structure" in prompt:
+        items = [
+            {
+                "structure": str(n),
+                "title": f"Chapter {n}",
+                "start_index": f"<physical_index_{page}>",
+                "physical_index": f"<physical_index_{page}>",
+            }
+            for n, page in ((1, 1), (2, 9), (3, 17))
+        ]
+        return json.dumps(items)
+    return json.dumps({"toc_detected": "no", "answer": "yes", "start_begin": "yes"})
+
+
+class _Model:
+    def __init__(self, fails):
+        self.fails, self.calls = fails, 0
+
+    def __call__(self, *, messages, **kwargs):
+        self.calls += 1
+        prompt = messages[-1]["content"]
+        if self.fails(prompt):
+            raise litellm.AuthenticationError("wrong key", llm_provider="x", model="x")
+        message = SimpleNamespace(content=_answer(prompt))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+    async def acompletion(self, **kwargs):
+        return self(**kwargs)
+
+
+@pytest.fixture
+def index(kb_dir, monkeypatch, real_model_check):
+    monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+
+    async def no_wait(_seconds):
+        pass
+
+    monkeypatch.setattr("pageindex.index.utils.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("pageindex.index.utils.asyncio.sleep", no_wait)
+    pdf = pymupdf.open()
+    for number in range(1, 26):
+        chapter = {1: "Chapter 1", 9: "Chapter 2", 17: "Chapter 3"}.get(number, "")
+        pdf.new_page().insert_text((72, 72), f"{chapter}\nText of page {number}.")
+    path = kb_dir / "raw" / "long.pdf"
+    pdf.save(path)
+
+    def run(fails):
+        model = _Model(fails)
+        monkeypatch.setattr(litellm, "completion", model)
+        monkeypatch.setattr(litellm, "acompletion", model.acompletion)
+        return model, lambda: index_long_document(path, kb_dir)
+
+    return run
+
+
+def _is_summary(prompt: str) -> bool:
+    return "generate a description of the partial document" in prompt
+
+
+def test_a_working_model_adds_the_document(index, kb_dir):
+    _, run = index(lambda prompt: False)
+    run()
+    assert "Summary: " in (kb_dir / "wiki" / "summaries" / "long.md").read_text("utf-8")
+
+
+def test_failed_summaries_refuse_the_document(index, kb_dir):
+    _, run = index(_is_summary)
+    with pytest.raises(RuntimeError, match=r"no summary for (\d+) of \1 sections"):
+        run()
+    assert not (kb_dir / "wiki" / "summaries" / "long.md").exists()
+
+    # Nothing stays in PageIndex, so the next try indexes the document again.
+    _, run = index(lambda prompt: False)
+    run()
+    assert "Summary: " in (kb_dir / "wiki" / "summaries" / "long.md").read_text("utf-8")
+
+
+def test_a_wrong_key_ends_after_one_call(index):
+    model, run = index(lambda prompt: True)
+    with pytest.raises(RuntimeError, match="does not answer: .*wrong key"):
+        run()
+    assert model.calls == 1
+
+
+def test_single_gaps_give_a_warning(capsys):
+    nodes = [{"text": "t", "summary": s} for s in ("a", "b", "")]
+    _check_summaries([{"text": "t", "summary": "x", "nodes": nodes}, {"text": " "}])
+    assert "gave no summary for 1 of 4 sections" in capsys.readouterr().out

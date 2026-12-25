@@ -14,6 +14,10 @@ policy's classifier, backoff and budget do not apply to them:
   for a transient provider error there.
 - **PageIndex's own calls** — indexing a long document (`indexer.py`) runs
   PageIndex's internal TOC/tree/summary calls with PageIndex's own handling.
+  It tries a failed call ten times and goes on with an empty text, so
+  `indexer.py` asks the model for one word before it starts (this policy
+  applies: at most 3 calls) and checks afterwards that the sections have
+  summaries.
 
 Before #223, four retry tiers were
 stacked — LiteLLM's internal `num_retries`, a 3-attempt loop in
