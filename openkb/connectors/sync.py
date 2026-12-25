@@ -10,11 +10,12 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from importlib import import_module
 from pathlib import Path
 
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
-from openkb.connectors.model import GDriveBinding, OneDriveBinding, S3Binding
+from openkb.connectors.model import S3Binding
 from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import (
     KbBusyError,
@@ -28,6 +29,11 @@ from openkb.connectors.store import Binding, load_bindings
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
+# Provider → module and class. Loaded on use, so one provider never pulls in the other.
+_SIGN_IN_BACKENDS = {
+    "gdrive": ("openkb.connectors.gdrive", "GDriveBackend"),
+    "onedrive": ("openkb.connectors.onedrive", "OneDriveBackend"),
+}
 
 AddFn = Callable[..., str]
 RemoveFn = Callable[..., str]
@@ -377,9 +383,10 @@ def _sync_s3_group(
     return reports
 
 
-def _sync_gdrive_group(
+def _sync_sign_in_group(
     kb_dir: Path,
-    bindings: list[GDriveBinding],
+    provider: str,
+    bindings: list[Binding],
     *,
     non_interactive: bool,
     sign_in: SignInFn | None,
@@ -388,13 +395,15 @@ def _sync_gdrive_group(
     remove: RemoveFn | None,
     backend_for: Callable[[Binding, str], ObjectBackend] | None,
 ) -> list[BindingReport]:
-    from openkb.connectors.gdrive import GDriveBackend, access_token_for
+    """Sync Google Drive or OneDrive bindings, which share one access token."""
+    module_name, backend_name = _SIGN_IN_BACKENDS[provider]
+    module = import_module(module_name)
 
     def renew() -> str:
-        return access_token_for(
+        return module.access_token_for(
             kb_dir,
             non_interactive=non_interactive,
-            sign_in_hook=sign_in if sign_in is not None else None,
+            sign_in_hook=sign_in,
             announce=announce,
         )
 
@@ -402,56 +411,17 @@ def _sync_gdrive_group(
         token = renew()
     except Exception as exc:
         return _fail_group(kb_dir, bindings, str(exc))
-    add_fn = add or _add_file
-    remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
 
-        def make_backend(binding: GDriveBinding = binding) -> ObjectBackend:
+        def make_backend(binding: Binding = binding) -> ObjectBackend:
             if backend_for is not None:
                 return backend_for(binding, token)
-            return GDriveBackend(binding, token, token_fn=renew)
+            return getattr(module, backend_name)(binding, token, token_fn=renew)
 
-        reports.append(_sync_binding(kb_dir, binding, make_backend, add_fn, remove_fn))
-    return reports
-
-
-def _sync_onedrive_group(
-    kb_dir: Path,
-    bindings: list[OneDriveBinding],
-    *,
-    non_interactive: bool,
-    sign_in: SignInFn | None,
-    announce: Callable[[str], None] | None,
-    add: AddFn | None,
-    remove: RemoveFn | None,
-    backend_for: Callable[[Binding, str], ObjectBackend] | None,
-) -> list[BindingReport]:
-    from openkb.connectors.onedrive import OneDriveBackend, access_token_for
-
-    def renew() -> str:
-        return access_token_for(
-            kb_dir,
-            non_interactive=non_interactive,
-            sign_in_hook=sign_in if sign_in is not None else None,
-            announce=announce,
+        reports.append(
+            _sync_binding(kb_dir, binding, make_backend, add or _add_file, remove or _remove_file)
         )
-
-    try:
-        token = renew()
-    except Exception as exc:
-        return _fail_group(kb_dir, bindings, str(exc))
-    add_fn = add or _add_file
-    remove_fn = remove or _remove_file
-    reports: list[BindingReport] = []
-    for binding in bindings:
-
-        def make_backend(binding: OneDriveBinding = binding) -> ObjectBackend:
-            if backend_for is not None:
-                return backend_for(binding, token)
-            return OneDriveBackend(binding, token, token_fn=renew)
-
-        reports.append(_sync_binding(kb_dir, binding, make_backend, add_fn, remove_fn))
     return reports
 
 
@@ -522,32 +492,20 @@ def sync_bindings(
                     backend_for=backend_for,
                 )
             )
-        elif provider == "gdrive":
-            gdrive_group = [item for item in group if isinstance(item, GDriveBinding)]
+        elif provider in _SIGN_IN_BACKENDS:
             reports.extend(
-                _sync_gdrive_group(
+                _sync_sign_in_group(
                     kb_dir,
-                    gdrive_group,
+                    provider,
+                    group,
                     non_interactive=non_interactive,
                     sign_in=sign_in,
                     announce=announce,
                     add=add,
                     remove=remove,
-                    backend_for=gdrive_backend_for,
-                )
-            )
-        elif provider == "onedrive":
-            onedrive_group = [item for item in group if isinstance(item, OneDriveBinding)]
-            reports.extend(
-                _sync_onedrive_group(
-                    kb_dir,
-                    onedrive_group,
-                    non_interactive=non_interactive,
-                    sign_in=sign_in,
-                    announce=announce,
-                    add=add,
-                    remove=remove,
-                    backend_for=onedrive_backend_for,
+                    backend_for=(
+                        gdrive_backend_for if provider == "gdrive" else onedrive_backend_for
+                    ),
                 )
             )
         else:
