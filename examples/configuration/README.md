@@ -57,6 +57,11 @@ openkb init -m gpt-5.4 -l ru
 > terminal, `init` uses the defaults instead of hanging, so
 > `printf 'gpt-5.4\n\nen\n' | openkb init` works in a script.
 
+The model and language that `init` offers come from the global defaults in
+`~/.config/openkb/global.yaml`, or are the built-in ones. Only a value you type or
+pass as a flag is written to `.openkb/config.yaml`. The rest is left out, so a later
+change of the global defaults reaches the knowledge base.
+
 `init` creates: `raw/`, `wiki/{summaries,concepts,entities,sources/images}`,
 `wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, `.openkb/config.yaml`, and a
 `.gitignore` that keeps `.env` — where API keys and refresh tokens land — out

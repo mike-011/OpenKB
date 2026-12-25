@@ -133,7 +133,7 @@ def test_init_defaults_language_to_en(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["language"] == "en"
+        assert "language" not in config
 
 
 def test_init_empty_language_flag_falls_back_to_default(tmp_path):
@@ -146,7 +146,7 @@ def test_init_empty_language_flag_falls_back_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["language"] == "en"
+        assert "language" not in config
 
 
 def test_init_whitespace_language_flag_falls_back_to_default(tmp_path):
@@ -158,7 +158,7 @@ def test_init_whitespace_language_flag_falls_back_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["language"] == "en"
+        assert "language" not in config
 
 
 def test_init_rejects_language_with_control_chars(tmp_path):
@@ -241,8 +241,6 @@ def test_init_language_prompt_accepts_input(tmp_path):
 
 def test_init_defaults_model_to_default(tmp_path):
     """Non-TTY (CliRunner) skips the model prompt and falls back to default."""
-    from openkb.config import DEFAULT_CONFIG
-
     runner = CliRunner()
     with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
         result = runner.invoke(cli, ["init"], input="\n")
@@ -253,7 +251,7 @@ def test_init_defaults_model_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["model"] == DEFAULT_CONFIG["model"]
+        assert "model" not in config
 
 
 def test_init_model_flag_sets_config(tmp_path):
@@ -289,8 +287,6 @@ def test_init_model_short_flag(tmp_path):
 
 def test_init_empty_model_flag_falls_back_to_default(tmp_path):
     """--model '' must not persist a blank string into config.yaml."""
-    from openkb.config import DEFAULT_CONFIG
-
     runner = CliRunner()
     with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
         result = runner.invoke(cli, ["init", "--model", ""], input="\n")
@@ -299,7 +295,7 @@ def test_init_empty_model_flag_falls_back_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["model"] == DEFAULT_CONFIG["model"]
+        assert "model" not in config
 
 
 def test_init_rejects_model_with_control_chars(tmp_path):
