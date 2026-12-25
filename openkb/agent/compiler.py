@@ -1068,6 +1068,49 @@ def _parse_entities_plan(parsed: object, valid_types: frozenset | None = None) -
     }
 
 
+def _valid_entity_type(obj: dict | None, valid_types: frozenset) -> str | None:
+    """The ``type`` of an entity answer if it is one of ``valid_types``.
+
+    A model may send a list or a number here; those are not hashable or not
+    text and must not raise (#612).
+    """
+    value = obj.get("type") if obj else None
+    return value if isinstance(value, str) and value in valid_types else None
+
+
+def _distinct_file_names(groups: list[list[dict]]) -> None:
+    """Give plan items that would share a page file distinct names (#612).
+
+    ``C++`` and ``C#`` both sanitize to ``C``; the second page would overwrite
+    the first. An item whose file name is taken gets ``-2``, ``-3``, … at its
+    name (its title is kept); a plain repeat of the same name is dropped.
+    """
+    taken: dict[str, str] = {}
+    for group in groups:
+        for item in list(group):
+            slug = _sanitize_concept_name(item["name"])
+            if slug not in taken:
+                taken[slug] = item["name"]
+                continue
+            if taken[slug].casefold() == item["name"].casefold():
+                # By identity: list.remove() would take the first equal dict.
+                group[:] = [other for other in group if other is not item]
+                continue
+            item.setdefault("title", item["name"])
+            n = 2
+            while f"{slug}-{n}" in taken:
+                n += 1
+            logger.warning(
+                "Plan names %r and %r lead to the same file name; the second becomes %s-%d",
+                taken[slug],
+                item["name"],
+                slug,
+                n,
+            )
+            taken[f"{slug}-{n}"] = item["name"]
+            item["name"] = f"{slug}-{n}"
+
+
 # ---------------------------------------------------------------------------
 # File I/O helpers
 # ---------------------------------------------------------------------------
@@ -1368,49 +1411,6 @@ def _sanitize_concept_name(name: str) -> str:
         cut = sanitized.encode("utf-8")[:_MAX_NAME_BYTES].decode("utf-8", errors="ignore")
         sanitized = cut.strip("-")
     return sanitized or "unnamed-concept"
-
-
-def _valid_entity_type(obj: dict | None, valid_types: frozenset) -> str | None:
-    """The ``type`` of an entity answer if it is one of ``valid_types``.
-
-    A model may send a list or a number here; those are not hashable or not
-    text and must not raise (#612).
-    """
-    value = obj.get("type") if obj else None
-    return value if isinstance(value, str) and value in valid_types else None
-
-
-def _distinct_file_names(groups: list[list[dict]]) -> None:
-    """Give plan items that would share a page file distinct names (#612).
-
-    ``C++`` and ``C#`` both sanitize to ``C``; the second page would overwrite
-    the first. An item whose file name is taken gets ``-2``, ``-3``, … at its
-    name (its title is kept); a plain repeat of the same name is dropped.
-    """
-    taken: dict[str, str] = {}
-    for group in groups:
-        for item in list(group):
-            slug = _sanitize_concept_name(item["name"])
-            if slug not in taken:
-                taken[slug] = item["name"]
-                continue
-            if taken[slug].casefold() == item["name"].casefold():
-                # By identity: list.remove() would take the first equal dict.
-                group[:] = [other for other in group if other is not item]
-                continue
-            item.setdefault("title", item["name"])
-            n = 2
-            while f"{slug}-{n}" in taken:
-                n += 1
-            logger.warning(
-                "Plan names %r and %r lead to the same file name; the second becomes %s-%d",
-                taken[slug],
-                item["name"],
-                slug,
-                n,
-            )
-            taken[f"{slug}-{n}"] = item["name"]
-            item["name"] = f"{slug}-{n}"
 
 
 _yaml_kv_line = frontmatter.kv_line

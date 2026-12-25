@@ -14,6 +14,10 @@ import re
 
 import yaml
 
+# Frontmatter delimiters are lines of their own (#612).
+_OPENING_RE = re.compile(r"---[ \t]*\r?\n")
+_CLOSING_RE = re.compile(r"\n---[ \t]*(?:\r?\n|\Z)")
+
 
 def kv_line(key: str, value: str) -> str:
     """Render ``key: "value"`` with the value JSON-quoted (always single-line).
@@ -51,10 +55,6 @@ def parse_list_value(line: str) -> list[str] | None:
     if not isinstance(parsed, list):
         return None
     return [str(x) for x in parsed]
-
-
-_OPENING_RE = re.compile(r"---[ \t]*\r?\n")
-_CLOSING_RE = re.compile(r"\n---[ \t]*(?:\r?\n|\Z)")
 
 
 def split(text: str) -> tuple[str, str] | None:
