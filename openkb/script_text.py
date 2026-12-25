@@ -1,16 +1,27 @@
-"""Shell and batch scripts as Markdown: what the comments say, then the code.
+"""Scripts as Markdown: what the comments say, then the code.
 
-Scripts are only read, never run.
+Scripts are only read, never imported or run.
 """
 
 from __future__ import annotations
 
+import ast
 import codecs
+import io
 import re
+import tokenize
+from bisect import bisect_right
 from pathlib import Path
+from typing import NamedTuple
 
 # Extension -> language of the Markdown code block.
-SCRIPT_LANGUAGES = {".sh": "bash", ".bat": "bat", ".cmd": "bat"}
+SCRIPT_LANGUAGES = {
+    ".sh": "bash",
+    ".bat": "bat",
+    ".cmd": "bat",
+    ".ps1": "powershell",
+    ".py": "python",
+}
 
 # Encodings Russian and Ukrainian scripts are found in when they are not UTF-8.
 # koi8_u and cp1125 are the Ukrainian variants of koi8_r and cp866 and differ
@@ -23,6 +34,20 @@ _RUN = re.compile(r"(.)\1{2,}")
 _WORD = re.compile(r"\w+")
 _BATCH_COMMENT = re.compile(r"\s*@?(?:rem(?=\s|$)|::)(.*)", re.IGNORECASE)
 _SHELL_COMMENT = re.compile(r"\s*#+(?!!)(.*)")
+_POWERSHELL_BLOCK = re.compile(r"^[ \t]*<#(.*?)#>", re.DOTALL | re.MULTILINE)
+_BATCH_LABEL = re.compile(r"^:(?!:)[ \t]*(\w[\w.-]*)", re.MULTILINE)
+# A line that starts a function or class, for the languages without a tokenizer.
+_DEFINITION = {
+    ".sh": re.compile(
+        r"^[ \t]*(?:function[ \t]+([\w:.-]+)|([\w:.-]+)[ \t]*\([ \t]*\))", re.MULTILINE
+    ),
+    ".bat": _BATCH_LABEL,
+    ".cmd": _BATCH_LABEL,
+    ".ps1": re.compile(
+        r"^[ \t]*(?:function|filter|class)[ \t]+([\w:-]+)", re.MULTILINE | re.IGNORECASE
+    ),
+    ".py": re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)", re.MULTILINE),
+}
 
 
 def _score(text: str) -> float:
@@ -85,10 +110,33 @@ def decode_if_cyrillic(data: bytes) -> str | None:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def comment_blocks(code: str, suffix: str) -> list[tuple[int, str]]:
+class Definition(NamedTuple):
+    """A function, class or label. ``start`` includes the comments right above it."""
+
+    start: int
+    line: int
+    end: int
+    name: str
+
+
+class Comment(NamedTuple):
+    """A block of whole-line comments, or a docstring."""
+
+    line: int
+    text: str
+    owner: str  # the function or class it belongs to, or ""
+
+
+def _line_comments(code: str, suffix: str) -> list[tuple[int, str]]:
     """Return ``(line number, text)`` for every block of whole-line comments."""
-    pattern = _SHELL_COMMENT if suffix == ".sh" else _BATCH_COMMENT
+    pattern = _BATCH_COMMENT if suffix in (".bat", ".cmd") else _SHELL_COMMENT
     blocks: list[tuple[int, str]] = []
+    if suffix == ".ps1":
+        for block in _POWERSHELL_BLOCK.finditer(code):
+            help_text = " ".join(block[1].split())
+            if help_text:
+                blocks.append((code.count("\n", 0, block.start()) + 1, help_text))
+        code = _POWERSHELL_BLOCK.sub(lambda m: "\n" * m[0].count("\n"), code)
     open_block = False
     for number, line in enumerate(code.split("\n"), start=1):
         match = pattern.fullmatch(line)
@@ -100,20 +148,127 @@ def comment_blocks(code: str, suffix: str) -> list[tuple[int, str]]:
         else:
             blocks.append((number, text))
             open_block = True
-    return blocks
+    return sorted(blocks)
+
+
+def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, str]]]:
+    """Find definitions and docstrings with the tokenizer; the code is not run.
+
+    The tokenizer, unlike a search by line, is not misled by code inside a string.
+    """
+    definitions: list[tuple[int, int, str]] = []
+    docstrings: list[tuple[int, str]] = []
+    skip = {tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.NEWLINE}
+    parents: list[tuple[int, str]] = []
+    keyword = ""
+    line_start = True
+    for token in tokenize.generate_tokens(io.StringIO(code).readline):
+        if token.type == tokenize.DEDENT:
+            while parents and parents[-1][0] >= token.start[1]:
+                parents.pop()
+        if token.type in skip:
+            line_start = line_start or token.type == tokenize.NEWLINE
+            continue
+        if keyword:
+            row, column = token.start[0], len(token.line) - len(token.line.lstrip())
+            while parents and parents[-1][0] >= column:
+                parents.pop()
+            parents.append((column, token.string))
+            definitions.append((row, column, ".".join(name for _, name in parents)))
+            keyword = ""
+        elif token.string in ("def", "class") and token.type == tokenize.NAME:
+            keyword = token.string
+        elif line_start and token.type == tokenize.STRING:
+            value = ast.literal_eval(token.string)
+            if isinstance(value, str) and value.strip():
+                docstrings.append((token.start[0], " ".join(value.split())))
+        line_start = False
+    return definitions, docstrings
+
+
+def scan(code: str, suffix: str) -> tuple[list[Definition], list[Comment]]:
+    """Return the definitions and the comments in *code*, both in file order."""
+    comments = _line_comments(code, suffix)
+    found: list[tuple[int, int, str]] | None = None
+    if suffix == ".py":
+        try:
+            found, docstrings = _scan_python(code)
+            comments = sorted(comments + docstrings)
+        except (tokenize.TokenError, SyntaxError, ValueError):
+            pass  # not valid Python 3: comments and definitions are found by line
+    if found is None:
+        found = [
+            (
+                code.count("\n", 0, match.end()) + 1,
+                len(match[0]) - len(match[0].lstrip()),
+                next(name for name in match.groups() if name),
+            )
+            for match in _DEFINITION[suffix].finditer(code)
+        ]
+
+    lines = code.split("\n")
+    definitions = []
+    for number, (line, indent, name) in enumerate(found):
+        start = line
+        while start > 1 and re.match(r"\s*(#|@|rem\b|::)", lines[start - 2], re.IGNORECASE):
+            start -= 1
+        if suffix in (".bat", ".cmd"):  # a label reaches to the next one
+            end = found[number + 1][0] - 1 if number + 1 < len(found) else len(lines)
+        else:
+            end = _last_line(lines, line, indent, suffix)
+        definitions.append(Definition(start, line, end, name))
+
+    starts = [d.start for d in definitions]
+    owned = []
+    for line, text in comments:
+        index = bisect_right(starts, line) - 1
+        while index >= 0 and definitions[index].end < line:
+            index -= 1
+        owned.append(Comment(line, text, definitions[index].name if index >= 0 else ""))
+    return definitions, owned
+
+
+def _last_line(lines: list[str], line: int, indent: int, suffix: str) -> int:
+    """Return where the function that starts at *line* ends, judged by indentation."""
+    if suffix != ".py" and lines[line - 1].rstrip().endswith("}"):
+        return line
+    for number in range(line + 1, len(lines) + 1):
+        text = lines[number - 1].lstrip()
+        if not text or len(lines[number - 1]) - len(text) > indent:
+            continue
+        if suffix != ".py":
+            if text.startswith("}"):
+                return number
+        elif not text.startswith((")", "]", "#")):
+            return number - 1
+    return len(lines)
+
+
+def fenced(code: str, suffix: str) -> str:
+    """Return *code* as a Markdown code block that no line in it can end."""
+    longest = max((len(run) for run in re.findall(r"`+", code)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{SCRIPT_LANGUAGES[suffix]}\n{code.rstrip()}\n{fence}"
+
+
+def comment_line(comment: Comment) -> str:
+    owner = f", `{comment.owner}`" if comment.owner else ""
+    return f"- Line {comment.line}{owner}: {comment.text}"
+
+
+def read_script(path: Path) -> str:
+    """Return the code of the script at *path* with ``\\n`` line ends."""
+    return decode_script(path.read_bytes()).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def script_to_markdown(path: Path) -> str:
     """Render the script at *path* as a Markdown page."""
     suffix = path.suffix.lower()
-    code = decode_script(path.read_bytes()).replace("\r\n", "\n").replace("\r", "\n")
-    longest = max((len(run) for run in re.findall(r"`+", code)), default=0)
-    fence = "`" * max(3, longest + 1)
+    code = read_script(path)
     parts = [f"# {path.name}"]
-    blocks = comment_blocks(code, suffix)
-    if blocks:
+    _, comments = scan(code, suffix)
+    if comments:
         parts.append("## Comments in the script")
-        parts.append("\n".join(f"- Line {number}: {text}" for number, text in blocks))
-    parts.append("## Code")
-    parts.append(f"{fence}{SCRIPT_LANGUAGES[suffix]}\n{code.rstrip()}\n{fence}")
+        parts.append("\n".join(comment_line(comment) for comment in comments))
+    parts += ["## Code", fenced(code, suffix)]
     return "\n\n".join(parts) + "\n"
