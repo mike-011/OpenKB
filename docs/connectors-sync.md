@@ -33,7 +33,8 @@ removed` counters.
 ## Change detection (version tokens)
 
 Each listing carries a provider change token per object: the S3 `ETag`
-(quotes stripped), the Google Drive `modifiedTime`, the OneDrive `eTag`.
+(quotes stripped; a multipart object's `<hash>-<parts>` form, which AWS and
+Cloudflare R2 both report, is just as stable), the Google Drive `modifiedTime`, the OneDrive `eTag`.
 Sync records them in `<kb>/.openkb/connector-state.json` under the binding's
 `versions` map (identity → token), rewritten only by a completed sync. An
 object whose token is empty/unknown is always downloaded and compiled.
@@ -42,7 +43,7 @@ object whose token is empty/unknown is always downloaded and compiled.
 
 | Provider | Identity | Consequence |
 |---|---|---|
-| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. |
+| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. The endpoint (Cloudflare R2, MinIO, ...) is not part of the identity, so existing pages keep matching; two same-named buckets on different endpoints in one KB would collide. |
 | Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
 | OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
 
