@@ -53,6 +53,15 @@ def test_a_value_that_dotenv_would_expand_is_refused(tmp_path):
     assert env.read_text(encoding="utf-8") == "KEY=old\n"
 
 
+def test_an_unfinished_dollar_brace_is_an_ordinary_value(tmp_path):
+    env = tmp_path / ".env"
+    value = "${" * 500 + "x"
+
+    merge_env_file(env, {"KEY": value})
+
+    assert dotenv_values(env) == {"KEY": value}
+
+
 def _staging(kb_dir):
     path = kb_dir / ".openkb" / "staging"
     return sorted(p.name for p in path.iterdir()) if path.is_dir() else []

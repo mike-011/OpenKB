@@ -31,7 +31,16 @@ def _has_line_separator(value: str) -> bool:
 
 
 _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_./:@%+=,-]*")
-_EXPANSION_RE = re.compile(r"\$\{[^}]*\}")
+
+
+def _has_expansion(value: str) -> bool:
+    """Whether python-dotenv would expand a ``${NAME}`` in ``value``.
+
+    A plain string search on purpose: it stays fast on a value made of many
+    ``${``, where a regular expression does not.
+    """
+    start = value.find("${")
+    return start != -1 and "}" in value[start + 2 :]
 
 
 def _assignment(key: str, value: str) -> str:
@@ -90,7 +99,7 @@ def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
             raise ValueError(f"invalid .env key: {key!r}")
         if value is not None and _has_line_separator(value):
             raise ValueError(f"env value for {key} must not contain a line separator")
-        if value is not None and _EXPANSION_RE.search(value):
+        if value is not None and _has_expansion(value):
             # python-dotenv expands ${NAME} in every value, quoted or not.
             raise ValueError(f"env value for {key} must not contain ${{...}}")
     lines: list[str] = []
