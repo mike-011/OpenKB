@@ -39,6 +39,11 @@ from openkb.config import (
     get_timeout,
     resolve_entity_types,
 )
+from openkb.context_length import (
+    ensure_fits,
+    limit_text,
+    resolve_context_length,
+)
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
@@ -615,6 +620,7 @@ def _llm_call(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
+    ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
@@ -748,6 +754,7 @@ async def _llm_call_async(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
+    ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
@@ -2823,22 +2830,22 @@ async def compile_short_doc(
     # see _max_input_tokens) instead of sending a request that's certain to
     # fail. The doc stays in the KB as a plain reference, like an unreadable
     # image would.
-    max_input_tokens = _max_input_tokens(model)
+    # An administrator's context_length wins over LiteLLM's model table.
+    context_length = resolve_context_length(config)
+    max_input_tokens = context_length or _max_input_tokens(model)
     if max_input_tokens is not None:
         prompt_tokens = litellm.token_counter(model=model, messages=[system_msg, doc_msg])
         if prompt_tokens > max_input_tokens - _CONTEXT_WINDOW_HEADROOM_TOKENS:
-            logger.warning(
-                "Skipping LLM ingestion for %s: %d prompt tokens > %s's %d-token context window",
-                doc_name,
-                prompt_tokens,
-                model,
-                max_input_tokens,
+            limit = (
+                limit_text(context_length)
+                if context_length
+                else f"{model}'s {max_input_tokens}-token context window"
             )
-            _write_unprocessable_stub(
-                wiki_dir,
-                doc_name,
-                f"{prompt_tokens} tokens > {model}'s {max_input_tokens}-token context window",
-            )
+            reason = f"{prompt_tokens} tokens > {limit}"
+            if prompt_tokens <= max_input_tokens:
+                reason += f", of which {_CONTEXT_WINDOW_HEADROOM_TOKENS} are kept for the answer"
+            logger.warning("Skipping LLM ingestion for %s: %s", doc_name, reason)
+            _write_unprocessable_stub(wiki_dir, doc_name, reason)
             # Terminal skip: the doc stays in the KB as a plain reference and a
             # retry would fail the same way — nothing was planned, so this is a
             # clean compile, not a partial one.

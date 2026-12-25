@@ -65,6 +65,7 @@ from openkb.config import (
     set_timeout,
     resolve_per_request_overrides,
 )
+from openkb.context_length import resolve_context_length, set_context_length
 from openkb.debug_log import debug_requested
 from openkb.debug_log import per_file_debug_log as _per_file_debug_log
 from openkb.add_coordinator import _cleanup_staging_dirs
@@ -209,6 +210,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     timeout: float | None = None
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit = False
+    context_length: int | None = None
     litellm_settings: dict = {}
     if kb_dir is not None:
         # Resolve model the same way the command bodies do (DEFAULT -> global.yaml
@@ -222,8 +224,10 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         provider = _extract_provider(str(model))
         extra_headers, timeout, litellm_settings = resolve_per_request_overrides(config)
         parallel_tool_calls, parallel_tool_calls_explicit = resolve_parallel_tool_calls(config)
+        context_length = resolve_context_length(config)
     set_extra_headers(extra_headers)
     set_timeout(timeout)
+    set_context_length(context_length)
     set_parallel_tool_calls(parallel_tool_calls, parallel_tool_calls_explicit)
     _apply_litellm_settings(litellm_settings)
 
