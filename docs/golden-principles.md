@@ -57,6 +57,23 @@ only in board fields or internal chat.
 - **Prefer shared utilities over hand-rolled helpers** so invariants stay
   centralized. Check `openkb/` for an existing helper before writing a new one.
 
+## Keep it simple
+<a id="keep-it-simple"></a>
+Do the simplest thing that closes the ticket. Honored by convention, checked in
+review:
+- **Nothing for later.** No option, parameter or feature that the ticket does
+  not ask for. A good idea on the way becomes its own ticket.
+- **A new setting, dependency or layer needs a user today.** The ticket names
+  who needs it.
+- **Share code when it is really repeated**, not when it might be.
+- **Fix the cause in one place** instead of adding a guard in every caller.
+- **Delete what the change makes unused.** A smaller diff that works is better.
+- **A review finding needs a concrete case**: this input leads to this wrong
+  result. Without one it is an opinion, not a defect.
+
+Simple does not mean careless: checks of input, protection of user data, error
+handling and tests stay.
+
 ## I/O and state
 - **All wiki file writes go through `openkb/locks.py` / `openkb/mutation.py`**
   (atomic, crash-safe). No ad-hoc writes to the wiki tree.
