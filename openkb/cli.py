@@ -1327,11 +1327,23 @@ def _with_kb_lock(*, exclusive: bool):
     return decorator
 
 
+def _typed_path(raw: str) -> Path:
+    """Return the path the user typed.
+
+    PowerShell 5 hands over a quoted folder with a trailing backslash
+    (``'my docs\\'``, as tab completion writes it) with a quote in its place.
+    """
+    path = Path(raw)
+    if raw.endswith('"') and not path.exists():
+        return Path(raw.rstrip('"'))
+    return path
+
+
 @cli.command()
 @click.argument("path", default=".")
 def use(path):
     """Set PATH as the default knowledge base."""
-    target = Path(path).resolve()
+    target = _typed_path(path).resolve()
     if not (target / ".openkb").is_dir():
         click.echo(f"Not a knowledge base: {target}")
         return
@@ -1631,7 +1643,7 @@ def add(ctx, path, from_pageindex_cloud):
                 ctx.exit(1)
             return
 
-        target = Path(path)
+        target = _typed_path(path)
         if not target.exists():
             click.echo(f"Path does not exist: {path}")
             ctx.exit(1)
