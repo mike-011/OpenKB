@@ -24,6 +24,13 @@ def test_a_stray_quote_is_ignored(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="not a valid name on Windows")
+def test_only_one_trailing_quote_is_removed(tmp_path):
+    kb = tmp_path / 'my docs"'
+    (kb / ".openkb").mkdir(parents=True)
+    assert _use(f'{kb}"') == [kb]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="not a valid name on Windows")
 def test_a_real_quote_in_the_name_is_kept(tmp_path):
     for name in ("docs", 'docs"'):
         (tmp_path / name / ".openkb").mkdir(parents=True)

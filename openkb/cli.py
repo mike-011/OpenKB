@@ -1335,7 +1335,7 @@ def _typed_path(raw: str) -> Path:
     """
     path = Path(raw)
     if raw.endswith('"') and not path.exists():
-        return Path(raw.rstrip('"'))
+        return Path(raw[:-1])
     return path
 
 
