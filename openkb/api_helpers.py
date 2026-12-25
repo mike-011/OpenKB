@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ from openkb.agent.query import (
     build_run_config_from_bundle,
     iter_agent_response_events,
 )
+from openkb.api_detached import detached_stream
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -335,6 +337,7 @@ async def _run_add_uploads(
     return _summarize_add_results(kb, results)
 
 
+@detached_stream
 async def _stream_add_uploads(
     kb: str,
     kb_dir: Path,
@@ -365,6 +368,7 @@ async def _stream_add_uploads(
     except HTTPException as exc:
         yield _sse("error", {"message": exc.detail})
     except Exception as exc:
+        logging.getLogger(__name__).exception("Adding uploaded files failed")
         yield _sse("error", {"message": f"Add failed: {exc}"})
     yield _sse("done", {})
 
