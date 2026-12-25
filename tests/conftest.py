@@ -4,6 +4,20 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _temporary_global_settings(monkeypatch, tmp_path_factory):
+    """Keep every test away from the developer's global settings (#649)."""
+    home = tmp_path_factory.mktemp("home")
+    folder = home / ".config" / "openkb"
+    # HOME covers child processes; the paths below are fixed at import time.
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", folder)
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_PATH", folder / "global.yaml")
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_LOCK_PATH", folder / "global.lock")
+    monkeypatch.setattr("openkb.connectors.credentials.GLOBAL_CONFIG_DIR", folder)
+
+
+@pytest.fixture(autouse=True)
 def _reset_extra_headers():
     """Keep the process-wide LLM extra-headers / timeout / parallel-tool-calls
     stashes from leaking across tests."""
