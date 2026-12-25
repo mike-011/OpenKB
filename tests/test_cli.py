@@ -649,7 +649,7 @@ class TestVerboseLogging:
         caplog.set_level(logging.DEBUG)
         with patch("openkb.cli._find_kb_dir", return_value=None):
             result = CliRunner().invoke(cli, ["-v", "fts", "search", "zzz"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         self._probe("probe-verbose-42")
         assert "probe-verbose-42" in caplog.text
 
@@ -659,7 +659,7 @@ class TestVerboseLogging:
         caplog.set_level(logging.DEBUG)
         with patch("openkb.cli._find_kb_dir", return_value=None):
             result = CliRunner().invoke(cli, ["fts", "search", "zzz"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         self._probe("probe-quiet-42")
         assert "probe-quiet-42" not in caplog.text
 
