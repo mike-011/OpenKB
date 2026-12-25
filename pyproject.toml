@@ -84,6 +84,8 @@ dev = [
     "mypy==2.5.0",
     "types-PyYAML==6.0.12.20260518",
 ]
+# Nightly mutation testing (.github/workflows/mutation.yml); not part of `dev`.
+mutation = ["mutmut==3.10.0"]
 # The Knowledge Workbench Web UI is served by this FastAPI server. `web` is the
 # canonical extra; `api` is a backwards-compatible alias so anything that
 # already asks for the `openkb[api]` extra keeps working.
@@ -150,6 +152,24 @@ packages = ["openkb"]
 "skills/openkb-deck-neon" = "openkb/_skills/openkb-deck-neon"
 "skills/openkb-deck-editorial" = "openkb/_skills/openkb-deck-editorial"
 "skills/openkb-html-critic" = "openkb/_skills/openkb-html-critic"
+
+# Which mutants the tests fail to kill. also_copy: repo files the suite reads.
+# Deselected tests scan the source tree, which mutated files break or slow down.
+[tool.mutmut]
+source_paths = ["openkb/"]
+also_copy = [
+    ".claude-plugin/", ".env.example", ".github/", ".gitignore", "AGENTS.md", "CHANGELOG.md",
+    "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md", "assets/",
+    "benchmarks/", "config.yaml.example", "docs/", "examples/", "frontend/", "scripts/", "skills/",
+]
+pytest_add_cli_args = [
+    "--ignore=tests/test_docs_english.py",
+    "--ignore=tests/test_example_configs.py",
+    "--ignore=tests/test_file_size.py",
+    "--ignore=tests/test_lan_pool.py",
+    "--deselect=tests/test_cross_platform_locks.py::test_openkb_modules_do_not_hard_import_fcntl",
+    "--deselect=tests/test_declared_imports.py::test_every_imported_package_is_declared",
+]
 
 [tool.ruff]
 target-version = "py311"
