@@ -94,6 +94,12 @@ additionally require a refusal: an asserting answer about a nonexistent
 entity is hallucination by definition. Sabotage-proven: disabling the
 allowlist check fails 5 judge tests (red 5/19 → green 24/24).
 
+## Third-party documents
+
+`benchmarks/thirdparty/` holds 60 documents in 24 languages that other people
+kindly shared, with questions. Credits and licences are in its `README.md`. The
+suite does not use them yet (#468).
+
 ## Usage
 
 ```bash
