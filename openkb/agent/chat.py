@@ -23,6 +23,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.shortcuts import CompleteStyle, print_formatted_text
 from prompt_toolkit.styles import Style
 
+from openkb import frontmatter
 from openkb.agent.chat_session import ChatSession
 from openkb.agent.query import (
     MAX_TURNS,
@@ -30,6 +31,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
 _STYLE_DICT: dict[str, str] = {
@@ -388,6 +390,11 @@ async def _run_turn(
     session.record_turn(user_input, answer, result.to_input_list())
 
 
+def _session_of(transcript: Path) -> object:
+    """The id of the chat that a saved transcript belongs to, if any."""
+    return frontmatter.parse(transcript.read_text("utf-8", "replace")).get("session")
+
+
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
     from openkb.lint import (
         build_norm_index,
@@ -399,9 +406,14 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     explore_dir.mkdir(parents=True, exist_ok=True)
 
     base = name or session.title or (session.user_turns[0] if session.user_turns else session.id)
-    slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:60] or session.id
+    slug = re.sub(r"[\W_]+", "-", base.lower()).strip("-")[:60] or session.id
     date = session.created_at[:10].replace("-", "")
     path = explore_dir / f"{slug}-{date}.md"
+    # Saving again updates this chat's own file; any other file stays (#562).
+    counter = 1
+    while path.exists() and _session_of(path) != session.id:
+        path = explore_dir / f"{slug}-{date}-{counter}.md"
+        counter += 1
 
     # Strip ghost wikilinks from assistant responses (the agent's
     # instructions encourage [[wikilinks]] but it can reference pages
@@ -432,7 +444,7 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
             lines.append("_(no response recorded)_")
         lines.append("")
 
-    path.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines))
     return path
 
 
