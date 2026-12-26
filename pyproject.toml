@@ -57,7 +57,7 @@ dependencies = [
     "portalocker[win32]==4.5.0",
     # Imported directly (#191); versions are the ones uv.lock already resolved.
     "pydantic==2.14.4",
-    "pymupdf==1.27.2.3",
+    "pymupdf==2.3",
 ]
 
 [project.urls]
