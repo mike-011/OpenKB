@@ -1,4 +1,5 @@
 import json
+import urllib.request
 
 import pytest
 
@@ -43,6 +44,16 @@ chunk_overlap: 64
     (openkb_dir / "hashes.json").write_text(json.dumps({}))
 
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _url_guard(monkeypatch):
+    """Tests replace ``urllib.request.urlopen`` or serve from this computer;
+    ``tests/test_url_private_address.py`` overrides this to test the check."""
+    monkeypatch.setattr(
+        "openkb.url_ingest.open_url",
+        lambda request, *, timeout: urllib.request.urlopen(request, timeout=timeout),
+    )
 
 
 @pytest.fixture

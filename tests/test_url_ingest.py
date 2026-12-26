@@ -257,8 +257,8 @@ def test_fetch_pdf_uses_content_disposition_filename(tmp_path):
 
 def test_fetch_html_routes_to_trafilatura(tmp_path):
     """HTML responses skip urllib's body (we already consumed the sniff
-    head) and hand the URL to trafilatura.fetch_url for proper anti-scrape
-    handling. trafilatura.extract gives clean markdown which we save as .md."""
+    head) and hand the downloaded page to trafilatura. trafilatura.extract
+    gives clean markdown which we save as .md."""
     sniff_head = b"<!doctype html>\n<html><head>..."
     resp = _fake_response(
         body=sniff_head + b"<body>nav nav nav</body>",
@@ -271,7 +271,6 @@ def test_fetch_html_routes_to_trafilatura(tmp_path):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>...the real HTML...</html>"),
         patch("trafilatura.extract", return_value=fake_md),
         patch("trafilatura.extract_metadata", return_value=fake_meta),
     ):
@@ -295,7 +294,6 @@ def test_fetch_html_warns_on_short_extraction(tmp_path, capsys):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>shell</html>"),
         patch("trafilatura.extract", return_value=short_md),
         patch("trafilatura.extract_metadata", return_value=fake_meta),
     ):
@@ -317,7 +315,6 @@ def test_fetch_html_aborts_when_trafilatura_extracts_nothing(tmp_path):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>empty</html>"),
         patch("trafilatura.extract", return_value=None),
     ):
         result = fetch_url_to_raw("https://js-only.example.com", tmp_path)
@@ -441,7 +438,6 @@ def test_fetch_html_picks_unique_name_when_target_exists(tmp_path, capsys):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>...</html>"),
         patch("trafilatura.extract", return_value=second_md),
         patch("trafilatura.extract_metadata", return_value=fake_meta),
     ):

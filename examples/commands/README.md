@@ -39,6 +39,12 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   .txt .csv` (plus URLs).
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
+- **Only public addresses:** a link to this computer or to the local network is
+  refused, also when a public server redirects there. To add such a link on
+  purpose, set `OPENKB_ALLOW_PRIVATE_URLS=1`, for example
+  `OPENKB_ALLOW_PRIVATE_URLS=1 openkb add http://192.168.0.17/paper.pdf`.
+  Behind a proxy, the name is checked on this computer; the proxy makes the
+  connection.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
   [`pageindex-cloud/`](../pageindex-cloud/).
 - **Idempotent:** a document is registered by content hash only after it compiles
