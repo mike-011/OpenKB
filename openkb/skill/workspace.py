@@ -47,7 +47,11 @@ Kind = Literal["skills", "decks"]
 
 
 class OutputConflictError(RuntimeError):
-    """The name is taken, or another run is writing it. Nothing was changed."""
+    """The folder cannot be written now. Nothing was changed."""
+
+
+class OutputExistsError(OutputConflictError):
+    """The name is taken, and nobody asked to overwrite it."""
 
 
 def _output_dir(kb_dir: Path, name: str, kind: Kind) -> Path:
@@ -103,7 +107,7 @@ def new_draft(kb_dir: Path, name: str, kind: Kind, *, overwrite: bool) -> Iterat
     with _one_run(kb_dir, name, kind):
         _refuse_links(kb_dir, target)
         if target.exists() and not overwrite:
-            raise OutputConflictError(
+            raise OutputExistsError(
                 f"output/{kind}/{name}/ already exists. Choose another name, or repeat "
                 f"the request with overwrite=true (the current version is saved first)."
             )

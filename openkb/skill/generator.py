@@ -54,6 +54,11 @@ from openkb.skill.workspace import (
 
 logger = logging.getLogger(__name__)
 
+
+class DeckCheckError(RuntimeError):
+    """The new deck failed the check. The text names files of the KB only by relative paths."""
+
+
 TargetType = Literal["skill", "deck"]
 AnyValidationResult = Union[SkillValidationResult, DeckValidationResult]
 
@@ -143,7 +148,7 @@ class Generator:
                 and self.output_dir.exists()
             ):
                 failed = keep_failed_draft(self.kb_dir, self.name, kind, draft)
-                raise RuntimeError(
+                raise DeckCheckError(
                     f"The new deck failed validation: {' '.join(self.validation.errors)} "
                     f"It is in {failed.relative_to(self.kb_dir).as_posix()}/." + self._unchanged()
                 )
@@ -157,6 +162,14 @@ class Generator:
                 await publish
                 raise
         return self.output_dir
+
+    def require_good_deck(self) -> None:
+        """Raise ``DeckCheckError`` for a first deck that was kept although it failed the check."""
+        if self.target_type == "deck" and self.validation is not None and self.validation.errors:
+            raise DeckCheckError(
+                f"The deck failed validation: {' '.join(self.validation.errors)} "
+                f"It is in {self.output_dir.relative_to(self.kb_dir).as_posix()}/."
+            )
 
     async def _create(self, draft: Path) -> None:
         if self.target_type == "skill":

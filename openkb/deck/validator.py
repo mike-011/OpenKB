@@ -141,7 +141,7 @@ def validate_deck(
     index = deck_dir / "index.html"
 
     if not index.is_file():
-        result.errors.append(f"index.html not found at {index}")
+        result.errors.append(f"index.html not found in {deck_dir.name}/")
         return result
 
     size = index.stat().st_size
