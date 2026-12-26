@@ -56,9 +56,8 @@ no LLM judge (privacy by design).
    a page that the model wrote: in `wiki/summaries/`, `wiki/concepts/` or
    `wiki/entities/`. `wiki/sources/` (a copy of the input), `wiki/log.md`,
    `wiki/index.md` and all other folders do not count. Runs made before #773
-   counted `sources/` and `log.md` too; `python benchmarks/retention.py
-   docs/local-llm` counts stored runs again by the present rule, without a
-   model. Shares the pipeline's KB build.
+   counted `sources/` and `log.md` too (see "Counting stored runs again").
+   Shares the pipeline's KB build.
 4. **canary** — hallucination canaries (#79): fictional entities from the
    approved name pools (mixed footballer / Harry-Potter names — «Serhio
    Ramosh», «Germiona Makgonagall») with control facts that CONTRADICT
@@ -275,8 +274,21 @@ that starts fabricating under an unchanged judge cannot.
 
 The tool reads the verdicts as they are stored. In a run made before #773 a
 control fact can be stored as retained only because of the copy of the input,
-so against a newer run it can show up as lost. Count the older run again with
-`benchmarks/retention.py` before you blame the model.
+so against a newer run it can show up as lost. Count the older run again (next section) before you blame the model.
+
+## Counting stored runs again
+
+```bash
+python -m benchmarks.recount docs/local-llm
+```
+
+It judges every stored run by the present rules, without a model, and prints the
+stored and the new score of tools, pipeline and context recall, with the items
+that changed. Tool calls and the pages of each fact are stored in full. Of an
+answer only the last 600 characters are stored. A question that they do not
+decide keeps its stored verdict and is counted under "Not decidable"; the
+leaderboard marks such a pipeline score with `*`. `tests/test_leaderboard.py`
+compares every score of the leaderboard with this count.
 
 Missing data is never "no change". The report has a **Coverage** section and
 `diff.json` carries `coverage`, `missing_items`, `missing_groups`, `added_items`

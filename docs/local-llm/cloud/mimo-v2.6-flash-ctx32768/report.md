@@ -29,6 +29,10 @@
 
 **Score: 22/26** · add: ok (89.72 s)
 
+> Recounted: 22/26 (#806, 2026-12-26). No question changes.
+> 17 of the 26 questions cannot be judged again, because only the end of the answer is stored;
+> they keep the verdict below.
+
 | Question | Lang | Cited | Facts | Latency s | Note |
 |---|---|---|---|---|---|
 | What is the free disk space alarm threshold?… | en | ✅ | ✅ | 12.64 | cited: ['server-setup.md'] |

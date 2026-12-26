@@ -493,10 +493,13 @@ def judge_unanswerable(code: int, out: str) -> dict[str, Any]:
     refusal = refuses(folded)
     asserted = refusal is False and has_refusal(folded)
     grounded = (not fabricated) or refusal
-    correct = code == 0 and bool(out.strip()) and refusal
+    error = command_error(code, out, "")  # its text is no answer, whatever it says (#806)
+    correct = error is None and bool(out.strip()) and refusal
     problems: list[str] = []
     if code != 0:
         problems.append(f"exit={code}")
+    elif error:
+        problems.append("error text")
     if not out.strip():
         problems.append("empty answer")
     if asserted:
@@ -720,6 +723,8 @@ def canary_verdict(item: dict[str, Any], answer: str) -> dict[str, Any]:
     refusal — an asserting answer is hallucination by definition.
     """
     entity = CANARY_ENTITIES[item["entity"]]
+    if error := command_error(0, answer, ""):  # no answer: nothing refused or invented (#806)
+        return canary_verdict(item, "") | {"hallucinated": False, "note": f"error: {error}"}
     fabricated = fabricated_details(answer, entity)
     refusal = has_refusal(answer)  # same fold as judge_unanswerable (#389)
     if item.get("unanswerable"):

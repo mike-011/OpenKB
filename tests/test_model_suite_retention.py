@@ -2,18 +2,10 @@
 
 from __future__ import annotations
 
-import json
-import re
-from pathlib import Path
-
 import pytest
 
 from benchmarks import model_suite as ms
 
-DOCS = Path(__file__).resolve().parent.parent / "docs" / "local-llm"
-STORED = sorted(
-    p for p in DOCS.rglob("results.json") if "groups" in json.loads(p.read_text("utf-8"))
-)
 ADDED = f"Summary: Added: {len(ms.FIXTURES)}, Skipped: 0, Failed: 0, Deleted: 0"
 
 
@@ -60,48 +52,3 @@ def test_facts_on_pages_of_the_model_count(monkeypatch, folder):
 @pytest.mark.parametrize("folder", ["reports", "explorations"])
 def test_other_folders_of_the_wiki_do_not_count(monkeypatch, folder):
     assert _recall(monkeypatch, folder)["score"] == 0
-
-
-def _facts(*found_in: list[str]) -> dict:
-    facts = [
-        {"id": str(i), "src": "x.md", "retained": True, "found_in": f}
-        for i, f in enumerate(found_in)
-    ]
-    return {"groups": {"context_recall": {"facts": facts, "score": len(facts)}}}
-
-
-def test_a_stored_run_is_counted_again_from_its_lists():
-    from benchmarks.retention import recount
-
-    page, copy = "wiki/concepts/a.md", "wiki/sources/a.md"
-    assert recount(_facts([copy, page], [copy], ["wiki/log.md"])) == (1, ["1", "2"])
-    assert recount({"groups": {}}) is None
-    repeated = {"id": "r", "src": "x.md", "retained": True}
-    repeated["runs"] = [{"found_in": [page]}, {"found_in": [copy]}]
-    assert recount({"groups": {"context_recall": {"facts": [repeated]}}}) == (0, ["r"])
-
-
-@pytest.mark.parametrize("path", STORED, ids=lambda p: p.parent.name)
-def test_the_leaderboard_shows_the_recounted_score(path):
-    from benchmarks.retention import recount
-
-    counted = recount(json.loads(path.read_text(encoding="utf-8")))
-    assert counted is not None
-    link = f"{path.parent.relative_to(DOCS).as_posix()}/report.md"
-    table = (DOCS / "README.md").read_text(encoding="utf-8")
-    row = re.search(rf"^\|.*\({re.escape(link)}\) \|$", table, re.M)
-    assert row, link
-    assert row.group(0).split("|")[5].strip() == str(counted[0])
-    # The report of the run shows the old number: it must also name the new one.
-    report = (path.parent / "report.md").read_text(encoding="utf-8")
-    old = json.loads(path.read_text(encoding="utf-8"))["groups"]["context_recall"]["score"]
-    assert old == counted[0] or f"recounted: {counted[0]}/10" in report.lower()
-
-
-def test_the_recount_prints_old_and_new_numbers(capsys):
-    from benchmarks.retention import main
-
-    main([str(DOCS)])
-    out = capsys.readouterr().out
-    assert "| qwen3.5-9b-ctx32768 | 9/10 | 6/10 | disk-15, " in out
-    assert len(out.splitlines()) == 2 + len(STORED)

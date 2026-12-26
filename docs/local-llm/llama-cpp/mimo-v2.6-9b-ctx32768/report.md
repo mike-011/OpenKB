@@ -29,6 +29,10 @@
 
 **Score: 20/26** · add: ok (476.34 s)
 
+> Recounted: 19/26 (#806, 2026-12-26). The passed answer to the Ukrainian router question is an error text (`Max turns (50) exceeded`).
+> 13 of the 26 questions cannot be judged again, because only the end of the answer is stored;
+> they keep the verdict below.
+
 | Question | Lang | Cited | Facts | Latency s | Note |
 |---|---|---|---|---|---|
 | What is the free disk space alarm threshold?… | en | ✅ | ✅ | 35.39 | cited: ['server-setup.md'] |

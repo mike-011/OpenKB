@@ -8,6 +8,9 @@
 
 **Score: 13/14**
 
+> Recounted: 12/14 (#806, 2026-12-26). `t10-parallel` asks for two files and the model read only
+> one. One call was enough when this run was made; the present rule needs both (#774).
+
 | Scenario | Lang | Pass | Form | Latency s | Note |
 |---|---|---|---|---|---|
 | t01-en-read | en | ✅ | structured | 20.9 |  |
@@ -28,6 +31,10 @@
 ## Group: OpenKB pipeline (fixture KB) — faithfulness + answer correctness
 
 **Score: 9/26** · add: ok (3456.71 s)
+
+> Recounted: 9/26 (#806, 2026-12-26). No question changes.
+> 3 of the 26 questions cannot be judged again, because only the end of the answer is stored;
+> they keep the verdict below.
 
 | Question | Lang | Cited | Facts | Latency s | Note |
 |---|---|---|---|---|---|
