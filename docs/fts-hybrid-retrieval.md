@@ -11,7 +11,7 @@ contents with LLM reads, a `search` tool call cuts irrelevant files at the
 DB level in milliseconds (BM25 ranking, CJK-aware bigram query building in
 `openkb/fts.py`), which lowers latency and token spend — notably for
 flash-tier cloud models. The agent's tool set is now
-`search, read_file, get_page_content, get_image`.
+`search, read_file, read_files, list_directory, get_page_content, get_image`.
 
 ## Query semantics
 

@@ -147,14 +147,6 @@ well-known cloud secrets; see `examples/configuration/README.md`), and for
 non-local models it needs the `OPENKB_LOCAL_AUTODETECT=1` opt-in. Setting `OPENAI_API_BASE` explicitly, as
 above, bypasses detection entirely.
 
-With an `ollama/*` (or `ollama_chat/*`) model and no key or base configured,
-OpenKB auto-detects a local server on `127.0.0.1` (Ollama `:11434`, then
-OpenAI-compatible facades `:8081`/`:8080`), taking the first that answers
-with a valid service body. Detection is conservative (#238): it is skipped
-whenever any `*_API_KEY` is configured, and for non-local models it needs the
-`OPENKB_LOCAL_AUTODETECT=1` opt-in. Setting `OPENAI_API_BASE` explicitly, as
-above, bypasses detection entirely.
-
 ## How It Works
 
 ### Detection
@@ -200,11 +192,10 @@ Every consumer honours the marker (`tests/test_stream_retry_consumers.py`):
 | `run_query(stream=True)` (`openkb query`) | drops the collected text and prints `[retrying - the partial text above is discarded]` on its own line; the returned (and `--save`d) answer holds only the finished attempt |
 
 Text that already reached a terminal or an SSE client cannot be unsent; the
-notice line and the `reset` event are the explicit signal for it. The
-Workbench (`frontend/src/api/chat.ts`, `foldSseEvent`) ignores unknown event
-types, so until it handles `reset` the live view of a retried turn still shows
-the failed fragment above the answer; the stored answer and a reloaded session
-are correct. The interactive `openkb chat` REPL does not use the retry wrapper
+notice line and the `reset` event are the explicit signal for it. The web
+interface handles the event (`frontend/src/api/chat.ts`, `foldSseEvent`, case
+`reset`, #394): it drops the text, the steps and the sources of the failed
+attempt, so the live view shows only the new one. The interactive `openkb chat` REPL does not use the retry wrapper
 and never sees the marker.
 
 ## Files

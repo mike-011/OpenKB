@@ -80,7 +80,7 @@ parentheses against `frontend/e2e/`:
 - **document source** (`POST /api/v1/document/source`) — never requested.
 - **watch stop** (`POST /api/v1/watch/stop`) — the Stop button is only counted.
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
-  `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
+  `POST /api/v1/query`, `POST /api/v1/graph`) — no slash command is ever sent.
 
 Harness gaps to close before these can be added: `mockApi` has no route for `POST /api/v1/kb/delete`,
 `POST /api/v1/recompile` or the `/api/v1/connectors*` endpoints — those fall
