@@ -170,6 +170,8 @@ def _drop_old_index(con: sqlite3.Connection) -> None:
 
 def _connect(db_path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(str(db_path))
+    # What is deleted or replaced is overwritten, not left in the file (#780).
+    con.execute("PRAGMA secure_delete=ON")
     _drop_old_index(con)
     con.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("
@@ -272,6 +274,9 @@ def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
         )
         rows_written += len(rows)
 
+    # A delete only marks the words in FTS5: their bytes go when it merges (#790).
+    if outdated:
+        con.execute("INSERT INTO fts(fts) VALUES('optimize')")
     con.commit()
     return files_seen, rows_written
 
