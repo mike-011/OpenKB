@@ -949,6 +949,77 @@ def _parse_page_json(text: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+# Answers about the task instead of a description, lower case, no final dot.
+_NOT_A_DESCRIPTION = frozenset(
+    {
+        "n/a",
+        "no change",
+        "no change from previous output",
+        "no changes",
+        "no description",
+        "none",
+        "not applicable",
+        "null",
+        "same as before",
+        "same as previous",
+        "unchanged",
+    }
+)
+
+
+def _clean_description(value: object) -> str:
+    """Return a model's description as one line, or "" if it is not one."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    return "" if text.lower().strip(".!()[]") in _NOT_A_DESCRIPTION else text
+
+
+def _nonempty_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _looks_like_json(text: str) -> bool:
+    """Whether an answer was meant as JSON: it starts with ``{`` or ``[``.
+
+    A code fence in front is skipped. ``[[`` is the start of a wikilink, so of
+    Markdown. ``json_repair`` cannot answer this question: it finds a list or
+    an object in almost any prose.
+    """
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.partition("\n")[2].lstrip()
+    return cleaned.startswith("{") or (cleaned.startswith("[") and not cleaned.startswith("[["))
+
+
+def _summary_fields(raw: str) -> tuple[str, str]:
+    """Map the answer of the summary call to ``(brief, summary)`` (#610).
+
+    Markdown is taken as the summary. A JSON object gives ``description`` and
+    ``content``; if the text is under another key, the single other text value
+    is taken, and so is an array with one text. JSON without any usable text
+    raises ``ValueError``: it must not become the body of the summary page.
+    """
+    try:
+        parsed = _parse_json(raw)
+    except (json.JSONDecodeError, ValueError):
+        return "", raw
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+        parsed = parsed[0]
+    obj = parsed if isinstance(parsed, dict) else {}
+    if _nonempty_str(obj.get("content")):
+        return _clean_description(obj.get("description")), obj["content"]
+    if not _looks_like_json(raw):
+        return "", raw
+    values = (
+        parsed if isinstance(parsed, list) else [v for k, v in obj.items() if k != "description"]
+    )
+    texts = [v for v in values if _nonempty_str(v)]
+    if len(texts) != 1:
+        raise ValueError("the summary answer is JSON without a usable 'content' text")
+    return _clean_description(obj.get("description")), texts[0]
+
+
 def _page_fields(raw: str) -> tuple[str, str, dict | None]:
     """Map a page LLM response to ``(brief, content, obj)``.
 
@@ -968,9 +1039,15 @@ def _page_fields(raw: str) -> tuple[str, str, dict | None]:
         obj = _parse_page_json(raw)
     except (json.JSONDecodeError, ValueError):
         return "", raw, None
+    if obj is not None and _nonempty_str(obj.get("content")):
+        return _clean_description(obj.get("description")), obj["content"], obj
+    if not _looks_like_json(raw):
+        # Markdown: the JSON repair "found" a list in a [[wikilink]] or an
+        # object in a {...} of the prose (#610).
+        return "", raw, None
     if obj is None:
         return "", "", None
-    return obj.get("description", ""), (obj.get("content") or ""), obj
+    return _clean_description(obj.get("description")), "", obj
 
 
 def _filter_concept_items(items: list, label: str) -> list[dict]:
@@ -2662,6 +2739,10 @@ async def _compile_concepts(
                     bundle=bundle,
                 )
             candidate = rewrite_raw.strip()
+            if _looks_like_json(candidate):
+                # JSON again instead of Markdown (#610): take its text, or
+                # nothing, which keeps the first version below.
+                candidate = _page_fields(candidate)[1].strip()
             # Strip frontmatter if the model added one anyway.
             cand_parts = frontmatter.split(candidate)
             if cand_parts is not None:
@@ -2899,21 +2980,7 @@ async def compile_short_doc(
         # Same terminal skip as the preflight above: kept as a plain reference,
         # nothing left a retry could improve — complete, not a partial.
         return CompileOutcome(True, [], [])
-    try:
-        # `_parse_page_json` unwraps the single-element `[{...}]` array some
-        # models wrap the object in, and returns None for valid JSON of any
-        # other shape (e.g. a top-level array — #209), so a malformed shape
-        # degrades to the raw-text fallback below instead of crashing on
-        # `.get()`.
-        summary_parsed = _parse_page_json(summary_raw)
-    except (json.JSONDecodeError, ValueError):
-        summary_parsed = None
-    if summary_parsed is not None:
-        doc_brief = summary_parsed.get("description", "")
-        summary = summary_parsed.get("content", summary_raw)
-    else:
-        doc_brief = ""
-        summary = summary_raw
+    doc_brief, summary = _summary_fields(summary_raw)
 
     # --- Steps 2-4: Concept plan → generate/update → summary rewrite → index ---
     try:
