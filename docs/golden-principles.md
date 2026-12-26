@@ -57,6 +57,23 @@ only in board fields or internal chat.
 - **Prefer shared utilities over hand-rolled helpers** so invariants stay
   centralized. Check `openkb/` for an existing helper before writing a new one.
 
+## Keep it simple
+<a id="keep-it-simple"></a>
+Do the simplest thing that closes the ticket. Honored by convention, checked in
+review:
+- **Nothing for later.** No option, parameter or feature that the ticket does
+  not ask for. A good idea on the way becomes its own ticket.
+- **A new setting, dependency or layer needs a user today.** The ticket names
+  who needs it.
+- **Share code when it is really repeated**, not when it might be.
+- **Fix the cause in one place** instead of adding a guard in every caller.
+- **Delete what the change makes unused.** A smaller diff that works is better.
+- **A review finding needs a concrete case**: this input leads to this wrong
+  result. Without one it is an opinion, not a defect.
+
+Simple does not mean careless: checks of input, protection of user data, error
+handling and tests stay.
+
 ## I/O and state
 - **All wiki file writes go through `openkb/locks.py` / `openkb/mutation.py`**
   (atomic, crash-safe). No ad-hoc writes to the wiki tree.
@@ -121,7 +138,21 @@ only in board fields or internal chat.
 - **Production first**: anything touching production (deployed KBs, configs,
   model endpoints) needs explicit owner approval before execution.
 
-## History
+## Who merges
+<a id="autonomy-classes"></a>
+The repository owner set three classes in #109. The class of a pull request
+decides who may merge it:
+
+| Class | What it covers | Merge |
+| --- | --- | --- |
+| A | Tests, documentation, CI infrastructure | The author, once CI is green and the evidence is in the pull request |
+| B | UI fixes against the design contract (text stays inside its frame, what looks like a button is a button, an ID is not a name) | The author, once CI is green and the fix was checked in the running application |
+| C | Production config, models, security, new features that change behaviour | Only with the owner's explicit consent |
+
+A pull request that is not clearly A or B is C, and one that mixes classes
+takes the strictest. A change to these merge rules is itself C. Branch
+protection applies to every class, and auto-merge stays disabled.
+
 Branch protection was enabled on 2026-12-13. Direct pushes made before that
 date (among them 85bc6b8, b3e7884, 572e57d, ef5763e, 6a64c05, 7b817b7) are
 accepted history and are not rewritten to satisfy these rules (#166).
