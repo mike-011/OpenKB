@@ -29,6 +29,8 @@ from openkb.agent.skill_runner import (
 )
 from openkb.config import LlmCredentialBundle
 from openkb.deck import deck_dir
+from openkb.deck.external_refs import with_network_policy
+from openkb.locks import atomic_write_text
 
 DEFAULT_DECK_SKILL = "openkb-deck-neon"
 """Skill name routed to when the CLI / chat doesn't pass ``--skill``."""
@@ -123,5 +125,12 @@ async def run_deck_create(
         except SkillNotFoundError:
             # Critic missing is non-fatal — the unpatched deck still ships.
             pass
+
+    # Last, so that the critic cannot drop it: a policy inside the file that
+    # stops requests the validator cannot see, such as those of a script.
+    index = result.output_path or deck_root / "index.html"
+    if index.is_file():
+        html = index.read_text(encoding="utf-8", errors="replace")
+        atomic_write_text(index, with_network_policy(html))
 
     return result
