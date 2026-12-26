@@ -14,32 +14,42 @@ Google Drive and OneDrive work through an OAuth app whose client id and secret a
 
 **Microsoft OneDrive.** OpenKB CE asks for `Files.Read` and `offline_access` (`ONEDRIVE_SCOPE` in `openkb/connectors/onedrive.py`). `Files.Read` lets the token read **every file in your OneDrive**; the software lists and downloads only the path you bind, and never changes, deletes or shares files.
 
-**Amazon S3 and S3-compatible storage** (Cloudflare R2, MinIO and others). OpenKB CE lists and downloads the bucket prefix you bind, with the access keys you give it. It never writes to the bucket.
+**Amazon S3.** OpenKB CE lists and downloads the bucket prefix you bind, with the access keys you give it. It never writes to the bucket.
 
 ## Where tokens and keys are kept
 
-- After you sign in, the Google or OneDrive refresh token is written to `<kb>/.env` with file mode `0600` (`OPENKB_GDRIVE_REFRESH_TOKEN`, `OPENKB_ONEDRIVE_REFRESH_TOKEN`).
-- Tokens, OAuth client secrets and S3 keys are **read** from three places, in this order: the process environment, `<kb>/.env`, and `~/.config/openkb/.env` (`openkb/connectors/credentials.py`). Whatever you put in any of them is used.
-- No token or key is written to the knowledge base settings or to the sync status file, and none is sent to the OpenKB CE maintainers.
+- After you sign in, the Google or OneDrive refresh token is written to `<kb>/.env` (`OPENKB_GDRIVE_REFRESH_TOKEN`, `OPENKB_ONEDRIVE_REFRESH_TOKEN`) with file mode `0600`. On Windows this file mode does not restrict who can read the file.
+- Connector tokens, OAuth client secrets and S3 keys are **read** from three places, in this order: the process environment, `<kb>/.env`, and `~/.config/openkb/.env` (`openkb/connectors/credentials.py`). Whatever you put in any of them is used.
+- A model API key that you enter in `openkb init` or in the web interface is stored in `<kb>/.env` or `~/.config/openkb/.env`.
+- The software does not write connector tokens or keys into the knowledge base settings or the sync status file, and no token or key is sent to the OpenKB CE maintainers.
+- The web interface keeps the server address, its API token and display settings in your browser.
 
 ## What is stored on your machine
 
-A synced file becomes part of your local knowledge base, with no time limit:
+Documents that you add or sync stay on your machine with no time limit. The knowledge base folder can hold:
 
-- a copy of the original file in `raw/`;
+- a copy of each original file in `raw/`;
 - its converted text and extracted images in `wiki/sources/`;
-- a summary page, and concept and entity pages built from it, in `wiki/`;
-- registry entries, sync status and chat sessions in `.openkb/`.
+- summary, concept and entity pages built from it, the page list and the operations log with file names (`wiki/log.md`);
+- saved chats and typed chat lines (`.openkb/chats/`, `.openkb/chat_history`), saved answers (`wiki/explorations/`) and lint reports (`wiki/reports/`);
+- skills and decks that you generate (`output/`);
+- the document registry, the sync status and a search index with a copy of the wiki text (`.openkb/`);
+- for a long PDF indexed on your machine, a second full copy in `.openkb/files/` and data in `.openkb/pageindex.db`;
+- debug logs in `logs/`, if you switch debugging on. API keys are masked in them.
 
 ## What is sent to other services
 
-OpenKB CE sends your data only to services that **you** configure. Their own privacy policies apply to that data.
+Your documents and questions go only to services that **you** configure. Their own privacy policies apply to that data.
 
 - **The language model provider** you configure (for example OpenAI, Anthropic, or a local Ollama, which sends nothing off your machine):
-  - when a document is compiled: its converted text;
-  - when you ask a question (`openkb query`, `openkb chat`, the web interface): the compiled wiki pages the agent reads, and **page images** from `wiki/sources/` that it opens for the question. This happens again on every question, not only at compile time.
-- **PageIndex Cloud** (`api.pageindex.ai`), only if `PAGEINDEX_API_KEY` is set: a long PDF (at least `pageindex_threshold` pages, 20 by default) is uploaded **as a whole file** to that third-party service for indexing. `openkb remove` does not yet delete that cloud copy (#715; a fix is proposed in #714). Delete it in your PageIndex account if needed.
-- **Google, Microsoft or your S3 provider**: the requests needed to list and download the bound files and to renew tokens.
+  - when a document is added or recompiled: its converted text and the wiki pages it is merged with. For a long PDF indexed on your machine, the indexer sends the text too;
+  - when you ask a question (`openkb query`, `openkb chat`, the web interface): your question, in a chat also the earlier conversation, and the wiki pages, pages of source documents and **page images** that the model opens to answer;
+  - other commands that use the model, such as `openkb lint`, `openkb skill` and `openkb deck`, send wiki content in the same way, sometimes with images.
+- **PageIndex Cloud** (`api.pageindex.ai`), only if `PAGEINDEX_API_KEY` is set: a long PDF (at least `pageindex_threshold` pages, 20 by default) is uploaded **as a whole file** to that third-party service for indexing. `openkb remove` and `openkb delete-kb` do not delete that cloud copy. Delete it in your PageIndex account if needed.
+- **Google, Microsoft or Amazon**: the requests needed to sign in, to list and download the bound files and to renew tokens.
+- **A website**, when you give its address to `openkb add`: the software downloads the page from it.
+- **Google Fonts**: when you open the web interface, your browser loads its fonts from `fonts.googleapis.com`. No documents or questions are sent with that request.
+- **GitHub**, when you run `openkb feedback`: it opens a new-issue page in your browser, filled with your message, the software and Python versions and the operating system.
 
 OpenKB CE does not use your data to train AI models. Whether a language model provider may do so is set by that provider's terms and your account settings with it.
 
@@ -49,10 +59,15 @@ OpenKB CE's use and transfer of information received from Google APIs adheres to
 
 Revoking access stops future syncs. **It does not delete anything that was already copied into your knowledge base.** To remove data:
 
-- one document: `openkb remove <file>` deletes its copy in `raw/`, its source text, images and summary, and removes it from concept and entity pages (see the PageIndex Cloud note above);
-- a whole knowledge base: `openkb delete-kb <name>`, or delete its folder;
-- a binding: `openkb source remove <name>` stops syncing that location but **keeps** the pages already compiled from it; a file deleted at the source is removed from the wiki at the next sync, while the binding still exists;
-- tokens: delete the `OPENKB_*_REFRESH_TOKEN` lines from `<kb>/.env` (and from the environment or `~/.config/openkb/.env` if you put them there).
+- **One document:** `openkb remove <file>` deletes its copy in `raw/`, its source text, images and summary, the PageIndex copy in `.openkb/files/`, and the concept and entity pages built from this document alone. It does **not** erase everything that came from the document:
+  - pages built from several documents keep the text written from this one; only the reference to it is removed;
+  - saved chats, saved answers, lint reports, skills, decks and debug logs are not changed;
+  - the file name stays in `wiki/log.md`;
+  - pieces of its text can stay inside the database files `.openkb/fts.db` (search index) and `.openkb/pageindex.db`;
+  - a copy in PageIndex Cloud stays (see above).
+- **A whole knowledge base:** `openkb delete-kb <name>` deletes its folder with everything in it. This is the way to remove everything the knowledge base holds from a document. It does not delete `~/.config/openkb/.env` or anything held by other services.
+- **A binding:** `openkb source remove <name>` stops syncing that location but **keeps** what was already compiled from it. While the binding exists, a file that is deleted at the source is removed at the next sync, in the same way as by `openkb remove`.
+- **Tokens:** delete the `OPENKB_*_REFRESH_TOKEN` lines from `<kb>/.env` (and from the environment or `~/.config/openkb/.env` if you put them there).
 
 To revoke the app's access at the provider:
 
