@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 from pathlib import Path
 
 import pymupdf
@@ -183,6 +185,22 @@ def upload(monkeypatch, kb_dir, compiled):
     return send
 
 
+@pytest.fixture
+def upload_stream(upload):
+    client = TestClient(create_app(), base_url="http://localhost")
+
+    def send(*files: tuple[str, bytes]) -> str:
+        response = client.post(
+            "/api/v1/add",
+            data={"kb": "test-kb", "stream": "true"},
+            files=[("files", (name, content, "text/plain")) for name, content in files],
+        )
+        assert response.status_code == 200, response.text
+        return response.text
+
+    return send
+
+
 def test_api_upload_names_the_empty_file(kb_dir, upload, compiled, tmp_path_factory):
     scan = _scan_pdf(tmp_path_factory.mktemp("in") / "scan.pdf").read_bytes()
 
@@ -197,6 +215,29 @@ def test_api_upload_names_the_empty_file(kb_dir, upload, compiled, tmp_path_fact
     assert "reason_code" not in good
     assert compiled == ["good"]
     assert [p.name for p in (kb_dir / "raw").iterdir()] == ["good.md"]
+
+
+def test_api_stream_sends_the_reasons_and_no_server_path(
+    kb_dir, upload_stream, compiled, tmp_path_factory
+):
+    scan = _scan_pdf(tmp_path_factory.mktemp("in") / "scan.pdf").read_bytes()
+
+    text = upload_stream(("void.md", b""), ("good.md", b"# Good"), ("scan.pdf", scan))
+
+    frames = [frame.split("\ndata: ") for frame in text.strip().split("\n\n")]
+    events = [(head.removeprefix("event: "), json.loads(data)) for head, data in frames]
+    done = [data for name, data in events if name == "file_done"]
+    assert [(f["original_name"], f["status"], f.get("reason_code")) for f in done] == [
+        ("void.md", "skipped", "empty"),
+        ("good.md", "added", None),
+        ("scan.pdf", "skipped", "no_text"),
+    ]
+    assert done[0]["message"] == "Not processed: void.md: the file is empty"
+    (final,) = [data for name, data in events if name == "final"]
+    assert final["files"] == done
+    assert (final["added_count"], final["skipped_count"], final["failed_count"]) == (1, 2, 0)
+    assert str(kb_dir) not in text
+    assert [f["saved_path"] for f in done] == [None, "raw/good.md", None]
 
 
 def test_api_known_document_is_skipped_without_a_reason(upload):
@@ -334,8 +375,12 @@ def test_source_sync_and_the_api_show_the_list(kb_dir, synced, compiled, monkeyp
     monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda kb: kb_dir)
     client = TestClient(create_app(), base_url="http://localhost")
-    body = client.post("/api/v1/connectors/sync", json={"kb": "test-kb"}).json()
+    response = client.post("/api/v1/connectors/sync", json={"kb": "test-kb"})
+    body = response.json()
 
+    # Neither the knowledge base nor the temporary folder of the download.
+    assert str(kb_dir) not in response.text
+    assert tempfile.gettempdir() not in response.text
     assert body["exit_code"] == 0
     assert body["results"][0]["not_processed"] == [
         {

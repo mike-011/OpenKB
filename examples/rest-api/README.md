@@ -328,7 +328,7 @@ route. The per-file cap is checked once the upload has been received.
 
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`
-(already indexed), `failed_count`.
+(already indexed, or not processed), `failed_count`.
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `unreadable`, `model_key`, `model_not_found`,
