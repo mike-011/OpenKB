@@ -156,6 +156,49 @@ An index that another version of the code has built is thrown away and built
 again on the next search; the number `_INDEX_VERSION` in `openkb/fts.py` is
 stored in the database for that.
 
+## Pages that change or go
+
+A sync that deletes or replaces rows ends with the FTS5 `optimize` command, so
+the old words leave the bytes of `fts.db`: after a document is added again, after
+a recompile, after a page is deleted. These also sync the index at once (#794),
+so it does not hold the old page as a row until the next search. So does the
+edit of a page. A sync that fails never fails the operation: a warning is logged
+and the next search syncs again. Without `fts.db` nothing is built.
+
+Added to one operation (a page delete or edit, one compile), on a loaded 4-core
+machine: 0.02 to 0.05 s at 300 pages, 0.15 to 0.6 s at 3,000, 0.5 to 0.7 s at
+10,000.
+
+Cost of one sync with one changed page, without / with `optimize`: 0.01 / 0.02 s
+at 300 pages (3 MB), 0.08 / 0.16 s at 3,000 pages (25 MB), 0.33 / 0.55 s at
+10,000 pages (79 MB). A sync with nothing changed costs as before. FTS5's own
+`secure-delete` option is cheaper, but needs SQLite 3.42 to write the index and
+to read it.
+
+## Removed documents
+
+`openkb remove` takes the pages out of the index at once and leaves none of their
+text in the bytes of `fts.db`: it syncs the index, runs the FTS5 `optimize`
+command (a delete alone only marks the words) and `VACUUM`, which also clears
+what earlier versions left in free space. Every writing
+connection has `secure_delete` on. The index has no write-ahead log. For a long
+PDF, `pageindex.db` is vacuumed the same way and its write-ahead log is emptied.
+Cost of the index part, with pages of 400 words: about 0.5 s for 3,000 pages
+(24 MB) and 2 s for 10,000 pages (78 MB).
+
+A knowledge base that had documents removed by an earlier version may still hold
+their text. The next `remove` clears it; deleting `.openkb/fts.db` does too, the
+index is built again on the next search.
+
+## Leftovers of a killed add
+
+The next command that takes the KB lock for writing rolls a killed `openkb add`
+back and removes what it left: folders in `.openkb/staging` (#607, also the ones
+of PageIndex 0.8), and the copies in `.openkb/files` that belong to no document.
+It also removes the upload folders (`staging/upload-*`) that no running request
+owns (#794): a request holds a lock on `upload-<id>.lock` while it uses one, and
+the operating system frees it when the server is killed.
+
 ## Rollback
 
 Revert the squash commit for this change; the `fts.db` file is inert
