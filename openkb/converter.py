@@ -15,7 +15,7 @@ import pymupdf
 from openkb.config import resolve_effective_config
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
 from openkb.locks import atomic_write_text, kb_ingest_lock
-from openkb.script_text import SCRIPT_LANGUAGES, script_to_markdown
+from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
@@ -247,13 +247,15 @@ def convert_document(
         images_dir.mkdir(parents=True, exist_ok=True)
 
         if src.suffix.lower() == ".md":
-            markdown = src.read_text(encoding="utf-8")
+            markdown = decode_if_cyrillic(src.read_bytes()) or src.read_text(encoding="utf-8")
             markdown = copy_relative_images(markdown, src.parent, doc_name, images_dir)
         elif src.suffix.lower() == ".pdf":
             # Use pymupdf dict-mode for PDFs: text + images inline at correct positions
             markdown = convert_pdf_with_images(src, doc_name, images_dir)
         elif src.suffix.lower() in SCRIPT_LANGUAGES:
             markdown = script_to_markdown(src)
+        elif src.suffix.lower() == ".txt" and (text := decode_if_cyrillic(src.read_bytes())):
+            markdown = text
         else:
             # Non-PDF, non-MD: use markitdown (docx, pptx, html, etc.).
             # Imported lazily: markitdown pulls in magika → onnxruntime (tens

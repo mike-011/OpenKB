@@ -57,6 +57,34 @@ def decode_script(data: bytes) -> str:
     return best if _score(best) > 0 else data.decode("cp1252", errors="replace")
 
 
+def _looks_greek(data: bytes) -> bool:
+    """Greek marks one vowel in most words; Cyrillic read as Greek does not."""
+    text = data.decode("cp1253", errors="replace")
+    words = re.findall(r"[\u0370-\u03ff]{3,}", text)
+    marked = sum(1 for word in words if re.search("[άέήίόύώ]", word))
+    return marked * 2 > len(words)
+
+
+def decode_if_cyrillic(data: bytes) -> str | None:
+    """Decode *data* if it is clearly Russian or Ukrainian in an old encoding.
+
+    ``None`` means "leave it to the usual path": UTF-8, too little Cyrillic to
+    be sure, or another language. The limits were measured on texts in 24
+    languages; Greek was the only one that needed a check of its own.
+    """
+    try:
+        data.decode("utf-8")
+        return None
+    except UnicodeDecodeError:
+        pass
+    text = max((data.decode(name, errors="replace") for name in _CYRILLIC), key=_score)
+    foreign = sum(ord(c) > 127 for c in text)
+    letters = {c for c in text.lower() if c in _WEIGHT}
+    if len(letters) < 10 or _score(text) < 20 * foreign or _looks_greek(data):
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def comment_blocks(code: str, suffix: str) -> list[tuple[int, str]]:
     """Return ``(line number, text)`` for every block of whole-line comments."""
     pattern = _SHELL_COMMENT if suffix == ".sh" else _BATCH_COMMENT
