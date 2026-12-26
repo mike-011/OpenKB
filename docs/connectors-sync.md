@@ -10,7 +10,18 @@ removed` counters.
 1. **List the remote**, recursively, through the provider backend. A listing
    that still fails after the transient-retry budget fails only this
    binding's report row: nothing is downloaded, compiled or removed, and the
-   previously recorded state is preserved.
+   previously recorded state is preserved. A server that does not answer is
+   given up after 10 seconds for a connection and 30 seconds for an answer,
+   nine times in all. A redirect is not followed and fails the row.
+   An S3 answer that is not a complete listing fails the row the same way:
+   a page without `IsTruncated` (an HTML maintenance page or an empty body
+   from a proxy) or with `IsTruncated` true and no continuation token (a
+   server without ListObjectsV2), or one that contradicts itself (a token
+   although `IsTruncated` is not true, or a `KeyCount` that differs from the
+   number of keys). Such an answer never counts as an empty or short bucket,
+   so it cannot remove documents. Not covered: a wrong answer that looks
+   complete, for example `IsTruncated` written as `True` with neither a token
+   nor a `KeyCount`, or another S3 document type with `IsTruncated` false.
 2. **Compile what changed.** For every object with a supported extension:
    - *unchanged* — the provider version matches the one recorded by the last
      completed sync **and** the document is still in the registry — is
@@ -29,7 +40,8 @@ removed` counters.
    - a document that does not fit `context_length` is counted `skipped` and
      listed as not processed, with its size and the limit. Its version is not
      pinned, so the next sync tries it again; an older version that is
-     already in the knowledge base stays.
+     already in the knowledge base stays;
+   - a file over 512 MiB is counted `failed`, for every provider.
 3. **Propagate deletions.** An identity that the last completed sync
    recorded and the listing no longer shows is removed through the regular
    remove pipeline (summary and source files, concept/entity page pruning,
@@ -41,7 +53,8 @@ removed` counters.
 ## Change detection (version tokens)
 
 Each listing carries a provider change token per object: the S3 `ETag`
-(quotes stripped), the Google Drive `modifiedTime`, the OneDrive `eTag`.
+(quotes stripped; a multipart object's `<hash>-<parts>` form, which AWS and
+Cloudflare R2 both report, is just as stable), the Google Drive `modifiedTime`, the OneDrive `eTag`.
 Sync records them in `<kb>/.openkb/connector-state.json` under the binding's
 `versions` map (identity → token), rewritten only by a completed sync. An
 object whose token is empty/unknown is always downloaded and compiled.
@@ -50,9 +63,27 @@ object whose token is empty/unknown is always downloaded and compiled.
 
 | Provider | Identity | Consequence |
 |---|---|---|
-| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. |
+| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. The endpoint (Cloudflare R2, MinIO, ...) is not part of the identity, so existing pages keep matching; two same-named buckets on different endpoints would collide, see below. |
 | Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
 | OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
+
+### Two buckets of the same name
+
+Two S3 bindings of one knowledge base collide when they have the same bucket
+name, different endpoints and overlapping prefixes (one prefix is the start of
+the other): one page name would stand for two objects.
+
+- `openkb source add s3` and `POST /api/v1/connectors` refuse the second
+  binding, and nothing is saved. Use a knowledge base for each.
+- Where two such bindings are saved already, neither is synced. Both rows
+  fail with the names of the two; nothing is downloaded or removed, and the
+  recorded versions stay. Remove one with `openkb source remove`; its
+  documents stay in the wiki, and the other binding syncs again without a
+  new download of unchanged files.
+- A page that both had written keeps the text of the one that synced last. To
+  get the text of the remaining binding, run its `openkb source add` command
+  again: this clears its recorded versions, so the next sync downloads and
+  compiles all of its files. It removes nothing.
 
 ## Failure isolation
 
@@ -61,6 +92,17 @@ provider errors — including a `TransientError` from a token or sign-in
 endpoint — fail that provider's row while the other providers still run.
 `--non-interactive` turns any need for browser sign-in into a provider
 failure instead of opening a browser.
+
+An entry under `connectors` in `.openkb/config.yaml` that cannot be used (an
+invalid endpoint, an unknown provider) gets a failed row with the reason, so
+the exit code is 1, and `openkb source list` shows it. Correct it by hand, add
+it again under the same name, or remove it.
+
+A provider error keeps its own fixed text in the report. Any other error
+(a failed compile, a file the server could not read) is logged in full, and
+the report row, the saved status and the REST answer get a fixed reason
+such as `Sync of notes.pdf failed: see server logs` — never a server path
+or a raw library message.
 
 ## Access tokens
 

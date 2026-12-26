@@ -6,13 +6,7 @@ import { Presentation, Waypoints, FileCode, ExternalLink, Download, X, Loader2 }
 import { toast } from "sonner"
 import { getDeckBlobUrl, getGraphBlobUrl, getOutputBlobUrl } from "@/api/artifacts"
 import type { Artifact } from "@/components/ArtifactCard"
-
-/** Stable identity for a viewable artifact (graph is one-per-kb; deck by name). */
-export function artifactKey(a: Artifact): string {
-  if (a.type === "graph") return `graph:${a.kb}`
-  if (a.type === "file") return `file:${a.kb}/${a.path}`
-  return `${a.type}:${a.kb}/${a.name}`
-}
+import { artifactKey } from "@/lib/artifactKey"
 
 /** Human label for the header + switcher pill. */
 function artifactLabel(a: Artifact, t: TFunction): string {
@@ -87,7 +81,7 @@ export default function ArtifactPanel({
   const reduce = useReducedMotion()
   const [width, setWidth] = useState<number>(loadWidth)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const blobRef = useRef<string | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   const activeKey = artifactKey(active)
@@ -115,10 +109,15 @@ export default function ArtifactPanel({
 
   // (Re)load the active artifact's HTML blob whenever the active identity
   // changes or it is produced again; revoke the blob it replaces.
-  useEffect(() => {
-    let cancelled = false
+  const loadKey = `${revision}:${activeKey}`
+  const [shownKey, setShownKey] = useState(loadKey)
+  if (loadKey !== shownKey) {
+    setShownKey(loadKey)
     setLoading(true)
     setBlobUrl(null)
+  }
+  useEffect(() => {
+    let cancelled = false
     fetchArtifactHtml(active, t)
       .then((url) => {
         if (cancelled) {

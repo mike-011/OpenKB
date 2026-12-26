@@ -131,7 +131,7 @@ export async function streamUpload(
       const dataLine = lines.find((l) => l.startsWith("data: "))
       if (!eventLine || !dataLine) continue
       const event = eventLine.slice("event: ".length)
-      let data: any
+      let data: Record<string, unknown>
       try {
         data = JSON.parse(dataLine.slice("data: ".length))
       } catch {
@@ -142,13 +142,13 @@ export async function streamUpload(
       switch (event) {
         case "file_start":
           fileCursor += 1
-          onEvent({ type: "file_start", index: fileCursor, original_name: data.original_name })
+          onEvent({ type: "file_start", index: fileCursor, original_name: data.original_name as string })
           break
         case "file_done":
-          onEvent({ type: "file_done", index: fileCursor, file: data as AddFileItem })
+          onEvent({ type: "file_done", index: fileCursor, file: data as unknown as AddFileItem })
           break
         case "final":
-          onEvent({ type: "final", result: data as AddResult })
+          onEvent({ type: "final", result: data as unknown as AddResult })
           break
         case "error":
           onEvent({ type: "error", message: String(data.message ?? "") })
