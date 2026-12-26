@@ -73,6 +73,7 @@ from openkb.converter import (
     _sanitize_stem,
     convert_document,
     resolve_doc_name_from_key,
+    source_key,
 )
 from openkb.indexer import (
     _cloud_display_stem,
@@ -1026,7 +1027,7 @@ def _add_single_file_locked_impl(
                 "name": file_path.name,
                 "doc_name": doc_name,
                 "type": doc_type,
-                "path": identity if identity else _registry_path(file_path, kb_dir),
+                "path": identity if identity else source_key(file_path, kb_dir, registry),
             }
             if result.raw_path is not None:
                 meta["raw_path"] = _registry_path(result.raw_path, kb_dir)
@@ -1966,7 +1967,7 @@ class RemovePlan:
     concept_deletes: list[str]
     entity_deletes: list[str]
     raw_path: Path | None
-    original_path: Path | None
+    other_raw_files: list[Path]
     cleanup_pageindex: bool
     pageindex_doc_id: str | None
     summary_path: Path
@@ -1994,6 +1995,28 @@ class RemoveResult:
     pageindex_message: str | None
     pageindex_error: str | None
     message: str
+
+
+def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> list[str]:
+    """Files in raw/ with the content ``file_hash``, without ``known`` ones.
+
+    A file of another document is not one, also when it now has this content.
+    """
+    from openkb.state import HashRegistry
+    from openkb.watcher import _files_in
+
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    found = []
+    for path in sorted(_files_in(kb_dir / "raw")):
+        key = _registry_path(Path(path), kb_dir)
+        if key in known or registry.get_by_path(key) is not None:
+            continue
+        try:
+            if HashRegistry.hash_file(Path(path)) == file_hash:
+                found.append(Path(path).relative_to(kb_dir).as_posix())
+        except OSError:
+            continue  # not readable: not known as the same content
+    return found
 
 
 def _build_remove_plan(
@@ -2098,15 +2121,21 @@ def _build_remove_plan(
 
     # The user's own file next to a renamed raw copy: left behind, it would be
     # added again as a new document (#686). A version that was never added stays.
-    original_path = None
+    other_raw_files: list[Path] = []
     original = None if keep_raw else HashRegistry.original_in_raw(meta)
     if original and (kb_dir / original).is_file():
         known_hashes = (file_hash, meta.get("original_hash"))
         if HashRegistry.hash_file(kb_dir / original) in known_hashes:
-            original_path = kb_dir / original
+            other_raw_files.append(kb_dir / original)
             actions.append(RemoveAction("DELETE", original))
         else:
             actions.append(RemoveAction("KEEP", f"{original}  (changed, not added yet)"))
+    if not keep_raw:
+        # Further files with the same content would bring it back as well (#710).
+        known = {original, _registry_path(raw_path, kb_dir) if raw_path else None}
+        for duplicate in _duplicates_in_raw(kb_dir, file_hash, known):
+            other_raw_files.append(kb_dir / duplicate)
+            actions.append(RemoveAction("DELETE", f"{duplicate}  (same content)"))
 
     return RemovePlan(
         name=name,
@@ -2117,7 +2146,7 @@ def _build_remove_plan(
         concept_deletes=concept_deletes,
         entity_deletes=entity_deletes,
         raw_path=raw_path,
-        original_path=original_path,
+        other_raw_files=other_raw_files,
         cleanup_pageindex=cleanup_pageindex,
         pageindex_doc_id=pageindex_doc_id,
         summary_path=summary_path,
@@ -2206,9 +2235,8 @@ def _execute_remove_plan(
             )
 
     registry.remove_by_hash(plan.file_hash)
-    for raw_file in (plan.raw_path, plan.original_path):
-        if raw_file is not None:
-            raw_file.unlink(missing_ok=True)
+    for raw_file in filter(None, [plan.raw_path, *plan.other_raw_files]):
+        raw_file.unlink(missing_ok=True)  # of a link only the link, not its target
     append_log(wiki_dir, "remove", name)
     return RemoveResult(
         status="removed",

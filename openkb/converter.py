@@ -38,10 +38,14 @@ def _registry_path(path: Path, kb_dir: Path) -> str:
 
     Relative-to-KB posix when the file lives inside the KB (stable across
     machines/checkouts), absolute posix otherwise. Both paths are fully
-    resolved (symlinks followed) before comparison.
+    resolved (symlinks followed) before comparison. Only a link that lies
+    inside the KB is named by its own place, not by its target (#710): the
+    link belongs to the KB, the target may be any file of the user.
     """
     resolved_path = path.resolve()
     resolved_kb = kb_dir.resolve()
+    if path.is_symlink() and path.parent.resolve().is_relative_to(resolved_kb):
+        resolved_path = path.parent.resolve() / path.name
     if resolved_path.is_relative_to(resolved_kb):
         return resolved_path.relative_to(resolved_kb).as_posix()
     return resolved_path.as_posix()
@@ -83,6 +87,19 @@ def _name_taken(candidate: str, registry: HashRegistry) -> bool:
         if unicodedata.normalize("NFKC", entry_name) == candidate:
             return True
     return False
+
+
+def source_key(src: Path, kb_dir: Path, registry: HashRegistry) -> str:
+    """Registry path of ``src``; for a link, its target's if only that one is known.
+
+    Older releases registered a link in raw/ under its target.
+    """
+    key = _registry_path(src, kb_dir)
+    if src.is_symlink() and registry.get_by_path(key) is None:
+        target_key = _registry_path(src.resolve(), kb_dir)
+        if registry.get_by_path(target_key) is not None:
+            return target_key
+    return key
 
 
 def _raw_file_name(
@@ -135,7 +152,7 @@ def resolve_doc_name(
     """
     explicit_identity = path_key is not None
     if path_key is None:
-        path_key = _registry_path(src, kb_dir)
+        path_key = source_key(src, kb_dir, registry)
     if explicit_identity:
         # Remote objects have no filesystem path. Skip the legacy stem backfill
         # so a cloud file cannot attach itself to an unrelated local document.
@@ -221,7 +238,7 @@ def convert_document(
         # 1. Hash check + identity resolution
         # ------------------------------------------------------------------
         file_hash = HashRegistry.hash_file(src)
-        src_key = _registry_path(src, kb_dir)
+        src_key = source_key(src, kb_dir, registry)
         if registry.is_known(file_hash) or (
             identity is None and registry.is_old_original(src_key, file_hash)
         ):
