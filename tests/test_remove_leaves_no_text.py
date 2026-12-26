@@ -6,7 +6,6 @@ import json
 import sqlite3
 from pathlib import Path
 
-import pymupdf
 import pytest
 from click.testing import CliRunner
 
@@ -33,11 +32,11 @@ def _page(path: Path, text: str, *, source: str | None = None) -> None:
     path.write_text(f"{head}{text}\n", encoding="utf-8")
 
 
-def _seed(kb_dir: Path, *, secret_meta: dict, keep_meta_name: str = "keep.md") -> None:
+def _seed(kb_dir: Path, *, secret_meta: dict) -> None:
     """A document to remove, ``secret``, next to one that stays."""
     entries = {
         "h_secret": {"name": "secret.md", "doc_name": "secret", "type": "md", **secret_meta},
-        "h_keep": {"name": keep_meta_name, "doc_name": "keep", "type": "md"},
+        "h_keep": {"name": "keep.md", "doc_name": "keep", "type": "md"},
     }
     (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
     wiki = kb_dir / "wiki"
@@ -108,40 +107,53 @@ def test_remove_says_so_when_the_index_cannot_be_cleared(short_doc):
     assert "Could not clear .openkb/fts.db" in result.output
 
 
-def test_remove_of_a_long_pdf_clears_the_pageindex_files(kb_dir, monkeypatch):
-    from openkb.indexer import PageIndexClient
+def _pageindex_db(openkb_dir: Path, doc_id: str) -> None:
+    """A ``pageindex.db`` as PageIndex 0.3 writes it, holding one document."""
+    con = sqlite3.connect(openkb_dir / "pageindex.db")
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(
+        "CREATE TABLE collections (name TEXT PRIMARY KEY, created_at TIMESTAMP);"
+        "CREATE TABLE documents (doc_id TEXT PRIMARY KEY, collection_name TEXT,"
+        " doc_name TEXT, doc_description TEXT, file_path TEXT, file_hash TEXT,"
+        " doc_type TEXT, structure JSON, pages JSON, created_at TIMESTAMP);"
+        "INSERT INTO collections (name) VALUES ('default');"
+    )
+    text = f"The code is {WORD}. " * 500
+    con.execute(
+        "INSERT INTO documents (doc_id, collection_name, doc_name, doc_type, structure, pages)"
+        " VALUES (?, 'default', 'secret', 'pdf', ?, ?)",
+        (doc_id, json.dumps([{"title": text}]), json.dumps([{"page": 1, "content": text}])),
+    )
+    con.commit()
+    con.close()
 
-    async def build_index_of(*_args, **_kwargs):
-        return {}
 
-    def build_index(parsed, **_kwargs):
-        text = " ".join(node.content for node in parsed.nodes)
-        node = {"title": text[:80], "node_id": "0000", "summary": text, "nodes": []}
-        return {"structure": [node], "doc_description": text[:80]}
-
-    monkeypatch.setattr("pageindex.backend.local.build_index", build_index)
+@pytest.fixture
+def long_pdf(kb_dir, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    pdf = kb_dir / "raw" / "secret.pdf"
-    with pymupdf.open() as doc:
-        for number in range(3):
-            doc.new_page().insert_text((72, 72), f"Page {number}: {WORD}. " * 3)
-        doc.save(pdf)
-    openkb_dir = kb_dir / ".openkb"
-    client = PageIndexClient(model="gpt-4o-mini", storage_path=str(openkb_dir))
-    doc_id = client.collection().add(str(pdf))
-    client._backend._storage.close()
-    meta = {
-        "name": "secret.pdf",
-        "type": "long_pdf",
-        "doc_id": doc_id,
-        "raw_path": "raw/secret.pdf",
-    }
-    _seed(kb_dir, secret_meta=meta)
+    doc_id = "0b1f7a52-5f0e-4a53-9d55-3f8f1a0c2b11"
+    _seed(kb_dir, secret_meta={"name": "secret.pdf", "type": "long_pdf", "doc_id": doc_id})
     pages = [{"page": 1, "content": WORD}]
     (kb_dir / "wiki" / "sources" / "secret.json").write_text(json.dumps(pages), encoding="utf-8")
+    _pageindex_db(kb_dir / ".openkb", doc_id)
     fts.rebuild_index(kb_dir)
     assert ".openkb/pageindex.db" in _files_with_word(kb_dir)
+    return kb_dir
 
-    _remove(kb_dir, "secret.pdf")
 
-    assert _files_with_word(kb_dir) == []
+def test_remove_of_a_long_pdf_clears_the_pageindex_database(long_pdf):
+    _remove(long_pdf, "secret.pdf")
+
+    assert _files_with_word(long_pdf) == []
+
+
+def test_remove_empties_the_write_ahead_log_that_another_process_holds_open(long_pdf):
+    # An open connection keeps the log: closing the last one would delete it.
+    other = sqlite3.connect(long_pdf / ".openkb" / "pageindex.db")
+    other.execute("SELECT count(*) FROM documents").fetchone()
+    try:
+        _remove(long_pdf, "secret.pdf")
+
+        assert _files_with_word(long_pdf) == []
+    finally:
+        other.close()

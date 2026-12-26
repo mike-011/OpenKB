@@ -45,7 +45,7 @@ def purge_search_index(kb_dir: Path) -> None:
         _warn(db_path.name)
 
 
-def scrub_pageindex_db(openkb_dir: Path, doc_id: str) -> None:
+def scrub_pageindex_db(openkb_dir: Path, doc_id: str | None) -> None:
     """Leave no bytes of the document ``doc_id`` in ``pageindex.db`` and its log."""
     db_path = openkb_dir / "pageindex.db"
     if not db_path.exists():
@@ -54,7 +54,7 @@ def scrub_pageindex_db(openkb_dir: Path, doc_id: str) -> None:
         con = sqlite3.connect(db_path, isolation_level=None)
         try:
             con.execute("PRAGMA secure_delete=ON")
-            # The pinned PageIndex has deleted the row already.
+            # The pinned PageIndex has deleted the row already; a newer one leaves it.
             con.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
             con.execute("VACUUM")
             # The write-ahead log still has the old pages; empty it.

@@ -2056,8 +2056,7 @@ def _cleanup_pageindex(
         return False, "no PageIndex state"
 
     from openkb.config import resolve_credential_bundle
-    from openkb.indexer import PageIndexClient, _build_index_config, _close_pageindex_client
-    from openkb.removed_text import scrub_pageindex_db
+    from openkb.indexer import PageIndexClient, _build_index_config
 
     _setup_llm_key(kb_dir)
     config = resolve_effective_config(kb_dir)[0]
@@ -2081,8 +2080,6 @@ def _cleanup_pageindex(
         doc_id = candidates[0]["doc_id"]
 
     col.delete_document(doc_id)
-    _close_pageindex_client(client)
-    scrub_pageindex_db(openkb_dir, doc_id)
     return True, f"deleted PageIndex doc ({doc_id[:12]}…)"
 
 
@@ -2351,7 +2348,7 @@ def _execute_remove_plan(
         remove_doc_from_index,
     )
     from openkb.lint import fix_broken_links
-    from openkb.removed_text import purge_search_index
+    from openkb.removed_text import purge_search_index, scrub_pageindex_db
 
     wiki_dir = kb_dir / "wiki"
     openkb_dir = kb_dir / ".openkb"
@@ -2390,6 +2387,7 @@ def _execute_remove_plan(
                 doc_name,
                 plan.pageindex_doc_id,
             )
+            scrub_pageindex_db(openkb_dir, plan.pageindex_doc_id)
         except Exception as exc:
             logging.getLogger(__name__).warning("PageIndex cleanup failed", exc_info=True)
             return RemoveResult(
