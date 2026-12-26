@@ -39,6 +39,11 @@ from openkb.config import (
     get_timeout,
     resolve_entity_types,
 )
+from openkb.context_length import (
+    ensure_fits,
+    refuse_long_document,
+    resolve_context_length,
+)
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
@@ -615,6 +620,7 @@ def _llm_call(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
+    ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
@@ -748,6 +754,7 @@ async def _llm_call_async(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
+    ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
@@ -2774,6 +2781,21 @@ async def _compile_concepts(
     )
 
 
+def refuse_too_long(
+    doc_name: str, page: Path, kb_dir: Path, model: str, context_length: int | None
+) -> None:
+    """Raise when *page*, with the instructions around it, exceeds ``context_length``.
+
+    *page* is what the compiler sends: the converted text of a short document,
+    the summary page of a long one. Called before any model call.
+    """
+    if context_length is None:
+        return
+    prompt = _SYSTEM_TEMPLATE + get_agents_md(kb_dir / "wiki") + _SUMMARY_USER
+    text = prompt + page.read_text(encoding="utf-8")
+    refuse_long_document(doc_name, text, context_length, model)
+
+
 async def compile_short_doc(
     doc_name: str,
     source_path: Path,
@@ -2828,7 +2850,11 @@ async def compile_short_doc(
     # see _max_input_tokens) instead of sending a request that's certain to
     # fail. The doc stays in the KB as a plain reference, like an unreadable
     # image would.
-    max_input_tokens = _max_input_tokens(model)
+    # An administrator's context_length wins over LiteLLM's model table. Such a
+    # document is refused instead: nothing in the wiki changes (#708).
+    context_length = resolve_context_length(config)
+    refuse_too_long(doc_name, source_path, kb_dir, model, context_length)
+    max_input_tokens = None if context_length else _max_input_tokens(model)
     if max_input_tokens is not None:
         prompt_tokens = litellm.token_counter(model=model, messages=[system_msg, doc_msg])
         if prompt_tokens > max_input_tokens - _CONTEXT_WINDOW_HEADROOM_TOKENS:
@@ -2863,6 +2889,8 @@ async def compile_short_doc(
             bundle=bundle,
         )
     except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
+        if context_length is not None:
+            raise
         # The preflight check above is best-effort (unmapped model, or
         # litellm's token_counter estimate came in under the real one) — this
         # is the safety net for when it still slips through.
@@ -2973,6 +3001,8 @@ async def compile_long_doc(
             )
         ),
     }
+
+    refuse_too_long(doc_name, summary_path, kb_dir, model, resolve_context_length(config))
 
     # --- Step 1: Generate overview ---
     overview = _llm_call(model, [system_msg, doc_msg], "overview", bundle=bundle)
