@@ -17,6 +17,7 @@ import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
 import { forgetKbState, useKbState, useWhenDone } from '@/hooks/useKbState'
+import { useUnsavedText } from '@/hooks/useUnsavedText'
 import { cn } from '@/lib/utils'
 
 /** True when `line` looks like a line of a YAML frontmatter block: a blank line,
@@ -115,6 +116,8 @@ export default function KbDetail() {
   const [inv, setInv] = useState<KbInventory | null>(null)
   const [invError, setInvError] = useState<string | null>(null)
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  // Raised to load the open page again: a recompile or an upload may change it.
+  const [pageLoad, setPageLoad] = useState(0)
 
   // Nav-card selection (Sub-project G): the six cards ARE the tab bar. The
   // active card drives which below-area layout renders (Task 13).
@@ -144,7 +147,22 @@ export default function KbDetail() {
   const rowIdSeq = useRef(0)
 
   const selected = useMemo(() => parseSelected(selectedPath), [selectedPath])
-  const openPath = useCallback((path: string) => setSelectedPath(path), [])
+  const { setUnsaved, mayLeave } = useUnsavedText(t('kb:pageOps.unsaved'))
+  /** The single way to another page: false when the user stays in the editor. */
+  const selectPath = useCallback(
+    (path: string | null) => {
+      if (!mayLeave()) return false
+      setSelectedPath(path)
+      return true
+    },
+    [mayLeave],
+  )
+  const openPath = useCallback(
+    (path: string) => {
+      if (path !== selectedPath) selectPath(path)
+    },
+    [selectPath, selectedPath],
+  )
 
   /** Navigate a `[[type/name]]` wikilink: open its exact page, and if the
    *  type matches a section card (concepts/entities/summaries/reports),
@@ -153,14 +171,14 @@ export default function KbDetail() {
    *  clicked target instead of the section's first page. */
   const onWikiLink = useCallback(
     (target: string) => {
+      if (!selectPath(target)) return
       const slash = target.indexOf('/')
       const type = slash < 0 ? '' : target.slice(0, slash)
       if (type === 'concepts' || type === 'entities' || type === 'summaries' || type === 'reports') {
         setSection(type)
       }
-      openPath(target)
     },
-    [openPath],
+    [selectPath],
   )
 
   // Load the inventory, then auto-select the first page. State is only ever
@@ -201,10 +219,12 @@ export default function KbDetail() {
     return () => {
       cancelled = true
     }
-  }, [id, selectedPath])
+  }, [id, selectedPath, pageLoad])
 
-  /** Re-fetch the inventory (after an upload / recompile that changed docs). */
+  /** Re-fetch the inventory and the open page (after an upload / recompile that
+   *  changed docs). */
   const refreshInventory = useCallback(async () => {
+    setPageLoad((n) => n + 1)
     try {
       const r = await getKbInventory(id)
       setInv(r)
@@ -394,15 +414,13 @@ export default function KbDetail() {
   // its first page, Documents shows no reader.
   const selectSection = useCallback(
     (next: Section) => {
+      let path = selectedPath // Documents shows no reader and keeps the page
+      if (next === 'index') path = 'index.md'
+      else if (next !== 'documents') path = inv?.[next]?.[0] ? `${next}/${inv[next][0]}` : null
+      if ((next === section && path === selectedPath) || !selectPath(path)) return
       setSection(next)
-      if (next === 'index') {
-        openPath('index.md')
-      } else if (next !== 'documents') {
-        const first = inv?.[next]?.[0]
-        setSelectedPath(first ? `${next}/${first}` : null)
-      }
     },
-    [inv, openPath],
+    [inv, section, selectPath, selectedPath],
   )
 
   const docCount = inv?.document_count ?? 0
@@ -453,6 +471,8 @@ export default function KbDetail() {
             onWikiLink={onWikiLink}
             onDeleted={onPageDeleted}
             onSaved={onPageSaved}
+            onUnsaved={setUnsaved}
+            mayLeave={mayLeave}
           />
         ) : section === 'documents' ? (
           <>
@@ -506,6 +526,8 @@ export default function KbDetail() {
               onWikiLink={onWikiLink}
               onDeleted={onPageDeleted}
               onSaved={onPageSaved}
+              onUnsaved={setUnsaved}
+              mayLeave={mayLeave}
             />
           </div>
         )}
@@ -547,6 +569,10 @@ interface ReaderProps {
   /** The open page was saved: adopt `content` (the saved file, frontmatter and
    *  all) or re-fetch when null, then refresh the inventory. */
   onSaved: (path: string, content: string | null) => void
+  /** Tells whether the editor holds text that is not saved. */
+  onUnsaved: (unsaved: boolean) => void
+  /** Asks before such text is lost; false means stay. */
+  mayLeave: () => boolean
 }
 
 /** The actual page body: breadcrumb + Markdown, or an empty/loading state.
@@ -555,7 +581,7 @@ interface ReaderProps {
  *  carry inline Edit/Delete controls (F2/F3): delete previews its backlink
  *  impact via a dry-run before the destructive call; edit swaps the rendered
  *  Markdown for a body-only textarea plus a read-only outlink/backlink panel. */
-function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved }: ReaderProps) {
+function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved, onUnsaved, mayLeave }: ReaderProps) {
   const { t } = useTranslation(['kb', 'common'])
 
   // Edit mode (F3). `links`/`linksError` are tagged with the path they belong
@@ -563,6 +589,9 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   // never renders under a different page.
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  // The page the edit started from: its text and its version on the server.
+  const [original, setOriginal] = useState({ content: '', version: '' })
+  const [opening, setOpening] = useState(false)
   const [saving, setSaving] = useState(false)
   const [links, setLinks] = useState<{ path: string; outlinks: string[]; backlinks: string[] } | null>(null)
   const [linksError, setLinksError] = useState<{ path: string; message: string } | null>(null)
@@ -573,17 +602,11 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   const [deleteImpact, setDeleteImpact] = useState<{ path: string; backlinks: string[] } | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  // Switching pages must never leak edit/confirm state into the next page.
+  const unsaved = editing && draft !== original.content
   useEffect(() => {
-    setEditing(false)
-    setDraft('')
-    setSaving(false)
-    setLinks(null)
-    setLinksError(null)
-    setCheckingDelete(false)
-    setDeleteImpact(null)
-    setDeleting(false)
-  }, [selectedPath])
+    onUnsaved(unsaved)
+    return () => onUnsaved(false)
+  }, [unsaved, onUnsaved])
 
   const pageReady = page && page.path === selectedPath
   const pageFailed = pageError && pageError.path === selectedPath
@@ -609,11 +632,23 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   const linksReady = links && links.path === selected.path
   const linksFailed = linksError && linksError.path === selected.path
 
-  const startEdit = () => {
-    if (!page || page.path !== selected.path) return
-    setDraft(page.content)
-    setEditing(true)
+  const startEdit = async () => {
+    if (opening) return
     const path = selected.path
+    // Start from the page as it is now, not as it was when it was opened (#579).
+    setOpening(true)
+    try {
+      const current = await getPage(kb, path)
+      const content = stripFrontmatter(current.content)
+      setOriginal({ content, version: current.version })
+      setDraft(content)
+      setEditing(true)
+    } catch (e) {
+      toast.error(t('common:pageLoadError', { error: errMsg(e) }))
+      return
+    } finally {
+      setOpening(false)
+    }
     setLinks(null)
     setLinksError(null)
     getPageLinks(kb, path)
@@ -625,7 +660,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
     if (saving) return
     setSaving(true)
     try {
-      const res = await editPage(kb, selected.path, draft)
+      const res = await editPage(kb, selected.path, draft, original.version)
       const ghosts = res.ghosts_stripped ?? []
       if (ghosts.length > 0) {
         toast.warning(t('kb:pageOps.ghostsDemoted', { links: ghosts.join(', ') }))
@@ -637,7 +672,8 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
       setDraft('')
     } catch (e) {
       // Keep edit mode (and the draft) so a transient failure loses nothing.
-      toast.error(t('kb:pageOps.saveError', { error: errMsg(e) }))
+      const changed = e instanceof ApiError && e.status === 409
+      toast.error(changed ? t('kb:pageOps.saveChanged') : t('kb:pageOps.saveError', { error: errMsg(e) }))
     } finally {
       setSaving(false)
     }
@@ -683,6 +719,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
             {canEdit && (
               <button
                 onClick={startEdit}
+                disabled={opening}
                 className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[12px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
               >
                 <Pencil className="w-3 h-3" />
@@ -741,11 +778,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
         </div>
       )}
 
-      {pageFailed ? (
-        <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
-          {t('common:pageLoadError', { error: pageError.message })}
-        </div>
-      ) : editing && pageReady ? (
+      {editing ? (
         /* Edit mode (F3): body-only textarea + save/cancel + links panel. */
         <div className="space-y-3">
           <textarea
@@ -768,6 +801,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
             </button>
             <button
               onClick={() => {
+                if (!mayLeave()) return
                 setEditing(false)
                 setDraft('')
               }}
@@ -798,6 +832,10 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
               </div>
             )}
           </div>
+        </div>
+      ) : pageFailed ? (
+        <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
+          {t('common:pageLoadError', { error: pageError.message })}
         </div>
       ) : pageReady ? (
         <MarkdownView source={page.content} onWikiLink={onWikiLink} />
@@ -836,7 +874,7 @@ function LinkRefList({ label, refs }: { label: string; refs: string[] }) {
 function Reader(props: ReaderProps) {
   return (
     <div className="flex-1 min-w-0 overflow-y-auto scroll-edge-top">
-      <ReaderBody {...props} />
+      <ReaderBody key={props.selectedPath} {...props} />
     </div>
   )
 }
@@ -845,7 +883,7 @@ function Reader(props: ReaderProps) {
 function IndexReader(props: ReaderProps) {
   return (
     <div className="h-full overflow-y-auto scroll-edge-top">
-      <ReaderBody {...props} />
+      <ReaderBody key={props.selectedPath} {...props} />
     </div>
   )
 }
