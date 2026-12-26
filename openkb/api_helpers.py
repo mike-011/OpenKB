@@ -48,7 +48,6 @@ from openkb.config import (
     resolve_effective_config,
     resolve_kb_alias,
 )
-from openkb.envfile import _has_line_separator
 from openkb.log import append_log
 from openkb.watch_service import WatchRegistry
 
@@ -157,7 +156,7 @@ def _init_kb_for_api(
     """
     # Each value becomes one line of ``.env``; a line break would add more lines.
     for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
-        if value is not None and _has_line_separator(value):
+        if value is not None and "".join(value.splitlines()) != value:
             raise ValueError(f"{name} must not contain newline characters")
     result = initialize_kb(
         kb_dir,
