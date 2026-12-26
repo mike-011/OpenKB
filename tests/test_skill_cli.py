@@ -26,10 +26,8 @@ def _make_kb(tmp_path):
     return tmp_path
 
 
-def _fake_compile(kb_dir, skill_name, **_kw):
+def _fake_compile(target, skill_name):
     """Side-effect for the patched run_skill_create: write a minimal SKILL.md."""
-    target = kb_dir / "output" / "skills" / skill_name
-    target.mkdir(parents=True, exist_ok=True)
     (target / "SKILL.md").write_text(
         f"---\nname: {skill_name}\ndescription: test description\n---\n\n# {skill_name}\n"
     )
@@ -39,8 +37,8 @@ def test_skill_new_succeeds_and_writes_files(tmp_path):
     kb = _make_kb(tmp_path)
     runner = CliRunner()
 
-    async def fake_run(kb_dir, skill_name, intent, model, **_kw):
-        _fake_compile(kb_dir, skill_name)
+    async def fake_run(skill_name, skill_root, **_kw):
+        _fake_compile(skill_root, skill_name)
 
     with (
         patch("openkb.cli._find_kb_dir", return_value=kb),
@@ -122,8 +120,8 @@ def test_skill_new_overwrites_with_yes_flag(tmp_path):
     (kb / "output" / "skills" / "demo" / "stale.txt").write_text("old")
     runner = CliRunner()
 
-    async def fake_run(kb_dir, skill_name, intent, model, **_kw):
-        _fake_compile(kb_dir, skill_name)
+    async def fake_run(skill_name, skill_root, **_kw):
+        _fake_compile(skill_root, skill_name)
 
     with (
         patch("openkb.cli._find_kb_dir", return_value=kb),
@@ -148,8 +146,8 @@ def test_skill_new_saves_iteration_when_overwriting(tmp_path):
 
     runner = CliRunner()
 
-    async def fake_run(kb_dir, skill_name, intent, model, **_kw):
-        _fake_compile(kb_dir, skill_name)
+    async def fake_run(skill_name, skill_root, **_kw):
+        _fake_compile(skill_root, skill_name)
 
     with (
         patch("openkb.cli._find_kb_dir", return_value=kb),

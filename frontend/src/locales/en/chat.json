@@ -20,6 +20,7 @@
     "read": "Read <0>{{path}}</0>"
   },
   "requestError": "Request failed: {{error}}",
+  "unfinished": { "stopped": "Stopped. The answer is not complete.", "failed": "Failed. The answer is not complete." },
   "savedTo": "Saved to {{path}}",
   "usage": {
     "deck": "Usage: /deck <name> <intent>, e.g. “retrieval-intro introduce vectorless retrieval to engineers”",

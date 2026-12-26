@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from openkb.skill import path_inside
+
 __all__ = [
     "decks_root",
     "deck_dir",
@@ -26,9 +28,9 @@ def decks_root(kb_dir: Path) -> Path:
 
 def deck_dir(kb_dir: Path, deck_name: str) -> Path:
     """``<kb>/output/decks/<name>`` — one compiled deck's home."""
-    return decks_root(kb_dir) / deck_name
+    return path_inside(decks_root(kb_dir), deck_name)
 
 
 def deck_workspace_dir(kb_dir: Path, deck_name: str) -> Path:
     """``<kb>/output/decks/<name>-workspace`` — iteration history for a deck."""
-    return decks_root(kb_dir) / f"{deck_name}-workspace"
+    return path_inside(decks_root(kb_dir), f"{deck_name}-workspace")

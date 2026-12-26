@@ -418,6 +418,8 @@ def _validate_skill_name(name: str) -> str | None:
         return "Skill name must not have a trailing dash."
     if "--" in name:
         return "Skill name must not contain consecutive dashes."
+    if name.endswith("-workspace"):
+        return "Skill name must not end in '-workspace': that folder holds the saved versions."
     return None
 
 
@@ -454,15 +456,6 @@ def _preflight_skill_new(kb_dir: Path, name: str) -> str | None:
         )
 
     return None
-
-
-def _clear_existing_skill_dir(kb_dir: Path, name: str) -> None:
-    """Delete an existing ``<kb>/output/skills/<name>/`` directory."""
-    from openkb.skill import skill_dir
-
-    target = skill_dir(kb_dir, name)
-    if target.exists():
-        shutil.rmtree(target)
 
 
 def _staging_dir_for(kb_dir: Path, file_path: Path) -> Path:
@@ -587,8 +580,12 @@ def _apply_outcome_to_meta(meta: dict, outcome: CompileOutcome) -> None:
 
 def _record_compile_outcome(registry, file_hash: str, meta: dict, outcome: CompileOutcome) -> None:
     """Persist ``outcome`` on the registry entry ``file_hash`` -> ``meta``."""
+    from openkb.removed_text import sync_search_index
+
     _apply_outcome_to_meta(meta, outcome)
     registry.add(file_hash, meta)
+    # A compile has rewritten pages: <kb>/.openkb/hashes.json names the KB.
+    sync_search_index(registry._path.parents[1])
 
 
 def _is_refused(name: str, page: Path, kb_dir: Path, config: dict, model: str) -> bool:
@@ -1093,6 +1090,14 @@ def _add_single_file_locked_impl(
     compile_outcome = _normalize_compile_outcome(True)
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
+    changed_raw = final_raw
+    if staging_dir is not None and final_raw is not None:
+        staged_raw = staging_dir / "raw" / final_raw.name
+        if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
+            # The file is already in its place. Writing it again, here or in a
+            # rollback, would make a running watch start the next add (#687).
+            staged_raw.unlink(missing_ok=True)
+            changed_raw = None
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
@@ -1223,7 +1228,7 @@ def _add_single_file_locked_impl(
             "name": file_path.name,
             "doc_name": doc_name,
         },
-        touched_paths=_snapshot_add_paths(kb_dir, doc_name, final_raw, final_source),
+        touched_paths=_snapshot_add_paths(kb_dir, doc_name, changed_raw, final_source),
         body=commit_body,
         post_commit_hooks=[append_ingest_log],
         hardlink_dirs={
@@ -2087,14 +2092,19 @@ def _resolve_doc_identifier(registry, identifier: str) -> list[tuple[str, dict]]
     """Find registry entries matching ``identifier``.
 
     Match precedence (returns immediately on the first non-empty bucket):
-      1. Exact match on ``metadata['name']`` (the original filename).
-      2. Exact match on ``metadata['doc_name']`` (the slug).
-      3. Case-insensitive substring match on either field.
+      1. The registry hash: exactly this document or nothing, since a hash
+         is not part of a name.
+      2. Exact match on ``metadata['name']`` (the original filename).
+      3. Exact match on ``metadata['doc_name']`` (the slug).
+      4. Case-insensitive substring match on either field.
 
     Returns ``[(file_hash, metadata), ...]``. Callers handle the empty,
     single, and multi-match cases.
     """
     entries = registry.all_entries()
+
+    if identifier in entries:
+        return [(identifier, entries[identifier])]
 
     exact_name = [(h, m) for h, m in entries.items() if m.get("name") == identifier]
     if exact_name:
@@ -2348,6 +2358,7 @@ def _execute_remove_plan(
         remove_doc_from_index,
     )
     from openkb.lint import fix_broken_links
+    from openkb.removed_text import purge_search_index, scrub_pageindex_db
 
     wiki_dir = kb_dir / "wiki"
     openkb_dir = kb_dir / ".openkb"
@@ -2375,6 +2386,7 @@ def _execute_remove_plan(
     if index_md.exists():
         lint_scope.append(index_md)
     files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope)
+    purge_search_index(kb_dir)
 
     pageindex_message: str | None = None
     if plan.cleanup_pageindex:
@@ -2385,6 +2397,7 @@ def _execute_remove_plan(
                 doc_name,
                 plan.pageindex_doc_id,
             )
+            scrub_pageindex_db(openkb_dir, plan.pageindex_doc_id)
         except Exception as exc:
             logging.getLogger(__name__).warning("PageIndex cleanup failed", exc_info=True)
             return RemoveResult(
@@ -3785,31 +3798,21 @@ def skill_new(ctx, name, intent, yes_flag):
     config = resolve_effective_config(kb_dir)[0]
     model = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
 
-    # Overwrite handling (CLI-specific). Done AFTER key/config so a
-    # missing key doesn't wipe the user's existing skill output.
-    #
-    # When overwriting, we don't destroy the old skill — we copy it
-    # into <kb>/output/skills/<name>-workspace/iteration-N/ first, so
-    # the user can roll back via `openkb skill rollback`. See
-    # ``openkb/skill/workspace.py``.
+    # Overwrite handling (CLI-specific): only the question is asked here. The
+    # generator replaces the old skill when the run succeeded, and saves it in
+    # <kb>/output/skills/<name>-workspace/iteration-N/, so the user can roll
+    # back via `openkb skill rollback`. See ``openkb/skill/workspace.py``.
     from openkb.skill import skill_dir
-    from openkb.skill.workspace import save_iteration, write_diff
 
-    target = skill_dir(kb_dir, name)
-    saved_iteration: Path | None = None
-    if target.exists():
-        if yes_flag:
-            saved_iteration = save_iteration(kb_dir, name)
-            _clear_existing_skill_dir(kb_dir, name)
-        elif sys.stdin.isatty():
+    if skill_dir(kb_dir, name).exists() and not yes_flag:
+        if sys.stdin.isatty():
             if not click.confirm(
                 f"output/skills/{name}/ already exists. Overwrite?",
                 default=False,
             ):
                 click.echo("Aborted.")
                 ctx.exit(1)
-            saved_iteration = save_iteration(kb_dir, name)
-            _clear_existing_skill_dir(kb_dir, name)
+            yes_flag = True
         else:
             click.echo(
                 f"[ERROR] output/skills/{name}/ exists. Pass -y to overwrite "
@@ -3829,20 +3832,13 @@ def skill_new(ctx, name, intent, yes_flag):
         intent=intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=yes_flag,
     )
     try:
         asyncio.run(gen.run())
     except RuntimeError as exc:
         click.echo(f"[ERROR] {exc}", err=True)
         ctx.exit(1)
-
-    # Drop a structural diff inside the saved iteration so the user
-    # can see what changed since the previous compile.
-    if saved_iteration is not None:
-        try:
-            write_diff(saved_iteration, target, saved_iteration / "diff.md")
-        except Exception as exc:  # diff is best-effort; never block success
-            logging.getLogger(__name__).debug("diff generation failed: %s", exc, exc_info=True)
 
     # Surface validation issues. Don't block — files are on disk and
     # the user can fix or rollback.
@@ -3859,8 +3855,8 @@ def skill_new(ctx, name, intent, yes_flag):
         )
 
     click.echo(f"\nSaved: output/skills/{name}/")
-    if saved_iteration is not None:
-        rel = saved_iteration.relative_to(kb_dir)
+    if gen.previous_version is not None:
+        rel = gen.previous_version.relative_to(kb_dir)
         click.echo(f"Previous version: {rel}/  (run `openkb skill rollback {name}` to restore)")
     click.echo("Manifest: .claude-plugin/marketplace.json updated")
     click.echo("\nInstall locally:")
@@ -3940,7 +3936,11 @@ def skill_history(ctx, name):
 def skill_rollback(ctx, name, to_n, yes_flag):
     """Restore a previous iteration as the current skill."""
     from openkb.skill.marketplace import regenerate_marketplace
-    from openkb.skill.workspace import list_iterations, restore_iteration
+    from openkb.skill.workspace import (
+        OutputConflictError,
+        list_iterations,
+        restore_iteration,
+    )
 
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -3991,7 +3991,7 @@ def skill_rollback(ctx, name, to_n, yes_flag):
 
     try:
         restore_iteration(kb_dir, name, n=to_n)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, OutputConflictError) as exc:
         click.echo(f"[ERROR] {exc}", err=True)
         ctx.exit(1)
 
@@ -4025,8 +4025,11 @@ def skill_validate(ctx, name, strict):
         return
 
     if name:
-        target = skill_dir(kb_dir, name)
-        if not target.is_dir():
+        try:
+            target = skill_dir(kb_dir, name)
+        except ValueError:
+            target = None
+        if target is None or not target.is_dir():
             click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
             ctx.exit(1)
         targets = [target]
@@ -4274,27 +4277,19 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
     config = resolve_effective_config(kb_dir)[0]
     model = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
 
-    # Overwrite handling — inline because openkb.skill.workspace.save_iteration
-    # is hard-wired to skill paths (uses skill_dir / skill_workspace_dir from
-    # openkb.skill). Mirror its iteration-N copy-then-rmtree behavior here
-    # using deck_workspace_dir so users keep rollback safety without coupling
-    # deck CLI to skill internals.
+    # Overwrite handling: only the question. The generator replaces the old
+    # deck when the run succeeded, and saves it in the workspace.
     from openkb.deck import deck_dir as _deck_dir
 
-    target = _deck_dir(kb_dir, name)
-    if target.exists():
-        if yes_flag:
-            _save_deck_iteration(kb_dir, name)
-            shutil.rmtree(target)
-        elif sys.stdin.isatty():
+    if _deck_dir(kb_dir, name).exists() and not yes_flag:
+        if sys.stdin.isatty():
             if not click.confirm(
                 f"output/decks/{name}/ already exists. Overwrite?",
                 default=False,
             ):
                 click.echo("Aborted.")
                 ctx.exit(1)
-            _save_deck_iteration(kb_dir, name)
-            shutil.rmtree(target)
+            yes_flag = True
         else:
             click.echo(
                 f"[ERROR] output/decks/{name}/ exists. Pass -y to overwrite "
@@ -4317,6 +4312,7 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
         model=model,
         critique=critique_flag,
         skill_name=skill_name,
+        overwrite=yes_flag,
     )
     try:
         asyncio.run(gen.run())
@@ -4339,38 +4335,8 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
             ctx.exit(1)
 
     click.echo(f"Deck written to {gen.output_dir / 'index.html'}")
-
-
-def _save_deck_iteration(kb_dir: Path, deck_name: str) -> Path | None:
-    """Copy ``<kb>/output/decks/<name>/`` to the next iteration slot.
-
-    Mirrors ``openkb.skill.workspace.save_iteration`` but uses
-    ``deck_workspace_dir`` so deck rollback history stays separate from
-    skill history. Returns the saved iteration path, or ``None`` if there's
-    no current deck to save.
-    """
-    import re
-    from openkb.deck import deck_dir as _deck_dir, deck_workspace_dir as _deck_workspace_dir
-
-    src = _deck_dir(kb_dir, deck_name)
-    if not src.is_dir():
-        return None
-
-    ws = _deck_workspace_dir(kb_dir, deck_name)
-    ws.mkdir(parents=True, exist_ok=True)
-
-    iter_re = re.compile(r"^iteration-(\d+)$")
-    existing_ns: list[int] = []
-    for child in ws.iterdir():
-        if child.is_dir():
-            m = iter_re.match(child.name)
-            if m:
-                existing_ns.append(int(m.group(1)))
-    next_n = (max(existing_ns) if existing_ns else 0) + 1
-
-    dest = ws / f"iteration-{next_n}"
-    shutil.copytree(src, dest)
-    return dest
+    if gen.previous_version is not None:
+        click.echo(f"Previous version: {gen.previous_version}")
 
 
 # ---------------------------------------------------------------------------
@@ -4602,10 +4568,13 @@ async def run_lint_report(
     lint_files_changed: int | None = None
     lint_ghosts_removed: int | None = None
     if fix:
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            files_changed, ghosts = fix_broken_links(kb_dir / "wiki")
-        lint_files_changed = files_changed
-        lint_ghosts_removed = ghosts
+
+        def fix_links() -> tuple[int, int]:
+            with kb_ingest_lock(kb_dir / ".openkb"):
+                return fix_broken_links(kb_dir / "wiki")
+
+        # In a thread: the wait for the lock must not stop the API server (#570).
+        lint_files_changed, lint_ghosts_removed = await asyncio.to_thread(fix_links)
 
     openkb_dir = kb_dir / ".openkb"
     hashes_file = openkb_dir / "hashes.json"
@@ -4636,7 +4605,7 @@ async def run_lint_report(
 
     if echo:
         click.echo("Running structural lint...")
-    structural_report = run_structural_lint(kb_dir)
+    structural_report = await asyncio.to_thread(run_structural_lint, kb_dir)
     if echo:
         click.echo(structural_report)
         click.echo("Running knowledge lint...")

@@ -170,6 +170,8 @@ def _print_header(session: ChatSession, kb_dir: Path, style: Style) -> None:
 
 
 def _print_resume_view(session: ChatSession, style: Style) -> None:
+    from openkb.agent.chat_session import unfinished_note
+
     turns = list(zip(session.user_turns, session.assistant_texts))
     if not turns:
         return
@@ -205,6 +207,8 @@ def _print_resume_view(session: ChatSession, style: Style) -> None:
                 ("class:resume.turn", f"[{i}] "),
                 ("class:resume.assistant", f"    {preview}{extra}\n"),
             )
+        if note := unfinished_note(session, i - 1):
+            _fmt(style, ("class:resume.turn", f"[{i}]     ({note})\n"))
     print()
 
 
@@ -465,7 +469,9 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
         f"# Chat transcript  {session.title or session.id}",
         "",
     ]
-    for i, (u, a) in enumerate(zip(session.user_turns, session.assistant_texts), 1):
+    from openkb.agent.chat_session import answers_with_notes
+
+    for i, (u, a) in enumerate(zip(session.user_turns, answers_with_notes(session)), 1):
         lines.append(f"## [{i}] {u}")
         lines.append("")
         if a:
@@ -917,6 +923,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
             kb_dir=kb_dir,
             model=model,
             max_turns=40,
+            output_file=target,
         )
     except SkillNotFoundError as exc:
         _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
