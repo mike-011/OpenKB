@@ -25,8 +25,10 @@ _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
     r"|(?<!`)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 )
-# An HTML attribute. A quoted value stops at the next "<img", so that many tags that are
+# The alt text of ![alt]. It stops at the next "![", so that many links that are
 # not closed cannot make the search slow.
+_ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*)*"
+# An HTML attribute. A quoted value stops at the next "<img", for the same reason.
 _ATTR = (
     r"(?P<name>[^\s/\"'<>=]++)(?:\s*=\s*(?:"
     r"\"(?P<double>[^\"<]*(?:<(?!img)[^\"<]*)*)\""
@@ -45,7 +47,7 @@ _DATA_URI_RE = re.compile(_DATA_HEAD.format("type") + "(?P<data>.*)", re.IGNOREC
 _BASE64_RE = re.compile(
     _CODE
     + rf"|(?P<img>{_IMG_TAG})"
-    + r"|!\[(?P<alt>[^\]]*)\]\(\s*(?P<open><)?"
+    + rf"|!\[(?P<alt>{_ALT})\]\(\s*(?P<open><)?"
     + _DATA_HEAD.format("type")
     + f"(?P<data>{_DATA_WRAPPED})"
     + rf"(?(open)>)(?P<title>\s+{_TITLE})?\s*\)"
@@ -57,7 +59,7 @@ _BASE64_RE = re.compile(
 )
 # Matches code, ![alt][label], ![label][] and ![label].
 _REFERENCE_USE_RE = re.compile(
-    _CODE + r"|!\[(?P<alt>[^\]]*)\](?:\[(?P<label>[^\]]*)\]|(?![\[(]))", re.MULTILINE
+    _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
 # File suffixes of picture types that are not named like their suffix.
@@ -74,7 +76,7 @@ _TYPE_SUFFIXES = {
 # whole, so that a broken link cannot make the search slow. Embedded pictures are
 # not scanned: a large one would take gigabytes of memory here.
 _RELATIVE_RE = re.compile(
-    r"!\[(?P<alt>[^\]]*)\]\(\s*(?!<?data:)"
+    rf"!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
     r"(?:[^()\s]|\((?:[^()\n]|\([^()\n]*\))*\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))+?))"
     r"""(?P<title>\s+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\)))?"""
