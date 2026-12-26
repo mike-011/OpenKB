@@ -1,5 +1,6 @@
 import { apiFetch, apiStream, getToken, getApiBase } from "./client"
 import i18n from "@/lib/i18n"
+import type { ReasonDetails } from "@/lib/uploadReason"
 
 /** One file's outcome in an `/api/v1/add` response (`AddFileItem`). */
 export interface AddFileItem {
@@ -7,8 +8,9 @@ export interface AddFileItem {
   saved_path: string | null
   status: string
   message: string
-  /** Why the file failed; texts in `kb:upload.failReason`. */
+  /** Why the file failed or was not processed; texts in `kb:upload.failReason`. */
   reason_code?: string | null
+  reason_details?: ReasonDetails | null
 }
 
 /** What to do with a file named like a document: make it the new version of

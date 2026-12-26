@@ -1,0 +1,46 @@
+                                                                                                          Brammgrove Road 289
+                                                                                                                       34398 Istanbul
+                                                                                                                           Telefon +90 469 555 88 78
+                                                                                                          E-posta service@istanbul-techserv.example Istanbul Tech Serv A.Ş.
+
+EXPENSE REPORT
+Claim #                                       EXP-IST190462    MÜŞTERI
+date                                                  21.04.2019    Esra Kara
+Employee ID                                    EMP-9608      İlgili Kişi Engineering - Field Engineer
+Cost Center                                        CC-6389    Istanbul
+İletişim                                           İbrahim Kurt    Staff ID: EMP-9608
+
+  Claimant: Esra Kara                                           Dept / Division: Engineering
+
+  Dates of Travel: 09.04.2019 – 11.04.2019                                      Site: Phoenix
+
+  Purpose of Trip: SCADA Monitoring Rollout                          Approving Manager: Elif Demir
+
+ #         Item / Merchant                                                   Category                Receipt Ref.         Amount
+
+ 1           Air Transit: Istanbul - Phoenix (fictional carrier)                                  Flight / Air Travel           TRN-3771              16.035,73
+
+ 2          Phoenix Business Hotel (2 nights)                                           Hotel / Lodging            HTL-4926            9.946,80
+
+ 3          Per Diem Allowance (3 days)                                                  Per Diem / Meals          PER-DIEM              5.167,02
+
+ 4          Local taxi / shuttle transfer Phoenix                                           Local Transport / Taxi       LCL-5589               1.361,40
+
+ 5          Station parking / terminal tolls                                               Parking / Toll Fees          PRK-1166                   1.111,84
+
+ Total Expenses                                                                                                                33.622,79
+ Net Reimbursement                                                                      33.622,79
+
+Approved amount credited with next regular salary run on 02.05.2019.
+
+I hereby certify that the above expenses were incurred legitimately on company business.
+
+               __________________________                              __________________________                              __________________________
+          Employee Signature / Date                    Approved by Manager / Date                      Finance Review / Approved
+                      Esra Kara                                                        Elif Demir                                           21.04.2019
+
+Istanbul Tech Serv A.Ş.                    Telefon +90 469 555 88 78                Banka Caldmoor Trust Bank                 Vergi No. 7447506266
+Brammgrove Road 289                     E-posta service@istanbul-techserv.exam…   IBAN TR22 2600 2161 1009 9758 2649 29      Sahip: Ayşe Yılmaz
+34398 Istanbul                            www.istanbul-techserv.example          SWIFT UUEWTRGC
+
+                                                                                                                                                                Sayfa 1/1
