@@ -45,6 +45,11 @@ test drives yet are named under "Not covered". Source:
   vocabulary chips, KB root), Data sources (honest "connect from a KB" note +
   three connector cards that are real links/buttons), About (version train,
   `build: <stamp> · <channel>` on its own line, fork credit, thanks list).
+- **Uploading a file** — in its own file, `frontend/e2e/upload-conflict.spec.ts`:
+  a file named like a document asks "Replace" or "Keep both" first and sends
+  the answer, Cancel sends nothing, a new name is sent without a question.
+  `mockApi` parses `request.postDataJSON()` unconditionally and cannot read a
+  multipart body, so the spec mocks `POST /api/v1/add` itself.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 

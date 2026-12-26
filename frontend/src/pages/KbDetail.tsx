@@ -6,11 +6,12 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { FileText, Link2, Loader2, Pencil, Upload, RefreshCw, Settings2, Trash2, Circle, CheckCircle2, CircleSlash2, XCircle, X, BookOpen } from 'lucide-react'
 import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
-import { streamUpload, removeDocument, type AddResult } from '@/api/maintenance'
+import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
+import ReplaceUploadDialog from '@/components/ReplaceUploadDialog'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
@@ -135,6 +136,8 @@ export default function KbDetail() {
   const [uploadFiles, setUploadFiles] = useKbState(id, 'upload:files', NO_UPLOADS)
   const [recompiling] = useKbState<boolean>(id, 'recompile:running', false)
   const [dragActive, setDragActive] = useState(false)
+  // Chosen files that wait for the answer "replace or keep both".
+  const [conflict, setConflict] = useState<{ files: File[]; names: string[] } | null>(null)
   // Monotonic counter for per-row ids (React keys).
   const rowIdSeq = useRef(0)
 
@@ -240,7 +243,7 @@ export default function KbDetail() {
   )
 
   const doUpload = useCallback(
-    async (files: File[]) => {
+    async (files: File[], onConflict?: OnConflict) => {
       if (files.length === 0 || uploading) return
       setUploading(true)
       // Seed one row per selected file so the UI shows the full set immediately,
@@ -274,6 +277,8 @@ export default function KbDetail() {
               streamError = ev.message
             }
           },
+          undefined,
+          onConflict,
         )
         // A stream-level `error` frame, or a stream that ends WITHOUT a `final`
         // summary, must not leave rows spinning forever — settle any still-
@@ -370,6 +375,14 @@ export default function KbDetail() {
     [id, refreshInventory, t],
   )
 
+  /** Upload the files, but ask first when one is named like a document. */
+  const requestUpload = (files: File[]) => {
+    const known = new Set(inv?.documents.map((d) => d.name))
+    const names = [...new Set(files.map((f) => f.name))].filter((name) => known.has(name))
+    if (names.length > 0) setConflict({ files, names })
+    else void doUpload(files)
+  }
+
   // Card selection handler: Index opens index.md, a type card auto-selects
   // its first page, Documents shows no reader.
   const selectSection = useCallback(
@@ -435,6 +448,14 @@ export default function KbDetail() {
             onSaved={onPageSaved}
           />
         ) : section === 'documents' ? (
+          <>
+          <ReplaceUploadDialog
+            names={conflict?.names ?? []}
+            onCancel={() => setConflict(null)}
+            onChoose={(choice) => {
+              if (conflict) void doUpload(conflict.files, choice)
+            }}
+          />
           <DocumentsPane
             kb={id}
             documents={documents}
@@ -444,10 +465,11 @@ export default function KbDetail() {
             dragActive={dragActive}
             fileInputRef={fileInputRef}
             onDragActiveChange={setDragActive}
-            onUpload={doUpload}
+            onUpload={requestUpload}
             onRefresh={refreshInventory}
             onDelete={onDeleteDocument}
           />
+          </>
         ) : (
           <div className="h-full flex">
             <div className="w-[300px] shrink-0 border-r border-[hsl(var(--glass-border))] glass-2 flex flex-col min-h-0">
