@@ -23,6 +23,9 @@ LOCAL_ENDPOINT = "http://127.0.0.1:9000"
 def _kb(tmp_path):
     kb = tmp_path / "kb"
     (kb / ".openkb").mkdir(parents=True)
+    # A knowledge base is a folder with this file (#638); config.yaml is created
+    # empty and filled by upsert_binding.
+    (kb / ".openkb" / "config.yaml").touch()
     (kb / "wiki").mkdir()
     (kb / ".env").write_text(
         "OPENKB_S3_ACCESS_KEY_ID=AKIA_TEST\nOPENKB_S3_SECRET_ACCESS_KEY=secret-test\n",
