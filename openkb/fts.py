@@ -398,9 +398,8 @@ def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
     con = sqlite3.connect(str(db_path))
     try:
         rows = _match(con, and_expr, limit)
-        # Pages that have the words only in other forms come after these.
-        exprs = [forms_expr] if rows else [forms_expr, or_expr]
-        for expr in exprs:
+        # Then pages that have all the words in any form, then pages with some of them.
+        for expr in (forms_expr, or_expr):
             if len(rows) < limit and expr != and_expr:
                 found = {row[0] for row in rows}
                 rows += [row for row in _match(con, expr, limit) if row[0] not in found]

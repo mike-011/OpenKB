@@ -43,11 +43,13 @@ flash-tier cloud models. The agent's tool set is now
   ending of a small list in its place and looks for these forms as whole words,
   so `kliucha` does not find `kliuchytsia`. The Ukrainian change of the last
   vowel is covered (`dim`, `domu`). These pages come after the pages that match
-  without this rule. If no page has all the words in any form, pages with some
-  of them are shown, as before. The index does not change for this rule.
+  without this rule. The index does not change for this rule.
   Not found: words that lose a vowel (`den`, `dnia`), words with fewer than
   three letters before the ending (`diia`, `dii`), and other forms of a short
   word after a hyphen. A different word that looks like a form can be found too.
+- A search for several words fills the list up to its limit: first the pages
+  that have all the words, then the pages that have all of them in any case form,
+  then the pages that have some of them.
 - Chinese characters are found next to Latin letters and Japanese kana.
   Thai and Hindi words are not found reliably yet.
 
@@ -84,6 +86,21 @@ The labelled questions cut down to keywords, before and after (the same three
 numbers): words of five letters or more 400 / 212 / 306 and 400 / 212 / 308; the
 three longest words 366 / 165 / 236 and 366 / 165 / 237; the two longest words
 319 / 120 / 188 and 318 / 120 / 189.
+
+## Measured: filling the list with partial matches (#722)
+
+Before, one page with all the words hid every page with only some of them. The
+same 461 labelled questions, the same three numbers, before and after:
+
+| Query | Before | After | Pages shown of 5 |
+| --- | --- | --- | --- |
+| Full question | 400 / 212 / 320 | 400 / 212 / 325 | 4.78, then 5.00 |
+| Words of five letters or more | 400 / 212 / 308 | 400 / 212 / 321 | 4.17, then 4.98 |
+| Three longest words | 366 / 165 / 237 | 366 / 165 / 260 | 3.66, then 5.00 |
+| Two longest words | 318 / 120 / 189 | 318 / 120 / 202 | 3.67, then 4.94 |
+
+The numbers for short words above stay the same, because one word has no partial
+match.
 
 ## CLI
 

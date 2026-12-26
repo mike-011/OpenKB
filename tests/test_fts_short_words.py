@@ -69,9 +69,12 @@ def test_all_words_in_other_forms_come_before_a_part_of_them(tmp_path):
     assert _found(kb_dir, "сервер ключа") == ["b", "a"]
 
 
-def test_pages_with_a_part_of_the_words_stay_out_when_one_has_them_all(tmp_path):
-    kb_dir = _kb(tmp_path, a="Нет ключа", b="Нет ключа от сервера")
-    assert _found(kb_dir, "сервер ключа") == ["b"]
+def test_pages_with_a_part_of_the_words_fill_the_list_at_the_end(tmp_path):
+    """One page with all the words does not hide the others (#722)."""
+    kb_dir = _kb(
+        tmp_path, a="ключа ключа ключа", b="Ключ от серверов", c="Нет ключа, сервер", d="Другое"
+    )
+    assert _found(kb_dir, "сервер ключа") == ["c", "b", "a"]
 
 
 def test_limit_holds_for_exact_and_other_forms_together(tmp_path):
