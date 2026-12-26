@@ -14,7 +14,7 @@ pinned down by `tests/test_task_events.py`.
 | Event | Trigger | Latency | Message |
 | --- | --- | --- | --- |
 | New issue (any assignee) | `.github/workflows/telegram-task-notify.yml`, native `issues: [opened]` | near-instant | `🆕 New issue:` |
-|| Board column move | `.github/workflows/board-watch.yml`, external 15-min cron `workflow_dispatch` + `schedule` backup | ~15 min (offset ticks at :04/:19/:34/:49 UTC), external trigger primary (see below) | `🔀 Status change:` |
+| Board column move | `.github/workflows/board-watch.yml`, external 15-min cron `workflow_dispatch` + `schedule` backup | ~15 min (offset ticks at :04/:19/:34/:49 UTC), external trigger primary (see below) | `🔀 Status change:` |
 | Repo idle 45+ days | same watcher job | daily (max 1 per 24 h) | `⚠️ Repo idle 45+ days` |
 
 ## Message formats (letter-exact, Telegram HTML — `parse_mode=HTML`)

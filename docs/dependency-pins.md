@@ -42,36 +42,35 @@ free to take the incompatible release.
 
 ## What is pinned now, and why
 
-All values are the versions `uv.lock` already resolves for the `api` extra, so
-the pip-based boot jobs now test the same runtime the locked `check` job tests —
-no version bump is introduced by this change.
+All values are the versions `uv.lock` resolves for the `api` extra, so the
+pip-based boot jobs test the same runtime as the locked `check` job. State of
+2026-12-26:
 
 - `fastapi==0.139.0` — its `FastAPI.__call__` has no `_native_telemetry` hook at
-  all (checked on the installed wheel), so the otel signature mismatch has no
-  code path on this line.
-- `starlette==1.0.0` — the version `fastapi` 0.139.0 is locked against.
-  `starlette` 1.10.0 emits a `StarletteDeprecationWarning` for `httpx` in
-  `TestClient` and asks for `httpx2`, which the container boot smoke does not
-  install; leaving it floating would re-break `container-smoke` on a different
-  axis.
-- `uvicorn==0.47.0`, `python-multipart==0.0.29` — lock versions, unchanged;
-  pinned because the boot jobs resolve independently of the lock.
-- `opentelemetry-api==1.45.2` — the last release whose `get_logger()` still
-  accepts the positional call `fastapi`'s telemetry makes, and already the
-  resolved version in `uv.lock`. It arrives transitively in the all-extras
-  install through `google-api-core`; pinning it explicitly keeps a future
-  `fastapi` bump into the telemetry line from reintroducing the crash.
+  all (checked on the installed wheel), so the telemetry crash above has no code
+  path on this line.
+- `starlette==1.11.2` — `fastapi` 0.139.0 asks only for `starlette>=0.46.0`, so
+  without a pin every install could get another version. Since 1.10.0 its
+  `TestClient` prefers `httpx2`; with `httpx`, which the container boot smoke
+  installs, it still works and prints a `StarletteDeprecationWarning`.
+- `uvicorn==0.58.0`, `python-multipart==0.0.37` — the lock versions; pinned
+  because the boot jobs resolve independently of the lock.
+- `opentelemetry-api==1.46.2` — comes with the all-extras install through
+  `google-api-core`. The first pin was 1.45.2, because `get_logger()` of 1.46.0
+  refused the positional call that `fastapi`'s telemetry makes. That reason is
+  gone: 1.46.2 accepts this call again (checked with the installed package). It
+  stays pinned so that a later `fastapi` with telemetry does not meet an
+  unchecked release such as 1.46.0.
 
-**2026-12-24:** the dependency group moved `starlette` to 1.11.2, `uvicorn` to
-0.58.0, `python-multipart` to 0.0.37, `opentelemetry-api` to 1.46.2 and `httpx`
-to 0.29.0. `fastapi` stays at 0.139.0, which has no telemetry hook, so the
-crash above has no code path. **Before `fastapi` is bumped, repeat the boot
-check:** `opentelemetry-api` no longer holds back the incompatible signature.
-The bullets above describe the set as first pinned.
+The set as first pinned on 2026-12-04 was `fastapi` 0.139.0, `starlette` 1.0.0,
+`uvicorn` 0.47.0, `python-multipart` 0.0.29 and `opentelemetry-api` 1.45.2. The
+dependency group of 2026-12-24 moved all of them except `fastapi`.
+**Before `fastapi` is bumped, repeat the boot check** (see "Bumping any of
+these").
 
 ## Verification performed for this pin set
 
-Reproduction and fix were both run against a wheel built from `main` (b3e7884)
+The table is about the set as first pinned (2026-12-04). Reproduction and fix were both run against a wheel built from `main` (b3e7884)
 and installed into fresh virtualenvs with the CI extras, then boot-smoked with
 the CI script (`.github/scripts/boot_smoke.py`) and exercised over HTTP through a
 live uvicorn server.
@@ -79,8 +78,8 @@ live uvicorn server.
 | Install set | Python | `boot_smoke.py` | live `GET /api/v1/kbs` |
 | --- | --- | --- | --- |
 | unpinned: fastapi 0.165.1, starlette 1.10.0, uvicorn 0.55.0, otel-api 1.46.0 | 3.11 | `TypeError: get_logger() …` (matches CI) | n/a — every request raises |
-| pinned set above | 3.11 | `boot smoke ok: 404` | 200 |
-| pinned set above | 3.14 | `boot smoke ok: 404` | 200 |
+| first pinned set | 3.11 | `boot smoke ok: 404` | 200 |
+| first pinned set | 3.14 | `boot smoke ok: 404` | 200 |
 
 `GET /` returns 404 in the smoke because the SPA bundle is not built in that
 install; the smoke only asserts `< 500`, as before.
@@ -94,7 +93,8 @@ metadata only (the extra's specifiers), no resolved version changes, so
 1. Bump in a branch that also runs `container-smoke` and `web-e2e`.
 2. Confirm the pair `fastapi` ↔ `opentelemetry-api` on a fresh install **with
    all extras** (the telemetry path only exists once otel-api is installed),
-   on the Python versions CI uses (3.11 container, 3.14 runner).
+   on the Python versions CI uses (3.11 in `container-smoke`, 3.12 in
+   `web-e2e`).
 3. Re-run `uv lock` with the uv version from `.github/workflows/ci.yml`, commit
    the lockfile, and keep the pip-based jobs and the lock on the same versions.
 
