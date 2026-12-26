@@ -53,7 +53,7 @@ def test_markdown_file_exported_from_google_docs(kb_dir, tmp_path):
         f'<p>x</p><img alt="a" src="data:image/png;base64,{B64[:40]}\n{B64[40:]}">',
         '<p>x</p><img alt="a" src="data:image/png;base64,'
         f'\r\n    {B64[:40]}\r\n    {B64[40:]}\r\n">',
-        f'<table><tr><td><img alt="a" src="data:image/png;base64,{B64[:40]}\n{B64[40:]}">'
+        f'<p>x</p><table><tr><td><img alt="a" src="data:image/png;base64,{B64[:40]}\n{B64[40:]}">'
         "</td></tr></table>",
     ],
     ids=["wrapped", "indented", "table cell"],
@@ -66,7 +66,9 @@ def test_html_with_wrapped_base64(kb_dir, tmp_path, html):
 
 
 def test_html_svg_with_charset(kb_dir, tmp_path):
-    html = f'<img alt="s" title="T (1)" src="data:image/svg+xml;charset=utf-8;base64,{SVG64}">'
+    html = (
+        f'<p>x</p><img alt="s" title="T (1)" src="data:image/svg+xml;charset=utf-8;base64,{SVG64}">'
+    )
     text, files = _add(kb_dir, tmp_path, "page.html", html)
     assert '![s](images/page/img_001.svg "T (1)")' in text
     assert files == {"img_001.svg": SVG}
