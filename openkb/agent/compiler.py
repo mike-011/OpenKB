@@ -41,7 +41,7 @@ from openkb.config import (
 )
 from openkb.context_length import (
     ensure_fits,
-    limit_text,
+    refuse_long_document,
     resolve_context_length,
 )
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
@@ -2776,6 +2776,21 @@ async def _compile_concepts(
     )
 
 
+def refuse_too_long(
+    doc_name: str, page: Path, kb_dir: Path, model: str, context_length: int | None
+) -> None:
+    """Raise when *page*, with the instructions around it, exceeds ``context_length``.
+
+    *page* is what the compiler sends: the converted text of a short document,
+    the summary page of a long one. Called before any model call.
+    """
+    if context_length is None:
+        return
+    prompt = _SYSTEM_TEMPLATE + get_agents_md(kb_dir / "wiki") + _SUMMARY_USER
+    text = prompt + page.read_text(encoding="utf-8")
+    refuse_long_document(doc_name, text, context_length, model)
+
+
 async def compile_short_doc(
     doc_name: str,
     source_path: Path,
@@ -2830,22 +2845,26 @@ async def compile_short_doc(
     # see _max_input_tokens) instead of sending a request that's certain to
     # fail. The doc stays in the KB as a plain reference, like an unreadable
     # image would.
-    # An administrator's context_length wins over LiteLLM's model table.
+    # An administrator's context_length wins over LiteLLM's model table. Such a
+    # document is refused instead: nothing in the wiki changes (#708).
     context_length = resolve_context_length(config)
-    max_input_tokens = context_length or _max_input_tokens(model)
+    refuse_too_long(doc_name, source_path, kb_dir, model, context_length)
+    max_input_tokens = None if context_length else _max_input_tokens(model)
     if max_input_tokens is not None:
         prompt_tokens = litellm.token_counter(model=model, messages=[system_msg, doc_msg])
         if prompt_tokens > max_input_tokens - _CONTEXT_WINDOW_HEADROOM_TOKENS:
-            limit = (
-                limit_text(context_length)
-                if context_length
-                else f"{model}'s {max_input_tokens}-token context window"
+            logger.warning(
+                "Skipping LLM ingestion for %s: %d prompt tokens > %s's %d-token context window",
+                doc_name,
+                prompt_tokens,
+                model,
+                max_input_tokens,
             )
-            reason = f"{prompt_tokens} tokens > {limit}"
-            if prompt_tokens <= max_input_tokens:
-                reason += f", of which {_CONTEXT_WINDOW_HEADROOM_TOKENS} are kept for the answer"
-            logger.warning("Skipping LLM ingestion for %s: %s", doc_name, reason)
-            _write_unprocessable_stub(wiki_dir, doc_name, reason)
+            _write_unprocessable_stub(
+                wiki_dir,
+                doc_name,
+                f"{prompt_tokens} tokens > {model}'s {max_input_tokens}-token context window",
+            )
             # Terminal skip: the doc stays in the KB as a plain reference and a
             # retry would fail the same way — nothing was planned, so this is a
             # clean compile, not a partial one.
@@ -2865,6 +2884,8 @@ async def compile_short_doc(
             bundle=bundle,
         )
     except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
+        if context_length is not None:
+            raise
         # The preflight check above is best-effort (unmapped model, or
         # litellm's token_counter estimate came in under the real one) — this
         # is the safety net for when it still slips through.
@@ -2975,6 +2996,8 @@ async def compile_long_doc(
             )
         ),
     }
+
+    refuse_too_long(doc_name, summary_path, kb_dir, model, resolve_context_length(config))
 
     # --- Step 1: Generate overview ---
     overview = _llm_call(model, [system_msg, doc_msg], "overview", bundle=bundle)

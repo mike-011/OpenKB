@@ -92,22 +92,6 @@ def test_a_request_that_cannot_fit_is_not_sent():
     assert "context_length 8192 in config.yaml" in str(e.value)
 
 
-@pytest.mark.parametrize("words", [20_000, 6_000])
-@pytest.mark.asyncio
-async def test_a_document_that_does_not_fit_names_the_option(kb_dir, words, caplog):
-    """6000 words fit the context, but leave no room for the answer."""
-    _configure(kb_dir, context_length=MIN_CONTEXT_LENGTH)
-    source = kb_dir / "wiki" / "sources" / "big.md"
-    source.write_text("word " * words)
-    with patch("litellm.completion") as send:
-        await compiler.compile_short_doc("big", source, kb_dir, OTHER)
-    send.assert_not_called()
-    page = (kb_dir / "wiki" / "summaries" / "big.md").read_text()
-    assert "context_length 8192 in config.yaml" in page
-    assert "context_length 8192 in config.yaml" in caplog.text
-    assert ("kept for the answer" in page) == (words == 6_000)
-
-
 @pytest.fixture
 def ollama():
     """A server that records what an Ollama server would receive."""
