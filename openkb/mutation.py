@@ -125,6 +125,35 @@ def _publish_staged_file(src: Path, dest: Path) -> None:
     _fsync_directory(dest.parent)
 
 
+def publish_new_file(src: Path, dest: Path) -> None:
+    """Publish a staged file under a name that is still free (#712).
+
+    Raises ``FileExistsError`` and leaves both files alone when something is at
+    ``dest``. The check and the write are one step: users put files into
+    ``raw/`` without any lock.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _apply_mode(src, _target_mode(dest))
+        os.link(src, dest)
+    except FileExistsError:
+        raise
+    except OSError:
+        # No hard links here (exFAT, some network drives, another device):
+        # take the name with an empty file, then replace that one.
+        dest.open("xb").close()
+        try:
+            _publish_staged_file(src, dest)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        src.unlink(missing_ok=True)  # still there after a copy to another device
+        return
+    src.unlink()
+    _fsync_file(dest)
+    _fsync_directory(dest.parent)
+
+
 @dataclass
 class MutationSnapshot:
     """Snapshot of final KB paths touched by a mutation attempt."""
