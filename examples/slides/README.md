@@ -43,7 +43,8 @@ drive this from inside [`openkb chat`](../chat/) with `/deck new …`.
 The new deck is built in `output/decks/<name>-workspace/draft/` and takes the place of
 the old one only when the run succeeded. A failed or stopped run leaves the current deck
 as it was. A new deck that fails the check does not replace the current one; it is kept in
-`output/decks/<name>-workspace/failed/`. To go back to an old deck, copy
+`output/decks/<name>-workspace/failed/`. Only one run per name is possible at a time; a
+second one is refused. To go back to an old deck, copy
 its `iteration-N/` folder back by hand.
 
 ```bash

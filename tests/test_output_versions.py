@@ -1,4 +1,4 @@
-"""No run of ``skill new`` / ``deck new`` loses the user's work (#753).
+"""No run of ``skill new`` / ``deck new`` loses the user's work (#753, #757).
 
 A stand-in for the model calls the real write tools of the agent; everything
 around it is the real code.
@@ -6,11 +6,13 @@ around it is the real code.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,7 +22,8 @@ from click.testing import CliRunner
 
 from openkb.cli import cli
 from openkb.locks import kb_ingest_lock
-from openkb.skill.workspace import new_draft, publish_draft
+from openkb.skill.generator import Generator
+from openkb.skill.workspace import OutputConflictError, new_draft, publish_draft
 
 KINDS = ["skill", "deck"]
 MAIN = {"skill": "output/skills/one/SKILL.md", "deck": "output/decks/one/index.html"}
@@ -274,3 +277,78 @@ def test_killed_process_leaves_the_current_version(kb: Path, moment: str):
     assert (kb / MAIN["skill"]).read_text(encoding="utf-8") == before[MAIN["skill"]]
     _new(kb, "skill", None, "-y")  # and the next run removes the draft
     assert _output(kb) == before
+
+
+# ─── two runs at once (#757) ─────────────────────────────────────────────────
+
+_RUN = """
+import time
+from pathlib import Path
+from unittest.mock import patch
+from click.testing import CliRunner
+from test_output_versions import _call, _text, _write_main
+from openkb.cli import cli
+
+kb, kind, mark, go = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
+
+async def run(agent, seed, **kwargs):
+    if kind == "skill":
+        await _call(agent, "write_skill_file", path=f"references/{mark}.md", content=mark)
+    go.with_suffix(".started").touch()
+    while not go.exists():
+        time.sleep(0.05)
+    await _write_main(agent, kind, _text(kind, mark))
+
+with patch("agents.Runner.run", new=run):
+    result = CliRunner().invoke(cli, ["--kb-dir", str(kb), kind, "new", "one", "i", "-y"])
+print(result.output)
+sys.exit(result.exit_code)
+"""
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_second_run_for_a_name_is_refused(kb: Path, kind: str, tmp_path: Path):
+    _new(kb, kind, "old")
+    go = tmp_path / "go"
+    first = _python(_RUN, kb, kind, "first", go)
+    try:
+        for _ in range(600):
+            if go.with_suffix(".started").exists() or first.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert go.with_suffix(".started").exists(), first.communicate()[0]
+
+        second = _new(kb, kind, "second", "-y")
+        assert second.exit_code == 1
+        assert f"Another run is writing output/{kind}s/one/" in second.output
+        assert _new(kb, kind, "other", name="two").exit_code == 0  # another name is free
+        assert "old" in (kb / MAIN[kind]).read_text(encoding="utf-8")
+    finally:
+        go.touch()
+        output = first.communicate(timeout=60)[0]
+
+    assert first.returncode == 0, output
+    current = (kb / MAIN[kind]).parent
+    assert "first" in (kb / MAIN[kind]).read_text(encoding="utf-8")
+    if kind == "skill":
+        assert [p.name for p in (current / "references").iterdir()] == ["first.md"]
+
+
+@pytest.mark.asyncio
+async def test_two_runs_in_one_process(kb: Path):
+    """The REST API and the chat run in one process: the rule holds there too."""
+
+    def generator() -> Generator:
+        return Generator(
+            target_type="skill", name="one", intent="i", kb_dir=kb, model="m", overwrite=True
+        )
+
+    async def run(agent, seed, **kwargs):
+        await asyncio.sleep(0.1)
+        await _write_main(agent, "skill", _text("skill", "first"))
+
+    with patch("agents.Runner.run", new=run):
+        results = await asyncio.gather(generator().run(), generator().run(), return_exceptions=True)
+
+    assert results[0] == kb / "output" / "skills" / "one"
+    assert isinstance(results[1], OutputConflictError)

@@ -24,8 +24,10 @@ import shutil
 from pathlib import Path
 from typing import Iterator, Literal
 
+import portalocker
+
 from openkb.deck import deck_dir, deck_workspace_dir
-from openkb.locks import kb_ingest_lock
+from openkb.locks import flock, funlock, kb_ingest_lock
 from openkb.mutation import snapshot_paths
 from openkb.skill import extract_description, skill_dir, skill_workspace_dir
 
@@ -45,7 +47,7 @@ Kind = Literal["skills", "decks"]
 
 
 class OutputConflictError(RuntimeError):
-    """The name is taken. Nothing was changed."""
+    """The name is taken, or another run is writing it. Nothing was changed."""
 
 
 def _output_dir(kb_dir: Path, name: str, kind: Kind) -> Path:
@@ -68,8 +70,26 @@ def _refuse_links(kb_dir: Path, target: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Draft: a new version, away from the current one
+# Draft: one run per name, away from the current version
 # ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _one_run(kb_dir: Path, name: str, kind: Kind) -> Iterator[None]:
+    """Refuse a second run for this name, in this process or in another one."""
+    path = kb_dir / ".openkb" / f"output-{kind}-{name}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as fh:
+        try:
+            flock(fh, exclusive=True, timeout=0)
+        except portalocker.LockException as exc:
+            raise OutputConflictError(
+                f"Another run is writing output/{kind}/{name}/. Try again when it has ended."
+            ) from exc
+        try:
+            yield
+        finally:
+            funlock(fh)
 
 
 @contextlib.contextmanager
@@ -80,21 +100,22 @@ def new_draft(kb_dir: Path, name: str, kind: Kind, *, overwrite: bool) -> Iterat
     """
     target = _output_dir(kb_dir, name, kind)
     workspace = _workspace_dir(kb_dir, name, kind)
-    _refuse_links(kb_dir, target)
-    if target.exists() and not overwrite:
-        raise OutputConflictError(
-            f"output/{kind}/{name}/ already exists. Choose another name, or repeat "
-            f"the request with overwrite=true (the current version is saved first)."
-        )
-    draft = workspace / "draft"
-    shutil.rmtree(draft, ignore_errors=True)  # of a run that was killed
-    draft.mkdir(parents=True)
-    try:
-        yield draft
-    finally:
-        shutil.rmtree(draft, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            workspace.rmdir()  # only if nothing else is in it
+    with _one_run(kb_dir, name, kind):
+        _refuse_links(kb_dir, target)
+        if target.exists() and not overwrite:
+            raise OutputConflictError(
+                f"output/{kind}/{name}/ already exists. Choose another name, or repeat "
+                f"the request with overwrite=true (the current version is saved first)."
+            )
+        draft = workspace / "draft"
+        shutil.rmtree(draft, ignore_errors=True)  # of a run that was killed
+        draft.mkdir(parents=True)
+        try:
+            yield draft
+        finally:
+            shutil.rmtree(draft, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                workspace.rmdir()  # only if nothing else is in it
 
 
 def publish_draft(kb_dir: Path, name: str, kind: Kind, draft: Path) -> Path | None:
