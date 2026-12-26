@@ -32,7 +32,7 @@ from openkb.api_models import (
     RemoveRequest,
     SkillRequest,
 )
-from openkb.api_security import SpaStaticFiles, configured_cors_origins, token_matches
+from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -106,6 +106,8 @@ def require_bearer_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer token required.",
         )
+    from openkb.api_security import token_matches
+
     if not token_matches(credentials.credentials, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
