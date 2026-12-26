@@ -9,6 +9,8 @@ type Kind = "recompile" | "add";
 
 interface FakeStream {
   aborted: boolean;
+  /** `on_conflict` of an upload form. */
+  onConflict: FormDataEntryValue | null;
   send: (event: string, data: unknown) => void;
   close: () => void;
 }
@@ -34,6 +36,7 @@ async function installStreams(page: Page): Promise<void> {
       });
       const stream = {
         aborted: false,
+        onConflict: init?.body instanceof FormData ? init.body.get("on_conflict") : null,
         send: (event: string, data: unknown) =>
           ctl.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
         close: () => ctl.close(),
@@ -169,6 +172,46 @@ test("leaving the page does not stop an upload", async ({ page }) => {
   await finish(page, "add");
   await expect(page.getByText("Upload complete: 1 added")).toBeVisible();
 });
+
+// #577 with #585: the answer to "Replace / Keep both" starts an upload that must
+// outlive the page like any other.
+for (const [button, value] of [
+  ["Replace", "replace"],
+  ["Keep both", "keep_both"],
+]) {
+  test(`an upload answered with "${button}" survives leaving the page`, async ({ page }) => {
+    const known = FIXTURE_INVENTORY.documents[2].name;
+    await openKb(page);
+    await page.getByRole("button", { name: /^Documents/ }).click();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: known,
+      mimeType: "text/markdown",
+      buffer: Buffer.from("# Fake"),
+    });
+    await page.getByRole("alertdialog").getByRole("button", { name: button, exact: true }).click();
+    await expect.poll(() => count(page, "add")).toBe(1);
+    expect(
+      await page.evaluate(() => (window as unknown as Streams).__streams.add[0].onConflict),
+    ).toBe(value);
+    await feed(page, "add", "file_start", { index: 0, original_name: known });
+
+    await leaveAndReturn(page);
+    expect(await aborted(page, "add")).toBe(false);
+    await page.getByRole("button", { name: /^Documents/ }).click();
+    await expect(page.getByText("Upload progress · 1")).toBeVisible();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+
+    await feed(page, "add", "final", {
+      kb: KB_ALPHA,
+      files: [],
+      added_count: 1,
+      skipped_count: 0,
+      failed_count: 0,
+    });
+    await finish(page, "add");
+    await expect(page.getByText("Upload complete: 1 added")).toBeVisible();
+  });
+}
 
 test("closing the tab asks first only while work runs", async ({ page }) => {
   await openKb(page);

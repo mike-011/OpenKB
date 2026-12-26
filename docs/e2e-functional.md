@@ -58,7 +58,8 @@ test drives yet are named under "Not covered". Source:
 A second spec drives upload (`POST /api/v1/add`) and "Recompile all"
 (`POST /api/v1/recompile`) of OpenKB CE, with streams that the test feeds by
 hand: the confirmation and its document count, closing the settings panel,
-leaving the page and coming back, the reload of the document list after the
+leaving the page and coming back (also for an upload started by the
+"Replace" / "Keep both" answer), the reload of the document list after the
 run, and the browser's question before a reload.
 
 ## Not covered (#213)
