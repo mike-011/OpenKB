@@ -119,7 +119,9 @@ openkb lint --fix      # repair broken wikilinks first, then report
 Checks broken `[[wikilinks]]`, orphaned pages, raw files with no wiki entry,
 `index.md` drift, and invalid frontmatter, plus an LLM-driven knowledge pass.
 Reports are written to `wiki/reports/lint_<timestamp>.md`. `--fix` fuzzy-matches
-broken links or strips them to plain text when there's no match.
+broken links or strips them to plain text when there's no match. A short link such
+as `[[attention]]` becomes `[[concepts/attention]]` when one page has this name; when
+several pages have it, the link stays as it is.
 
 ---
 
