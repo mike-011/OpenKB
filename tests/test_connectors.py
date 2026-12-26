@@ -33,6 +33,9 @@ def _s3_answer(text: str) -> dict:
         def iter_chunks(self, chunk_size):
             yield text.encode("utf-8")
 
+        def close(self):
+            pass
+
     return {"Body": _Body(), "ContentLength": len(text.encode("utf-8"))}
 
 
