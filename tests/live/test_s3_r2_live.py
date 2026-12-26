@@ -11,6 +11,11 @@ Settings, all from the environment (nothing is stored in git):
 * `OPENKB_S3_ENDPOINT_URL`: the R2 S3 endpoint;
 * `OPENKB_S3_BUCKET`: the bucket holding the fixture under `test-data/`.
 
+The objects under `test-data/` must match MANIFEST below exactly: any added,
+removed or resized object there turns three tests red. Every object is below
+boto3's 8 MB multipart threshold, so the ranged download is not covered here.
+Setup and the secrets: docs/live-s3-r2.md.
+
 The binding goes through the real CLI (`openkb source add s3 --endpoint-url`).
 Each sync runs the real `sync_bindings` and `S3Backend`; only the compile
 step, which needs an LLM, is replaced by a stub that keeps the downloaded
