@@ -195,9 +195,10 @@ index is built again on the next search.
 The next command that takes the KB lock for writing rolls a killed `openkb add`
 back and removes what it left: folders in `.openkb/staging` (#607, also the ones
 of PageIndex 0.8), and the copies in `.openkb/files` that belong to no document.
-It also removes the upload folders (`staging/upload-*`) that no running request
-owns (#794): a request holds a lock on `upload-<id>.lock` while it uses one, and
-the operating system frees it when the server is killed.
+It also removes the upload folders (`staging/upload-*`, and `staging/unsupported-*`
+for files of a type that cannot be added) that no running request owns (#794,
+#836): a request holds a lock on `<folder>.lock` while it uses one, and the
+operating system frees it when the server is killed.
 
 ## Rollback
 

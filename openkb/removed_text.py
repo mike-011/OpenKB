@@ -59,7 +59,8 @@ def release_upload_folder(folder: Path) -> None:
 def remove_abandoned_uploads(kb_dir: Path) -> list[str]:
     """Remove the upload folders that no running request owns, in any process."""
     removed = []
-    for folder in sorted((kb_dir / ".openkb" / "staging").glob("upload-*")):
+    staging = kb_dir / ".openkb" / "staging"
+    for folder in sorted([*staging.glob("upload-*"), *staging.glob("unsupported-*")]):
         if not folder.is_dir() or folder.is_symlink():
             continue
         try:
