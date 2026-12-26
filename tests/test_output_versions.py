@@ -1,4 +1,4 @@
-"""No run of ``skill new`` / ``deck new`` loses the user's work (#752, #753, #757).
+"""No run of ``skill new`` / ``deck new`` loses the user's work (#752, #753, #757, #758).
 
 A stand-in for the model calls the real write tools of the agent; everything
 around it is the real code.
@@ -413,3 +413,28 @@ def test_api_reports_a_run_that_wrote_nothing(client: TestClient, kb: Path, kind
 
     assert answer.status_code == 500
     assert _output(kb) == before
+
+
+# ─── the name of the workspace (#758) ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_name_of_a_workspace_is_refused(client: TestClient, kb: Path, kind: str):
+    _new(kb, kind, "first")
+    _new(kb, kind, "second", "-y")
+    before = _output(kb)
+
+    result = _new(kb, kind, "third", "-y", name="one-workspace")
+    with _model(kind, "third"):
+        answer = _post(client, kind, name="one-workspace", overwrite=True)
+
+    assert result.exit_code == 1
+    assert "must not end in '-workspace'" in result.output
+    assert answer.status_code == 400
+    assert _output(kb) == before
+
+
+@pytest.mark.parametrize("name", ["workspace", "one-workspaces", "workspace-one"])
+def test_names_near_the_rule_are_fine(kb: Path, name: str):
+    with _model("skill", "first"):
+        assert _cli(kb, "skill", "new", name, "i").exit_code == 0

@@ -418,6 +418,8 @@ def _validate_skill_name(name: str) -> str | None:
         return "Skill name must not have a trailing dash."
     if "--" in name:
         return "Skill name must not contain consecutive dashes."
+    if name.endswith("-workspace"):
+        return "Skill name must not end in '-workspace': that folder holds the saved versions."
     return None
 
 
