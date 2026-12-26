@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import os
 import time
@@ -24,7 +23,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.api_detached import detached_stream
-from openkb.api_errors import error_text, relative_path, server_error
+from openkb.api_errors import error_text, refusal_text, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -54,9 +53,11 @@ from openkb.cli import (
 )
 from openkb.config import (
     DEFAULT_CONFIG,
+    _is_kb_dir,
     register_kb_alias,
     resolve_effective_config,
     resolve_kb_alias,
+    validate_kb_name,
 )
 from openkb.log import append_log
 from openkb.watch_service import WatchRegistry
@@ -116,7 +117,9 @@ def require_bearer_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer token required.",
         )
-    if not hmac.compare_digest(credentials.credentials, expected):
+    from openkb.api_security import token_matches
+
+    if not token_matches(credentials.credentials, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid bearer token.",
@@ -127,21 +130,14 @@ def _resolve_kb(value: str) -> Path:
     try:
         kb_dir = resolve_kb_alias(value)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+        detail = refusal_text("Knowledge base lookup", exc, lambda: validate_kb_name(value))
+        raise HTTPException(status_code=400, detail=detail) from exc
     if not _is_kb_dir(kb_dir):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Not a knowledge base: {value}",
         )
     return kb_dir
-
-
-def _is_kb_dir(kb_dir: Path) -> bool:
-    """A directory counts as a KB when it has both ``.openkb`` and ``wiki``."""
-    return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
 
 
 def _init_kb_for_api(
@@ -159,6 +155,14 @@ def _init_kb_for_api(
     ``threading.local`` so ``kb_ingest_lock``'s reentrancy bookkeeping is
     correct, and avoids blocking the event loop.
     """
+    # Each value becomes one line of ``.env``; a line break would add more lines.
+    for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
+        if value is not None and "".join(value.splitlines()) != value:
+            raise ValueError(f"{name} must not contain newline characters")
+    if model is not None:  # the rule of the settings; its error is a ValueError
+        from openkb.api_models import _KbConfigWritable
+
+        model = _KbConfigWritable(model=model).model
     result = initialize_kb(
         kb_dir,
         model=model,
@@ -183,6 +187,8 @@ def _parse_stream_form(value: str | bool | None) -> bool:
 
 def _safe_upload_name(filename: str | None) -> str:
     name = Path(filename or "").name
+    if "\0" in name:
+        raise HTTPException(status_code=400, detail="A file name must not contain a zero byte.")
     if not name:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -646,30 +652,6 @@ async def _iter_deck(
     }
 
 
-async def _stream_deck(
-    request: DeckRequest,
-    kb_dir: Path,
-    mutation_lock: asyncio.Lock,
-    fastapi_request: Request,
-    *,
-    bundle=None,
-) -> AsyncIterator[str]:
-    """SSE-formatted view of ``_iter_deck``, for the ``stream=true`` branch."""
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB deck generations are serialized (mirrors ``_stream_recompile``);
-    # ``_preflight_skill_new`` does not gate overwrite, so unlocked concurrent
-    # streams would race on the same ``output_dir`` bytes.
-    async with mutation_lock:
-        async for event in _iter_deck(request, kb_dir, bundle=bundle):
-            # Cooperative stop on client abort so the lock is released rather
-            # than held for the whole unwatched generation (see recompile).
-            if await fastapi_request.is_disconnected():
-                break
-            name = event.pop("event")
-            yield _sse(name, event)
-    yield _sse("done", {})
-
-
 async def _iter_skill(
     request: SkillRequest,
     kb_dir: Path,
@@ -706,30 +688,6 @@ async def _iter_skill(
         "status": "done",
         "path": relative_path(gen.output_dir, kb_dir),
     }
-
-
-async def _stream_skill(
-    request: SkillRequest,
-    kb_dir: Path,
-    mutation_lock: asyncio.Lock,
-    fastapi_request: Request,
-    *,
-    bundle=None,
-) -> AsyncIterator[str]:
-    """SSE-formatted view of ``_iter_skill``, for the ``stream=true`` branch."""
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB skill generations are serialized (mirrors ``_stream_recompile``);
-    # ``_preflight_skill_new`` does not gate overwrite, so unlocked concurrent
-    # streams would race on the same ``output_dir`` bytes.
-    async with mutation_lock:
-        async for event in _iter_skill(request, kb_dir, bundle=bundle):
-            # Cooperative stop on client abort so the lock is released rather
-            # than held for the whole unwatched generation (see recompile).
-            if await fastapi_request.is_disconnected():
-                break
-            name = event.pop("event")
-            yield _sse(name, event)
-    yield _sse("done", {})
 
 
 # Default cap for /watch/events SSE so abandoned clients do not poll forever.
