@@ -29,7 +29,7 @@ import portalocker
 from openkb.deck import deck_dir, deck_workspace_dir
 from openkb.locks import flock, funlock, kb_ingest_lock
 from openkb.mutation import snapshot_paths
-from openkb.skill import extract_description, skill_dir, skill_workspace_dir
+from openkb.skill import extract_description, path_inside, skill_dir, skill_workspace_dir
 
 __all__ = [
     "Kind",
@@ -77,7 +77,7 @@ def _refuse_links(kb_dir: Path, target: Path) -> None:
 @contextlib.contextmanager
 def _one_run(kb_dir: Path, name: str, kind: Kind) -> Iterator[None]:
     """Refuse a second run for this name, in this process or in another one."""
-    path = kb_dir / ".openkb" / f"output-{kind}-{name}.lock"
+    path = path_inside(kb_dir / ".openkb", f"output-{kind}-{name}.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="utf-8") as fh:
         try:
