@@ -47,6 +47,8 @@ class AddMutationPlan:
     touched_paths: Sequence[Path]
     body: MutationBody
     post_commit_hooks: Sequence[PostCommitHook] = field(default_factory=tuple)
+    # Run after a rollback, also after a failed one: undo what is outside the KB.
+    rollback_hooks: Sequence[Callable[[], None]] = field(default_factory=tuple)
     hardlink_dirs: set[Path] = field(default_factory=set)
     staging_dirs: Sequence[Path | None] = field(default_factory=tuple)
 
@@ -78,6 +80,11 @@ def _rollback_snapshot(plan: AddMutationPlan, snapshot) -> Path | None:
             f"{snapshot.journal_path}"
         )
     _cleanup_staging_dirs(plan.staging_dirs)
+    for hook in plan.rollback_hooks:
+        try:
+            hook()
+        except Exception as exc:
+            logger.warning("Rollback hook failed for %s: %s", plan.operation, exc)
     return snapshot.journal_path if rollback_error is not None else None
 
 
