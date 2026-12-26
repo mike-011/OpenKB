@@ -1,4 +1,5 @@
 language: Russian
+common_words: [и, в, на, не, что, по, через, это, после, для, его, нет, как, дней]
 documents:
   servis-karta-metrik: |
     # Паспорт сервиса: Карта Метрик
