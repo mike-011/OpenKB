@@ -9,7 +9,6 @@ from openkb.agent.tools import (
     parse_pages,
     read_wiki_file,
     read_wiki_image,
-    write_wiki_file,
 )
 
 FAKE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
@@ -138,47 +137,6 @@ class TestReadWikiFile:
         result = read_wiki_file("summaries/paper.md", wiki_root)
 
         assert "Summary content." in result
-
-
-# ---------------------------------------------------------------------------
-# write_wiki_file
-# ---------------------------------------------------------------------------
-
-
-class TestWriteWikiFile:
-    def test_writes_new_file(self, tmp_path):
-        wiki_root = str(tmp_path)
-        (tmp_path / "concepts").mkdir()
-
-        result = write_wiki_file("concepts/new_concept.md", "# New Concept\n", wiki_root)
-
-        assert result == "Written: concepts/new_concept.md"
-        assert (tmp_path / "concepts" / "new_concept.md").read_text() == "# New Concept\n"
-
-    def test_overwrites_existing_file(self, tmp_path):
-        wiki_root = str(tmp_path)
-        (tmp_path / "concepts").mkdir()
-        (tmp_path / "concepts" / "existing.md").write_text("Old content.")
-
-        write_wiki_file("concepts/existing.md", "New content.", wiki_root)
-
-        assert (tmp_path / "concepts" / "existing.md").read_text() == "New content."
-
-    def test_creates_parent_directories(self, tmp_path):
-        wiki_root = str(tmp_path)
-
-        result = write_wiki_file("deep/nested/dir/file.md", "# Deep File\n", wiki_root)
-
-        assert result == "Written: deep/nested/dir/file.md"
-        assert (tmp_path / "deep" / "nested" / "dir" / "file.md").exists()
-
-    def test_returns_written_path(self, tmp_path):
-        wiki_root = str(tmp_path)
-        (tmp_path / "reports").mkdir()
-
-        result = write_wiki_file("reports/health.md", "All good.", wiki_root)
-
-        assert result == "Written: reports/health.md"
 
 
 # ---------------------------------------------------------------------------

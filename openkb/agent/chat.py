@@ -351,11 +351,13 @@ async def _run_turn(
         async for event in iter_chat_turn_events(agent, session, user_input, config=config):
             kind, data = event["event"], event["data"]
             if kind == "delta":
+                text = data["text"]
                 if need_blank_before_text:
-                    sys.stdout.write("\n")
+                    # One empty line after the tool line, however the text starts.
+                    text = "\n" + text.lstrip("\n")
                     need_blank_before_text = False
                 last_was_text = True
-                sys.stdout.write(data["text"])
+                sys.stdout.write(text)
                 sys.stdout.flush()
             elif kind in ("tool_call", "reset"):
                 if last_was_text:

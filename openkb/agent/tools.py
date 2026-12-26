@@ -38,6 +38,11 @@ def list_wiki_files(directory: str, wiki_root: str) -> str:
     return "\n".join(md_files)
 
 
+_DOCUMENT_SUFFIXES = frozenset(
+    ".pdf .md .markdown .doc .docx .ppt .pptx .xls .xlsx .html .htm .txt .csv .json".split()
+)
+
+
 def read_wiki_file(path: str, wiki_root: str) -> str:
     """Read a Markdown file from the wiki.
 
@@ -53,10 +58,16 @@ def read_wiki_file(path: str, wiki_root: str) -> str:
     if not full_path.is_relative_to(root):
         return "Access denied: path escapes wiki root."
     if not full_path.exists():
-        # Try resolving as a .md file regardless of what extension was given
-        md_path = (root / (Path(path).with_suffix("").as_posix() + ".md")).resolve()
-        if md_path.is_relative_to(root) and md_path.exists():
-            full_path = md_path
+        # The page may be asked for without ".md", or under the name of its
+        # document. Any other dot belongs to the name, as in "gpt-4.5".
+        names = [Path(path).as_posix() + ".md"]
+        if Path(path).suffix.lower() in _DOCUMENT_SUFFIXES:
+            names.append(Path(path).with_suffix(".md").as_posix())
+        for name in names:
+            md_path = (root / name).resolve()
+            if md_path.is_relative_to(root) and md_path.exists():
+                full_path = md_path
+                break
     if not full_path.exists():
         return f"File not found: {path}"
     return full_path.read_text(encoding="utf-8")
@@ -196,7 +207,11 @@ def read_wiki_image(path: str, wiki_root: str) -> dict:
             return {"type": "text", "text": f"Image not found: {path}"}
         full_path = alt_path
 
-    mime = _MIME_TYPES.get(full_path.suffix.lower(), "image/png")
+    mime = _MIME_TYPES.get(full_path.suffix.lower())
+    if mime is None:
+        # A provider refuses such a request, and the whole answer is lost.
+        kinds = ", ".join(_MIME_TYPES)
+        return {"type": "text", "text": f"Not a picture that can be shown ({kinds}): {path}"}
     b64 = base64.b64encode(full_path.read_bytes()).decode()
     return {"type": "image", "image_url": f"data:{mime};base64,{b64}"}
 
@@ -274,32 +289,6 @@ def write_kb_file(path: str, content: str, kb_root: str) -> str:
     # scan to read, and this satisfies the AGENTS.md "wiki writes go through
     # locks.py" invariant. (No per-turn KB mutation lock — that would serialize
     # every chat turn; atomic rename alone resolves the torn-file hazard.)
-    atomic_write_text(full_path, content)
-    return f"Written: {path}"
-
-
-def write_wiki_file(path: str, content: str, wiki_root: str) -> str:
-    """Write or overwrite a Markdown file in the wiki.
-
-    Parent directories are created automatically if they do not exist.
-
-    Args:
-        path: File path relative to *wiki_root* (e.g. ``"concepts/attention.md"``).
-        content: Markdown content to write.
-        wiki_root: Absolute path to the wiki root directory.
-
-    Returns:
-        ``"Written: {path}"`` on success.
-    """
-    root = Path(wiki_root).resolve()
-    full_path = (root / path).resolve()
-    if not full_path.is_relative_to(root):
-        return "Access denied: path escapes wiki root."
-    full_path.parent.mkdir(parents=True, exist_ok=True)
-    # Atomic temp-file + os.replace rename (openkb.locks): reached from the
-    # write-capable REST /chat agent, a plain write_text could leave a torn
-    # page for a concurrent lint/recompile scan — the same hazard write_kb_file
-    # already closes. (See write_kb_file above.)
     atomic_write_text(full_path, content)
     return f"Written: {path}"
 

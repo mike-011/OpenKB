@@ -289,6 +289,17 @@ def build_query_agent(
     )
 
 
+def _apart(before: list[str], text: str) -> str:
+    """*text*, with an empty line in front if it would run into *before*.
+
+    For the first text after a tool call: the model starts a new message there
+    and writes no space of its own.
+    """
+    if before and not before[-1][-1].isspace() and not text[0].isspace():
+        return "\n\n" + text
+    return text
+
+
 def _resolve_tool_call_id(raw_item: Any) -> str | None:
     """Resolve a tool call's correlation id exactly as the Agents SDK's
     ``ToolCallItem.call_id`` / ``ToolCallOutputItem.call_id`` property does:
@@ -346,6 +357,7 @@ async def iter_agent_response_events(
         )
     collected: list[str] = []
     pending_calls: dict[str, tuple[str, str]] = {}
+    after_tool = False
 
     async for event in result.stream_events():
         if isinstance(event, AttemptResetEvent):
@@ -356,11 +368,14 @@ async def iter_agent_response_events(
             if isinstance(event.data, ResponseTextDeltaEvent):
                 text = event.data.delta
                 if text:
+                    if after_tool:
+                        text, after_tool = _apart(collected, text), False
                     collected.append(text)
                     yield {"event": "delta", "data": {"text": text}}
         elif isinstance(event, RunItemStreamEvent):
             item = event.item
             if item.type == "tool_call_item":
+                after_tool = True
                 raw_item = item.raw_item
                 name = getattr(raw_item, "name", "?")
                 arguments = getattr(raw_item, "arguments", "") or ""
@@ -627,10 +642,12 @@ async def run_query(
                 if isinstance(event.data, ResponseTextDeltaEvent):
                     text = event.data.delta
                     if text:
+                        collected.append(
+                            _apart(collected, text) if need_blank_before_text else text
+                        )
                         if need_blank_before_text:
                             sys.stdout.write("\n")
                             need_blank_before_text = False
-                        collected.append(text)
                         last_was_text = True
                         sys.stdout.write(text)
                         sys.stdout.flush()
