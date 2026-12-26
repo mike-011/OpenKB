@@ -11,6 +11,8 @@ from urllib.parse import unquote
 
 import pymupdf
 
+from openkb.markdown_code import indented_code
+
 logger = logging.getLogger(__name__)
 
 # The parts of an embedded picture: ``data:image/<type>[;params];base64,<data>``.
@@ -301,7 +303,7 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
 
     Handles ``![alt](data:image/...;base64,DATA)``, the reference definition
     ``[label]: <data:image/...;base64,DATA>`` and ``<img src="data:...">``,
-    which becomes a ``![alt](...)`` link. Code is left as it is.
+    which becomes a ``![alt](...)`` link. Code is left as it is, indented or not.
 
     - Decode base64 bytes → save to ``images_dir/img_NNN.ext``
     - Point the link or definition to ``images/{doc_name}/img_NNN.ext``
@@ -310,10 +312,11 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
     """
     counter = 0
     removed: set[str] = set()
+    in_code = indented_code(markdown)
 
     def rewrite(match: re.Match[str]) -> str:
         nonlocal counter
-        if match["code"] is not None:
+        if match["code"] is not None or in_code(match.start()):
             return match[0]
         label = match["label"]
         if match["img"] is None:
@@ -353,8 +356,12 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
     if not removed:
         return result
 
+    in_result_code = indented_code(result)
+
     def drop_use(match: re.Match[str]) -> str:
-        if match["code"] is None and _label_key(match["label"] or match["alt"]) in removed:
+        if match["code"] is not None or in_result_code(match.start()):
+            return match[0]
+        if _label_key(match["label"] or match["alt"]) in removed:
             return ""
         return match[0]
 
@@ -405,8 +412,11 @@ def copy_relative_images(
     # single image.
     assigned: dict[Path, str] = {}
     taken: set[str] = set()
+    in_code = indented_code(markdown)
 
     def rewrite(match: re.Match[str]) -> str:
+        if in_code(match.start()):
+            return match[0]
         angle = match["angle"]
         target = (match["bare"] if angle is None else angle).strip()
         if target.startswith(("http://", "https://", "data:")):
