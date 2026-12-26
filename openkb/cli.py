@@ -3335,7 +3335,8 @@ def status(ctx):
 # feedback
 # ---------------------------------------------------------------------------
 
-_FEEDBACK_REPO = "VectifyAI/OpenKB"
+# The tracker of OpenKB CE (#671). The origin, VectifyAI/OpenKB, gets no reports from here.
+_FEEDBACK_REPO = "mike-011/OpenKB"
 _FEEDBACK_TYPES = ("bug", "feature", "question", "other")
 _FEEDBACK_LABEL_MAP = {
     "bug": "bug",
@@ -3399,7 +3400,8 @@ def _build_feedback_url(
     else:
         body = message
 
-    params = {"title": title, "body": body}
+    # Blank issues are off in the tracker, so the link names the issue template.
+    params = {"template": "task.md", "title": title, "body": body}
     label = _FEEDBACK_LABEL_MAP.get(feedback_type, "")
     if label:
         params["labels"] = label
@@ -3418,7 +3420,7 @@ def _build_feedback_url(
 )
 @click.pass_context
 def feedback(ctx, message, feedback_type):
-    """Submit feedback by opening a prefilled GitHub issue.
+    """Report to OpenKB CE by opening a prefilled GitHub issue.
 
     Examples:
 
@@ -3427,9 +3429,11 @@ def feedback(ctx, message, feedback_type):
       openkb feedback "openkb add hangs on .docx"  # one-line bug report
       openkb feedback --type feature "..."         # tags the issue 'enhancement'
 
-    The command does not send anything to OpenKB maintainers directly —
+    The command does not send anything to the OpenKB CE maintainers directly —
     it opens GitHub in your browser with title, body, and label prefilled.
     You log in with your own GitHub account and submit the issue.
+
+    OpenKB CE started from VectifyAI/OpenKB. Thank you to its authors!
     """
     if not message:
         click.echo(
