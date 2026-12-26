@@ -15,7 +15,8 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   Hetzner and others — besides Amazon S3; the region defaults to `auto` with an endpoint
   (R2), and the same field is in `POST /api/v1/connectors` and the Workbench form (#526).
 - `openkb source add s3` and `POST /api/v1/connectors` warn when the endpoint uses plain
-  `http://` to a host that is not local (#745).
+  `http://` to a host that is not local (#745). The Workbench shows the answer of the server
+  to a saved cloud source, with this warning, until it is closed (#793).
 
 ### Fixed
 
