@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from openkb.locks import _fsync_directory, _target_mode, atomic_write_json
+from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,35 @@ def _publish_staged_file(src: Path, dest: Path) -> None:
     _fsync_directory(dest.parent)
 
 
+def publish_new_file(src: Path, dest: Path) -> None:
+    """Publish a staged file under a name that is still free (#712).
+
+    Raises ``FileExistsError`` and leaves both files alone when something is at
+    ``dest``. The check and the write are one step: users put files into
+    ``raw/`` without any lock.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _apply_mode(src, _target_mode(dest))
+        os.link(src, dest)
+    except FileExistsError:
+        raise
+    except OSError:
+        # No hard links here (exFAT, some network drives, another device):
+        # take the name with an empty file, then replace that one.
+        dest.open("xb").close()
+        try:
+            _publish_staged_file(src, dest)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        src.unlink(missing_ok=True)  # still there after a copy to another device
+        return
+    src.unlink()
+    _fsync_file(dest)
+    _fsync_directory(dest.parent)
+
+
 @dataclass
 class MutationSnapshot:
     """Snapshot of final KB paths touched by a mutation attempt."""
@@ -140,6 +170,8 @@ class MutationSnapshot:
     # crash-rebuilt snapshot leaves this empty and rollback falls back to the
     # safe full-copy path). Drives O(touched) rollback via inode-diff restore.
     hardlinked_dirs: set[Path] = field(default_factory=set)
+    # Files of the user that the last rollback left alone, see note_written().
+    kept: list[Path] = field(default_factory=list)
 
     def _journal_data(self, status: str) -> dict:
         return {
@@ -200,7 +232,43 @@ class MutationSnapshot:
         if changed:
             self.write_journal("active")
 
+    def note_written(self, path: Path, file_hash: str) -> None:
+        """Say which content the mutation gives a file that the user may replace (#741).
+
+        A rollback then deletes or restores the file only while it has this
+        content. The checksum is part of the journal's ``details``, so this
+        holds for the recovery after a crash too.
+        """
+        target = path.resolve()
+        self.entries.setdefault(target, None)
+        key = target.relative_to(self.kb_dir).as_posix()
+        self.details.setdefault("written", {})[key] = file_hash
+        self.write_journal("active")
+
+    def _keep_foreign_file(self, target: Path, backup: Path | None) -> bool:
+        """True when ``target`` is not the file that the mutation wrote."""
+        written = {self.kb_dir / k: v for k, v in self.details.get("written", {}).items()}
+        if target not in written or not os.path.lexists(target):
+            return False
+        content = None
+        if target.is_file() and not target.is_symlink():
+            content = HashRegistry.hash_file(target)
+        if content == written[target]:
+            return False
+        # The old version itself is there when the mutation stopped before the write.
+        if backup is None or content != HashRegistry.hash_file(backup):
+            self.kept.append(target)
+        return True
+
+    def kept_note(self) -> str | None:
+        """Name the files that the rollback left alone, without the path of the KB."""
+        if not self.kept:
+            return None
+        names = ", ".join(path.relative_to(self.kb_dir).as_posix() for path in self.kept)
+        return f"Changed by someone else during the {self.operation}, so it stays: {names}"
+
     def rollback(self) -> None:
+        self.kept.clear()
         # Restore children before parents so directory deletes cannot remove
         # paths that still need to be restored from a more specific backup.
         for target, backup in sorted(
@@ -208,6 +276,8 @@ class MutationSnapshot:
             key=lambda item: len(item[0].parts),
             reverse=True,
         ):
+            if self._keep_foreign_file(target, backup):
+                continue
             # A hardlinked dir backup supports an O(touched) inode-diff restore
             # (leave untouched shared-inode files, only touch changed ones) —
             # do NOT rmtree it first, which would discard those shared inodes.
@@ -401,6 +471,7 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
                 messages.append(f"Cleaned terminal mutation journal {journal_path.name}.")
                 continue
             snapshot.rollback()
+            messages.extend(filter(None, [snapshot.kept_note()]))
             snapshot.discard()
             messages.append(
                 f"Rolled back interrupted {snapshot.operation} journal {journal_path.name}."
