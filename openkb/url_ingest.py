@@ -20,6 +20,7 @@ chrome into the LLM and produce noisy summaries.
 
 from __future__ import annotations
 
+import http.client
 import re
 import urllib.error
 import urllib.request
@@ -151,15 +152,24 @@ def _download_pdf_chunked(response, head_bytes: bytes, target: Path) -> None:
     """Write the already-read ``head_bytes`` plus the remaining streamed
     body to ``target``. Chunked so very large PDFs (50+ MB) don't sit in
     RAM.
+
+    ``target`` appears only when it is complete (#550): until then the data is
+    in a ``.part`` file, which neither ``watch`` nor ``add`` picks up. Raises
+    ``EOFError`` when fewer bytes arrive than the server announced.
     """
-    with open(target, "wb") as fh:
-        if head_bytes:
+    part = target.with_name(target.name + ".part")
+    try:
+        with open(part, "wb") as fh:
             fh.write(head_bytes)
-        while True:
-            chunk = response.read(_CHUNK_BYTES)
-            if not chunk:
-                break
-            fh.write(chunk)
+            while chunk := response.read(_CHUNK_BYTES):
+                fh.write(chunk)
+            size = fh.tell()
+        announced = response.headers.get("Content-Length") or ""
+        if announced.isdigit() and size < int(announced):
+            raise EOFError(f"only {size} of {announced} bytes arrived")
+        part.replace(target)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def _extract_html(url: str, raw_dir: Path) -> Path | None:
@@ -250,7 +260,11 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
 
     with response:
         declared = response.headers.get("Content-Type", "") or ""
-        head_bytes = response.read(_SNIFF_BYTES)
+        try:
+            head_bytes = response.read(_SNIFF_BYTES)
+        except (OSError, http.client.HTTPException) as exc:
+            click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+            return None
         actual = _sniff_content_type(head_bytes, declared)
 
         if actual == "pdf":
@@ -266,7 +280,11 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
                 response.headers.get("Content-Disposition"),
             )
             target = _unique_path(raw_dir / filename)
-            _download_pdf_chunked(response, head_bytes, target)
+            try:
+                _download_pdf_chunked(response, head_bytes, target)
+            except (EOFError, OSError, http.client.HTTPException) as exc:
+                click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+                return None
             size_mb = target.stat().st_size / (1024 * 1024)
             click.echo(f"  Saved: raw/{target.name} ({size_mb:.1f} MB PDF)")
             return target
