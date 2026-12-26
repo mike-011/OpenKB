@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import io
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from openkb.url_ingest import (
     _parse_content_disposition_filename,
@@ -738,3 +742,42 @@ def test_url_ingest_pipeline_failure_rolls_back_converted_source_but_keeps_downl
     assert "[ERROR] Compilation failed" in result.output
     assert fetched_path.exists()
     assert not (tmp_path / "wiki" / "sources" / "paper.md").exists()
+
+
+# ---------------------------------------------------------------------------
+# A download that breaks off (#550), against a real local server
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("then", ["close", "hang"])
+@pytest.mark.parametrize("sent", [100, 100_000])
+def test_a_broken_off_download_leaves_no_file(tmp_path, capsys, monkeypatch, then, sent):
+    done = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", "200000")
+            self.end_headers()
+            self.wfile.write(b"%PDF-1.7\n".ljust(sent, b"x"))
+            if then == "hang":
+                done.wait(10)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr("openkb.url_ingest._TIMEOUT_SECONDS", 0.5)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/paper.pdf"
+        assert fetch_url_to_raw(url, tmp_path) is None
+    finally:
+        done.set()
+        server.shutdown()
+        server.server_close()
+
+    assert list((tmp_path / "raw").iterdir()) == []
+    reason = "timed out" if then == "hang" else f"only {sent} of 200000 bytes arrived"
+    assert f"Download failed, nothing was saved: {reason}" in capsys.readouterr().err

@@ -26,7 +26,7 @@ async def delete_kb_endpoint(
     _: None = Depends(require_bearer_token),
 ) -> KbDeleteResponse:
     # Type-the-name confirmation, re-checked server-side: this physically
-    # removes the whole KB directory (raw docs + wiki) and is irreversible, so
+    # removes everything OpenKB made in the folder and is irreversible, so
     # it must never fire from a client that skipped the guard.
     if request.confirm_name != request.kb:
         raise HTTPException(status_code=400, detail="confirm_name does not match the KB name.")
@@ -40,15 +40,18 @@ async def delete_kb_endpoint(
     registered = any(p == kb_dir for _, p in registered_kbs())
     if not _is_kb_dir(kb_dir) and not registered:
         raise HTTPException(status_code=404, detail=f"No knowledge base named {request.kb!r}.")
+    cloud_failed: list[str] = []  # filled by delete_kb
     try:
-        await run_for_kb(delete_kb, kb_dir)
+        kept = await run_for_kb(delete_kb, kb_dir, cloud_failed)
     except ValueError as exc:  # resolved to an existing path that is not a KB
         detail = error_text("Delete of the knowledge base", exc)
         raise HTTPException(status_code=400, detail=detail) from exc
     except FileNotFoundError:
-        pass  # a concurrent delete already removed it — idempotent success
+        kept = []  # a concurrent delete already removed it — idempotent success
     except OSError as exc:  # rmtree failed (permission/disk; a still-open file on Windows)
         raise HTTPException(
             status_code=500, detail=error_text("Delete of the knowledge base", exc)
         ) from exc
-    return KbDeleteResponse(deleted=True, kb=request.kb, path=str(kb_dir))
+    return KbDeleteResponse(
+        deleted=True, kb=request.kb, path=str(kb_dir), kept=kept, cloud_failed=cloud_failed
+    )
