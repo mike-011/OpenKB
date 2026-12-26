@@ -532,6 +532,11 @@ left alone, also under another name. A changed file updates its document. A file
 kept with `remove --keep-raw` is no longer in the list of documents, so the next
 start adds it again.
 
+While watching runs, a file is added when it is new or its content changed. A
+file whose content was already added gives no event, so a document that ended as
+partial is not compiled again by itself: run `openkb recompile` or add the file
+again. A failed file is tried again when it is copied again or at the next start.
+
 ```http
 POST /api/v1/watch/start
 POST /api/v1/watch/stop
