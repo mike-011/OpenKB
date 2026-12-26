@@ -9,7 +9,8 @@ Each binding's row carries the sync counters, the error and
 the provider version token (ETag / modifiedTime / eTag) of the copy the
 last completed sync compiled. Sync uses it to skip unchanged objects and
 to notice remote deletions; an empty string means the provider gave no
-version and the object is always re-downloaded.
+version and the object is always re-downloaded. ``not_processed`` maps the
+identity of an object that is empty or has no text to that reason (#680).
 """
 
 from __future__ import annotations
