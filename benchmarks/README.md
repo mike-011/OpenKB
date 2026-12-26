@@ -17,7 +17,10 @@ no LLM judge (privacy by design).
    filenames with digits, multi-turn follow-up, parallel reads, and no-tool
    false-positive checks. Each tool call is graded as `structured` (real
    `tool_calls` slot), `text-json` (the known small-model failure mode:
-   tool JSON in plain content), or `none`.
+   tool JSON in plain content), or `none`. "Parallel reads" (`t10-parallel`)
+   needs a call for each of the two files in one answer. Before #774 one call to
+   any file passed, so older runs were judged by a softer rule. Arguments that
+   are not a JSON object fail the scenario.
 2. **pipeline** — the real `openkb` CLI on a fixed fixture KB (10 docs —
    incl. the 2 canary entities, 10 control facts incl. UK/PL sources):
    `init` → `add` → 26 questions (5
@@ -125,6 +128,16 @@ knowledge bases) and no `OPENKB_*` variables. If the model server needs a key
 for the pipeline groups, put it into the environment as `LLM_API_KEY`; a key
 saved in `~/.config/openkb/.env` is not read. If `openkb init` fails, the run
 stops with its message.
+
+**Errors are not answers** (#774). An HTTP error, a timeout, a reply without a
+message or a failed `openkb` command counts as an error of that one item: the
+item is not passed, its text is not judged, and the run goes on. Each group
+stores `errors`, and the report shows the number next to the score. A canary
+question without any answer is left out of the total of **Hallucination N/M**,
+so a server that is down gives `0/0`. For context recall, `errors` is the number
+of passes in which `openkb add` failed. The finished tools group is saved before
+the pipeline starts. If the run stops later, the report says "not complete" and
+why, and the exit code is not 0. An unknown name in `--groups` is refused.
 
 Sampling protocol (#220; scoped per group since #389): temperature 0 and a
 fixed `--seed` (default 0) are **sent** as follows, and the report prints one

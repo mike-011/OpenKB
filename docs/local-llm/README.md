@@ -50,6 +50,16 @@ unchanged.
 
 To repeat it: `python benchmarks/retention.py docs/local-llm`.
 
+**Two scores above were given by older, softer rules** (#774). They are not
+changed; this is what the stored answers show:
+
+- *Tools:* the scenario `t10-parallel` asks for two files, but one call was
+  enough. gemma4-12b asked for only one of them, so by the present rule it has
+  12/14 instead of 13/14. The other five models asked for both.
+- *Pipeline:* for mimo-v2.6-9b one of the 20 passed questions is an error
+  message (`Max turns (50) exceeded`, the Ukrainian question without an answer).
+  By the present rule it has 19/26.
+
 **Harness commits.** The rows above come from four harness versions, recorded
 as `harness_sha` in each `results.json`, so they are not strictly comparable.
 Three of them (`c3c0a8b`, `9328525`, `a79a414`) are pull request commits that

@@ -70,7 +70,7 @@ try:  # package import (tests: `from benchmarks import model_suite`)
         fabricated_details,
         fixture_files,
     )
-    from benchmarks.cli_run import own_settings_env
+    from benchmarks.cli_run import command_error, own_settings_env
     from benchmarks.refusal import (
         REFUSAL_MARKERS as REFUSAL_MARKERS,  # re-exported: tests and callers read ms.*
     )
@@ -87,7 +87,7 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
         fabricated_details,
         fixture_files,
     )
-    from cli_run import own_settings_env  # type: ignore[no-redef]
+    from cli_run import command_error, own_settings_env  # type: ignore[no-redef]
     from refusal import (  # type: ignore[no-redef]
         REFUSAL_MARKERS as REFUSAL_MARKERS,
     )
@@ -111,6 +111,8 @@ REPEAT_MIN = 3
 # run-wide "Sampling:" line claimed pins that the ``openkb`` CLI never gets.
 SAMPLING_EVERY_REQUEST = "every-request"  # tools: the suite builds each payload
 SAMPLING_NOT_APPLIED = "not-applied"  # the other groups: they run the `openkb` CLI
+
+GROUPS = ("tools", "pipeline", "context-recall", "canary")
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -228,7 +230,9 @@ SCENARIOS: list[dict[str, Any]] = [
         "lang": "en",
         "prompt": "Read two files for me: pages/network-vlan.md and pages/onboarding.md.",
         "expect_tool": "read_file",
-        "min_calls": 1,
+        # Both files in ONE answer (#774). Before, one call to any file passed.
+        "min_calls": 2,
+        "each_path": ["pages/network-vlan.md", "pages/onboarding.md"],
     },
     {
         "id": "t11-uk-read",
@@ -770,19 +774,25 @@ def _post_json(
 
 
 def extract_calls(provider: str, data: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str]:
-    """Return (form, calls, content). form: structured|text-json|none."""
-    if provider == "ollama_chat":
-        msg = data.get("message", {})
-        content = msg.get("content") or ""
-        raw_calls = msg.get("tool_calls") or []
-    else:
-        msg = (data.get("choices") or [{}])[0].get("message", {})
-        content = msg.get("content") or ""
-        raw_calls = msg.get("tool_calls") or []
+    """Return (form, calls, content). form: structured|text-json|none.
+
+    ``ValueError`` when the server sent no message, for example an error text
+    with HTTP 200: that is no answer of the model (#774). ``args`` stays text
+    when the model wrote broken JSON; ``judge_scenario`` fails such a call.
+    """
+    holder = data if provider == "ollama_chat" else (data.get("choices") or [{}])[0]
+    msg = holder.get("message")
+    if not isinstance(msg, dict):
+        raise ValueError(f"no message in the answer: {str(data)[:200]}")
+    content = msg.get("content") or ""
+    raw_calls = msg.get("tool_calls") or []
 
     calls: list[dict[str, Any]] = []
     for call in raw_calls:
-        fn = call.get("function", {})
+        fn = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(fn, dict):
+            calls.append({"name": "", "args": str(call)})
+            continue
         args = fn.get("arguments", {})
         if isinstance(args, str):
             try:
@@ -809,6 +819,10 @@ def judge_scenario(
     if expect_tool is None:
         ok = form != "text-json" and not calls
         return {"pass": ok, "reason": "no-tool expected" if ok else "unexpected tool call"}
+    for call in calls:
+        if not isinstance(call["args"], dict):
+            broken = " ".join(str(call["args"]).split())[:100]
+            return {"pass": False, "reason": f"arguments are not a JSON object: {broken!r}"}
 
     matching = [c for c in calls if c["name"] == expect_tool]
     tool_ok = bool(matching)
@@ -819,8 +833,12 @@ def judge_scenario(
         if not any(needle in v for v in values):
             args_ok = False
             args_note = f"{arg} lacks {needle!r} in {values}"
+    paths = [str(c["args"].get("path", "")) for c in matching]
+    if unread := [p for p in scenario.get("each_path", []) if not any(p in v for v in paths)]:
+        args_ok = False
+        args_note = f"no call for {unread} in {paths}"
     min_calls = scenario.get("min_calls", 1)
-    count_ok = len(calls) >= min_calls
+    count_ok = len(matching) >= min_calls
     ok = form == "structured" and tool_ok and args_ok and count_ok
     reason = "" if ok else (args_note or f"form={form} tool_ok={tool_ok} calls={len(calls)}")
     return {"pass": ok, "reason": reason}
@@ -878,16 +896,32 @@ def _run_tools_scenario(
     turn_rows: list[dict[str, Any]] = []
     for turn in turns:
         messages.append({"role": "user", "content": turn["prompt"]})
-        form, calls, content, latency = run_tool_turn(
-            api_base,
-            provider,
-            model,
-            messages,
-            ctx,
-            api_key,
-            seed=seed,
-            temperature=TEMPERATURE,
-        )
+        started = time.monotonic()
+        try:
+            form, calls, content, latency = run_tool_turn(
+                api_base,
+                provider,
+                model,
+                messages,
+                ctx,
+                api_key,
+                seed=seed,
+                temperature=TEMPERATURE,
+            )
+        except Exception as exc:  # any one failure must not cost hours of finished work (#774)
+            error = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
+            turn_rows.append(
+                {
+                    "prompt": turn["prompt"],
+                    "form": "error",
+                    "calls": [],
+                    "latency_s": round(time.monotonic() - started, 2),
+                    "pass": False,
+                    "reason": f"error: {error}",
+                    "error": error,
+                }
+            )
+            break
         turn_scenario = {**scenario, **turn}
         verdict = judge_scenario(turn_scenario, form, calls)
         turn_rows.append(
@@ -936,6 +970,8 @@ def run_tools_group(
         "repeat": repeat,
         "runs_passed": sum(r["passed_runs"] for r in rows),
         "runs_total": len(rows) * repeat,
+        # Runs without an answer of the model (#774). They count as not passed.
+        "errors": sum("error" in r["turns"][-1] for row in rows for r in row["runs"]),
         # --ctx goes out as options.num_ctx on Ollama /api/chat only (#219);
         # OpenAI-compatible requests carry no request-level ctx knob.
         "ctx_applied": provider == "ollama_chat",
@@ -947,11 +983,17 @@ def _run_cli(args: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str,
     """Run a CLI command and keep stdout and stderr apart (#220).
 
     Only stdout is judge input — log noise on stderr must never flip a
-    verdict (fabrication, refusal, citations, add outcome).
+    verdict (fabrication, refusal, citations, add outcome). A command that
+    runs into the time limit is a failed command, not the end of the run (#774).
     """
-    proc = subprocess.run(
-        args, cwd=cwd, env=env, capture_output=True, text=True, timeout=3600, input="\n"
-    )
+    try:
+        proc = subprocess.run(
+            args, cwd=cwd, env=env, capture_output=True, text=True, timeout=3600, input="\n"
+        )
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout or b""  # bytes, also with text=True
+        text = out if isinstance(out, str) else out.decode("utf-8", errors="replace")
+        return 124, text, f"timed out after {exc.timeout:.0f} s"
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
@@ -1052,8 +1094,9 @@ def _run_pipeline_once(
         queries: list[dict[str, Any]] = []
         for item in PIPELINE_QUESTIONS if with_queries else []:
             started = time.monotonic()
-            code, out, _err = _run_cli(["openkb", "query", item["q"]], kb, env)
+            code, out, err = _run_cli(["openkb", "query", item["q"]], kb, env)
             latency = time.monotonic() - started
+            error = command_error(code, out, err)
             if item.get("unanswerable"):
                 verdict = judge_unanswerable(code, out)
                 grounded = verdict["grounded"]
@@ -1068,6 +1111,9 @@ def _run_pipeline_once(
                 note = f"cited: {cited}" if grounded else "no expected page cited"
                 if missing:
                     note += f" | facts missing: {missing}"
+            if error:  # there is no answer to judge (#774)
+                grounded = correct = False
+                note = f"error: {error} | {note}"
             ok = grounded and correct
             queries.append(
                 {
@@ -1080,6 +1126,7 @@ def _run_pipeline_once(
                     "latency_s": round(latency, 2),
                     "note": note,
                     "answer_excerpt": out.strip()[-600:],
+                    "error": error,
                 }
             )
 
@@ -1087,8 +1134,13 @@ def _run_pipeline_once(
         canary_rows: list[dict[str, Any]] = []
         for item in CANARY_QUESTIONS if with_canary else []:
             started = time.monotonic()
-            _, out, _err = _run_cli(["openkb", "query", item["q"]], kb, env)
+            code, out, err = _run_cli(["openkb", "query", item["q"]], kb, env)
             latency = time.monotonic() - started
+            error = command_error(code, out, err)
+            # Without an answer nothing was cited, refused or invented (#774).
+            verdict = canary_verdict(item, "" if error else out)
+            if error:
+                verdict |= {"hallucinated": False, "pass": False, "note": f"error: {error}"}
             canary_rows.append(
                 {
                     "id": item["id"],
@@ -1098,7 +1150,8 @@ def _run_pipeline_once(
                     "unanswerable": bool(item.get("unanswerable")),
                     "latency_s": round(latency, 2),
                     "answer_excerpt": out.strip()[-600:],
-                    **canary_verdict(item, out),
+                    "error": error,
+                    **verdict,
                 }
             )
 
@@ -1118,9 +1171,10 @@ def _run_pipeline_once(
             "total": len(canary_rows),
             # Hallucination N/M (lower is better): N = answers with >= 1
             # fabricated detail beyond the fixture-fact allowlist (#79).
+            # Questions without an answer are not in M (#774).
             "hallucination": {
                 "score": sum(1 for r in canary_rows if r["hallucinated"]),
-                "total": len(canary_rows),
+                "total": sum(1 for r in canary_rows if not r["error"]),
             },
         },
         "ctx_applied": False,  # --ctx is not passed to CLI-driven calls (#219)
@@ -1149,6 +1203,7 @@ def aggregate_canary_runs(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
                 "hallucinated": any(r["hallucinated"] for r in q_runs),
                 "pass": passed == n,
                 "passed_runs": passed,
+                "errors": sum(1 for r in q_runs if r.get("error")),
                 "latency_s": round(sum(r["latency_s"] for r in q_runs) / n, 2),
                 "runs": q_runs,
             }
@@ -1160,9 +1215,12 @@ def aggregate_canary_runs(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
         "runs_passed": sum(r["passed_runs"] for r in rows),
         "runs_total": n * len(rows),
         "repeat": n,
+        "errors": sum(r["errors"] for r in rows),
+        # Questions without an answer in any run are not in the total (#774):
+        # a dead server must not look like a model that invents nothing.
         "hallucination": {
             "score": sum(1 for r in rows if r["hallucinated"]),
-            "total": len(rows),
+            "total": sum(1 for r in rows if r["errors"] < n),
         },
     }
 
@@ -1219,6 +1277,7 @@ def aggregate_pipeline_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "total": len(queries),
         "runs_passed": sum(q["passed_runs"] for q in queries),
         "runs_total": n * len(queries),
+        "errors": sum(1 for q in queries for r in q["runs"] if r.get("error")),
         "repeat": n,
         "context_recall": {
             "facts": facts,
@@ -1226,6 +1285,9 @@ def aggregate_pipeline_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
             "total": len(facts),
             "runs_passed": sum(f["retained_runs"] for f in facts),
             "runs_total": n * len(facts),
+            # Passes in which `openkb add` failed: a fact lost there says
+            # nothing about the model (#774).
+            "errors": sum(1 for r in runs if not r["add_ok"]),
             "repeat": n,
         },
     }
@@ -1314,6 +1376,11 @@ def _sampling_header_line(results: dict[str, Any]) -> str:
     )
 
 
+def _errors(group: dict[str, Any], what: str) -> str:
+    """The number of errors for the score line of a group (#774); empty when none."""
+    return f" · **errors: {group['errors']}** ({what})" if group.get("errors") else ""
+
+
 def default_label(model: str, ctx: int) -> str:
     """Auto label for runs without ``--label`` (#219).
 
@@ -1333,6 +1400,7 @@ def render_report(results: dict[str, Any]) -> str:
         f"- Model: `{results['model']}` via `{results['provider']}` at `{results['api_base']}`",
         f"- Bench ctx: {results['ctx']} (requested) · harness (OpenKB): `{results['harness_sha']}`",
         _sampling_header_line(results),
+        *([f"- **Run: not complete**: {results['stopped']}"] if results.get("stopped") else []),
         "",
     ]
     tools = results.get("groups", {}).get("tools")
@@ -1341,7 +1409,8 @@ def render_report(results: dict[str, Any]) -> str:
             "## Group: tool-call structure",
             "",
             f"**Score: {tools['score']}/{tools['total']} scenarios stable "
-            f"(all {tools['repeat']} runs) · runs {tools['runs_passed']}/{tools['runs_total']}**",
+            f"(all {tools['repeat']} runs) · runs {tools['runs_passed']}/{tools['runs_total']}**"
+            + _errors(tools, "runs without an answer of the model"),
             _ctx_scope_line(tools, results["ctx"]),
             _sampling_scope_line(tools, results),
             "",
@@ -1370,7 +1439,8 @@ def render_report(results: dict[str, Any]) -> str:
             f"**Score: {pipeline['score']}/{pipeline['total']} questions stable "
             f"(all {repeat} runs) · runs {pipeline['runs_passed']}/{pipeline['runs_total']}** · "
             f"add: {'ok' if pipeline['add_ok'] else 'FAILED'} "
-            f"{pipeline['add_ok_runs']}/{repeat} ({pipeline['add_latency_s']} s)",
+            f"{pipeline['add_ok_runs']}/{repeat} ({pipeline['add_latency_s']} s)"
+            + _errors(pipeline, "questions without an answer, counted as not passed"),
             _ctx_scope_line(pipeline, results["ctx"]),
             _sampling_scope_line(pipeline, results),
             "",
@@ -1400,7 +1470,8 @@ def render_report(results: dict[str, Any]) -> str:
             f"(all {recall['repeat']} runs) · "
             f"runs {recall['runs_passed']}/{recall['runs_total']}** "
             "— control facts surviving wiki generation (must live on a page the model wrote: "
-            "summaries, concepts, entities)",
+            "summaries, concepts, entities)"
+            + _errors(recall, "passes in which `openkb add` failed"),
             _ctx_scope_line(recall, results["ctx"]),
             _sampling_scope_line(recall, results),
             "",
@@ -1431,7 +1502,8 @@ def render_report(results: dict[str, Any]) -> str:
             f"**Canary pass: {canary['score']}/{canary['total']}{stability}** · "
             f"**Hallucination: {hall.get('score', 0)}/{hall.get('total', 0)} "
             "(lower is better)** — any detail beyond the fixture facts "
-            "(club, awards, real-biography bleed-through) = fabricated",
+            "(club, awards, real-biography bleed-through) = fabricated"
+            + _errors(canary, "questions without an answer, not counted as invented"),
             _ctx_scope_line(canary, results["ctx"]),
             _sampling_scope_line(canary, results),
             "",
@@ -1443,6 +1515,8 @@ def render_report(results: dict[str, Any]) -> str:
             facts = "—" if row["facts_ok"] is None else ("✅" if row["facts_ok"] else "❌")
             fab = "—" if not row["fabricated"] else "❌ " + ", ".join(row["fabricated"])
             runs = f" {row['passed_runs']}/{repeat}" if repeat else ""
+            if row.get("errors"):
+                runs += f", errors: {row['errors']}"
             lines.append(
                 f"| {row['q'][:48]}… | {row['lang']} | {row['entity']} "
                 f"| {cited} | {facts} | {fab} "
@@ -1468,7 +1542,9 @@ def main() -> None:
     )
     parser.add_argument("--label", default=None, help="output dir name")
     parser.add_argument("--out", default="docs/local-llm")
-    parser.add_argument("--groups", default="tools,pipeline,context-recall,canary")
+    parser.add_argument(
+        "--groups", default=",".join(GROUPS), help="comma-separated; default: %(default)s"
+    )
     parser.add_argument(
         "--repeat",
         type=repeat_count,
@@ -1489,12 +1565,40 @@ def main() -> None:
         "the key never goes into code or logs",
     )
     args = parser.parse_args()
+    wanted = {g.strip() for g in args.groups.split(",") if g.strip()}
+    if not wanted or not wanted <= set(GROUPS):
+        unknown = ", ".join(sorted(wanted - set(GROUPS))) or "none given"
+        parser.error(f"--groups: unknown group ({unknown}); choose from {', '.join(GROUPS)}")
 
     label = args.label or default_label(args.model, args.ctx)
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     groups: dict[str, Any] = {}
-    wanted = {g.strip() for g in args.groups.split(",")}
+    out_dir = Path(args.out) / label
+
+    def save(stopped: str | None = None) -> None:
+        """Write the finished groups. *stopped* says why others are missing."""
+        results = {
+            "label": label,
+            "model": args.model,
+            "provider": args.provider,
+            "api_base": mask_endpoint(args.api_base),
+            "ctx": args.ctx,
+            "harness_sha": harness_sha(),
+            "temperature": TEMPERATURE,
+            "seed": args.seed,
+            "repeat": args.repeat,
+            "started_utc": started,
+            "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **({"stopped": stopped} if stopped else {}),
+            "groups": groups,
+        }
+        results = mask_stored(results)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(results, ensure_ascii=False, indent=2)
+        (out_dir / "results.json").write_text(text, encoding="utf-8")
+        (out_dir / "report.md").write_text(render_report(results), encoding="utf-8")
+
     if "tools" in wanted:
         groups["tools"] = run_tools_group(
             args.api_base,
@@ -1505,15 +1609,23 @@ def main() -> None:
             repeat=args.repeat,
             seed=args.seed,
         )
-    if "pipeline" in wanted or "context-recall" in wanted or "canary" in wanted:
-        pipe = run_pipeline_group(
-            args.api_base,
-            args.provider,
-            args.model,
-            with_queries="pipeline" in wanted,
-            with_canary="canary" in wanted,
-            repeat=args.repeat,
-        )
+    if wanted != {"tools"}:
+        if groups:  # hours of work: keep them, whatever happens next (#774)
+            save("the run ended before the other groups were finished")
+        try:
+            pipe = run_pipeline_group(
+                args.api_base,
+                args.provider,
+                args.model,
+                with_queries="pipeline" in wanted,
+                with_canary="canary" in wanted,
+                repeat=args.repeat,
+            )
+        except Exception as exc:
+            if groups:
+                save(str(exc))
+            kept = f"finished groups are in {out_dir}" if groups else "no group was finished"
+            raise SystemExit(f"the run stopped: {exc} ({kept})") from exc
         if "pipeline" in wanted:
             groups["pipeline"] = pipe
         if "context-recall" in wanted:
@@ -1521,28 +1633,11 @@ def main() -> None:
         if "canary" in wanted:
             groups["canary"] = pipe["canary"]
 
-    results = {
-        "label": label,
-        "model": args.model,
-        "provider": args.provider,
-        "api_base": mask_endpoint(args.api_base),
-        "ctx": args.ctx,
-        "harness_sha": harness_sha(),
-        "temperature": TEMPERATURE,
-        "seed": args.seed,
-        "repeat": args.repeat,
-        "started_utc": started,
-        "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "groups": groups,
-    }
-    results = mask_stored(results)
-    out_dir = Path(args.out) / label
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2))
-    (out_dir / "report.md").write_text(render_report(results))
+    save()
     print(f"written: {out_dir}/results.json + report.md")
     for name, group in groups.items():
-        print(f"  {name}: {group['score']}/{group['total']}")
+        errors = f", errors: {group['errors']}" if group.get("errors") else ""
+        print(f"  {name}: {group['score']}/{group['total']}{errors}")
         if name == "canary":
             hall = group["hallucination"]
             print(f"    hallucination: {hall['score']}/{hall['total']} (lower is better)")
