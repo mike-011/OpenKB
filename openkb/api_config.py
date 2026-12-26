@@ -143,7 +143,7 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
             field = ".".join(str(p) for p in first.get("loc", ())) or "config"
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid type for config field '{field}': {first['msg']}",
+                detail=f"Invalid value for config field '{field}': {first['msg']}",
             ) from exc
         config_path = kb_dir / ".openkb" / "config.yaml"
         # RAW read of the KB's own config.yaml — NOT load_config(), which
@@ -297,7 +297,7 @@ def apply_global_config_patch(request: GlobalConfigPatchRequest) -> None:
             field = ".".join(str(p) for p in first.get("loc", ())) or "config"
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid type for config field '{field}': {first['msg']}",
+                detail=f"Invalid value for config field '{field}': {first['msg']}",
             ) from exc
         dumped = validated.model_dump(exclude_unset=True)
 

@@ -594,8 +594,12 @@ def _apply_outcome_to_meta(meta: dict, outcome: CompileOutcome) -> None:
 
 def _record_compile_outcome(registry, file_hash: str, meta: dict, outcome: CompileOutcome) -> None:
     """Persist ``outcome`` on the registry entry ``file_hash`` -> ``meta``."""
+    from openkb.removed_text import sync_search_index
+
     _apply_outcome_to_meta(meta, outcome)
     registry.add(file_hash, meta)
+    # A compile has rewritten pages: <kb>/.openkb/hashes.json names the KB.
+    sync_search_index(registry._path.parents[1])
 
 
 def _is_refused(name: str, page: Path, kb_dir: Path, config: dict, model: str) -> bool:
@@ -1100,6 +1104,14 @@ def _add_single_file_locked_impl(
     compile_outcome = _normalize_compile_outcome(True)
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
+    changed_raw = final_raw
+    if staging_dir is not None and final_raw is not None:
+        staged_raw = staging_dir / "raw" / final_raw.name
+        if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
+            # The file is already in its place. Writing it again, here or in a
+            # rollback, would make a running watch start the next add (#687).
+            staged_raw.unlink(missing_ok=True)
+            changed_raw = None
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
@@ -1244,7 +1256,7 @@ def _add_single_file_locked_impl(
             "name": file_path.name,
             "doc_name": doc_name,
         },
-        touched_paths=_snapshot_add_paths(kb_dir, doc_name, final_raw, final_source),
+        touched_paths=_snapshot_add_paths(kb_dir, doc_name, changed_raw, final_source),
         body=commit_body,
         post_commit_hooks=[append_ingest_log, delete_replaced_cloud_document],
         rollback_hooks=[delete_failed_upload],
@@ -2373,6 +2385,7 @@ def _execute_remove_plan(
         remove_doc_from_index,
     )
     from openkb.lint import fix_broken_links
+    from openkb.removed_text import purge_search_index, scrub_pageindex_db
 
     wiki_dir = kb_dir / "wiki"
     openkb_dir = kb_dir / ".openkb"
@@ -2400,6 +2413,7 @@ def _execute_remove_plan(
     if index_md.exists():
         lint_scope.append(index_md)
     files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope)
+    purge_search_index(kb_dir)
 
     pageindex_message: str | None = None
     if plan.cleanup_pageindex:
@@ -2410,6 +2424,7 @@ def _execute_remove_plan(
                 doc_name,
                 plan.pageindex_doc_id,
             )
+            scrub_pageindex_db(openkb_dir, plan.pageindex_doc_id)
         except Exception as exc:
             logging.getLogger(__name__).warning("PageIndex cleanup failed", exc_info=True)
             return RemoveResult(
@@ -4596,10 +4611,13 @@ async def run_lint_report(
     lint_files_changed: int | None = None
     lint_ghosts_removed: int | None = None
     if fix:
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            files_changed, ghosts = fix_broken_links(kb_dir / "wiki")
-        lint_files_changed = files_changed
-        lint_ghosts_removed = ghosts
+
+        def fix_links() -> tuple[int, int]:
+            with kb_ingest_lock(kb_dir / ".openkb"):
+                return fix_broken_links(kb_dir / "wiki")
+
+        # In a thread: the wait for the lock must not stop the API server (#570).
+        lint_files_changed, lint_ghosts_removed = await asyncio.to_thread(fix_links)
 
     openkb_dir = kb_dir / ".openkb"
     hashes_file = openkb_dir / "hashes.json"
@@ -4630,7 +4648,7 @@ async def run_lint_report(
 
     if echo:
         click.echo("Running structural lint...")
-    structural_report = run_structural_lint(kb_dir)
+    structural_report = await asyncio.to_thread(run_structural_lint, kb_dir)
     if echo:
         click.echo(structural_report)
         click.echo("Running knowledge lint...")
