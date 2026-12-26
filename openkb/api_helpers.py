@@ -150,6 +150,10 @@ def _init_kb_for_api(
     for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
         if value is not None and "".join(value.splitlines()) != value:
             raise ValueError(f"{name} must not contain newline characters")
+    if model is not None:  # the rule of the settings; its error is a ValueError
+        from openkb.api_models import _KbConfigWritable
+
+        model = _KbConfigWritable(model=model).model
     result = initialize_kb(
         kb_dir,
         model=model,

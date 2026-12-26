@@ -249,3 +249,15 @@ def test_recompile_without_streaming_counts_partial_documents(root, monkeypatch)
 
     assert response.json()["partial"] == 2
     assert response.json()["total"] == 3
+
+
+def test_init_refuses_an_empty_or_multi_line_model(root):
+    client = _client()
+
+    for model in ("", "  ", "a\nb", "a\u2028b"):
+        response = client.post("/api/v1/init", json={"kb": "new", "model": model})
+        assert response.status_code == 400, repr(model)
+        assert "model" in response.json()["detail"]
+    assert not (root / "new").exists()
+
+    assert client.post("/api/v1/init", json={"kb": "new"}).status_code == 200
