@@ -1,4 +1,5 @@
 language: Ukrainian
+common_words: [і, в, на, не, що, та, через, це, після, для, його, немає, як, днів]
 documents:
   servis-sova-arkhiv: |
     # Паспорт сервісу: Сова-Архів

@@ -208,6 +208,10 @@ class TestParsePages:
     def test_ignores_zero_and_negative(self):
         assert parse_pages("0,-1,3") == [3]
 
+    def test_a_huge_range_is_cut_off(self):
+        assert len(parse_pages("1-99999999999")) == 100_000
+        assert parse_pages("99999999990-99999999999") == []
+
 
 # ---------------------------------------------------------------------------
 # get_wiki_page_content

@@ -8,6 +8,15 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # large PDFs. Omit to let each stage apply its own default.
 # concurrency: 5
 
+# Optional: the context length of your model, in tokens. Write here the number
+# that you set on your model server, or a smaller one. This is a limit inside
+# OpenKB CE only: it is never sent to the server and changes nothing there.
+# Longer documents, questions and chats are refused with a message that names
+# this option. At least 8192, no upper limit. Omit it for no limit; most cloud
+# models do not need it. See "Context length of a local model" in
+# examples/configuration/README.md.
+# context_length: 65536
+
 # Optional: whether the LLM agents (query, chat, lint, skill) may call tools
 # in parallel. Leave it UNSET (commented out) to keep OpenKB's per-agent
 # defaults. Setting it applies the SAME value to every agent:
