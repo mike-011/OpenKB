@@ -15,11 +15,11 @@ import {
 import type { SseEvent } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { fileStatusText } from '@/lib/uploadReason'
 import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
-import { fileStatusText } from '@/lib/uploadReason'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 

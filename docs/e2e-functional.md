@@ -73,19 +73,6 @@ leaving the page and coming back (also for an upload started by the
 "Replace" / "Keep both" answer), the reload of the document list after the
 run, and the browser's question before a reload.
 
-## Connection (`connection.spec.ts`, #765)
-
-The dialog with the API address and the access token tries both before it saves
-them and names the problem. A stored connection that does not work is asked for
-again on load. The dialog also opens from the settings, and from the message
-that replaces a page that could not be drawn.
-
-## Incomplete documents (`partial-documents.spec.ts`, #768)
-
-The server adds a document also when some of its wiki pages could not be
-written. The upload message, the file row, the recompile summary and the
-document list say so, and an unknown status gets a neutral text.
-
 ## Not covered (#213)
 
 No test drives these flows yet — all of them are mockable through this
@@ -132,6 +119,19 @@ need only new tests.
   renders as a button containing the page stem (match page-list entries by
   EXACT accessible name); several labels are siblings of their inputs, not
   associations (locate those inputs by placeholder).
+
+## Connection (`connection.spec.ts`, #765)
+
+The dialog with the API address and the access token tries both before it saves
+them and names the problem. A stored connection that does not work is asked for
+again on load. The dialog also opens from the settings, and from the message
+that replaces a page that could not be drawn.
+
+## Incomplete documents (`partial-documents.spec.ts`, #768)
+
+The server adds a document also when some of its wiki pages could not be
+written. The upload message, the file row, the recompile summary and the
+document list say so, and an unknown status gets a neutral text.
 
 ## Running
 
