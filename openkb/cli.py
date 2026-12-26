@@ -136,6 +136,12 @@ _KNOWN_PROVIDER_KEYS = (
 # missing-key warning would be a false alarm for them.
 _OAUTH_PROVIDERS = {"chatgpt", "github_copilot"}
 
+# A local server, or the cloud's own credentials: no API key either.
+_KEYLESS_PROVIDERS = {"ollama", "ollama_chat", "bedrock", "bedrock_converse", "vertex_ai"}
+
+# Other variables LiteLLM accepts instead of ``<PROVIDER>_API_KEY``.
+_OTHER_KEY_NAMES = {"gemini": ("GOOGLE_API_KEY",)}
+
 
 def _extract_provider(model: str) -> str | None:
     """Extract the LiteLLM provider name from a model string.
@@ -231,9 +237,11 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         # Check if any provider key is already set. OAuth-based providers
         # (ChatGPT subscription, GitHub Copilot) don't use API keys at all,
         # so the warning is skipped for them.
-        check_keys = (f"{provider.upper()}_API_KEY",) if provider else _KNOWN_PROVIDER_KEYS
+        check_keys: tuple[str, ...] = _KNOWN_PROVIDER_KEYS
+        if provider:
+            check_keys = (f"{provider.upper()}_API_KEY", *_OTHER_KEY_NAMES.get(provider, ()))
         has_key = any(os.environ.get(k) for k in check_keys)
-        if not has_key and provider not in _OAUTH_PROVIDERS:
+        if not has_key and provider not in _OAUTH_PROVIDERS | _KEYLESS_PROVIDERS:
             click.echo(
                 "Warning: No LLM API key found. Set one of:\n"
                 f"  1. {kb_dir / '.env' if kb_dir else '<kb_dir>/.env'} — LLM_API_KEY=sk-...\n"
@@ -1307,6 +1315,36 @@ def cli(ctx, verbose, kb_dir_override):
             ctx.obj["kb_dir_override"] = None
 
 
+class _CommandLock:
+    """The KB lock of one command; it is free while the user is being asked."""
+
+    def __init__(self, openkb_dir: Path, *, exclusive: bool):
+        self._openkb_dir = openkb_dir
+        self._take = kb_ingest_lock if exclusive else kb_read_lock
+        self._held = None
+
+    def __enter__(self):
+        self._held = self._take(self._openkb_dir)
+        self._held.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        held, self._held = self._held, None
+        return held.__exit__(*exc_info) if held else None
+
+    def confirm(self, text: str) -> bool:
+        """Ask without the lock. The caller must read the KB again after a yes."""
+        self.__exit__(None, None, None)
+        if not click.confirm(text, default=False):
+            return False
+        if not self._openkb_dir.is_dir():
+            # Taking the lock would create the folder of a deleted KB again.
+            click.echo("The knowledge base was deleted while you were answering.")
+            raise click.exceptions.Exit(1)
+        self.__enter__()
+        return True
+
+
 def _with_kb_lock(*, exclusive: bool):
     """Wrap a Click command in the appropriate KB lock when a KB exists."""
 
@@ -1316,10 +1354,8 @@ def _with_kb_lock(*, exclusive: bool):
             kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
             if kb_dir is None:
                 return fn(ctx, *args, **kwargs)
-            if exclusive:
-                with kb_ingest_lock(kb_dir / ".openkb"):
-                    return fn(ctx, *args, **kwargs)
-            with kb_read_lock(kb_dir / ".openkb"):
+            with _CommandLock(kb_dir / ".openkb", exclusive=exclusive) as lock:
+                ctx.meta["openkb.lock"] = lock
                 return fn(ctx, *args, **kwargs)
 
         return wrapper
@@ -2344,9 +2380,20 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         return
 
     if not yes:
-        if not click.confirm("Proceed?", default=False):
+        if not ctx.meta["openkb.lock"].confirm("Proceed?"):
             click.echo("Aborted.")
             return
+        # Another command may have run while we waited: do only what was shown.
+        registry = HashRegistry(openkb_dir / "hashes.json")
+        matches = _resolve_doc_identifier(registry, identifier)
+        if len(matches) != 1 or plan != _build_remove_plan(
+            kb_dir, *matches[0], keep_raw=keep_raw, keep_empty=keep_empty
+        ):
+            click.echo(
+                "The knowledge base changed while you were answering. "
+                "Nothing was removed; run the command again."
+            )
+            ctx.exit(1)
 
     result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
 
@@ -2530,9 +2577,12 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
             "summaries and rewriting concept pages with the current logic.\n"
             "Manual edits to those pages will be overwritten."
         )
-        if not click.confirm("Proceed?", default=False):
+        if not ctx.meta["openkb.lock"].confirm("Proceed?"):
             click.echo("Aborted.")
             return
+        # Documents may have been added or removed while we waited.
+        registry = HashRegistry(openkb_dir / "hashes.json")
+        targets = list(registry.all_entries().items())
 
     if refresh_schema:
         _refresh_schema(wiki_dir)
@@ -2766,6 +2816,7 @@ async def iter_recompile(
             _setup_llm_key(kb_dir)
         config = resolve_effective_config(kb_dir)[0]
         model: str = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
+        max_concurrency = resolve_concurrency(config) or DEFAULT_COMPILE_CONCURRENCY
 
         from openkb.agent import compiler
 
@@ -2812,7 +2863,13 @@ async def iter_recompile(
                     start = time.time()
                     try:
                         compile_result = await compiler.compile_long_doc(
-                            name, summary_path, doc_id, kb_dir, model, bundle=bundle
+                            name,
+                            summary_path,
+                            doc_id,
+                            kb_dir,
+                            model,
+                            bundle=bundle,
+                            max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
                         doc = {
@@ -2853,7 +2910,12 @@ async def iter_recompile(
                     start = time.time()
                     try:
                         compile_result = await compiler.compile_short_doc(
-                            name, source_path, kb_dir, model, bundle=bundle
+                            name,
+                            source_path,
+                            kb_dir,
+                            model,
+                            bundle=bundle,
+                            max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
                         doc = {
@@ -4205,43 +4267,28 @@ def initialize_kb(
         save_config(openkb_dir / "config.yaml", config)
     atomic_write_json(openkb_dir / "hashes.json", {})
 
-    # Seed KB-local .env: inherit LLM credentials from the project-root .env so
-    # a new KB can run queries/compiles out of the box. REST-server variables
-    # (OPENKB_API_TOKEN, OPENKB_KB_ROOT, ...) are filtered out — they scope to
-    # the server, not a single KB. Explicit api_key/openai_api_base params
-    # override anything inherited. Precedence: default -> template -> explicit.
+    # The KB-local .env gets only what this request passed. Nothing is copied
+    # from the server's .env: it holds unrelated secrets, and a copy would win
+    # over a key changed on the server later. The server reads its own .env.
     env_path = kb_dir / ".env"
     can_write_env = not env_path.exists()
     env_pairs: dict[str, str] = {}
     if can_write_env:
         env_pairs["LITELLM_LOCAL_MODEL_COST_MAP"] = "true"
-        template_env = Path.cwd() / ".env"
-        if template_env.exists():
-            for raw in template_env.read_text(encoding="utf-8").splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, val = line.partition("=")
-                key = key.strip()
-                # Skip REST-server variables; keep LLM/provider config.
-                if key.startswith("OPENKB_"):
-                    continue
-                env_pairs[key] = val.strip()
         if api_key:
             env_pairs["LLM_API_KEY"] = api_key
         if openai_api_base:
             env_pairs["OPENAI_API_BASE"] = openai_api_base
-        if env_pairs:
-            env_path.write_text(
-                "".join(f"{k}={v}\n" for k, v in env_pairs.items()),
-                encoding="utf-8",
-            )
+        env_path.write_text(
+            "".join(f"{k}={v}\n" for k, v in env_pairs.items()),
+            encoding="utf-8",
+        )
         os.chmod(env_path, 0o600)
 
     # Keep .env out of git: API keys and refresh tokens land there
     _gitignore_env(kb_dir)
 
-    register_kb(kb_dir)
+    register_kb(kb_dir, keep_default=True)
     return {
         "kb_dir": str(kb_dir),
         "created": True,
@@ -4301,11 +4348,13 @@ def get_kb_list(kb_dir: Path) -> dict[str, Any]:
 def get_kb_status(kb_dir: Path) -> dict[str, Any]:
     """Return structured status for the knowledge base (REST ``/status``)."""
     wiki_dir = kb_dir / "wiki"
-    subdirs = ["sources", "summaries", "concepts", "reports"]
+    subdirs = ["sources", "summaries", "concepts", "entities", "reports"]
     directories = {}
     for subdir in subdirs:
         path = wiki_dir / subdir
         directories[subdir] = len(list(path.glob("*.md"))) if path.exists() else 0
+    # The source of a long document is JSON, one file per document.
+    directories["sources"] += len(list((wiki_dir / "sources").glob("*.json")))
 
     raw_dir = kb_dir / "raw"
     raw_count = len([f for f in raw_dir.iterdir() if f.is_file()]) if raw_dir.exists() else 0
@@ -4313,15 +4362,13 @@ def get_kb_status(kb_dir: Path) -> dict[str, Any]:
     hashes_file = kb_dir / ".openkb" / "hashes.json"
     hashes = json.loads(hashes_file.read_text(encoding="utf-8")) if hashes_file.exists() else {}
 
-    summaries = (
-        list((wiki_dir / "summaries").glob("*.md")) if (wiki_dir / "summaries").exists() else []
-    )
+    compiled = [p for sub in PAGE_CONTENT_DIRS for p in (wiki_dir / sub).glob("*.md")]
     reports = list((wiki_dir / "reports").glob("*.md")) if (wiki_dir / "reports").exists() else []
     return {
         "directories": directories,
         "raw_count": raw_count,
         "total_indexed": len(hashes),
-        "last_compile": _newest_mtime_iso(summaries),
+        "last_compile": _newest_mtime_iso(compiled),
         "last_lint": _newest_mtime_iso(reports),
     }
 

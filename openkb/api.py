@@ -126,7 +126,7 @@ def create_app() -> FastAPI:
     set_tracing_disabled(True)
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     litellm.suppress_debug_info = True
-    load_dotenv()
+    load_dotenv(".env")  # of the folder the server runs in
 
     registry = WatchRegistry()
 
