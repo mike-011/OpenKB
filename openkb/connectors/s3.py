@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import socket
+from contextlib import closing
 from pathlib import Path
 
 from openkb.connectors.backend import (
@@ -244,12 +245,13 @@ class S3Backend:
         file name, which makes a long Cyrillic name too long for the file system.
         """
         oversize = f"S3 object exceeds the {MAX_DOWNLOAD_BYTES}-byte download cap."
-        if (response.get("ContentLength") or 0) > MAX_DOWNLOAD_BYTES:
-            raise ProviderError(oversize)
-        written = 0
-        with dest.open("wb") as handle:
-            for chunk in response["Body"].iter_chunks(_DOWNLOAD_CHUNK_BYTES):
-                written += len(chunk)
-                if written > MAX_DOWNLOAD_BYTES:
-                    raise ProviderError(oversize)
-                handle.write(chunk)
+        with closing(response["Body"]) as body:
+            if (response.get("ContentLength") or 0) > MAX_DOWNLOAD_BYTES:
+                raise ProviderError(oversize)
+            written = 0
+            with dest.open("wb") as handle:
+                for chunk in body.iter_chunks(_DOWNLOAD_CHUNK_BYTES):
+                    written += len(chunk)
+                    if written > MAX_DOWNLOAD_BYTES:
+                        raise ProviderError(oversize)
+                    handle.write(chunk)

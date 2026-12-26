@@ -450,6 +450,9 @@ class _PagesClient:
             def iter_chunks(self, chunk_size):
                 yield b"# " + Key.encode("utf-8")
 
+            def close(self):
+                pass
+
         return {"Body": _Body(), "ContentLength": len(Key.encode("utf-8")) + 2}
 
 
