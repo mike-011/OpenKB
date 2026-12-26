@@ -48,9 +48,11 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
+from openkb.add_failure import failure_code, failure_message, forget_failure, note_failure
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
+from openkb.add_failure import error_text
 from openkb.config import (
     DEFAULT_CONFIG,
     resolve_effective_config,
@@ -881,6 +883,7 @@ def _add_single_file_locked_impl(
     from openkb.state import HashRegistry
 
     openkb_dir = kb_dir / ".openkb"
+    forget_failure()
     # The REST API passes a per-KB credential bundle so it never pollutes
     # process-wide state; only the CLI path needs the legacy global setup.
     if bundle is None:
@@ -899,6 +902,7 @@ def _add_single_file_locked_impl(
             result = convert_document(file_path, kb_dir, staging_dir=staging_dir, identity=identity)
     except Exception as exc:
         click.echo(f"  [ERROR] Conversion failed: {exc}")
+        note_failure(exc, reading=True)
         logger.debug("Conversion traceback:", exc_info=True)
         _cleanup_staging_dirs([staging_dir])
         return "failed"
@@ -911,7 +915,15 @@ def _add_single_file_locked_impl(
             # Targeted retry (#224): this content is already ingested, only
             # its compile is partial — converge it instead of a blind skip.
             _cleanup_staging_dirs([staging_dir])
-            return _retry_partial_doc(kb_dir, file_hash, stored, config, model)
+            try:
+                outcome = _retry_partial_doc(kb_dir, file_hash, stored, config, model)
+            except Exception as exc:
+                logger.debug("Retry traceback:", exc_info=True)
+                note_failure(exc)
+                return "failed"
+            if outcome == "failed":
+                note_failure("partial")
+            return outcome
         click.echo(f"  [SKIP] Already in knowledge base: {file_path.name}")
         _cleanup_staging_dirs([staging_dir])
         return "skipped"
@@ -923,6 +935,14 @@ def _add_single_file_locked_impl(
     compile_outcome = _normalize_compile_outcome(True)
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
+    changed_raw = final_raw
+    if staging_dir is not None and final_raw is not None:
+        staged_raw = staging_dir / "raw" / final_raw.name
+        if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
+            # The file is already in its place. Writing it again, here or in a
+            # rollback, would make a running watch start the next add (#687).
+            staged_raw.unlink(missing_ok=True)
+            changed_raw = None
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
@@ -1050,7 +1070,7 @@ def _add_single_file_locked_impl(
             "name": file_path.name,
             "doc_name": doc_name,
         },
-        touched_paths=_snapshot_add_paths(kb_dir, doc_name, final_raw, final_source),
+        touched_paths=_snapshot_add_paths(kb_dir, doc_name, changed_raw, final_source),
         body=commit_body,
         post_commit_hooks=[append_ingest_log],
         hardlink_dirs={
@@ -1087,22 +1107,26 @@ class AddFileResult:
     saved_path: str | None
     status: str
     message: str
+    reason_code: str | None = None  # why it failed, a key of add_failure.REASONS
 
 
-def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult:
+def _add_for_api(
+    file_path: Path, kb_dir: Path, *, bundle=None, identity: str | None = None
+) -> AddFileResult:
     """Run the locked add pipeline and return a structured result for the API.
 
     Reuses the upstream ``add_single_file`` (which already holds the ingest
     lock and handles cloud import / registry dedup) so the API and CLI share a
     single ingest code path. Maps the ``Literal`` status to a message-bearing
     ``AddFileResult``; on ``skipped`` the caller (api._add_saved_file) deletes
-    the freshly uploaded raw copy to avoid orphaning it.
+    the freshly uploaded raw copy to avoid orphaning it, unless a running watch
+    has registered that file as the document's original.
     """
-    status_str = add_single_file(file_path, kb_dir, bundle=bundle)
+    status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
     if status_str == "skipped":
         message = f"Already in knowledge base: {file_path.name}"
     elif status_str == "failed":
-        message = f"Failed to add: {file_path.name} (see server logs)"
+        message = failure_message(file_path.name)
     elif status_str == "added_partial":
         message = (
             f"Added with some concept/entity updates missing: {file_path.name} "
@@ -1115,6 +1139,7 @@ def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult
         saved_path=str(file_path) if status_str in ("added", "added_partial") else None,
         status=status_str,
         message=message,
+        reason_code=failure_code() if status_str == "failed" else None,
     )
 
 
@@ -2160,7 +2185,7 @@ def _execute_remove_plan(
                 plan.pageindex_doc_id,
             )
         except Exception as exc:
-            logging.getLogger(__name__).debug("PageIndex cleanup traceback:", exc_info=True)
+            logging.getLogger(__name__).warning("PageIndex cleanup failed", exc_info=True)
             return RemoveResult(
                 status="partial",
                 name=name,
@@ -2195,6 +2220,9 @@ def _execute_remove_plan(
         pageindex_error=None,
         message=f"{name} removed from knowledge base.",
     )
+
+
+PARTIAL_REMOVE = "PageIndex cleanup failed (see server logs); remove the document again to retry"
 
 
 def run_remove_for_api(
@@ -2261,8 +2289,8 @@ def run_remove_for_api(
             "lint_files_changed": result.lint_files_changed,
             "lint_ghosts_removed": result.lint_ghosts_removed,
             "pageindex_message": result.pageindex_message,
-            "pageindex_error": result.pageindex_error,
-            "message": result.message,
+            "pageindex_error": "see server logs" if result.pageindex_error else None,
+            "message": PARTIAL_REMOVE if result.pageindex_error else result.message,
         }
 
 
@@ -2837,7 +2865,7 @@ async def iter_recompile(
                             "type": "long",
                             "status": "error",
                             "elapsed": round(time.time() - start, 1),
-                            "message": f"Compilation failed: {exc}",
+                            "message": error_text("Compilation", exc),
                         }
                     else:
                         outcome = _normalize_compile_outcome(compile_result)
@@ -2878,7 +2906,7 @@ async def iter_recompile(
                             "type": "short",
                             "status": "error",
                             "elapsed": round(time.time() - start, 1),
-                            "message": f"Compilation failed: {exc}",
+                            "message": error_text("Compilation", exc),
                         }
                     else:
                         outcome = _normalize_compile_outcome(compile_result)
@@ -4417,7 +4445,7 @@ async def run_lint_report(
             kb_dir, model, bundle=bundle, run_config=run_config
         )
     except Exception as exc:
-        knowledge_report = f"Knowledge lint failed: {exc}"
+        knowledge_report = error_text("Knowledge lint", exc)
     if echo:
         click.echo(knowledge_report)
 
@@ -4450,7 +4478,7 @@ async def run_lint_report(
         "message": message,
         "structural_report": structural_report,
         "knowledge_report": knowledge_report,
-        "report_path": str(report_path),
+        "report_path": report_path.relative_to(kb_dir).as_posix(),
         "lint_files_changed": lint_files_changed,
         "lint_ghosts_removed": lint_ghosts_removed,
     }

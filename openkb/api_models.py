@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 
 
 class QueryRequest(BaseModel):
@@ -115,6 +115,8 @@ class AddFileItem(BaseModel):
     saved_path: str | None = None
     status: str
     message: str
+    # Only for a failed file: why, a key of ``add_failure.REASONS``.
+    reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
 
 
 class AddResponse(BaseModel):
@@ -430,11 +432,30 @@ class _KbConfigWritable(BaseModel):
 
     model: str | None = None
     language: str | None = None
-    pageindex_threshold: int | None = None
+    pageindex_threshold: int | None = Field(default=None, ge=0)
     # Entity-type vocabulary for extraction. A list REPLACES the layer below; an
     # explicit null reverts to inherited. Values are cleaned/deduped and "other"
     # is always ensured at read time (config.resolve_entity_types).
     entity_types: list[str] | None = None
+
+    @field_validator("model", "language")
+    @classmethod
+    def _same_rules_as_the_command_line(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Both go into prompts or log lines. ``null`` reverts to inherited."""
+        if value is None:
+            return None
+        import click
+
+        from openkb.cli import _coerce_language, _coerce_model
+
+        coerce = _coerce_model if info.field_name == "model" else _coerce_language
+        try:
+            cleaned = coerce(value)
+        except click.BadParameter as exc:
+            raise ValueError(exc.message) from exc
+        if cleaned is None or cleaned.splitlines() != [cleaned]:
+            raise ValueError(f"{info.field_name} must be one line of text")
+        return cleaned
 
 
 # Single source of truth for the writable config keys (derived from the model
