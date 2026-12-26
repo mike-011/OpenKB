@@ -526,9 +526,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=error_code, detail=error_message)
         return RecompileResponse(
             status=result.get("status", "done"),
-            total=result.get("total", 0),
-            recompiled=result.get("recompiled", 0),
-            skipped=result.get("skipped", 0),
+            **{key: result.get(key, 0) for key in ("total", "recompiled", "partial", "skipped")},
             docs=result.get("docs", []),
             targets=targets,
             candidates=candidates,

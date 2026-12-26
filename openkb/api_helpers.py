@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import os
 import time
@@ -54,6 +53,7 @@ from openkb.cli import (
 )
 from openkb.config import (
     DEFAULT_CONFIG,
+    _is_kb_dir,
     register_kb_alias,
     resolve_effective_config,
     resolve_kb_alias,
@@ -116,7 +116,9 @@ def require_bearer_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer token required.",
         )
-    if not hmac.compare_digest(credentials.credentials, expected):
+    from openkb.api_security import token_matches
+
+    if not token_matches(credentials.credentials, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid bearer token.",
@@ -139,11 +141,6 @@ def _resolve_kb(value: str) -> Path:
     return kb_dir
 
 
-def _is_kb_dir(kb_dir: Path) -> bool:
-    """A directory counts as a KB when it has both ``.openkb`` and ``wiki``."""
-    return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
-
-
 def _init_kb_for_api(
     kb_dir: Path,
     kb_name: str,
@@ -159,6 +156,14 @@ def _init_kb_for_api(
     ``threading.local`` so ``kb_ingest_lock``'s reentrancy bookkeeping is
     correct, and avoids blocking the event loop.
     """
+    # Each value becomes one line of ``.env``; a line break would add more lines.
+    for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
+        if value is not None and "".join(value.splitlines()) != value:
+            raise ValueError(f"{name} must not contain newline characters")
+    if model is not None:  # the rule of the settings; its error is a ValueError
+        from openkb.api_models import _KbConfigWritable
+
+        model = _KbConfigWritable(model=model).model
     result = initialize_kb(
         kb_dir,
         model=model,
@@ -183,6 +188,8 @@ def _parse_stream_form(value: str | bool | None) -> bool:
 
 def _safe_upload_name(filename: str | None) -> str:
     name = Path(filename or "").name
+    if "\0" in name:
+        raise HTTPException(status_code=400, detail="A file name must not contain a zero byte.")
     if not name:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

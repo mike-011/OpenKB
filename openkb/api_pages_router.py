@@ -36,6 +36,8 @@ async def page_endpoint(
     kb_dir = _resolve_kb(request.kb)
     wiki_dir = (kb_dir / "wiki").resolve()
     rel = request.path if request.path.endswith(".md") else f"{request.path}.md"
+    if "\0" in rel:
+        raise HTTPException(status_code=400, detail="Invalid page path.")
     target = (wiki_dir / rel).resolve()
     if not target.is_relative_to(wiki_dir):
         raise HTTPException(status_code=400, detail="Invalid page path.")
