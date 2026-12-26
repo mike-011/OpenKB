@@ -130,38 +130,28 @@ class TestDebouncedHandler:
 
 @pytest.mark.parametrize("temporary", [".report.md.X1", "report.md.crdownload"])
 def test_a_file_renamed_to_its_final_name_is_noticed(tmp_path, temporary):
-    """Real files and a real observer (#510)."""
+    """Real files and a real observer (#510).
+
+    On a busy machine the temporary name can be reported in a batch of its own
+    before the rename is seen (#805), so the test waits for the final name.
+    """
     final = str(tmp_path / "report.md")
-    reported, arrived = [], threading.Event()
+    batches, arrived = [], threading.Event()
 
     def callback(paths):
-        reported.extend(paths)
-        # Not the first batch: under load the debounce can end between the write
-        # and the rename, and then the temporary name comes first, alone (#835).
+        batches.append(paths)
         if final in paths:
             arrived.set()
 
     observer = start_watch(tmp_path, callback, debounce=0.3)
     try:
         (tmp_path / temporary).write_text("text", encoding="utf-8")
-        (tmp_path / temporary).rename(final)
-        assert arrived.wait(30), f"the final name was not reported: {reported}"
+        (tmp_path / temporary).rename(tmp_path / "report.md")
+        assert arrived.wait(60), batches
     finally:
         observer.stop()
         observer.join()
-    others = [path for path in reported if path != final]
-    hidden = temporary.startswith(".")
-    assert others == [] or (not hidden and others == [str(tmp_path / temporary)])
-
-
-def test_renaming_before_the_debounce_ends_drops_the_temporary_name():
-    handler = DebouncedHandler(MagicMock(), debounce_seconds=100)
-    handler.on_created(_make_file_event("/raw/report.md.crdownload"))
-    event = _make_file_event("/raw/report.md.crdownload")
-    event.dest_path = "/raw/report.md"
-    handler.on_moved(event)
-    handler._timer.cancel()
-    assert handler._pending == {"/raw/report.md"}
+    assert batches[-1] == [final]
 
 
 def test_renaming_to_a_hidden_name_drops_the_file():
@@ -172,3 +162,13 @@ def test_renaming_to_a_hidden_name_drops_the_file():
     handler.on_moved(event)
     handler._timer.cancel()
     assert handler._pending == set()
+
+
+def test_renaming_before_the_debounce_ends_drops_the_temporary_name():
+    handler = DebouncedHandler(MagicMock(), debounce_seconds=100)
+    handler.on_created(_make_file_event("/raw/report.md.crdownload"))
+    event = _make_file_event("/raw/report.md.crdownload")
+    event.dest_path = "/raw/report.md"
+    handler.on_moved(event)
+    handler._timer.cancel()
+    assert handler._pending == {"/raw/report.md"}

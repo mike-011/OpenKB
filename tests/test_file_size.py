@@ -209,10 +209,9 @@ def test_no_module_exceeds_limit():
 
 
 def _plant_probe(root: Path, directory: str) -> None:
-    """Drop an at-limit probe module into a top-level directory of *root*.
+    """Drop an at-limit probe module into a top-level directory of ``root``.
 
-    *root* is a temporary tree, never the repository: tests running at the same
-    time walk the source tree and must not meet the probe (#835).
+    Never into the repo itself: tests that run at the same time read it (#796).
     """
     (root / directory).mkdir()
     (root / directory / _PROBE_NAME).write_text("x = 1\n" * LIMIT)
@@ -228,23 +227,22 @@ def _dir_holds_python(directory: Path) -> bool:
 
 
 @pytest.mark.parametrize("directory", _POLICY_SCANNED)
-def test_oversize_module_in_scanned_directory_is_reported(tmp_path, directory):
+def test_oversize_module_in_scanned_directory_is_reported(directory, tmp_path):
     # Coverage pin (Refs #214): an at-limit module must trip the gate in
     # every in-scope directory. Pre-fix, benchmarks/ and scripts/ were
     # invisible to the scan and this test failed for them.
     _plant_probe(tmp_path, directory)
     reported = {rel for rel, _ in _gate_scan(tmp_path)}
-    assert f"{directory}/{_PROBE_NAME}" in reported
+    assert reported == {f"{directory}/{_PROBE_NAME}"}
 
 
 @pytest.mark.parametrize("directory", _POLICY_OUT)
-def test_oversize_module_out_of_scope_is_not_reported(tmp_path, directory):
+def test_oversize_module_out_of_scope_is_not_reported(directory, tmp_path):
     # Exclusion pin (Refs #214): the same at-limit module must NOT trip the
     # gate in an explicitly out-of-scope directory — the exclusion is a
     # decision, and this keeps a refactor from silently changing it.
     _plant_probe(tmp_path, directory)
-    reported = {rel for rel, _ in _gate_scan(tmp_path)}
-    assert f"{directory}/{_PROBE_NAME}" not in reported
+    assert _gate_scan(tmp_path) == []
 
 
 def test_scope_constants_match_pinned_policy():
