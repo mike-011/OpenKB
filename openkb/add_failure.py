@@ -1,4 +1,4 @@
-"""Why an add failed, as a short text that is safe to show to a user (#665).
+"""Why a file was not added, as a short text that is safe to show to a user (#665).
 
 The command line prints the exception itself. The REST API must not: it can
 hold a path of the server, a key or a raw answer of a model provider. So the
@@ -15,6 +15,7 @@ import openai
 #: ``reason_code`` of an API answer -> English text. The web interface has its
 #: own texts for the same codes (``kb:upload.failReason``).
 REASONS = {
+    "empty": "the file is empty",
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "unreadable": "the file could not be read; it may be damaged or protected by a password",
     "model_key": "the model provider refused the API key; check the key in the settings",
@@ -57,6 +58,19 @@ def failure_message(name: str) -> str:
     return f"Failed to add: {name}: {REASONS[code]}"
 
 
+def skip_code() -> str | None:
+    """Why the last add skipped its file: ``empty`` or ``no_text`` (#680).
+
+    ``None`` when the file is already in the knowledge base.
+    """
+    return _code.get()
+
+
+def skip_message(name: str, code: str) -> str:
+    """The text for a file that will not be processed."""
+    return f"Not processed: {name}: {REASONS[code]}"
+
+
 def _chain(exc: BaseException) -> Iterator[BaseException]:
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -73,9 +87,6 @@ def _classify(exc: BaseException, reading: bool) -> str:
         if isinstance(error, OSError) and error.errno is not None:
             return "storage"
     if reading:
-        # The converter's own refusal of a document without text (#554).
-        if isinstance(exc, ValueError) and " has no text" in str(exc):
-            return "no_text"
         return "unreadable"
     return "internal"
 

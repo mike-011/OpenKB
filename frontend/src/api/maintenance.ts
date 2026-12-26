@@ -7,7 +7,7 @@ export interface AddFileItem {
   saved_path: string | null
   status: string
   message: string
-  /** Why the file failed; texts in `kb:upload.failReason`. */
+  /** Why the file failed or was not processed; texts in `kb:upload.failReason`. */
   reason_code?: string | null
 }
 

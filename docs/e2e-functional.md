@@ -52,6 +52,8 @@ test drives yet are named under "Not covered". Source:
   multipart body, so the spec mocks `POST /api/v1/add` itself.
   `frontend/e2e/upload-fail-reason.spec.ts` (#665): a file that was not added
   shows why next to its name, in English and in Russian.
+  `frontend/e2e/upload-empty-files.spec.ts` (#680): empty files are named as
+  not processed after an upload and after a cloud sync.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 
@@ -68,9 +70,8 @@ parentheses against `frontend/e2e/`:
 - **recompile** (`POST /api/v1/recompile`) — "Recompile all" is only counted.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
-- **connector bind / sync / remove** (`POST /api/v1/connectors`,
-  `/connectors/sync`, `/connectors/remove`) — only the no-KB Settings cards
-  are asserted; the KB-page connector cards never open.
+- **connector bind / remove** (`POST /api/v1/connectors`,
+  `/connectors/remove`) — the connect form and the Remove button are never used.
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.

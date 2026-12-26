@@ -1,4 +1,4 @@
-"""A document without any text is refused, one with little text is added (#554)."""
+"""A document without any text is not added, one with little text is added (#554)."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def test_add_says_why_and_leaves_nothing_behind(kb_dir, capsys):
     with patch("openkb.agent.compiler.compile_short_doc") as compile_short_doc:
         status = add_single_file(src, kb_dir)
 
-    assert status == "failed"
+    assert status == "skipped"
     compile_short_doc.assert_not_called()
     out = capsys.readouterr().out
     assert "scan.pdf has no text" in out

@@ -3,6 +3,7 @@ import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { ApiError, apiFetch } from "@/api/client"
+import { uploadReason } from "@/lib/uploadReason"
 
 /**
  * Remote document-source connectors.
@@ -59,8 +60,15 @@ const FORMS: Record<string, { needKb: string; hint?: string; fields: FieldSpec[]
   },
 }
 
+/** A remote file that is empty or has no text (#680). */
+interface NotProcessed {
+  name: string
+  reason_code: string
+  message: string
+}
+
 function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) {
-  const { t } = useTranslation("common")
+  const { t } = useTranslation(["common", "kb"])
   const spec = FORMS[connector.id]
   const Icon = connector.icon
   const [bindings, setBindings] = useState<BindingView[]>([])
@@ -68,6 +76,7 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
   const [pending, setPending] = useState<"save" | "sync" | "remove" | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
+  const [notProcessed, setNotProcessed] = useState<NotProcessed[]>([])
 
   const reload = useCallback(async () => {
     if (!kb) return
@@ -112,11 +121,13 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     if (!kb) return
     setPending("sync")
     setError(null)
+    setNotProcessed([])
     try {
-      await apiFetch("/api/v1/connectors/sync", {
+      const body = await apiFetch<{ results: { not_processed: NotProcessed[] }[] }>("/api/v1/connectors/sync", {
         method: "POST",
         body: { kb, name: bindingName, non_interactive: true },
       })
+      setNotProcessed(body.results.flatMap((result) => result.not_processed))
       await reload()
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
@@ -184,6 +195,15 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
                   {t("connector.remove")}
                 </button>
               </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {notProcessed.length > 0 && (
+        <ul className="mt-2 space-y-1 text-[12px] text-muted-foreground">
+          {notProcessed.map((file, index) => (
+            <li key={index} className="break-words">
+              <span className="text-foreground">{file.name}</span>: {uploadReason(t, file)}
             </li>
           ))}
         </ul>

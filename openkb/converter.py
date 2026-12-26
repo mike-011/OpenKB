@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import shutil
 import unicodedata
@@ -163,19 +164,49 @@ def get_pdf_page_count(path: Path) -> int:
 _BARE_IMAGE_LINK_RE = re.compile(r"!\[(?:image)?\]\([^)]*\)")
 
 
+class NoTextError(ValueError):
+    """The document has pages or pictures, but no text to compile (#554)."""
+
+
+_BINARY_SUFFIXES = frozenset({".pdf", ".docx", ".pptx", ".xlsx", ".xls"})
+
+
+def is_empty_file(path: Path) -> bool:
+    """True for a file of zero bytes, or a text file with only white space (#680)."""
+    if path.stat().st_size == 0:
+        return True
+    if path.suffix.lower() in _BINARY_SUFFIXES:
+        return False
+    try:
+        with path.open(encoding="utf-8-sig") as lines:
+            return not any(line.strip() for line in lines)
+    except UnicodeDecodeError:
+        return False  # another encoding, so there is something in it
+
+
+def _scan_error(src: Path) -> NoTextError:
+    return NoTextError(
+        f"{src.name} has no text. It is probably a scan: "
+        "run text recognition (OCR) on it first, then add the result."
+    )
+
+
+def _pdf_has_text(path: Path) -> bool:
+    """True when a page of the PDF has a letter or a digit."""
+    with pymupdf.open(str(path)) as doc:
+        return any(re.search(r"\w", page.get_text()) for page in doc)
+
+
 def _require_text(markdown: str, src: Path) -> None:
-    """Raise ``ValueError`` when *markdown* has no letter or digit outside picture links.
+    """Raise ``NoTextError`` when *markdown* has no letter or digit outside picture links.
 
     Without text the model has nothing to summarise and makes something up (#554).
     """
     if re.search(r"\w", _BARE_IMAGE_LINK_RE.sub("", markdown)):
         return
     if src.suffix.lower() == ".pdf":
-        raise ValueError(
-            f"{src.name} has no text. It is probably a scan: "
-            "run text recognition (OCR) on it first, then add the result."
-        )
-    raise ValueError(f"{src.name} has no text, so there is nothing to add.")
+        raise _scan_error(src)
+    raise NoTextError(f"{src.name} has no text, so there is nothing to add.")
 
 
 def convert_document(
@@ -187,7 +218,7 @@ def convert_document(
 ) -> ConvertResult:
     """Convert a document and integrate it into the knowledge base.
 
-    Raises ``ValueError`` when the converted document has no text (#554).
+    Raises ``NoTextError`` when the converted document has no text (#554).
 
     Steps:
     1. Hash-check — skip if already known.
@@ -245,6 +276,9 @@ def convert_document(
         if src.suffix.lower() == ".pdf":
             page_count = get_pdf_page_count(src)
             if page_count >= threshold:
+                # PageIndex Cloud recognises the text of a scan itself.
+                if not os.environ.get("PAGEINDEX_API_KEY") and not _pdf_has_text(src):
+                    raise _scan_error(src)
                 logger.info(
                     "Long PDF detected (%d pages >= %d threshold): %s",
                     page_count,

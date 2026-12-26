@@ -12,7 +12,7 @@ warnings.filterwarnings("ignore")
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import shutil
 import sys
 import time
@@ -48,7 +48,14 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
-from openkb.add_failure import failure_code, failure_message, forget_failure, note_failure
+from openkb.add_failure import (
+    failure_code,
+    failure_message,
+    forget_failure,
+    note_failure,
+    skip_code,
+    skip_message,
+)
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
@@ -70,9 +77,11 @@ from openkb.debug_log import debug_requested
 from openkb.debug_log import per_file_debug_log as _per_file_debug_log
 from openkb.add_coordinator import _cleanup_staging_dirs
 from openkb.converter import (
+    NoTextError,
     _registry_path,
     _sanitize_stem,
     convert_document,
+    is_empty_file,
     resolve_doc_name_from_key,
 )
 from openkb.indexer import (
@@ -797,6 +806,7 @@ class _FolderAdd:
     skipped: int = 0
     failed: int = 0
     deleted: int = 0
+    empty: list[Path] = field(default_factory=list)
 
     def record(self, file_path: Path, outcome: AddStatus) -> None:
         """Count one outcome and delete the file if ``auto_delete_added_files`` says so."""
@@ -804,6 +814,9 @@ class _FolderAdd:
             self.added += 1
         elif outcome == "skipped":
             self.skipped += 1
+            # Not skip_code(): the chat runs the add in another thread.
+            if is_empty_file(file_path):
+                self.empty.append(file_path)
         else:
             self.failed += 1
         if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
@@ -820,6 +833,9 @@ class _FolderAdd:
                 dirs_deleted = _cleanup_empty_directories(self.kb_dir / "raw")
             if dirs_deleted > 0:
                 summary += f", Empty dirs cleaned: {dirs_deleted}"
+        if self.empty:
+            summary += f"\nEmpty files, not processed ({len(self.empty)}):"
+            summary += "".join(f"\n  - {path}" for path in self.empty)
         return f"Summary: {summary}"
 
 
@@ -918,7 +934,8 @@ def _add_single_file_locked_impl(
         missing (the hash is registered with the ``partial`` state and the
         missing slugs — #224 — so a re-add of this file runs a targeted retry
         and ``openkb recompile`` can converge it), ``"skipped"`` when the
-        file's hash is already in the registry (dedup of a complete entry),
+        file's hash is already in the registry (dedup of a complete entry) or
+        the file is empty or has no text (then ``skip_code()`` says which, #680),
         or ``"failed"`` when any pipeline stage raised. URL-ingest
         distinguishes these so it can unlink the just-downloaded raw file on
         dedup (it would otherwise be an orphan) while preserving it on
@@ -940,11 +957,21 @@ def _add_single_file_locked_impl(
     # 2. Convert document into staging when possible.
     click.echo(f"Adding: {file_path.name}")
     try:
+        if is_empty_file(file_path):
+            click.echo(f"  [SKIP] {file_path.name} is empty and will not be processed.")
+            note_failure("empty")
+            _cleanup_staging_dirs([staging_dir])
+            return "skipped"
         # Omit the keyword when unset so local adds keep the historical call.
         if identity is None:
             result = convert_document(file_path, kb_dir, staging_dir=staging_dir)
         else:
             result = convert_document(file_path, kb_dir, staging_dir=staging_dir, identity=identity)
+    except NoTextError as exc:
+        click.echo(f"  [SKIP] {exc}")
+        note_failure("no_text")
+        _cleanup_staging_dirs([staging_dir])
+        return "skipped"
     except Exception as exc:
         click.echo(f"  [ERROR] Conversion failed: {exc}")
         note_failure(exc, reading=True)
@@ -1136,7 +1163,7 @@ class AddFileResult:
     saved_path: str | None
     status: str
     message: str
-    reason_code: str | None = None  # why it failed, a key of add_failure.REASONS
+    reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
 
 
 def _add_for_api(
@@ -1152,7 +1179,10 @@ def _add_for_api(
     has registered that file as the document's original.
     """
     status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
-    if status_str == "skipped":
+    not_processed = skip_code() if status_str == "skipped" else None
+    if not_processed:
+        message = skip_message(file_path.name, not_processed)
+    elif status_str == "skipped":
         message = f"Already in knowledge base: {file_path.name}"
     elif status_str == "failed":
         message = failure_message(file_path.name)
@@ -1168,7 +1198,7 @@ def _add_for_api(
         saved_path=str(file_path) if status_str in ("added", "added_partial") else None,
         status=status_str,
         message=message,
-        reason_code=failure_code() if status_str == "failed" else None,
+        reason_code=failure_code() if status_str == "failed" else not_processed,
     )
 
 

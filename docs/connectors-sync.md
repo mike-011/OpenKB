@@ -21,7 +21,10 @@ removed` counters.
      (identical content already in the KB);
    - a failed or *partial* compile is counted `failed` and is retried on the
      next sync — its version is deliberately not pinned;
-   - objects with unsupported extensions are counted `skipped`.
+   - objects with unsupported extensions are counted `skipped`;
+   - an object that is empty, or has no text (a scan), is counted `skipped`
+     and listed as not processed. It gets no registry entry. It is listed at
+     every sync, but downloaded again only when its version changes.
 3. **Propagate deletions.** An identity that the last completed sync
    recorded and the listing no longer shows is removed through the regular
    remove pipeline (summary and source files, concept/entity page pruning,
@@ -75,10 +78,13 @@ version map, the next sync re-checks those objects instead of skipping them.
 |---|---|
 | `added` | New documents compiled. |
 | `updated` | Existing identities recompiled after a change. |
-| `skipped` | Not recompiled: unchanged remote version, `add` dedup, or unsupported extension. |
+| `skipped` | Not recompiled: unchanged remote version, `add` dedup, unsupported extension, or nothing to compile (empty, no text). |
 | `failed` | Download/compile/remove failures; retried next sync. |
 | `removed` | Documents deleted because the remote object is gone. |
 
 The counters are exposed by `openkb source sync`, `GET /api/v1/connectors`
-and `POST /api/v1/connectors/sync`. Covered by `tests/test_connectors.py`,
-`tests/test_gdrive.py` and `tests/test_onedrive.py`.
+and `POST /api/v1/connectors/sync`. The files that were not processed are
+printed by `openkb source sync` and returned by `POST /api/v1/connectors/sync`
+as `not_processed`: `{name, reason_code, message}`, where `reason_code` is
+`empty` or `no_text`. Covered by `tests/test_connectors.py`,
+`tests/test_gdrive.py`, `tests/test_onedrive.py` and `tests/test_empty_files.py`.

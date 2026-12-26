@@ -21,7 +21,9 @@
     "dropzone": "Drop files here, or click to choose",
     "dropzoneHint": "PDF / Word / Markdown / text and more; multi-select supported",
     "progressHeading": "Upload progress · {{count}}",
+    "notProcessedToast": "Nothing to add, not processed: {{names}}",
     "failReason": {
+      "empty": "The file is empty and will not be processed.",
       "no_text": "The file has no text. If it is a scan, run text recognition (OCR) on it first.",
       "unreadable": "The file could not be read. It may be damaged or protected by a password.",
       "model_key": "The model provider refused the API key. Check the key in the settings.",

@@ -331,11 +331,16 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 (already indexed), `failed_count`.
 
 A file with status `failed` says why in `message`, and names the reason in
-`reason_code`: `no_text`, `unreadable`, `model_key`, `model_not_found`,
+`reason_code`: `unreadable`, `model_key`, `model_not_found`,
 `model_rate_limit`, `model_unreachable`, `document_too_long`, `answer_cut_off`,
 `model_error`, `storage`, `partial` or `internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
-log. The other statuses have no `reason_code`.
+log.
+
+A file with status `skipped` and a `reason_code` was not processed: `empty` (the
+file is empty) or `no_text` (probably a scan). It is not a failure. Without a
+`reason_code`, `skipped` means that the document is already in the knowledge
+base. The status `added` has no `reason_code`.
 
 #### Query
 
