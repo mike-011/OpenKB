@@ -181,8 +181,6 @@ def _row_for(rel: str, kind: str, page, text: str):
 
 def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
     """Incremental update: returns (files_seen, rows_written)."""
-    cur = con.execute("SELECT path, mtime, size FROM files")
-    known = {p: (m, s) for p, m, s in cur.fetchall()}
     seen: dict[str, list] = {}
     files_seen = 0
     rows_written = 0
@@ -191,32 +189,47 @@ def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
     for rel, kind, page, text in _iter_targets(wiki_root):
         seen.setdefault(rel, []).append((rel, kind, page, text))
 
+    # Lock before reading what is known: a second search that builds the index at
+    # the same moment would otherwise add the same rows again.
+    con.execute("BEGIN IMMEDIATE")
+    cur = con.execute("SELECT path, mtime, size FROM files")
+    known = {p: (m, s) for p, m, s in cur.fetchall()}
+
     wiki_files = {rel: (wiki_root / rel) for rel in seen}
     stale = [p for p in known if p not in seen]
+    changed: dict[str, tuple[float, int]] = {}
 
-    for rel, rows in seen.items():
+    for rel in seen:
         f = wiki_files[rel]
         try:
             st = f.stat()
         except OSError:
             continue
         files_seen += 1
-        if known.get(rel) == (st.st_mtime, st.st_size):
-            continue
-        con.execute("DELETE FROM fts WHERE path = ?", (rel,))
+        if known.get(rel) != (st.st_mtime, st.st_size):
+            changed[rel] = (st.st_mtime, st.st_size)
+
+    # ``path`` has no index in an FTS5 table: each DELETE reads all of it. So
+    # remove every old row in one pass, and nothing at all on a first build.
+    outdated = stale + [rel for rel in changed if rel in known]
+    if outdated:
+        con.execute(
+            "DELETE FROM fts WHERE path IN (SELECT value FROM json_each(?))",
+            (json.dumps(outdated),),
+        )
+    con.executemany("DELETE FROM files WHERE path = ?", [(rel,) for rel in stale])
+
+    for rel, (mtime, size) in changed.items():
+        rows = seen[rel]
         con.executemany(
             "INSERT INTO fts (content, raw, kind, path, page) VALUES (?,?,?,?,?)",
             [_row_for(rel, kind, page, text) for rel, kind, page, text in rows],
         )
         con.execute(
             "INSERT OR REPLACE INTO files (path, mtime, size) VALUES (?,?,?)",
-            (rel, st.st_mtime, st.st_size),
+            (rel, mtime, size),
         )
         rows_written += len(rows)
-
-    for rel in stale:
-        con.execute("DELETE FROM fts WHERE path = ?", (rel,))
-        con.execute("DELETE FROM files WHERE path = ?", (rel,))
 
     con.commit()
     return files_seen, rows_written

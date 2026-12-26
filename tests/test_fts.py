@@ -5,6 +5,7 @@ no LLM involved.
 """
 
 import json
+import sqlite3
 
 import pytest
 
@@ -213,6 +214,55 @@ class TestIndexAndSearch:
         # ensure_index (not rebuild) must notice the new file
         hits = search(kb_dir, "墨西哥")
         assert any(h["path"] == "entities/jester.md" for h in hits)
+
+    def test_update_equals_rebuild_and_deletes_in_one_pass(self, tmp_path):
+        from openkb import fts
+
+        kb_dir = _make_kb(tmp_path)
+        pages = kb_dir / "wiki" / "summaries"
+        for name in ("same", "changed", "changed'2", "removed"):
+            (pages / f"{name}.md").write_text(f"old {name}", encoding="utf-8")
+
+        def sync():
+            statements = []
+            con = fts._connect(fts.fts_db_path(kb_dir))
+            con.set_trace_callback(statements.append)
+            fts._sync(con, kb_dir / "wiki")
+            rows = con.execute("SELECT content, raw, kind, path, page FROM fts").fetchall()
+            files = con.execute("SELECT path, mtime, size FROM files").fetchall()
+            con.close()
+            deletes = [s for s in statements if s.startswith("DELETE FROM fts WHERE")]
+            return sorted(rows, key=str), sorted(files), len(deletes)
+
+        fts.fts_db_path(kb_dir).parent.mkdir(parents=True, exist_ok=True)
+        assert sync()[2] == 0
+        for name in ("changed", "changed'2", "new"):
+            (pages / f"{name}.md").write_text(f"a newer text of {name}", encoding="utf-8")
+        (pages / "removed.md").unlink()
+        rows, files, deletes = sync()
+        assert deletes == 1
+        fts.fts_db_path(kb_dir).unlink()
+        assert sync() == (rows, files, 0)
+
+    def test_two_searches_that_build_at_once_do_not_double_the_rows(self, tmp_path, monkeypatch):
+        from openkb import fts
+
+        kb_dir = _make_kb(tmp_path)
+        self._seed(kb_dir)
+        read_wiki = fts._iter_targets
+
+        def other_search_finishes_first(wiki_root):
+            targets = list(read_wiki(wiki_root))
+            monkeypatch.setattr(fts, "_iter_targets", read_wiki)
+            fts.ensure_index(kb_dir)
+            return targets
+
+        monkeypatch.setattr(fts, "_iter_targets", other_search_finishes_first)
+        fts.ensure_index(kb_dir)
+        with sqlite3.connect(fts.fts_db_path(kb_dir)) as con:
+            places = con.execute("SELECT path, page FROM fts").fetchall()
+        con.close()
+        assert places and len(places) == len(set(places))
 
     def test_ensure_index_creates_db(self, tmp_path):
         kb_dir = _make_kb(tmp_path)
