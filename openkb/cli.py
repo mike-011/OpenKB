@@ -2642,9 +2642,9 @@ def _refresh_schema(wiki_dir: Path) -> bool:
 def delete_kb_cmd(name, yes):
     """Permanently delete a knowledge base (physical removal, irreversible).
 
-    NAME is the KB name as addressed by the web UI / registry. Removes the
-    entire KB directory (raw docs + wiki) and unregisters it from the global
-    config. There is no undo.
+    NAME is the KB name as addressed by the web UI / registry. Removes the raw
+    documents, the wiki, skills, decks and settings, and unregisters the KB from
+    the global config. Your other files in the folder stay. There is no undo.
     """
     from openkb.config import _is_kb_dir, registered_kbs, resolve_kb_alias
     from openkb.kb_admin import delete_kb
@@ -2662,14 +2662,17 @@ def delete_kb_cmd(name, yes):
         return
     click.echo(f"About to PERMANENTLY delete knowledge base '{name}':")
     click.echo(f"  {kb_dir}")
-    click.echo("This removes the entire directory (raw docs + wiki) and cannot be undone.")
+    click.echo("This removes its raw documents, wiki, skills, decks and settings.")
+    click.echo("Other files in the folder stay. This cannot be undone.")
     if not yes:
         typed = click.prompt("Type the KB name to confirm", default="", show_default=False)
         if typed.strip() != name:
             click.echo("Name did not match — aborted.")
             return
-    delete_kb(kb_dir)
+    left = delete_kb(kb_dir)
     click.echo(f"Deleted knowledge base '{name}'.")
+    if left:
+        click.echo(f"These files stay in {kb_dir}: {', '.join(left)}")
 
 
 @cli.command()

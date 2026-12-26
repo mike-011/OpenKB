@@ -864,8 +864,11 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
     if (!matches || busy) return
     setBusy(true)
     try {
-      await deleteKb(kb, kb)
-      toast.success(t('kbSettings:dangerDeletedToast', { kb }))
+      const { path, kept } = await deleteKb(kb, kb)
+      toast.success(
+        t('kbSettings:dangerDeletedToast', { kb }),
+        kept?.length ? { description: t('kbSettings:dangerFilesKept', { path }) } : undefined,
+      )
       onDeleted?.()
     } catch (e) {
       toast.error(t('kbSettings:dangerDeleteError', { error: errMsg(e) }))

@@ -44,7 +44,7 @@ export function createKb(body: InitRequest): Promise<InitResponse> {
 /** Permanently delete a knowledge base (physical removal + unregister).
  *  `confirmName` must equal `kb` (re-checked server-side); the caller collects
  *  the type-the-name confirmation. */
-export function deleteKb(kb: string, confirmName: string): Promise<{ deleted: boolean; kb: string; path: string }> {
+export function deleteKb(kb: string, confirmName: string): Promise<{ deleted: boolean; kb: string; path: string; kept?: string[] }> {
   return apiFetch("/api/v1/kb/delete", { body: { kb, confirm_name: confirmName } })
 }
 
