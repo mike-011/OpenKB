@@ -387,6 +387,9 @@ LLM_API_KEY=your-key-here
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
 
+The command line reads no other `.env` file: not one of the current folder
+outside the knowledge base, and not one near the installed package.
+
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
 `OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local
@@ -398,6 +401,15 @@ The REST server (`openkb-web`) is one process for many KBs, so there the
 first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
+
+The server also reads the `.env` of the folder it is started in. A knowledge
+base created in the web interface does not get a copy of that file: its own
+`.env` holds only the key and endpoint typed for it, so a key changed on the
+server reaches it. To use such a knowledge base from the command line too, put
+the key in `~/.config/openkb/.env`. Knowledge bases made before this change
+still have the copy; remove the lines you do not need from their `.env`.
+Creating one in the web interface does not change the default knowledge base
+of the command line, unless there was none.
 
 OpenKB merges rotated tokens into `<kb>/.env` in place — comment lines in that
 file survive the merge — and refuses values containing line breaks, because

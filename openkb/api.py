@@ -128,7 +128,7 @@ def create_app() -> FastAPI:
     set_tracing_disabled(True)
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     litellm.suppress_debug_info = True
-    load_dotenv()
+    load_dotenv(".env")  # of the folder the server runs in
 
     registry = WatchRegistry()
 
@@ -740,8 +740,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7566)
     parser.add_argument("--reload", action="store_true")
     args = parser.parse_args()
+    load_dotenv(".env")  # the bind check reads OPENKB_API_TOKEN
     ensure_safe_bind(args.host)
-
     import uvicorn
 
     # Factory form: reload gets a fresh app, and importing has no side effects.
