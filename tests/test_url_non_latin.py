@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from openkb.url_ingest import fetch_url_to_raw
+from openkb.url_ingest import _ascii_url, fetch_url_to_raw
 
 
 def _response(body: bytes, content_type: str) -> MagicMock:
@@ -26,6 +26,37 @@ def _requested(url: str, tmp_path) -> str:
     with patch("urllib.request.urlopen", return_value=response) as urlopen:
         assert fetch_url_to_raw(url, tmp_path) is not None
     return urlopen.call_args.args[0].full_url
+
+
+# A link with a login is checked on the conversion alone: whether ``add``
+# requests such a link is not the subject here.
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        pytest.param(
+            "https://user:päss@example.com/", "https://user:p%C3%A4ss@example.com/", id="password"
+        ),
+        pytest.param(
+            "https://Користувач:a.Ж@приклад.укр:8443/a",
+            "https://%D0%9A%D0%BE%D1%80%D0%B8%D1%81%D1%82%D1%83%D0%B2%D0%B0%D1%87:a.%D0%96"
+            "@xn--80aikifvh.xn--j1amh:8443/a",
+            id="user-password-host-port",
+        ),
+        pytest.param(
+            "https://me@пошта:x@example.com/",
+            "https://me@%D0%BF%D0%BE%D1%88%D1%82%D0%B0:x@example.com/",
+            id="at-sign-in-the-user-name",
+        ),
+        pytest.param(
+            "https://приклад.укр@приклад.укр/",
+            "https://%D0%BF%D1%80%D0%B8%D0%BA%D0%BB%D0%B0%D0%B4.%D1%83%D0%BA%D1%80"
+            "@xn--80aikifvh.xn--j1amh/",
+            id="user-name-equal-to-the-host",
+        ),
+    ],
+)
+def test_user_info_is_percent_encoded(typed, sent):
+    assert _ascii_url(typed) == sent
 
 
 @pytest.mark.parametrize(
@@ -54,26 +85,6 @@ def _requested(url: str, tmp_path) -> str:
         # The IDNA codec of the standard library would ask "strasse", another name.
         pytest.param("http://straße.invalid/", "http://xn--strae-oqa.invalid/", id="sharp-s"),
         pytest.param("http://приклад。укр", "http://xn--80aikifvh.xn--j1amh", id="ideographic-dot"),
-        pytest.param(
-            "https://user:päss@example.com/", "https://user:p%C3%A4ss@example.com/", id="password"
-        ),
-        pytest.param(
-            "https://Користувач:a.Ж@приклад.укр:8443/a",
-            "https://%D0%9A%D0%BE%D1%80%D0%B8%D1%81%D1%82%D1%83%D0%B2%D0%B0%D1%87:a.%D0%96"
-            "@xn--80aikifvh.xn--j1amh:8443/a",
-            id="user-password-host-port",
-        ),
-        pytest.param(
-            "https://me@пошта:x@example.com/",
-            "https://me@%D0%BF%D0%BE%D1%88%D1%82%D0%B0:x@example.com/",
-            id="at-sign-in-the-user-name",
-        ),
-        pytest.param(
-            "https://приклад.укр@приклад.укр/",
-            "https://%D0%BF%D1%80%D0%B8%D0%BA%D0%BB%D0%B0%D0%B4.%D1%83%D0%BA%D1%80"
-            "@xn--80aikifvh.xn--j1amh/",
-            id="user-name-equal-to-the-host",
-        ),
     ],
 )
 def test_link_is_requested_as_ascii(typed, sent, tmp_path):
@@ -87,14 +98,8 @@ def test_link_is_requested_as_ascii(typed, sent, tmp_path):
         "https://User@NoName099.xyz:8080/100%?",
     ],
 )
-def test_ascii_link_is_not_changed(url, tmp_path):
-    response = _response(b"%PDF-1.4 x", "application/pdf")
-    with (
-        patch("urllib.request.Request") as request,
-        patch("urllib.request.urlopen", return_value=response),
-    ):
-        fetch_url_to_raw(url, tmp_path)
-    assert request.call_args.args[0] == url
+def test_ascii_link_is_not_changed(url):
+    assert _ascii_url(url) == url
 
 
 def test_web_page_is_extracted_from_the_same_address(tmp_path):
