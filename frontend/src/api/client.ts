@@ -183,6 +183,7 @@ export interface SseData {
   message?: string
   total?: number
   recompiled?: number
+  partial?: number
   skipped?: number
   session_id?: string
 }

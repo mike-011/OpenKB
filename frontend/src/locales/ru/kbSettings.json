@@ -44,7 +44,14 @@
   "recompileConfirmButton": "Перекомпилировать",
   "lint": "Проверка структуры",
   "recompileHeading": "Перекомпиляция",
-  "recompileSummary": "· всего {{total}} · скомпилировано {{recompiled}} · пропущено {{skipped}}",
+  "recompileSummary": "· всего {{total}} · скомпилировано {{recompiled}} · не полностью {{partial}} · пропущено {{skipped}}",
+  "recompileStatus": {
+    "ok": "Скомпилировано",
+    "partial": "Не полностью",
+    "skipped": "Пропущено",
+    "error": "Ошибка",
+    "unknown": "Неизвестный результат"
+  },
   "preparing": "Подготовка…",
   "dangerHeading": "Опасная зона",
   "dangerDesc": "Безвозвратно удалить эту базу знаний — её исходные документы и скомпилированную вики. Это действие нельзя отменить.",

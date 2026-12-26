@@ -42,7 +42,14 @@
   "recompileConfirmButton": "Recompile",
   "lint": "Structure check",
   "recompileHeading": "Recompile",
-  "recompileSummary": "· {{total}} total · {{recompiled}} compiled · {{skipped}} skipped",
+  "recompileSummary": "· {{total}} total · {{recompiled}} compiled · {{partial}} incomplete · {{skipped}} skipped",
+  "recompileStatus": {
+    "ok": "Compiled",
+    "partial": "Incomplete",
+    "skipped": "Skipped",
+    "error": "Error",
+    "unknown": "Unknown result"
+  },
   "preparing": "Preparing…",
   "dangerHeading": "Danger zone",
   "dangerDesc": "Permanently delete this knowledge base — its raw documents and compiled wiki. This cannot be undone.",

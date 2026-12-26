@@ -3,12 +3,12 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { FileText, Link2, Loader2, Pencil, Upload, RefreshCw, Settings2, Trash2, Circle, CheckCircle2, CircleSlash2, XCircle, X, BookOpen } from 'lucide-react'
+import { AlertTriangle, FileText, Link2, Loader2, Pencil, Upload, RefreshCw, Settings2, Trash2, Circle, CheckCircle2, CircleSlash2, XCircle, X, BookOpen } from 'lucide-react'
 import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
 import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
-import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
+import { fileStatusText, uploadReason, type ReasonDetails } from '@/lib/uploadReason'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
@@ -22,9 +22,9 @@ import { cn } from '@/lib/utils'
 import { stripFrontmatter } from '@/lib/frontmatter'
 
 /** Per-file lifecycle during a streaming upload. `pending` → `processing`
- *  (backend `file_start`) → terminal `added`/`skipped`/`failed` (`file_done`,
+ *  (backend `file_start`) → terminal `added`/`added_partial`/`skipped`/`failed` (`file_done`,
  *  the `AddFileItem.status`). */
-type UploadStatus = 'pending' | 'processing' | 'added' | 'skipped' | 'failed'
+type UploadStatus = 'pending' | 'processing' | 'added' | 'added_partial' | 'skipped' | 'failed'
 interface UploadFileState {
   /** Stable generated id, assigned once at seed time — the React key. Rows are
    *  correlated to backend events by their array index, not this id or the
@@ -301,11 +301,13 @@ export default function KbDetail() {
           toast.error(streamError)
         } else if (summary) {
           const res: AddResult = summary
+          const incomplete = res.added_partial_count ?? 0
           const parts = [t('kb:upload.added', { count: res.added_count })]
+          if (incomplete) parts.push(t('kb:upload.incomplete', { count: incomplete }))
           if (res.skipped_count) parts.push(t('kb:upload.skipped', { count: res.skipped_count }))
           if (res.failed_count) parts.push(t('kb:upload.failed', { count: res.failed_count }))
           const line = parts.join(' · ')
-          if (res.added_count === 0 && res.failed_count > 0) {
+          if (res.added_count + incomplete === 0 && res.failed_count > 0) {
             // Every file failed — surface the first failure's message so the
             // user learns WHY (e.g. compile error / missing LLM API key).
             const failed = res.files.find((f) => f.status === 'failed')
@@ -314,6 +316,8 @@ export default function KbDetail() {
           } else if (res.failed_count > 0) {
             // Some added, some failed — not a clean success.
             toast.warning(t('kb:upload.partialToast', { summary: line }))
+          } else if (incomplete > 0) {
+            toast.warning(t('kb:upload.addedPartialToast', { summary: line }))
           } else if (res.added_count > 0) {
             toast.success(t('kb:upload.successToast', { summary: line }))
           } else if (res.files.some((f) => f.reason_code)) {
@@ -876,6 +880,8 @@ function UploadStatusIcon({ status }: { status: UploadStatus }) {
       return <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground" />
     case 'added':
       return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
+    case 'added_partial':
+      return <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
     case 'skipped':
       return <CircleSlash2 className="w-3.5 h-3.5 text-muted-foreground" />
     case 'failed':
@@ -1205,12 +1211,15 @@ function DocumentsPane({
                     {f.status === 'failed' && f.message && (
                       <div className="text-[12px] text-red-600 dark:text-red-400 break-words">{uploadReason(t, f)}</div>
                     )}
+                    {f.status === 'added_partial' && (
+                      <div className="text-[12px] text-amber-700 dark:text-amber-400">{t('kb:docs.incompleteHint')}</div>
+                    )}
                     {f.status === 'skipped' && f.reason_code && (
                       <div className="text-[12px] text-muted-foreground break-words">{uploadReason(t, f)}</div>
                     )}
                   </div>
                   <span className="ml-auto text-[11.5px] text-muted-foreground shrink-0">
-                    {t(`kb:upload.fileStatus.${f.status}`)}
+                    {fileStatusText(t, f.status)}
                   </span>
                 </div>
               ))}
@@ -1266,6 +1275,11 @@ function DocumentsPane({
                   <div className="text-[12px] text-muted-foreground mt-0.5">
                     {d.display_type}
                     {d.pages != null && <> · {t('kb:docs.pages', { count: d.pages })}</>}
+                    {d.status === 'partial' && (
+                      <span className="text-amber-700 dark:text-amber-400" title={t('kb:docs.incompleteHint')}>
+                        {' · '}{t('kb:docs.incomplete')}
+                      </span>
+                    )}
                   </div>
                 </div>
               </button>

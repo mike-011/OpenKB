@@ -142,7 +142,7 @@ test("leaving the page does not stop a recompile", async ({ page }) => {
   await feed(page, "recompile", "final", { total: 1, recompiled: 1, skipped: 0 });
   await finish(page, "recompile");
   await reload;
-  await expect(page.getByText("1 total · 1 compiled · 0 skipped")).toBeVisible();
+  await expect(page.getByText("1 total · 1 compiled · 0 incomplete · 0 skipped")).toBeVisible();
   await expect(recompileButton(page)).toBeEnabled();
 });
 

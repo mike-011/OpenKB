@@ -80,6 +80,12 @@ them and names the problem. A stored connection that does not work is asked for
 again on load. The dialog also opens from the settings, and from the message
 that replaces a page that could not be drawn.
 
+## Incomplete documents (`partial-documents.spec.ts`, #768)
+
+The server adds a document also when some of its wiki pages could not be
+written. The upload message, the file row, the recompile summary and the
+document list say so, and an unknown status gets a neutral text.
+
 ## Not covered (#213)
 
 No test drives these flows yet — all of them are mockable through this

@@ -19,6 +19,7 @@ import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
+import { fileStatusText } from '@/lib/uploadReason'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -518,7 +519,7 @@ interface RecompileDoc {
 interface RecompileState {
   status: 'idle' | 'running' | 'done' | 'error'
   docs: RecompileDoc[]
-  summary: { total: number; recompiled: number; skipped: number } | null
+  summary: { total: number; recompiled: number; partial: number; skipped: number } | null
   error: string | null
 }
 
@@ -555,6 +556,7 @@ function foldRecompile(s: RecompileState, ev: SseEvent, t: TFunction): Recompile
         summary: {
           total: ev.data?.total ?? 0,
           recompiled: ev.data?.recompiled ?? 0,
+          partial: ev.data?.partial ?? 0,
           skipped: ev.data?.skipped ?? 0,
         },
       }
@@ -734,7 +736,7 @@ function KbMaintenanceSection({
                 <span className="font-mono2 text-muted-foreground">{e.event}</span>
                 <span className="truncate">
                   {typeof e.data?.original_name === 'string' ? e.data.original_name : ''}
-                  {typeof e.data?.status === 'string' ? ` · ${e.data.status}` : ''}
+                  {typeof e.data?.status === 'string' ? ` · ${fileStatusText(t, e.data.status)}` : ''}
                 </span>
               </div>
             ))}
@@ -808,6 +810,7 @@ function KbMaintenanceSection({
                 {t('kbSettings:recompileSummary', {
                   total: recompile.summary.total,
                   recompiled: recompile.summary.recompiled,
+                  partial: recompile.summary.partial,
                   skipped: recompile.summary.skipped,
                 })}
               </span>
@@ -827,12 +830,14 @@ function KbMaintenanceSection({
                     ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
                     : d.status === 'error'
                       ? 'bg-red-50 dark:bg-red-500/10 text-red-500 dark:text-red-400'
-                      : 'bg-muted text-muted-foreground',
+                      : d.status === 'partial'
+                        ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        : 'bg-muted text-muted-foreground',
                 )}
               >
                 {d.status === 'ok' ? (
                   <CheckCircle2 className="w-4 h-4" />
-                ) : d.status === 'error' ? (
+                ) : d.status === 'error' || d.status === 'partial' ? (
                   <AlertCircle className="w-4 h-4" />
                 ) : (
                   <Clock className="w-4 h-4" />
@@ -846,7 +851,7 @@ function KbMaintenanceSection({
                 </div>
               </div>
               <span className="text-[11.5px] text-muted-foreground shrink-0">
-                {d.status}
+                {t(`kbSettings:recompileStatus.${d.status}`, { defaultValue: t('kbSettings:recompileStatus.unknown') })}
                 {d.elapsed != null ? ` · ${d.elapsed}s` : ''}
               </span>
             </div>

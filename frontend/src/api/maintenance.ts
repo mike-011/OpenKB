@@ -22,6 +22,8 @@ export interface AddResult {
   kb: string
   files: AddFileItem[]
   added_count: number
+  /** Added, but some wiki pages could not be written (`added_partial`). */
+  added_partial_count?: number
   skipped_count: number
   failed_count: number
 }
@@ -66,7 +68,7 @@ export type UploadEvent =
  * This does NOT go through `apiStream` because the body is `FormData`, not JSON.
  * The SSE frame parsing mirrors `apiStream` in `client.ts`. Events map to `_stream_add_uploads`:
  *   `file_start` → compile starting for one file,
- *   `file_done`  → that file's `AddFileItem` (status added/skipped/failed),
+ *   `file_done`  → that file's `AddFileItem` (status added/added_partial/skipped/failed),
  *   `final`      → the summary `AddResponse`,
  *   `error`      → a stream-level failure message.
  *
