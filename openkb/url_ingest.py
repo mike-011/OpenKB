@@ -40,9 +40,28 @@ _MAX_FILENAME_STEM = 80
 _MAX_FILENAME_STEM_BYTES = 200
 
 
+# Never quotes the link: the password must not reach the screen or a log.
+LOGIN_IN_LINK = (
+    "A login in a link (https://user:password@host/...) is not supported. "
+    "Download the file yourself and add it by its path."
+)
+
+
+def has_login(link: str) -> bool:
+    """True for a web link with a user name or a password before the host (#839)."""
+    match = re.match(r"\s*https?://([^/?#]*)(.*)", link, re.IGNORECASE | re.DOTALL)
+    if match is None:
+        return False
+    host, rest = match.groups()
+    if "@" in host:
+        return True
+    # "/", "?" or "#" in a password ends the host early: ``user:pa/ss@host``.
+    return "@" in rest and re.fullmatch(r"(\[[^\]]*\]|[^:]*)(:\d*)?", host) is None
+
+
 def looks_like_url(s: str) -> bool:
     """Cheap check used by ``openkb add`` to branch into URL ingest."""
-    return s.startswith(("http://", "https://"))
+    return s.strip().lower().startswith(("http://", "https://"))
 
 
 def _sniff_content_type(head: bytes, declared: str) -> str:
@@ -257,6 +276,10 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
     existing PageIndex / markitdown routing by file extension and page
     count takes over from there.
     """
+    if has_login(url):
+        click.echo(f"  [ERROR] {LOGIN_IN_LINK}", err=True)
+        return None
+
     raw_dir = kb_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
 

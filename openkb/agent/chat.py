@@ -510,6 +510,11 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _FolderAdd,
     )
     from openkb.config import resolve_effective_config
+    from openkb.url_ingest import LOGIN_IN_LINK, has_login
+
+    if has_login(arg):  # the message below would show the password
+        _fmt(style, ("class:error", f"{LOGIN_IN_LINK}\n"))
+        return False
 
     target = Path(arg).expanduser()
     if not target.is_absolute():
