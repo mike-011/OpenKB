@@ -456,3 +456,30 @@ def publish_staged_tree(staging_dir: Path | None, kb_dir: Path) -> None:
             if not src.is_file():
                 continue
             _publish_staged_file(src, kb_dir / rel / src.relative_to(src_root))
+
+
+def remove_stale_staging(kb_dir: Path) -> list[str]:
+    """Remove folders in ``.openkb/staging`` that a stopped process left (#607).
+
+    Call it with the exclusive lock held and after
+    :func:`recover_pending_journals`. Then nothing can still be in use:
+
+    - ``add-*`` is created and removed by an add while it holds the lock, and
+      so is ``pageindex-*``, the folder a newer PageIndex indexes into (#790);
+    - ``rollback-<id>`` belongs to the journal ``<id>``. It stays as long as
+      any file of that name is in the journal folder, whatever its ending.
+    """
+    staging = kb_dir / ".openkb" / "staging"
+    if not staging.is_dir():
+        return []
+    journal_dir = kb_dir / ".openkb" / "journal"
+    journals = {p.stem for p in journal_dir.iterdir()} if journal_dir.is_dir() else set()
+    removed: list[str] = []
+    for path in sorted(staging.iterdir()):
+        stale = path.name.startswith(("add-", "pageindex-")) or (
+            path.name.startswith("rollback-") and path.name[len("rollback-") :] not in journals
+        )
+        if stale and path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path.name)
+    return removed

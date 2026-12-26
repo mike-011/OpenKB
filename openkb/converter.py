@@ -15,6 +15,7 @@ from pathlib import Path
 import pymupdf
 
 from openkb.config import resolve_effective_config
+from openkb.excel import EXCEL_EXTENSIONS, excel_to_markdown
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.script_pages import is_long_script
@@ -277,7 +278,8 @@ def convert_document(
     3. If PDF and page count >= threshold → return :attr:`ConvertResult.is_long_doc`.
     4. If ``.md`` — read, process relative images, save to ``wiki/sources/``.
     5. If a script — decode it and wrap the code in a code block.
-    6. Otherwise — run MarkItDown, extract base64 images, save to ``wiki/sources/``.
+    6. Otherwise — run MarkItDown or ``excel.py``, extract base64 images,
+       save to ``wiki/sources/``.
     7. Register hash in the registry.
     """
     with kb_ingest_lock(kb_dir / ".openkb"):
@@ -372,6 +374,8 @@ def convert_document(
             markdown = script_to_markdown(src)
         elif src.suffix.lower() == ".txt" and (text := decode_if_cyrillic(src.read_bytes())):
             markdown = text
+        elif src.suffix.lower() in EXCEL_EXTENSIONS and (table := excel_to_markdown(src)):
+            markdown = table
         else:
             # Non-PDF, non-MD: use markitdown (docx, pptx, html, etc.).
             # Imported lazily: markitdown pulls in magika → onnxruntime (tens
@@ -385,6 +389,9 @@ def convert_document(
             mid = MarkItDown()
             result = mid.convert(str(src), keep_data_uris=True)
             markdown = result.text_content
+            if src.suffix.lower() == ".csv":
+                # Excel writes empty rows into a CSV file as well (#588).
+                markdown = re.sub(r"(?m)^\|[ |]*\|\n?", "", markdown)
             markdown = extract_base64_images(markdown, doc_name, images_dir)
 
         _require_text(markdown, src)
