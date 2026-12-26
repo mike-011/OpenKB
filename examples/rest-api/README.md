@@ -335,9 +335,10 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 (already indexed, or not processed), `failed_count`.
 
 A file with status `failed` says why in `message`, and names the reason in
-`reason_code`: `unreadable`, `model_key`, `model_not_found`,
-`model_rate_limit`, `model_unreachable`, `document_too_long`, `answer_cut_off`,
-`model_error`, `storage`, `partial` or `internal`. The texts are fixed: they
+`reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
+`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial` or
+`internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
 

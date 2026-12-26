@@ -31,6 +31,7 @@ class TooLong:
 REASONS = {
     "empty": "the file is empty",
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
+    "password": "the file is protected by a password; remove the password and add it again",
     "unreadable": "the file could not be read; it may be damaged or protected by a password",
     "model_key": "the model provider refused the API key; check the key in the settings",
     "model_not_found": "the model was not found; check the model name in the settings",
@@ -128,6 +129,9 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
 
 def _classify(exc: BaseException, reading: bool) -> str:
     for error in _chain(exc):
+        # By name, as in ``_model_code``: the converter is costly to import.
+        if type(error).__name__ == "PdfPasswordError":
+            return "password"
         if code := _model_code(error):
             return code
         if isinstance(error, OSError) and error.errno is not None:

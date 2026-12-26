@@ -79,15 +79,19 @@ def _sanitize_stem(stem: str) -> str:
 def _name_taken(candidate: str, registry: HashRegistry) -> bool:
     """True when ``candidate`` is claimed by another registered document.
 
+    Case is ignored: Windows and macOS see ``Report`` and ``report`` as one
+    file, so the second document would overwrite the first (#553).
+
     The registry is the single authority on ownership: artifacts on disk
     without a registry entry are either leftovers of a failed ingest of
     this same source (must be adoptable so a retry keeps its clean name)
     or out-of-contract manual drops — both are overwritten, matching
     pre-collision-fix behaviour for unclaimed files. Not in raw/, see below.
     """
+    wanted = candidate.casefold()
     for meta in registry.all_entries().values():
         entry_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
-        if unicodedata.normalize("NFKC", entry_name) == candidate:
+        if unicodedata.normalize("NFKC", entry_name).casefold() == wanted:
             return True
     return False
 
@@ -204,9 +208,21 @@ def resolve_doc_name_from_key(stem: str, path_key: str, registry: HashRegistry) 
     return candidate
 
 
+class PdfPasswordError(ValueError):
+    """The PDF cannot be read without its password (#553)."""
+
+
 def get_pdf_page_count(path: Path) -> int:
-    """Return the number of pages in the PDF at *path* using pymupdf."""
+    """Return the number of pages in the PDF at *path* using pymupdf.
+
+    Raises ``PdfPasswordError`` for a PDF that needs a password to open.
+    """
     with pymupdf.open(str(path)) as doc:
+        if doc.needs_pass:
+            raise PdfPasswordError(
+                f"{path.name} is protected by a password. "
+                "Remove the password, then add the file again."
+            )
         return doc.page_count
 
 
