@@ -106,7 +106,7 @@ async def run_deck_create(
         target_path = (
             result.output_path.relative_to(kb_dir.resolve())
             if result.output_path is not None
-            else Path(f"output/decks/{deck_name}/index.html")
+            else (deck_root / "index.html").relative_to(kb_dir)
         )
         critic_intent = (
             f"Critique and patch the HTML deck at: {target_path}\n"
