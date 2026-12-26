@@ -17,7 +17,7 @@ import string
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncGenerator, AsyncIterator, Callable
 
 _IMAGE_HISTORY_NOTE = "Image output omitted from chat history to avoid persisting raw data URLs."
 
@@ -230,6 +230,73 @@ def load_session(kb_dir: Path, session_id: str) -> ChatSession:
         assistant_traces=data.get("assistant_traces", []),
         path=path,
     )
+
+
+async def keep_unfinished_turn(
+    make_events: Callable[[], AsyncIterator[dict[str, Any]]], session: ChatSession, message: str
+) -> AsyncGenerator[dict[str, Any], None]:
+    """Pass the events of a turn on; save a turn that is stopped or fails (#719).
+
+    A finished turn is recorded by the events themselves. An unfinished one is
+    saved with its question, the part of the answer that arrived and a last
+    trace step of kind ``stopped`` or ``failed``.
+    """
+    from openkb.agent.chat import _TRACE_READ_TOOLS  # chat.py imports this module
+
+    turns = session.turn_count
+    answer = ""
+    trace: list[dict[str, Any]] = []
+    end = "stopped"
+    try:
+        async for event in make_events():
+            kind, data = event["event"], event["data"]
+            if kind == "delta" and data.get("text"):
+                answer += data["text"]
+                if trace and trace[-1]["kind"] == "text":
+                    trace[-1]["text"] += data["text"]
+                else:
+                    trace.append({"kind": "text", "text": data["text"]})
+            elif kind == "tool_call" and data.get("name") in _TRACE_READ_TOOLS:
+                arguments = data.get("arguments")
+                trace.append({"kind": "tool", "name": data["name"], "arguments": arguments})
+            elif kind == "reset":
+                # A new attempt: nothing of the failed one belongs to the turn.
+                answer = ""
+                trace.clear()
+            yield event
+    except Exception:
+        end = "failed"
+        raise
+    finally:
+        if session.turn_count == turns:
+            asked = [{"role": "user", "content": message}]
+            if answer:
+                asked.append({"role": "assistant", "content": answer})
+            session.record_turn(
+                message, answer, session.history + asked, trace=[*trace, {"kind": end}]
+            )
+
+
+_UNFINISHED_NOTES = {
+    "stopped": "stopped, the answer is not complete",
+    "failed": "failed, the answer is not complete",
+}
+
+
+def unfinished_note(session: ChatSession, index: int) -> str | None:
+    """What to say about the turn at *index* when it did not finish (#723)."""
+    traces = session.assistant_traces
+    trace = traces[index] if index < len(traces) else []
+    return _UNFINISHED_NOTES.get(trace[-1].get("kind", "")) if trace else None
+
+
+def answers_with_notes(session: ChatSession) -> list[str]:
+    """The answers for a transcript, each unfinished one with its note."""
+    answers = []
+    for index, answer in enumerate(session.assistant_texts):
+        note = unfinished_note(session, index)
+        answers.append(f"{answer}\n\n_({note})_".lstrip() if note else answer)
+    return answers
 
 
 def list_sessions(kb_dir: Path) -> list[dict[str, Any]]:

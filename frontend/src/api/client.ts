@@ -1,3 +1,5 @@
+import i18n from "@/lib/i18n"
+
 const LS_BASE = "openkb_api_base"
 const LS_TOKEN = "openkb_token"
 
@@ -67,6 +69,73 @@ export class ApiError extends Error {
   }
 }
 
+/** Every call to the API: adds the address and the token, and reports a refused
+ *  token. */
+export async function apiRequest(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = getToken()
+  const headers = new Headers(init.headers)
+  if (token) headers.set("Authorization", `Bearer ${token}`)
+  const res = await fetch(baseUrl() + path, { ...init, headers })
+  if (res.status === 401) unauthorizedHandler?.()
+  return res
+}
+
+const CONNECTION_EVENT = "openkb:connection"
+/** Open the dialog with the API address and the token. */
+export function openConnectionDialog(): void {
+  window.dispatchEvent(new CustomEvent(CONNECTION_EVENT))
+}
+export function onOpenConnectionDialog(cb: () => void): () => void {
+  window.addEventListener(CONNECTION_EVENT, cb)
+  return () => window.removeEventListener(CONNECTION_EVENT, cb)
+}
+
+/** Why a connection cannot be used; texts in `common:auth.problem`. */
+export type ConnectionProblem = "address" | "tokenChars" | "needed" | "refused" | "notApi" | "unreachable"
+
+/** Try an API address and a token without saving them. `null`: they work. */
+export async function checkConnection(apiBase: string, token: string): Promise<ConnectionProblem | null> {
+  // Without a scheme the browser takes the address for a path of this page.
+  if (apiBase && !/^(https?:\/\/|\/)/i.test(apiBase)) return "address"
+  // `fetch` throws on a header with other letters, such as Cyrillic ones.
+  if (/[^\x20-\x7e]/.test(token)) return "tokenChars"
+  try {
+    const res = await fetch(apiBase.replace(/\/$/, "") + "/api/v1/kbs", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (res.status === 401) return token ? "refused" : "needed"
+    const body = (await res.json().catch(() => null)) as { knowledge_bases?: unknown } | null
+    return res.ok && Array.isArray(body?.knowledge_bases) ? null : "notApi"
+  } catch {
+    return "unreachable"
+  }
+}
+
+/** The error of a refused request, with the server's reason as its message. */
+export async function errorOf(res: Response): Promise<ApiError> {
+  const body = (await res.json().catch(() => null)) as { detail?: unknown } | null
+  const detail = body?.detail
+  let message = `${res.status} ${res.statusText}`
+  let structured: unknown
+  if (typeof detail === "string") {
+    message = detail
+  } else if (Array.isArray(detail) && detail.every((d) => typeof d?.msg === "string")) {
+    // 422: one entry for every wrong field.
+    message = detail.map((d) => d.msg).join("; ")
+  } else if (typeof (detail as { message?: unknown } | undefined)?.message === "string") {
+    // Structured detail (e.g. 409 multiple-match `{ message, candidates }`):
+    // surface the human message, and keep the object for the callers.
+    message = (detail as { message: string }).message
+    structured = detail
+  } else if (body) {
+    message = JSON.stringify(detail ?? body)
+  }
+  const error = new ApiError(res.status, message)
+  error.detail = structured
+  return error
+}
+
 interface FetchOpts {
   method?: string
   body?: unknown
@@ -74,47 +143,20 @@ interface FetchOpts {
 
 /** JSON request/response helper. Attaches the bearer token when present. */
 export async function apiFetch<T>(path: string, opts: FetchOpts = {}): Promise<T> {
-  const token = getToken()
-  const headers: Record<string, string> = {}
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json"
-  if (token) headers["Authorization"] = `Bearer ${token}`
-
-  const res = await fetch(baseUrl() + path, {
+  const res = await apiRequest(path, {
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-    headers,
+    headers: opts.body !== undefined ? { "Content-Type": "application/json" } : {},
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   })
 
-  if (res.status === 401) unauthorizedHandler?.()
   if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`
-    let structured: unknown
-    try {
-      const j = await res.json()
-      const d = j.detail
-      if (typeof d === "string") {
-        // Plain-string detail (e.g. 404 "Document not found.") — unchanged path.
-        detail = d
-      } else if (d && typeof d === "object" && typeof (d as { message?: unknown }).message === "string") {
-        // Structured detail (e.g. 409 multiple-match `{ message, candidates }`):
-        // surface the human message, and keep the object so callers can read the
-        // structured fields instead of seeing a raw JSON blob.
-        detail = (d as { message: string }).message
-        structured = d
-      } else {
-        detail = JSON.stringify(d ?? j)
-      }
-    } catch {
-      // keep default message
-    }
-    const err = new ApiError(res.status, detail)
-    err.detail = structured
-    throw err
+    throw await errorOf(res)
   }
 
   const ct = res.headers.get("content-type") || ""
   if (ct.includes("application/json")) return res.json() as Promise<T>
-  return res.text() as unknown as Promise<T>
+  // A page of the web server or of a proxy, not an answer of the API.
+  throw new ApiError(res.status, i18n.t("common:errors.notApi"))
 }
 
 /**
@@ -124,19 +166,33 @@ export async function apiFetch<T>(path: string, opts: FetchOpts = {}): Promise<T
  * appear in a query string.
  */
 export async function fetchAsBlobUrl(path: string): Promise<string> {
-  const token = getToken()
-  const headers: Record<string, string> = {}
-  if (token) headers["Authorization"] = `Bearer ${token}`
-  const res = await fetch(baseUrl() + path, { headers })
-  if (res.status === 401) unauthorizedHandler?.()
+  // no-store: a deck or graph is written again under the same address.
+  const res = await apiRequest(path, { cache: "no-store" })
   if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`)
   const blob = await res.blob()
   return URL.createObjectURL(blob)
 }
 
+/** Payload of an event: the server's JSON, not checked here. The listed fields
+ *  are the ones a reader takes without a check of its own. */
+export interface SseData {
+  [field: string]: unknown
+  doc_name?: string
+  name?: string
+  type?: string
+  status?: string
+  elapsed?: number
+  message?: string
+  total?: number
+  recompiled?: number
+  partial?: number
+  skipped?: number
+  session_id?: string
+}
+
 export interface SseEvent {
   event: string
-  data: any
+  data: SseData
 }
 
 /**
@@ -147,33 +203,27 @@ export interface SseEvent {
  * out of this generator so the consumer's `for await` throws. The consumer can
  * then distinguish a user-abort (`e.name === "AbortError"` / `signal.aborted`)
  * from a real error and settle silently — see `ChatSession.runTurn`.
+ *
+ * Every stream of the server ends with `final`, `error` or `done`; one that ends
+ * without them throws too.
  */
 export async function* apiStream(
   path: string,
   body: unknown,
   signal?: AbortSignal,
 ): AsyncGenerator<SseEvent> {
-  const token = getToken()
-  const headers: Record<string, string> = { "Content-Type": "application/json" }
-  if (token) headers["Authorization"] = `Bearer ${token}`
-
-  const res = await fetch(baseUrl() + path, {
+  const res = await apiRequest(path, {
     method: "POST",
-    headers,
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal,
   })
-  if (res.status === 401) unauthorizedHandler?.()
-  if (!res.ok || !res.body) {
-    // Keep the server's reason, as apiFetch does: callers act on it (#421).
-    const body = (await res.json().catch(() => null)) as { detail?: unknown } | null
-    const detail = typeof body?.detail === "string" ? body.detail : `${res.status} ${res.statusText}`
-    throw new ApiError(res.status, detail)
-  }
+  if (!res.ok || !res.body) throw await errorOf(res)
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ""
+  let ended = false
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
@@ -185,10 +235,11 @@ export async function* apiStream(
       const eventLine = lines.find((l) => l.startsWith("event: "))
       const dataLine = lines.find((l) => l.startsWith("data: "))
       if (!eventLine || !dataLine) continue
-      yield {
-        event: eventLine.slice("event: ".length),
-        data: JSON.parse(dataLine.slice("data: ".length)),
-      }
+      const event = eventLine.slice("event: ".length)
+      if (event === "final" || event === "error" || event === "done") ended = true
+      yield { event, data: JSON.parse(dataLine.slice("data: ".length)) }
     }
   }
+  // The server stopped or a proxy closed the connection: not a complete result.
+  if (!ended) throw new Error(i18n.t("common:errors.streamBroken"))
 }

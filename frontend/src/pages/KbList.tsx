@@ -14,6 +14,7 @@ export default function KbList() {
   const { t } = useTranslation(['kbList', 'common'])
   const navigate = useNavigate()
   const [kbs, setKbs] = useState<KbSummary[]>([])
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   // Date formatting stays a runtime value; only the surrounding copy is i18n'd.
   const formatCompile = (last: string | null): string =>
@@ -22,26 +23,32 @@ export default function KbList() {
   useEffect(() => {
     listKbs()
       .then(r => setKbs(r.knowledge_bases))
-      .catch(() => setKbs([]))
+      .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)))
   }, [])
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-8 py-8">
-        {/* pr-28 reserves the global top-right chrome lane (theme pill + future
+        {/* md:pr-28 reserves the global top-right chrome lane (theme pill + future
             i18n switcher, see App.tsx) so 新建知识库 never sits under the pill.
             Only this control row reserves — the card grid below keeps full width. */}
-        <div className="flex items-end justify-between anim-fade-up pr-28">
-          <div>
+        <div className="flex flex-wrap items-end justify-between gap-3 anim-fade-up md:pr-28">
+          <div className="min-w-0">
             <h1 className="text-[22px] font-extrabold tracking-tight text-foreground">{t('title')}</h1>
             <p className="mt-1 text-[13px] text-muted-foreground">{t('subtitle')}</p>
           </div>
           <CreateKbDialog>
-            <button className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-accent-brand text-white text-[13px] font-medium hover:opacity-90 shadow-sm transition duration-fast ease-out-apple active:scale-[0.97]">
+            <button className="inline-flex shrink-0 items-center gap-1.5 h-9 px-4 rounded-xl bg-accent-brand text-white text-[13px] font-medium hover:opacity-90 shadow-sm transition duration-fast ease-out-apple active:scale-[0.97]">
               <Plus className="w-4 h-4" />{t('common:actions.newKb')}
             </button>
           </CreateKbDialog>
         </div>
+
+        {loadError && (
+          <div className="mt-6 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
+            {t('loadError', { error: loadError })}
+          </div>
+        )}
 
         <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4">
           {kbs.map((kb, i) => (

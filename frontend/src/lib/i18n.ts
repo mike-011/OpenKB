@@ -1,13 +1,10 @@
-import i18n from "i18next"
+import i18n, { type ResourceKey } from "i18next"
 import { initReactI18next } from "react-i18next"
-import resourcesToBackend from "i18next-resources-to-backend"
 
 export const SUPPORTED_LANGUAGES = ["en", "ru"] as const
 export type Language = (typeof SUPPORTED_LANGUAGES)[number]
 
-/** All namespaces. Only `common` is preloaded (see `ns` below); every other
- * namespace lazy-loads its {en,ru} JSON on the first useTranslation('<ns>'),
- * code-split per locale-namespace by Vite. */
+/** All namespaces, one `locales/<lng>/<ns>.json` each. */
 export const NAMESPACES = [
   "common",
   "home",
@@ -19,19 +16,23 @@ export const NAMESPACES = [
   "artifacts",
 ] as const
 
+// Part of the bundle (about 50 kB for both languages): texts loaded later show
+// their keys until they arrive, and for good when that fails (#772).
+const files = import.meta.glob<ResourceKey>("../locales/*/*.json", { eager: true, import: "default" })
+const resources = Object.fromEntries(
+  SUPPORTED_LANGUAGES.map((lng) => [
+    lng,
+    Object.fromEntries(NAMESPACES.map((ns) => [ns, files[`../locales/${lng}/${ns}.json`]])),
+  ]),
+)
+
 void i18n
-  // Turns a dynamic import() into an i18next backend: one code-split chunk per
-  // `locales/<lng>/<ns>.json`. Mirrors E's mermaid `import()` lazy pattern.
-  .use(
-    resourcesToBackend(
-      (language: string, namespace: string) => import(`../locales/${language}/${namespace}.json`),
-    ),
-  )
   .use(initReactI18next)
   .init({
+    resources,
     fallbackLng: "en", // a skipped key shows English (the fallback contract)
     supportedLngs: [...SUPPORTED_LANGUAGES],
-    ns: ["common"], // preload only the always-visible chrome; rest are lazy
+    ns: NAMESPACES,
     defaultNS: "common",
     load: "languageOnly", // "en-US" → "en"
     interpolation: { escapeValue: false }, // React already escapes

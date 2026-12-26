@@ -18,14 +18,18 @@
   },
   "entityTypes": {
     "placeholder": "Add a type, press Enter",
+    "dropped": "Some characters were left out. A type may hold letters, digits, spaces, _ - and '",
     "removeAria": "Remove type {{type}}",
     "always": "always included"
   },
   "errors": {
     "requestFailed": "Request failed",
+    "streamBroken": "The connection ended before the result was complete.",
+    "notApi": "The answer did not come from the API of OpenKB CE. Check the connection in the settings.",
     "uploadFailed": "Upload failed: {{detail}}"
   },
   "nav": {
+    "menu": "Menu",
     "home": "Home",
     "kbs": "Knowledge bases",
     "settings": "Settings"
@@ -52,12 +56,26 @@
     "description": "This server has an access token configured (OPENKB_API_TOKEN). Enter the token to continue; it is stored only in this browser.",
     "tokenLabel": "Access token",
     "baseLabel": "API address (optional; leave blank to use the current origin)",
-    "connect": "Connect"
+    "connect": "Connect",
+    "connectionTitle": "Connection to the server",
+    "connectionDescription": "Where this page finds the API of OpenKB CE. Both values are stored only in this browser.",
+    "problem": {
+      "address": "The address must start with http:// or https://.",
+      "tokenChars": "The token has characters that cannot be sent. Check the keyboard layout.",
+      "needed": "The server asks for an access token.",
+      "refused": "The server refused this token.",
+      "notApi": "The API of OpenKB CE was not found at this address, or it returned an error.",
+      "unreachable": "No answer from this address. Check the address, that the server is running and that it allows this page (OPENKB_CORS_ORIGINS)."
+    }
+  },
+  "crash": {
+    "title": "This page could not be shown",
+    "reload": "Reload",
+    "home": "To the home page"
   },
     "connector": {
     "tooltip": "Cloud sync is in development · vote for it on GitHub",
     "vote": "Want it? Vote",
-    "connect": "Connect",
     "addAnother": "Add another",
     "sync": "Sync",
     "remove": "Remove",
@@ -79,7 +97,6 @@
     "path": "Path",
     "pathHint": "Path from your drive root, such as Documents/Papers",
     "onedriveTokenHint": "Sign in once with openkb source add onedrive if this knowledge base has no refresh token yet.",
-    "missingExtra": "Install the s3 extra on the server: pip install \"openkb[s3] @ git+https://github.com/mike-011/OpenKB.git\"",
     "formError": "Could not save the binding: {{error}}"
   }
 }

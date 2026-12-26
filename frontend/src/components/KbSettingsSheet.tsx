@@ -15,6 +15,8 @@ import {
 import type { SseEvent } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { fileStatusText } from '@/lib/uploadReason'
+import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
@@ -29,14 +31,12 @@ export default function KbSettingsSheet({
   open,
   onClose,
   docCount,
-  onChanged,
   onDeleted,
 }: {
   kb: string
   open: boolean
   onClose: () => void
   docCount: number
-  onChanged?: () => void
   onDeleted?: () => void
 }) {
   const { t } = useTranslation(['kbSettings', 'common'])
@@ -117,7 +117,7 @@ export default function KbSettingsSheet({
 
                 <div className="flex-1 min-h-0 overflow-y-auto scroll-edge-top px-4 py-4 space-y-6">
                   <KbConfigSection kb={kb} />
-                  <KbMaintenanceSection kb={kb} open={open} docCount={docCount} onChanged={onChanged} />
+                  <KbMaintenanceSection kb={kb} open={open} docCount={docCount} />
                   <KbDangerSection kb={kb} onDeleted={onDeleted} />
                 </div>
               </motion.aside>
@@ -160,15 +160,15 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        const next = await patchKbConfig(kb, { config: { [field]: value } })
-        apply(next)
+        // Not apply(): a typed, not yet saved key or address stays.
+        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, apply, t],
+    [kb, t],
   )
 
   // Persist the entity-types override (list) or revert to inherited (null).
@@ -177,14 +177,14 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (value: string[] | null) => {
       setBusy(true)
       try {
-        apply(await patchKbConfig(kb, { config: { entity_types: value } }))
+        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, apply, t],
+    [kb, t],
   )
 
   const saveCredentials = useCallback(async () => {
@@ -353,7 +353,11 @@ function OverrideRow({
   const { t } = useTranslation(['kbSettings', 'common'])
   const overridden = source === 'kb'
   const [draft, setDraft] = useState(effective)
-  useEffect(() => setDraft(effective), [effective])
+  const [draftOf, setDraftOf] = useState(effective)
+  if (draftOf !== effective) {
+    setDraftOf(effective)
+    setDraft(effective)
+  }
 
   // The language row shows names, never raw codes (helpers show names — design
   // contract): both the inherited badge and the override picker map the stored
@@ -515,7 +519,7 @@ interface RecompileDoc {
 interface RecompileState {
   status: 'idle' | 'running' | 'done' | 'error'
   docs: RecompileDoc[]
-  summary: { total: number; recompiled: number; skipped: number } | null
+  summary: { total: number; recompiled: number; partial: number; skipped: number } | null
   error: string | null
 }
 
@@ -552,6 +556,7 @@ function foldRecompile(s: RecompileState, ev: SseEvent, t: TFunction): Recompile
         summary: {
           total: ev.data?.total ?? 0,
           recompiled: ev.data?.recompiled ?? 0,
+          partial: ev.data?.partial ?? 0,
           skipped: ev.data?.skipped ?? 0,
         },
       }
@@ -563,35 +568,25 @@ function foldRecompile(s: RecompileState, ev: SseEvent, t: TFunction): Recompile
 }
 
 /** 维护: watch/recompile/lint controls, moved verbatim from KbDetail's 任务
- *  tab (behavior unchanged). Two deltas from the original: the watch-status
- *  poll re-gates from `tab === 'jobs'` to the sheet's `open` prop, and
- *  `startRecompile` calls `onChanged?.()` instead of KbDetail's own
- *  `refreshInventory` (KbDetail still owns the inventory fetch; it re-fetches
- *  via `onChanged`). */
+ *  tab. The watch-status poll is gated on the sheet's `open` prop. The
+ *  recompile state is in `useKbState`; KbDetail watches it and re-fetches the
+ *  inventory when a run ends. */
 function KbMaintenanceSection({
-  kb, open, docCount, onChanged,
+  kb, open, docCount,
 }: {
   kb: string
   open: boolean
   docCount: number
-  onChanged?: () => void
 }) {
   const { t } = useTranslation(['kbSettings', 'common'])
   const [watch, setWatch] = useState<WatchStatus | null>(null)
   const [watchError, setWatchError] = useState<string | null>(null)
   const [watchBusy, setWatchBusy] = useState(false)
-  const [recompile, setRecompile] = useState<RecompileState>(initialRecompile)
-  const [recompileRunning, setRecompileRunning] = useState(false)
+  const [recompile, setRecompile] = useKbState(kb, 'recompile', initialRecompile)
+  const [recompileRunning, setRecompileRunning] = useKbState<boolean>(kb, 'recompile:running', false)
+  const [confirmRecompile, setConfirmRecompile] = useState(false)
   const [lintBusy, setLintBusy] = useState(false)
   const [lintResult, setLintResult] = useState<string | null>(null)
-
-  // AbortController for the in-flight recompile SSE. Aborted when the sheet
-  // closes/unmounts so the stream doesn't keep the (long, LLM-driven) recompile
-  // running with nothing listening. startRecompile owns setting/clearing it.
-  const recompileAbortRef = useRef<AbortController | null>(null)
-  useEffect(() => {
-    return () => recompileAbortRef.current?.abort()
-  }, [])
 
   // Poll watcher status while the sheet is open so counters reflect reality
   // (added/skipped/failed tick up as the watcher ingests files).
@@ -637,31 +632,21 @@ function KbMaintenanceSection({
     if (recompileRunning) return
     setRecompileRunning(true)
     setRecompile({ status: 'running', docs: [], summary: null, error: null })
-    // Fresh controller for this run — aborted on sheet close/unmount.
-    const controller = new AbortController()
-    recompileAbortRef.current = controller
+    // Not aborted on close or unmount: the run goes on and reports to useKbState.
     try {
-      for await (const ev of runRecompile(kb, undefined, controller.signal)) {
+      for await (const ev of runRecompile(kb)) {
         setRecompile((s) => foldRecompile(s, ev, t))
       }
     } catch (e) {
-      // An abort (sheet closed / unmounted) is a clean stop: no error toast, no
-      // error status — the finally settles it to `done`. Real failures surface.
-      const aborted = controller.signal.aborted || (e as { name?: string })?.name === 'AbortError'
-      if (!aborted) {
-        const message = errMsg(e)
-        setRecompile((s) => ({ ...s, status: 'error', error: s.error ?? message }))
-        toast.error(t('kbSettings:recompileErrorToast', { error: message }))
-      }
+      const message = errMsg(e)
+      setRecompile((s) => ({ ...s, status: 'error', error: s.error ?? message }))
+      toast.error(t('kbSettings:recompileErrorToast', { error: message }))
     } finally {
-      if (recompileAbortRef.current === controller) recompileAbortRef.current = null
       // A stream that ended without a terminal `final`/`error` still settles.
       setRecompile((s) => (s.status === 'running' ? { ...s, status: s.error ? 'error' : 'done' } : s))
       setRecompileRunning(false)
-      // Recompiled pages change the wiki tree; keep the browse/来源 lists fresh.
-      onChanged?.()
     }
-  }, [kb, recompileRunning, onChanged, t])
+  }, [kb, recompileRunning, setRecompile, setRecompileRunning, t])
 
   const runStructuralLint = useCallback(async () => {
     if (lintBusy) return
@@ -751,7 +736,7 @@ function KbMaintenanceSection({
                 <span className="font-mono2 text-muted-foreground">{e.event}</span>
                 <span className="truncate">
                   {typeof e.data?.original_name === 'string' ? e.data.original_name : ''}
-                  {typeof e.data?.status === 'string' ? ` · ${e.data.status}` : ''}
+                  {typeof e.data?.status === 'string' ? ` · ${fileStatusText(t, e.data.status)}` : ''}
                 </span>
               </div>
             ))}
@@ -762,7 +747,7 @@ function KbMaintenanceSection({
       {/* 维护动作 */}
       <div className="flex items-center gap-2">
         <button
-          onClick={startRecompile}
+          onClick={() => setConfirmRecompile(true)}
           disabled={recompileRunning || docCount === 0}
           title={docCount === 0 ? t('kbSettings:noCompiledDocs') : undefined}
           className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground text-[12.5px] font-medium hover:bg-primary/90 transition-colors disabled:opacity-50"
@@ -779,6 +764,32 @@ function KbMaintenanceSection({
           {t('kbSettings:lint')}
         </button>
       </div>
+
+      {confirmRecompile && !recompileRunning && (
+        <div className="rounded-2xl border border-[hsl(var(--glass-border))] glass-2 px-4 py-3.5 space-y-2.5">
+          <p className="text-[13px] font-medium text-foreground">
+            {t('kbSettings:recompileConfirm', { count: docCount })}
+          </p>
+          <p className="text-[12.5px] text-muted-foreground">{t('kbSettings:recompileConfirmNote')}</p>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setConfirmRecompile(false)
+                void startRecompile()
+              }}
+              className="inline-flex items-center h-8 px-3 rounded-lg bg-primary text-primary-foreground text-[12.5px] font-medium hover:bg-primary/90 transition-colors"
+            >
+              {t('kbSettings:recompileConfirmButton')}
+            </button>
+            <button
+              onClick={() => setConfirmRecompile(false)}
+              className="inline-flex items-center h-8 px-3 rounded-lg border border-[hsl(var(--glass-border))] text-[12.5px] font-medium text-muted-foreground hover:bg-accent transition-colors"
+            >
+              {t('common:actions.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {lintResult && (
         <div className="rounded-2xl border border-[hsl(var(--glass-border))] glass-2 px-4 py-3 text-[12.5px] text-muted-foreground whitespace-pre-wrap">
@@ -799,6 +810,7 @@ function KbMaintenanceSection({
                 {t('kbSettings:recompileSummary', {
                   total: recompile.summary.total,
                   recompiled: recompile.summary.recompiled,
+                  partial: recompile.summary.partial,
                   skipped: recompile.summary.skipped,
                 })}
               </span>
@@ -818,12 +830,14 @@ function KbMaintenanceSection({
                     ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
                     : d.status === 'error'
                       ? 'bg-red-50 dark:bg-red-500/10 text-red-500 dark:text-red-400'
-                      : 'bg-muted text-muted-foreground',
+                      : d.status === 'partial'
+                        ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        : 'bg-muted text-muted-foreground',
                 )}
               >
                 {d.status === 'ok' ? (
                   <CheckCircle2 className="w-4 h-4" />
-                ) : d.status === 'error' ? (
+                ) : d.status === 'error' || d.status === 'partial' ? (
                   <AlertCircle className="w-4 h-4" />
                 ) : (
                   <Clock className="w-4 h-4" />
@@ -837,7 +851,7 @@ function KbMaintenanceSection({
                 </div>
               </div>
               <span className="text-[11.5px] text-muted-foreground shrink-0">
-                {d.status}
+                {t(`kbSettings:recompileStatus.${d.status}`, { defaultValue: t('kbSettings:recompileStatus.unknown') })}
                 {d.elapsed != null ? ` · ${d.elapsed}s` : ''}
               </span>
             </div>

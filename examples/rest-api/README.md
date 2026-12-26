@@ -27,7 +27,7 @@ Optional environment variables:
 
 > **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 
-Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it manually to point the UI at a remote API base.) The Workbench then provides:
+Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it under Settings → General → Change connection to point the UI at a remote API base. The dialog tries the connection before it saves it.) The Workbench then provides:
 
 - **Overview** — index/concept/summary/report stat cards, clickable concept chips, recent documents, and last-compile/lint activity.
 - **Documents** — drag-and-drop multi-file upload with per-file SSE progress, hash table, and delete with confirmation.
@@ -42,6 +42,8 @@ refresh) serves the app shell so client-side routes survive a reload, while a
 missing asset URL (a final path segment with a file extension) returns `404`
 and `/api` paths never resolve to the shell — a broken build or a missing
 endpoint surfaces as an error, not an HTML 200.
+
+In OpenKB CE, **Recompile all** asks first and names the number of documents. A recompile and an upload go on when you close the settings panel or open another page, and their progress is there when you come back. A reload or a closed tab loses the progress and stops the recompile, so the browser asks first.
 
 
 ## REST API
@@ -349,6 +351,10 @@ one request), `limit` (what fits) and `context_length`. It is not a failure. Wit
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
 
+A file of a type that cannot be added is `skipped` with the reason `unsupported`;
+the other files of the request are added. A request with only such files answers
+`400`.
+
 Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
 skill) are relative to the knowledge base. An error of the server answers with a
 fixed text such as `Query failed: see server logs`, or one of the reasons above;
@@ -398,6 +404,12 @@ continue), `answer`, `turn_count` (total turns in the session). Stream events:
 `start` (includes `session_id`), `delta`, `tool_call`, `reset`, `final`, `error`,
 `done`.
 
+A turn is saved also when the client closes the stream or the turn fails (with
+`stream: false` too), with the question and the part of the answer that was there. The last
+step of its `assistant_traces` entry is then `{"kind": "stopped"}` or
+`{"kind": "failed"}`. So the `session_id` of `start` can be used for the next
+message at once.
+
 #### Chat Sessions
 
 List, load, or delete persisted multi-turn sessions for a KB. These power the
@@ -446,6 +458,17 @@ missing_entities}]` — `status` is `complete` or `partial`, the registered
 compile state of the document; a `partial` document carries the slugs of the
 concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
+
+#### Document picture
+
+```http
+GET /api/v1/document/image?kb=my-kb&path=sources/images/my-doc/p1_img1.png
+Authorization: Bearer test-token
+```
+
+Returns one picture that OpenKB CE took out of a document. `path` is relative to
+`wiki/`. Only PNG, JPEG, GIF, WebP and BMP files below `wiki/sources/images/` are
+given out: any other path or file type is `400`, a missing picture is `404`.
 
 #### Status
 

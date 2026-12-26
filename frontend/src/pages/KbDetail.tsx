@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useNavigate, useParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { FileText, Link2, Loader2, Pencil, Upload, RefreshCw, Settings2, Trash2, Circle, CheckCircle2, CircleSlash2, XCircle, X, BookOpen } from 'lucide-react'
+import { AlertTriangle, FileText, Link2, Loader2, Pencil, Upload, RefreshCw, Settings2, Trash2, Circle, CheckCircle2, CircleSlash2, XCircle, X, BookOpen } from 'lucide-react'
 import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
 import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
@@ -11,58 +11,23 @@ import { ApiError } from '@/api/client'
 import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
+import Pager from '@/components/Pager'
 import ConnectorCards from '@/components/ConnectorCards'
 import ReplaceUploadDialog from '@/components/ReplaceUploadDialog'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
+import { forgetKbState, useKbState, useWhenDone } from '@/hooks/useKbState'
+import { useUnsavedText } from '@/hooks/useUnsavedText'
 import { cn } from '@/lib/utils'
-
-/** True when `line` looks like a line of a YAML frontmatter block: a blank line,
- *  a `#` comment, a `- ` list item, an indented continuation, or a `key: value`
- *  mapping entry whose value is YAML-shaped (empty, quoted, a `[`/`{` flow
- *  collection, or a single bare token). A mapping value that is free prose
- *  (multiple unquoted words, e.g. `see below`) is NOT YAML-shaped — that is what
- *  separates real OKF frontmatter (values are always JSON-quoted) from a prose
- *  line like `Note: see below`. ASCII-only. */
-function looksLikeYamlLine(line: string): boolean {
-  if (line.trim() === '') return true
-  if (/^[ \t]*#/.test(line)) return true // comment
-  if (/^[ \t]*-([ \t]|$)/.test(line)) return true // list item
-  if (/^[ \t]+\S/.test(line)) return true // indented continuation / nested block
-  const m = /^[ \t]*[\w.-]+[ \t]*:([ \t]+(.*))?$/.exec(line)
-  if (!m) return false // no `key:` mapping — a prose line
-  const value = (m[2] ?? '').trim()
-  if (value === '') return true // `key:` with an empty / block value
-  if (/^["'[{]/.test(value)) return true // quoted string or flow collection
-  return !/\s/.test(value) // a single bare scalar (Concept / 42 / true), not prose
-}
-
-/** Strip a leading YAML frontmatter block (`--- ... ---`) from a raw wiki page.
- *  Pages are served verbatim by `GET /api/v1/page`, so an OKF frontmatter block
- *  would otherwise render in the reader as junk metadata lines — and, now that
- *  MarkdownView renders thematic breaks, its `---` delimiters as horizontal
- *  rules. The block is stripped ONLY when it genuinely looks like frontmatter:
- *  it opens at the VERY START of the document, is closed by a line-anchored
- *  `---`, and EVERY non-blank inner line looks like YAML (see `looksLikeYamlLine`).
- *  A block containing a prose line is left intact, so a body that legitimately
- *  opens with a `---` thematic break followed by prose (`---\nIntro paragraph\n---`
- *  or `---\nNote: see below\n---`) is NOT mistaken for frontmatter. Real OKF
- *  frontmatter (`title:`/`type:`/`links:`, values JSON-quoted) still strips.
- *  No-op when there is no leading frontmatter. Only the reader strips it; chat
- *  answers (which carry no frontmatter) go through MarkdownView untouched.
- *  ASCII-only. */
-function stripFrontmatter(md: string): string {
-  const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(md)
-  if (!m) return md
-  if (!m[1].split(/\r?\n/).every(looksLikeYamlLine)) return md
-  return md.slice(m[0].length)
-}
+import { fileStatusText } from '@/lib/uploadReason'
+import { stripFrontmatter } from '@/lib/frontmatter'
+import { pageOf } from '@/lib/pages'
 
 /** Per-file lifecycle during a streaming upload. `pending` → `processing`
- *  (backend `file_start`) → terminal `added`/`skipped`/`failed` (`file_done`,
+ *  (backend `file_start`) → terminal `added`/`added_partial`/`skipped`/`failed` (`file_done`,
  *  the `AddFileItem.status`). */
-type UploadStatus = 'pending' | 'processing' | 'added' | 'skipped' | 'failed'
+type UploadStatus = 'pending' | 'processing' | 'added' | 'added_partial' | 'skipped' | 'failed'
 interface UploadFileState {
   /** Stable generated id, assigned once at seed time — the React key. Rows are
    *  correlated to backend events by their array index, not this id or the
@@ -74,6 +39,7 @@ interface UploadFileState {
   reason_code?: string | null
   reason_details?: ReasonDetails | null
 }
+const NO_UPLOADS: UploadFileState[] = []
 
 /** One selected wiki page, derived from its `<type>/<name>` path. */
 interface SelectedPage {
@@ -106,6 +72,15 @@ function pageTotal(inv: KbInventory): number {
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+/** The section card that goes with the address, or undefined when the page
+ *  (a source, an exploration) has no card of its own. */
+function sectionOf(pageParam: string | null): Section | undefined {
+  if (pageParam === null || pageParam === 'index.md') return 'index'
+  const type = pageParam.slice(0, pageParam.indexOf('/'))
+  if (type === 'concepts' || type === 'entities' || type === 'summaries' || type === 'reports') return type
+  return undefined
+}
+
 export default function KbDetail() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
@@ -113,11 +88,23 @@ export default function KbDetail() {
 
   const [inv, setInv] = useState<KbInventory | null>(null)
   const [invError, setInvError] = useState<string | null>(null)
-  const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  // The open page is part of the address, so Back, a reload and a sent link
+  // work. No `page` is the wiki home, an empty one is no page at all.
+  const [search, setSearch] = useSearchParams()
+  const pageParam = search.get('page')
+  const selectedPath = pageParam === null ? (inv ? 'index.md' : null) : pageParam || null
+  // Raised to load the open page again: a recompile or an upload may change it.
+  const [pageLoad, setPageLoad] = useState(0)
 
   // Nav-card selection (Sub-project G): the six cards ARE the tab bar. The
   // active card drives which below-area layout renders (Task 13).
-  const [section, setSection] = useState<Section>('index')
+  const [section, setSection] = useState<Section>(() => sectionOf(pageParam) ?? 'index')
+  // Follow the address when Back or a link changes it.
+  const [sectionFor, setSectionFor] = useState(pageParam)
+  if (sectionFor !== pageParam) {
+    setSectionFor(pageParam)
+    setSection((current) => sectionOf(pageParam) ?? current)
+  }
   const [settingsOpen, setSettingsOpen] = useState(false)
   const reduce = useReducedMotion()
   // Frequency-gated enter spring (Apple §3): rapid card clicking renders the
@@ -133,20 +120,36 @@ export default function KbDetail() {
   // for the current/most-recent streaming upload; it is reset at the start of
   // each upload and kept afterwards so final per-file statuses stay visible.
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [uploadFiles, setUploadFiles] = useState<UploadFileState[]>([])
+  const [uploading, setUploading] = useKbState<boolean>(id, 'upload:running', false)
+  const [uploadFiles, setUploadFiles] = useKbState(id, 'upload:files', NO_UPLOADS)
+  const [recompiling] = useKbState<boolean>(id, 'recompile:running', false)
   const [dragActive, setDragActive] = useState(false)
   // Chosen files that wait for the answer "replace or keep both".
   const [conflict, setConflict] = useState<{ files: File[]; names: string[] } | null>(null)
-  // Monotonic counter for per-row ids (React keys), and the AbortController for
-  // the in-flight upload — aborted on unmount so navigating away mid-upload
-  // cancels the request (mirrors the recompile/chat abort discipline).
+  // Monotonic counter for per-row ids (React keys).
   const rowIdSeq = useRef(0)
-  const uploadAbortRef = useRef<AbortController | null>(null)
-  useEffect(() => () => uploadAbortRef.current?.abort(), [])
 
   const selected = useMemo(() => parseSelected(selectedPath), [selectedPath])
-  const openPath = useCallback((path: string) => setSelectedPath(path), [])
+  const { setUnsaved, mayLeave } = useUnsavedText(t('kb:pageOps.unsaved'))
+  /** The single way to another page: false when the user stays in the editor. */
+  const selectPath = useCallback(
+    (path: string | null) => {
+      if (!mayLeave()) return false
+      if (path !== selectedPath) {
+        // The user has answered: the router must not ask a second time.
+        setUnsaved(false)
+        setSearch({ page: path ?? '' })
+      }
+      return true
+    },
+    [selectedPath, mayLeave, setUnsaved, setSearch],
+  )
+  const openPath = useCallback(
+    (path: string) => {
+      if (path !== selectedPath) selectPath(path)
+    },
+    [selectPath, selectedPath],
+  )
 
   /** Navigate a `[[type/name]]` wikilink: open its exact page, and if the
    *  type matches a section card (concepts/entities/summaries/reports),
@@ -155,14 +158,14 @@ export default function KbDetail() {
    *  clicked target instead of the section's first page. */
   const onWikiLink = useCallback(
     (target: string) => {
+      if (!selectPath(target)) return
       const slash = target.indexOf('/')
       const type = slash < 0 ? '' : target.slice(0, slash)
       if (type === 'concepts' || type === 'entities' || type === 'summaries' || type === 'reports') {
         setSection(type)
       }
-      openPath(target)
     },
-    [openPath],
+    [selectPath],
   )
 
   // Load the inventory, then auto-select the first page. State is only ever
@@ -174,9 +177,6 @@ export default function KbDetail() {
       .then((r) => {
         if (cancelled) return
         setInv(r)
-        // Land on the wiki home (index.md) like a real wiki, not the first concept.
-        setSection('index')
-        setSelectedPath('index.md')
       })
       .catch((e) => {
         if (!cancelled) setInvError(errMsg(e))
@@ -203,26 +203,34 @@ export default function KbDetail() {
     return () => {
       cancelled = true
     }
-  }, [id, selectedPath])
+  }, [id, selectedPath, pageLoad])
 
-  /** Re-fetch the inventory (after an upload / recompile that changed docs). */
+  /** Re-fetch the inventory and the open page (after an upload / recompile that
+   *  changed docs). */
   const refreshInventory = useCallback(async () => {
+    setPageLoad((n) => n + 1)
     try {
       const r = await getKbInventory(id)
       setInv(r)
       setInvError(null)
+      // The side bar shows the number of documents.
+      window.dispatchEvent(new CustomEvent('openkb:reload-kbs'))
     } catch (e) {
       setInvError(errMsg(e))
     }
   }, [id])
 
+  useWhenDone(uploading, refreshInventory)
+  useWhenDone(recompiling, refreshInventory)
+
   /** The open page was deleted (F2): close the now-gone page and refresh the
    *  inventory — backlink pages changed on disk too (their [[links]] were
    *  demoted to plain text). */
   const onPageDeleted = useCallback(() => {
-    setSelectedPath(null)
+    // Replaced, not added: Back must not lead to the deleted page.
+    setSearch({ page: '' }, { replace: true })
     void refreshInventory()
-  }, [refreshInventory])
+  }, [refreshInventory, setSearch])
 
   /** The open page was saved (F3): adopt the returned file content (stripping
    *  frontmatter exactly like the load effect) or re-fetch when the backend
@@ -253,9 +261,6 @@ export default function KbDetail() {
       // events by array index (event order == files order), NOT by basename, so
       // two same-basename files from different folders no longer collide.
       setUploadFiles(files.map((f) => ({ id: String(rowIdSeq.current++), name: f.name, status: 'pending' as const })))
-      // Fresh controller for this upload — aborted on unmount.
-      const controller = new AbortController()
-      uploadAbortRef.current = controller
       let summary: AddResult | null = null
       let streamError: string | null = null
       try {
@@ -281,7 +286,7 @@ export default function KbDetail() {
               streamError = ev.message
             }
           },
-          controller.signal,
+          undefined,
           onConflict,
         )
         // A stream-level `error` frame, or a stream that ends WITHOUT a `final`
@@ -301,11 +306,13 @@ export default function KbDetail() {
           toast.error(streamError)
         } else if (summary) {
           const res: AddResult = summary
+          const incomplete = res.added_partial_count ?? 0
           const parts = [t('kb:upload.added', { count: res.added_count })]
+          if (incomplete) parts.push(t('kb:upload.incomplete', { count: incomplete }))
           if (res.skipped_count) parts.push(t('kb:upload.skipped', { count: res.skipped_count }))
           if (res.failed_count) parts.push(t('kb:upload.failed', { count: res.failed_count }))
           const line = parts.join(' · ')
-          if (res.added_count === 0 && res.failed_count > 0) {
+          if (res.added_count + incomplete === 0 && res.failed_count > 0) {
             // Every file failed — surface the first failure's message so the
             // user learns WHY (e.g. compile error / missing LLM API key).
             const failed = res.files.find((f) => f.status === 'failed')
@@ -314,6 +321,8 @@ export default function KbDetail() {
           } else if (res.failed_count > 0) {
             // Some added, some failed — not a clean success.
             toast.warning(t('kb:upload.partialToast', { summary: line }))
+          } else if (incomplete > 0) {
+            toast.warning(t('kb:upload.addedPartialToast', { summary: line }))
           } else if (res.added_count > 0) {
             toast.success(t('kb:upload.successToast', { summary: line }))
           } else if (res.files.some((f) => f.reason_code)) {
@@ -331,58 +340,46 @@ export default function KbDetail() {
           // isn't left with a silent no-op.
           toast.error(t('kb:upload.incompleteToast'))
         }
-        // Refresh regardless of outcome: a failed compile may still have
-        // written a raw file, and the user needs to see current state.
-        await refreshInventory()
       } catch (e) {
-        // An abort (component unmounted / navigated away mid-upload) is a clean
-        // cancel: no toast, no refresh — the component is gone. Real failures
-        // still surface.
-        const aborted = controller.signal.aborted || (e as { name?: string })?.name === 'AbortError'
-        if (!aborted) toast.error(errMsg(e))
+        const message = errMsg(e)
+        setUploadFiles((prev) =>
+          prev.map((f) =>
+            f.status === 'pending' || f.status === 'processing' ? { ...f, status: 'failed' as const, message } : f,
+          ),
+        )
+        toast.error(message)
       } finally {
         setUploading(false)
       }
     },
-    [id, uploading, refreshInventory, t],
+    [id, uploading, setUploading, setUploadFiles, t],
   )
 
-  /** Remove one document via `/api/v1/remove`, then refresh + toast. The
-   *  identifier is the document's original filename (`WikiDocument.name`),
-   *  which the backend resolves by exact-name match first. `/api/v1/remove`
-   *  returns HTTP 200 for both `removed` (full success) and `partial` (local
-   *  files gone, PageIndex cleanup failed), so success is claimed ONLY on
-   *  `removed`; `partial` warns and surfaces the PageIndex error. A 409
-   *  multiple-match carries a structured `{ message, candidates }` detail — its
-   *  candidate names are shown so the user can disambiguate. */
+  /** Remove one document via `/api/v1/remove`, then refresh + toast. It is
+   *  named by its `hash`, so an outdated list can never hit another document:
+   *  one that is already gone gives a 404. `/api/v1/remove` returns HTTP 200
+   *  for both `removed` (full success) and `partial` (local files gone,
+   *  PageIndex cleanup failed), so success is claimed ONLY on `removed`. */
   const onDeleteDocument = useCallback(
-    async (identifier: string) => {
+    async ({ hash, name }: WikiDocument) => {
       try {
-        const res = await removeDocument(id, identifier)
+        const res = await removeDocument(id, hash)
         if (res.status === 'partial') {
           // HTTP 200, but PageIndex cleanup failed: local wiki files were removed
           // while the remote index was not. Warn (not success) and say why.
           const reason = res.pageindex_error || res.message || ''
           toast.warning(
-            t('kb:docs.delete.partial', { name: res.name || identifier }) +
+            t('kb:docs.delete.partial', { name }) +
               (reason ? t('kb:docs.delete.reasonSuffix', { reason }) : ''),
           )
         } else {
-          toast.success(t('kb:docs.delete.success', { name: res.name || identifier }))
+          toast.success(t('kb:docs.delete.success', { name }))
         }
         await refreshInventory()
       } catch (e) {
-        // A 409 multiple-match carries a structured detail `{ message, candidates }`
-        // (see client.ts `ApiError.detail`); show the message + candidate names so
-        // the user can pick a more specific identifier, instead of a raw JSON blob.
-        const detail =
-          e instanceof ApiError
-            ? (e.detail as { message?: string; candidates?: Array<{ name?: string; doc_name?: string }> } | undefined)
-            : undefined
-        const candidates = detail?.candidates
-        if (candidates && candidates.length > 0) {
-          const names = candidates.map((c) => c.name || c.doc_name || '?').join(', ')
-          toast.error(t('kb:docs.delete.multiple', { message: detail?.message || errMsg(e), names }))
+        if (e instanceof ApiError && e.status === 404) {
+          toast.error(t('kb:docs.delete.gone', { name }))
+          await refreshInventory()
         } else {
           toast.error(t('kb:docs.delete.error', { error: errMsg(e) }))
         }
@@ -403,15 +400,13 @@ export default function KbDetail() {
   // its first page, Documents shows no reader.
   const selectSection = useCallback(
     (next: Section) => {
+      let path = selectedPath // Documents shows no reader and keeps the page
+      if (next === 'index') path = 'index.md'
+      else if (next !== 'documents') path = inv?.[next]?.[0] ? `${next}/${inv[next][0]}` : null
+      if ((next === section && path === selectedPath) || !selectPath(path)) return
       setSection(next)
-      if (next === 'index') {
-        openPath('index.md')
-      } else if (next !== 'documents') {
-        const first = inv?.[next]?.[0]
-        setSelectedPath(first ? `${next}/${first}` : null)
-      }
     },
-    [inv, openPath],
+    [inv, section, selectPath, selectedPath],
   )
 
   const docCount = inv?.document_count ?? 0
@@ -421,19 +416,19 @@ export default function KbDetail() {
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="shrink-0 px-6 pt-5 pb-3 glass-2 relative">
-        {/* pr-28 reserves the global top-right chrome lane (theme pill + future
+      <div className="shrink-0 px-4 pt-3 md:px-6 md:pt-5 pb-3 glass-2 relative">
+        {/* md:pr-28 reserves the global top-right chrome lane (theme pill + future
             i18n switcher, see App.tsx) so the ml-auto gear clears the pill with
             room to spare. The reserve lives on this control row (not the header
             div) so the overview cards below keep symmetric px-6 width. */}
-        <div className="flex items-center gap-3 pr-28">
-          <span className="w-3 h-3 rounded-full bg-accent-brand" />
-          <h1 className="text-[19px] font-extrabold tracking-tight text-foreground">{id}</h1>
+        <div className="flex items-center gap-3 md:pr-28">
+          <span className="w-3 h-3 shrink-0 rounded-full bg-accent-brand" />
+          <h1 className="min-w-0 truncate text-[19px] font-extrabold tracking-tight text-foreground" title={id}>{id}</h1>
           <button
             onClick={() => setSettingsOpen(true)}
             title={t('kb:settingsButton')}
             aria-label={t('kb:settingsButton')}
-            className="ml-auto grid h-8 w-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="ml-auto grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <Settings2 className="w-4 h-4" />
           </button>
@@ -450,7 +445,11 @@ export default function KbDetail() {
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={reduce ? { duration: 0.12 } : { type: 'spring', bounce: 0, duration: 0.3 }}
       >
-        {section === 'index' ? (
+        {!inv && invError ? (
+          <div className="m-6 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
+            {t('kb:loadError', { error: invError })}
+          </div>
+        ) : section === 'index' ? (
           <IndexReader
             kb={id}
             selected={selected}
@@ -462,6 +461,8 @@ export default function KbDetail() {
             onWikiLink={onWikiLink}
             onDeleted={onPageDeleted}
             onSaved={onPageSaved}
+            onUnsaved={setUnsaved}
+            mayLeave={mayLeave}
           />
         ) : section === 'documents' ? (
           <>
@@ -487,8 +488,8 @@ export default function KbDetail() {
           />
           </>
         ) : (
-          <div className="h-full flex">
-            <div className="w-[300px] shrink-0 border-r border-[hsl(var(--glass-border))] glass-2 flex flex-col min-h-0">
+          <div className="h-full flex flex-col md:flex-row">
+            <div className="max-h-[35%] md:max-h-none md:w-[300px] shrink-0 border-b md:border-b-0 md:border-r border-[hsl(var(--glass-border))] glass-2 flex flex-col min-h-0">
               {invError ? (
                 <div className="m-2 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12px] text-red-600 dark:text-red-400">
                   {t('kb:loadError', { error: invError })}
@@ -496,11 +497,11 @@ export default function KbDetail() {
               ) : !inv ? (
                 <div className="px-4 py-3 text-[12px] text-muted-foreground">{t('common:loading')}</div>
               ) : (
-                <div className="flex-1 min-h-0">
+                <div className="flex-1 min-h-0 flex flex-col">
                   <PageList key={section} inv={inv} type={section} activePath={selected?.path ?? null} onOpen={openPath} />
                 </div>
               )}
-              <div className="shrink-0 m-2 mt-1 rounded-lg border border-dashed border-[hsl(var(--glass-border))] px-3 py-2 text-[11px] text-muted-foreground leading-relaxed">
+              <div className="hidden md:block shrink-0 m-2 mt-1 rounded-lg border border-dashed border-[hsl(var(--glass-border))] px-3 py-2 text-[11px] text-muted-foreground leading-relaxed">
                 {t('kb:wikiNote')}
               </div>
             </div>
@@ -515,6 +516,8 @@ export default function KbDetail() {
               onWikiLink={onWikiLink}
               onDeleted={onPageDeleted}
               onSaved={onPageSaved}
+              onUnsaved={setUnsaved}
+              mayLeave={mayLeave}
             />
           </div>
         )}
@@ -525,9 +528,9 @@ export default function KbDetail() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         docCount={docCount}
-        onChanged={refreshInventory}
         onDeleted={() => {
           setSettingsOpen(false)
+          forgetKbState(id)
           // Refresh the sidebar's KB list (same event CreateKbDialog fires) so
           // the just-deleted KB disappears without a manual reload.
           window.dispatchEvent(new CustomEvent('openkb:reload-kbs'))
@@ -556,6 +559,10 @@ interface ReaderProps {
   /** The open page was saved: adopt `content` (the saved file, frontmatter and
    *  all) or re-fetch when null, then refresh the inventory. */
   onSaved: (path: string, content: string | null) => void
+  /** Tells whether the editor holds text that is not saved. */
+  onUnsaved: (unsaved: boolean) => void
+  /** Asks before such text is lost; false means stay. */
+  mayLeave: () => boolean
 }
 
 /** The actual page body: breadcrumb + Markdown, or an empty/loading state.
@@ -564,7 +571,7 @@ interface ReaderProps {
  *  carry inline Edit/Delete controls (F2/F3): delete previews its backlink
  *  impact via a dry-run before the destructive call; edit swaps the rendered
  *  Markdown for a body-only textarea plus a read-only outlink/backlink panel. */
-function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved }: ReaderProps) {
+function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved, onUnsaved, mayLeave }: ReaderProps) {
   const { t } = useTranslation(['kb', 'common'])
 
   // Edit mode (F3). `links`/`linksError` are tagged with the path they belong
@@ -572,6 +579,9 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   // never renders under a different page.
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  // The page the edit started from: its text and its version on the server.
+  const [original, setOriginal] = useState({ content: '', version: '' })
+  const [opening, setOpening] = useState(false)
   const [saving, setSaving] = useState(false)
   const [links, setLinks] = useState<{ path: string; outlinks: string[]; backlinks: string[] } | null>(null)
   const [linksError, setLinksError] = useState<{ path: string; message: string } | null>(null)
@@ -582,17 +592,11 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   const [deleteImpact, setDeleteImpact] = useState<{ path: string; backlinks: string[] } | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  // Switching pages must never leak edit/confirm state into the next page.
+  const unsaved = editing && draft !== original.content
   useEffect(() => {
-    setEditing(false)
-    setDraft('')
-    setSaving(false)
-    setLinks(null)
-    setLinksError(null)
-    setCheckingDelete(false)
-    setDeleteImpact(null)
-    setDeleting(false)
-  }, [selectedPath])
+    onUnsaved(unsaved)
+    return () => onUnsaved(false)
+  }, [unsaved, onUnsaved])
 
   const pageReady = page && page.path === selectedPath
   const pageFailed = pageError && pageError.path === selectedPath
@@ -618,11 +622,23 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   const linksReady = links && links.path === selected.path
   const linksFailed = linksError && linksError.path === selected.path
 
-  const startEdit = () => {
-    if (!page || page.path !== selected.path) return
-    setDraft(page.content)
-    setEditing(true)
+  const startEdit = async () => {
+    if (opening) return
     const path = selected.path
+    // Start from the page as it is now, not as it was when it was opened (#579).
+    setOpening(true)
+    try {
+      const current = await getPage(kb, path)
+      const content = stripFrontmatter(current.content)
+      setOriginal({ content, version: current.version })
+      setDraft(content)
+      setEditing(true)
+    } catch (e) {
+      toast.error(t('common:pageLoadError', { error: errMsg(e) }))
+      return
+    } finally {
+      setOpening(false)
+    }
     setLinks(null)
     setLinksError(null)
     getPageLinks(kb, path)
@@ -634,7 +650,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
     if (saving) return
     setSaving(true)
     try {
-      const res = await editPage(kb, selected.path, draft)
+      const res = await editPage(kb, selected.path, draft, original.version)
       const ghosts = res.ghosts_stripped ?? []
       if (ghosts.length > 0) {
         toast.warning(t('kb:pageOps.ghostsDemoted', { links: ghosts.join(', ') }))
@@ -646,7 +662,8 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
       setDraft('')
     } catch (e) {
       // Keep edit mode (and the draft) so a transient failure loses nothing.
-      toast.error(t('kb:pageOps.saveError', { error: errMsg(e) }))
+      const changed = e instanceof ApiError && e.status === 409
+      toast.error(changed ? t('kb:pageOps.saveChanged') : t('kb:pageOps.saveError', { error: errMsg(e) }))
     } finally {
       setSaving(false)
     }
@@ -681,17 +698,18 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   }
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto px-8 lg:px-12 py-7 anim-fade-up" key={selected.path}>
-      <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground mb-4">
-        <span className="font-mono2 bg-muted rounded px-1.5 py-0.5">
+    <div className="w-full max-w-[1600px] mx-auto px-4 md:px-8 lg:px-12 py-7 anim-fade-up" key={selected.path}>
+      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground mb-4">
+        <span className="min-w-0 break-all font-mono2 bg-muted rounded px-1.5 py-0.5">
           wiki/{selected.group}
           {selected.title}
         </span>
         {(canEdit || canDelete) && pageReady && !editing && !confirmActive && (
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {canEdit && (
               <button
                 onClick={startEdit}
+                disabled={opening}
                 className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[12px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
               >
                 <Pencil className="w-3 h-3" />
@@ -750,11 +768,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
         </div>
       )}
 
-      {pageFailed ? (
-        <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
-          {t('common:pageLoadError', { error: pageError.message })}
-        </div>
-      ) : editing && pageReady ? (
+      {editing ? (
         /* Edit mode (F3): body-only textarea + save/cancel + links panel. */
         <div className="space-y-3">
           <textarea
@@ -777,6 +791,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
             </button>
             <button
               onClick={() => {
+                if (!mayLeave()) return
                 setEditing(false)
                 setDraft('')
               }}
@@ -808,8 +823,12 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
             )}
           </div>
         </div>
+      ) : pageFailed ? (
+        <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
+          {t('common:pageLoadError', { error: pageError.message })}
+        </div>
       ) : pageReady ? (
-        <MarkdownView source={page.content} onWikiLink={onWikiLink} />
+        <MarkdownView kb={kb} source={page.content} path={page.path} onWikiLink={onWikiLink} />
       ) : (
         <div className="flex items-center gap-2 text-[13px] text-muted-foreground">
           <Loader2 className="w-3.5 h-3.5 animate-spin" />{t('common:loading')}
@@ -845,7 +864,7 @@ function LinkRefList({ label, refs }: { label: string; refs: string[] }) {
 function Reader(props: ReaderProps) {
   return (
     <div className="flex-1 min-w-0 overflow-y-auto scroll-edge-top">
-      <ReaderBody {...props} />
+      <ReaderBody key={props.selectedPath} {...props} />
     </div>
   )
 }
@@ -854,7 +873,7 @@ function Reader(props: ReaderProps) {
 function IndexReader(props: ReaderProps) {
   return (
     <div className="h-full overflow-y-auto scroll-edge-top">
-      <ReaderBody {...props} />
+      <ReaderBody key={props.selectedPath} {...props} />
     </div>
   )
 }
@@ -866,6 +885,8 @@ function UploadStatusIcon({ status }: { status: UploadStatus }) {
       return <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground" />
     case 'added':
       return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
+    case 'added_partial':
+      return <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
     case 'skipped':
       return <CircleSlash2 className="w-3.5 h-3.5 text-muted-foreground" />
     case 'failed':
@@ -911,9 +932,7 @@ function DocumentReaderDrawer({
   const open = doc !== null
   // Keep the last doc visible during the exit animation (doc is null once closed).
   const [shown, setShown] = useState<WikiDocument | null>(doc)
-  useEffect(() => {
-    if (doc) setShown(doc)
-  }, [doc])
+  if (doc && doc !== shown) setShown(doc)
   // Reset scroll to top when switching documents.
   useEffect(() => {
     if (doc) scrollRef.current?.scrollTo(0, 0)
@@ -953,7 +972,7 @@ function DocumentReaderDrawer({
               }}
             >
               <motion.aside
-                className="fixed inset-y-0 right-0 z-50 flex w-[min(70vw,900px)] max-w-full flex-col glass border-l border-[hsl(var(--glass-border))] shadow-glass-lg rounded-l-apple-lg"
+                className="fixed inset-y-0 right-0 z-50 flex w-[min(92vw,900px)] md:w-[min(70vw,900px)] max-w-full flex-col glass border-l border-[hsl(var(--glass-border))] shadow-glass-lg rounded-l-apple-lg"
                 initial={reduce ? { opacity: 0 } : { opacity: 0, x: 24 }}
                 animate={reduce ? { opacity: 1 } : { opacity: 1, x: 0 }}
                 exit={reduce ? { opacity: 0 } : { opacity: 0, x: 24 }}
@@ -1053,17 +1072,19 @@ function DocumentsPane({
   onDragActiveChange: (active: boolean) => void
   onUpload: (files: File[]) => void
   onRefresh: () => void
-  onDelete: (identifier: string) => Promise<void>
+  onDelete: (doc: WikiDocument) => Promise<void>
 }) {
   const { t } = useTranslation(['kb', 'common'])
-  // Inline delete confirm: `confirmName` is the row awaiting confirmation;
-  // `deletingName` is the row whose remove request is in flight.
-  const [confirmName, setConfirmName] = useState<string | null>(null)
-  const [deletingName, setDeletingName] = useState<string | null>(null)
+  // Inline delete confirm: `confirmHash` is the row awaiting confirmation;
+  // `deletingHash` is the row whose remove request is in flight.
+  const [confirmHash, setConfirmHash] = useState<string | null>(null)
+  const [deletingHash, setDeletingHash] = useState<string | null>(null)
   // Document reader drawer. State lives HERE (not in the drawer, which unmounts
   // on close via Radix) so the per-hash cache and memoized body survive
   // open/close and re-opening is instant without re-parsing Markdown.
   const [openDoc, setOpenDoc] = useState<WikiDocument | null>(null)
+  const [listPage, setListPage] = useState(0)
+  const shown = pageOf(documents, listPage)
   const [docSource, setDocSource] = useState<DocumentSource | null>(null)
   const [docLoading, setDocLoading] = useState(false)
   const [docError, setDocError] = useState<string | null>(null)
@@ -1113,24 +1134,24 @@ function DocumentsPane({
   // Parse Markdown once per fetched source (stable cache ref → no re-parse).
   const readerBody = useMemo(
     () =>
-      docSource && docSource.content.trim() ? <MarkdownView source={docSource.content} /> : null,
-    [docSource],
+      docSource && docSource.content.trim() ? <MarkdownView kb={kb} source={docSource.content} /> : null,
+    [kb, docSource],
   )
   const readerEmpty = docSource != null && docSource.content.trim().length === 0
 
-  const handleDelete = async (name: string) => {
-    setDeletingName(name)
+  const handleDelete = async (doc: WikiDocument) => {
+    setDeletingHash(doc.hash)
     try {
-      await onDelete(name)
+      await onDelete(doc)
     } finally {
-      setDeletingName(null)
-      setConfirmName(null)
+      setDeletingHash(null)
+      setConfirmHash(null)
     }
   }
   return (
     <>
     <div className="h-full overflow-y-auto scroll-edge-top">
-      <div className="max-w-[1280px] mx-auto px-8 lg:px-12 py-6">
+      <div className="max-w-[1280px] mx-auto px-4 md:px-8 lg:px-12 py-6">
         <p className="text-[13px] text-muted-foreground">
           {t('kb:upload.note')}
         </p>
@@ -1197,12 +1218,15 @@ function DocumentsPane({
                     {f.status === 'failed' && f.message && (
                       <div className="text-[12px] text-red-600 dark:text-red-400 break-words">{uploadReason(t, f)}</div>
                     )}
+                    {f.status === 'added_partial' && (
+                      <div className="text-[12px] text-amber-700 dark:text-amber-400">{t('kb:docs.incompleteHint')}</div>
+                    )}
                     {f.status === 'skipped' && f.reason_code && (
                       <div className="text-[12px] text-muted-foreground break-words">{uploadReason(t, f)}</div>
                     )}
                   </div>
                   <span className="ml-auto text-[11.5px] text-muted-foreground shrink-0">
-                    {t(`kb:upload.fileStatus.${f.status}`)}
+                    {fileStatusText(t, f.status)}
                   </span>
                 </div>
               ))}
@@ -1231,7 +1255,7 @@ function DocumentsPane({
               {t('kb:docs.empty')}
             </div>
           )}
-          {documents.map((d, i) => (
+          {shown.slice.map((d, i) => (
             <div
               key={d.hash || d.name || i}
               className={cn(
@@ -1258,6 +1282,11 @@ function DocumentsPane({
                   <div className="text-[12px] text-muted-foreground mt-0.5">
                     {d.display_type}
                     {d.pages != null && <> · {t('kb:docs.pages', { count: d.pages })}</>}
+                    {d.status === 'partial' && (
+                      <span className="text-amber-700 dark:text-amber-400" title={t('kb:docs.incompleteHint')}>
+                        {' · '}{t('kb:docs.incomplete')}
+                      </span>
+                    )}
                   </div>
                 </div>
               </button>
@@ -1268,21 +1297,21 @@ function DocumentsPane({
                     {d.hash.slice(0, 8)}
                   </span>
                 )}
-                {d.name &&
-                  (confirmName === d.name ? (
+                {d.hash &&
+                  (confirmHash === d.hash ? (
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11.5px] text-muted-foreground">{t('kb:docs.delete.prompt')}</span>
                       <button
-                        onClick={() => handleDelete(d.name)}
-                        disabled={deletingName === d.name}
+                        onClick={() => handleDelete(d)}
+                        disabled={deletingHash === d.hash}
                         className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[12px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors disabled:opacity-60"
                       >
-                        {deletingName === d.name && <Loader2 className="w-3 h-3 animate-spin" />}
+                        {deletingHash === d.hash && <Loader2 className="w-3 h-3 animate-spin" />}
                         {t('kb:docs.delete.confirm')}
                       </button>
                       <button
-                        onClick={() => setConfirmName(null)}
-                        disabled={deletingName === d.name}
+                        onClick={() => setConfirmHash(null)}
+                        disabled={deletingHash === d.hash}
                         className="inline-flex items-center h-7 px-2 rounded-lg text-[12px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors disabled:opacity-60"
                       >
                         {t('kb:docs.delete.cancel')}
@@ -1290,7 +1319,7 @@ function DocumentsPane({
                     </div>
                   ) : (
                     <button
-                      onClick={() => setConfirmName(d.name)}
+                      onClick={() => setConfirmHash(d.hash)}
                       title={t('kb:docs.delete.action')}
                       aria-label={t('kb:docs.delete.action')}
                       className="grid h-7 w-7 place-items-center rounded-lg text-muted-foreground hover:bg-red-50 dark:hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 transition-colors"
@@ -1302,6 +1331,8 @@ function DocumentsPane({
             </div>
           ))}
         </div>
+
+        <Pager page={shown.page} count={shown.count} onPage={setListPage} className="mt-3" />
 
         {/* S3 binds on this page. Drive and OneDrive stay vote links until they ship. */}
         <h2 className="mt-8 text-[13.5px] font-semibold text-foreground">{t('kb:remote.heading')}</h2>
