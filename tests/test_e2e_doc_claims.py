@@ -31,7 +31,6 @@ _BLANKET_CLAIM = "every page and flow"
 # Every undriven flow the "## Not covered" section must name (matched
 # case-insensitively against the section text).
 _NOT_COVERED_KEYWORDS = (
-    "upload",
     "document delete",
     "kb delete",
     "recompile",
@@ -68,7 +67,7 @@ def test_not_covered_section_names_every_undriven_flow():
     section = _not_covered_section(_doc_text())
     assert section is not None, (
         "docs/e2e-functional.md has no '## Not covered' section. Add one naming "
-        "every flow no test drives: upload, document/KB/page delete, recompile, "
+        "every flow no test drives: document/KB/page delete, recompile, "
         "lint (Structure check), connector bind/sync/remove, credential save, "
         "page save, document source, watch stop and the chat slash-command "
         "artifacts (see #213)."
@@ -85,11 +84,12 @@ def test_not_covered_section_names_every_undriven_flow():
 def test_upload_gap_claim_matches_the_specs():
     specs = sorted(_E2E_DIR.glob("*.spec.ts"))
     assert specs, f"no Playwright specs found under {_E2E_DIR} — the check is vacuous"
-    driving = [p.name for p in specs if "setInputFiles" in p.read_text(encoding="utf-8")]
-    assert not driving, (
-        f"{driving} now drive an upload (setInputFiles), so the upload entry in "
-        "the '## Not covered' section of docs/e2e-functional.md is stale. Move "
-        "upload into '## What it asserts' in the same change."
+    driven = any("setInputFiles" in p.read_text(encoding="utf-8") for p in specs)
+    named_as_gap = "**upload**" in (_not_covered_section(_doc_text()) or "")
+    assert driven != named_as_gap, (
+        "docs/e2e-functional.md must name **upload** under '## Not covered' exactly "
+        "when no spec drives an upload (setInputFiles). Change the doc and the "
+        "specs together."
     )
 
 
