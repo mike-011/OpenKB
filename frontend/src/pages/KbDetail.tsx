@@ -6,11 +6,13 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { FileText, Link2, Loader2, Pencil, Upload, RefreshCw, Settings2, Trash2, Circle, CheckCircle2, CircleSlash2, XCircle, X, BookOpen } from 'lucide-react'
 import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
-import { streamUpload, removeDocument, type AddResult } from '@/api/maintenance'
+import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
+import { uploadReason } from '@/lib/uploadReason'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
+import ReplaceUploadDialog from '@/components/ReplaceUploadDialog'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
@@ -69,6 +71,7 @@ interface UploadFileState {
   name: string
   status: UploadStatus
   message?: string
+  reason_code?: string | null
 }
 
 /** One selected wiki page, derived from its `<type>/<name>` path. */
@@ -132,6 +135,8 @@ export default function KbDetail() {
   const [uploading, setUploading] = useState(false)
   const [uploadFiles, setUploadFiles] = useState<UploadFileState[]>([])
   const [dragActive, setDragActive] = useState(false)
+  // Chosen files that wait for the answer "replace or keep both".
+  const [conflict, setConflict] = useState<{ files: File[]; names: string[] } | null>(null)
   // Monotonic counter for per-row ids (React keys), and the AbortController for
   // the in-flight upload — aborted on unmount so navigating away mid-upload
   // cancels the request (mirrors the recompile/chat abort discipline).
@@ -238,7 +243,7 @@ export default function KbDetail() {
   )
 
   const doUpload = useCallback(
-    async (files: File[]) => {
+    async (files: File[], onConflict?: OnConflict) => {
       if (files.length === 0 || uploading) return
       setUploading(true)
       // Seed one row per selected file so the UI shows the full set immediately,
@@ -265,7 +270,7 @@ export default function KbDetail() {
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
-                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message }
+                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code }
                     : f,
                 ),
               )
@@ -276,6 +281,7 @@ export default function KbDetail() {
             }
           },
           controller.signal,
+          onConflict,
         )
         // A stream-level `error` frame, or a stream that ends WITHOUT a `final`
         // summary, must not leave rows spinning forever — settle any still-
@@ -301,7 +307,8 @@ export default function KbDetail() {
           if (res.added_count === 0 && res.failed_count > 0) {
             // Every file failed — surface the first failure's message so the
             // user learns WHY (e.g. compile error / missing LLM API key).
-            const reason = res.files.find((f) => f.status === 'failed')?.message
+            const failed = res.files.find((f) => f.status === 'failed')
+            const reason = failed && uploadReason(t, failed)
             toast.error(t('kb:upload.errorToast', { summary: line }) + (reason ? t('kb:upload.reasonSuffix', { reason }) : ''))
           } else if (res.failed_count > 0) {
             // Some added, some failed — not a clean success.
@@ -379,6 +386,14 @@ export default function KbDetail() {
     [id, refreshInventory, t],
   )
 
+  /** Upload the files, but ask first when one is named like a document. */
+  const requestUpload = (files: File[]) => {
+    const known = new Set(inv?.documents.map((d) => d.name))
+    const names = [...new Set(files.map((f) => f.name))].filter((name) => known.has(name))
+    if (names.length > 0) setConflict({ files, names })
+    else void doUpload(files)
+  }
+
   // Card selection handler: Index opens index.md, a type card auto-selects
   // its first page, Documents shows no reader.
   const selectSection = useCallback(
@@ -444,6 +459,14 @@ export default function KbDetail() {
             onSaved={onPageSaved}
           />
         ) : section === 'documents' ? (
+          <>
+          <ReplaceUploadDialog
+            names={conflict?.names ?? []}
+            onCancel={() => setConflict(null)}
+            onChoose={(choice) => {
+              if (conflict) void doUpload(conflict.files, choice)
+            }}
+          />
           <DocumentsPane
             kb={id}
             documents={documents}
@@ -453,10 +476,11 @@ export default function KbDetail() {
             dragActive={dragActive}
             fileInputRef={fileInputRef}
             onDragActiveChange={setDragActive}
-            onUpload={doUpload}
+            onUpload={requestUpload}
             onRefresh={refreshInventory}
             onDelete={onDeleteDocument}
           />
+          </>
         ) : (
           <div className="h-full flex">
             <div className="w-[300px] shrink-0 border-r border-[hsl(var(--glass-border))] glass-2 flex flex-col min-h-0">
@@ -1163,7 +1187,12 @@ function DocumentsPane({
                   className="rounded-xl border border-[hsl(var(--glass-border))] glass-2 px-3 py-2 flex items-center gap-2.5"
                 >
                   <UploadStatusIcon status={f.status} />
-                  <span className="text-[13px] text-foreground truncate">{f.name}</span>
+                  <div className="min-w-0">
+                    <div className="text-[13px] text-foreground truncate">{f.name}</div>
+                    {f.status === 'failed' && f.message && (
+                      <div className="text-[12px] text-red-600 dark:text-red-400 break-words">{uploadReason(t, f)}</div>
+                    )}
+                  </div>
                   <span className="ml-auto text-[11.5px] text-muted-foreground shrink-0">
                     {t(`kb:upload.fileStatus.${f.status}`)}
                   </span>

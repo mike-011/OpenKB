@@ -33,7 +33,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.
 - **KB core:** `mutation.py` — crash-safe, serial KB mutations; `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers.
 - **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
-- **Watch:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API.
+- **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
 - **Sources:** `source_cmd.py` — `openkb source` bindings & sync (S3, Google Drive, OneDrive).
 - **connectors/ (remote backends):** `connectors/s3.py`, `connectors/gdrive.py`, `connectors/onedrive.py` — list & download; `connectors/backend.py` — shared backend interface; `connectors/oauth.py` — loopback OAuth sign-in; `connectors/credentials.py` — credential resolution.
 - **connectors/ (binding plumbing):** `connectors/model.py` — binding records & object identities; `connectors/store.py` — `connectors` list in `.openkb/config.yaml`; `connectors/state.py` — derived sync status (`.openkb/connector-state.json`); `connectors/sync.py` — sync bindings through `add_single_file`.
@@ -43,6 +43,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **agent/ (support):** `agent/tools.py` — shared wiki read/write tool functions used by query/linter (and by chat indirectly via `query.build_chat_agent`); `agent/skills.py`/`agent/skill_runner.py` — skill discovery & generic runner; `agent/ollama_adapter.py` — resilient Ollama wrapper (tool-call issues); `agent/_markdown.py` — terminal markdown rendering.
 - **skill/ — Skill Factory:** `skill/creator.py` — skill-create agent; `skill/generator.py` — shared `<kb>/output/<type>/` artifact generator; `skill/evaluator.py` — quality evaluation for compiled skills; `skill/validator.py` — deterministic structural validation; `skill/tools.py` — path-scoped IO tools for the agent; `skill/workspace.py` — iteration history & rollback; `skill/marketplace.py` — Claude Code plugin marketplace manifest.
 - **deck/, templates/, prompts/:** `deck/creator.py` — CLI/Generator wrapper around deck skills; `deck/validator.py` — deck structural validation; `templates/`, `prompts/` — template and prompt assets.
+- `add_failure.py` — why an add failed, as a text that is safe to show to a web user.
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
 ## Hard invariants

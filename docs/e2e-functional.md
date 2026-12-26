@@ -45,6 +45,13 @@ test drives yet are named under "Not covered". Source:
   vocabulary chips, KB root), Data sources (honest "connect from a KB" note +
   three connector cards that are real links/buttons), About (version train,
   `build: <stamp> · <channel>` on its own line, fork credit, thanks list).
+- **Uploading a file** — in its own file, `frontend/e2e/upload-conflict.spec.ts`:
+  a file named like a document asks "Replace" or "Keep both" first and sends
+  the answer, Cancel sends nothing, a new name is sent without a question.
+  `mockApi` parses `request.postDataJSON()` unconditionally and cannot read a
+  multipart body, so the spec mocks `POST /api/v1/add` itself.
+  `frontend/e2e/upload-fail-reason.spec.ts` (#665): a file that was not added
+  shows why next to its name, in English and in Russian.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 
@@ -54,7 +61,6 @@ No test drives these flows yet — all of them are mockable through this
 harness; they are simply never clicked or submitted. Grep signature in
 parentheses against `frontend/e2e/`:
 
-- **upload** (`POST /api/v1/add`) — no `setInputFiles` in any spec.
 - **document delete** (`POST /api/v1/remove`) and **page delete**
   (`POST /api/v1/page/delete`) — the Delete buttons are only counted.
 - **KB delete execution** (`POST /api/v1/kb/delete`) — "Delete this knowledge
@@ -73,9 +79,7 @@ parentheses against `frontend/e2e/`:
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
   `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
 
-Harness gaps to close before these can be added: `mockApi` parses
-`request.postDataJSON()` unconditionally (a multipart `POST /api/v1/add`
-throws before any route matches) and has no route for `POST /api/v1/kb/delete`,
+Harness gaps to close before these can be added: `mockApi` has no route for `POST /api/v1/kb/delete`,
 `POST /api/v1/recompile` or the `/api/v1/connectors*` endpoints — those fall
 through to the JSON 404. The other endpoints above are modeled already and
 need only new tests.

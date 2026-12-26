@@ -7,7 +7,13 @@ export interface AddFileItem {
   saved_path: string | null
   status: string
   message: string
+  /** Why the file failed; texts in `kb:upload.failReason`. */
+  reason_code?: string | null
 }
+
+/** What to do with a file named like a document: make it the new version of
+ *  that document, or add it as another one (the backend default). */
+export type OnConflict = "keep_both" | "replace"
 
 /** `/api/v1/add` JSON response (`AddResponse`). */
 export interface AddResult {
@@ -79,10 +85,12 @@ export async function streamUpload(
   files: File[],
   onEvent: (ev: UploadEvent) => void,
   signal?: AbortSignal,
+  onConflict: OnConflict = "keep_both",
 ): Promise<void> {
   const form = new FormData()
   form.append("kb", kb)
   form.append("stream", "true")
+  form.append("on_conflict", onConflict)
   files.forEach((f) => form.append("files", f))
   const token = getToken()
   const res = await fetch(getApiBase().replace(/\/$/, "") + "/api/v1/add", {
