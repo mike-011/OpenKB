@@ -11,6 +11,7 @@ import click
 from openkb.add_failure import note_failure
 from openkb.locks import kb_ingest_lock_held
 from openkb.mutation import MutationSnapshot, snapshot_paths
+from openkb.removed_text import sync_search_index
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,8 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
         # Interrupt (KeyboardInterrupt / SystemExit): best-effort rollback for
         # its side-effects only. Do NOT raise DirtyRollbackError — propagate the
         # interrupt so the user's abort is honored. Any retained journal or
-        # orphaned staging is recovered next run by the drain + reaper.
+        # orphaned staging is recovered next run by the drain, which also
+        # removes leftover staging folders (``remove_stale_staging``).
         _rollback_snapshot(plan, snapshot)
         raise
     finally:
@@ -129,6 +131,7 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
             hook()
         except Exception as exc:
             logger.warning("Post-commit hook failed for %s: %s", plan.operation, exc)
+    sync_search_index(kb_dir)  # the pages of an older version leave the index
 
     cleanup_error = snapshot.discard_best_effort()
     if cleanup_error is not None:
