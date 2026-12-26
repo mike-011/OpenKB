@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react"
 import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { ApiError, apiFetch } from "@/api/client"
 import { uploadReason } from "@/lib/uploadReason"
+import { ApiError, apiFetch } from "@/api/client"
 
 /**
  * Remote document-source connectors.
