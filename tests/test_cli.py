@@ -677,3 +677,19 @@ class TestVerboseLogging:
         assert result.exit_code == 0, result.output
         self._probe("probe-add-quiet-42")
         assert "probe-add-quiet-42" not in caplog.text
+
+
+def test_init_follows_kb_dir(tmp_path, monkeypatch):
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    monkeypatch.chdir(here)
+    with patch("openkb.cli.register_kb") as register:
+        result = CliRunner().invoke(cli, ["--kb-dir", str(there), "init"], input="key\n")
+    assert result.exit_code == 0, result.output
+    assert list(here.iterdir()) == []
+    assert (there / ".openkb/config.yaml").is_file()
+    assert (there / "wiki/index.md").is_file()
+    assert (there / ".env").read_text(encoding="utf-8") == "LLM_API_KEY=key\n"
+    assert ".env" in (there / ".gitignore").read_text(encoding="utf-8")
+    register.assert_called_once_with(there)
