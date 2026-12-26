@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import html
 import logging
 import re
 import shutil
@@ -285,10 +284,12 @@ def _label_key(label: str) -> str:
 
 def _tag_link_parts(tag: str) -> tuple[str, str, str]:
     """The ``src`` of an ``img`` tag, and its alt and title as a link writes them."""
+    from html import unescape
+
     values: dict[str, str] = {}
     for match in _ATTR_RE.finditer(tag, len("<img")):
         value = match["double"] or match["single"] or match["plain"] or ""
-        values.setdefault(match["name"].lower(), html.unescape(value))
+        values.setdefault(match["name"].lower(), unescape(value))
     alt, title = (" ".join(values.get(name, "").split()) for name in ("alt", "title"))
     alt = alt.replace("\\", "\\\\").replace("[", "(").replace("]", ")")
     title = title.replace("\\", "\\\\").replace('"', '\\"')
