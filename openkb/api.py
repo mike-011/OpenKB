@@ -32,6 +32,7 @@ from openkb.agent.query import build_run_config_from_bundle, run_query
 from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
+from openkb.api_deck_skill import _stream_deck, _stream_skill
 from openkb.api_documents_router import documents_router
 from openkb.api_errors import init_refusal, relative_path, server_error
 from openkb.api_graph import graph_router
@@ -50,11 +51,9 @@ from openkb.api_helpers import (
     _save_query_answer,
     _stream_add_uploads,
     _stream_chat,
-    _stream_deck,
     _stream_query,
     _stream_recompile,
     _stream_remove,
-    _stream_skill,
     _stream_watch_events,
     _write_add_uploads,
     require_bearer_token,
