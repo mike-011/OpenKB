@@ -32,6 +32,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and `endpoint_url` in the AWS config file no
   longer send an Amazon S3 binding to another server, where an empty bucket of the same name
   removed its documents. To read another server, bind it with `--endpoint-url` (#743).
+- The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
+  `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
+  (#749).
 
 ## [0.6.0-rc1] — 2026-12-23
 

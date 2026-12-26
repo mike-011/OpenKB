@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import socket
+
 import pytest
 import yaml
 from click.testing import CliRunner
@@ -22,8 +25,6 @@ pytest.importorskip("boto3")
 
 @pytest.fixture(autouse=True)
 def _clean_environment(monkeypatch):
-    import os
-
     for name in list(os.environ):
         if name.startswith(("AWS_", "OPENKB_S3_")) or name.lower().endswith("_proxy"):
             monkeypatch.delenv(name)
@@ -237,3 +238,122 @@ def test_a_server_in_the_aws_settings_cannot_empty_an_amazon_binding(
     assert len(documents(kb)) == 2
     assert empty.requests == []
     assert hosts and all("amazonaws.com/" in url for url in hosts)
+
+
+# --- #749: link-local addresses in every spelling ----------------------------
+
+LINK_LOCAL = [
+    "http://2852039166",
+    "http://0xa9fea9fe",
+    "http://0xA9.0xFE.0xA9.0xFE",
+    "http://0251.0376.0251.0376",
+    "http://169.254.43518",
+    "http://169.254.169.254.:80",  # lan-pool-exempt: cloud metadata address, refused on purpose
+    "http://\uff11\uff16\uff19.254.169.254",
+    "http://[::ffff:169.254.169.254]",  # lan-pool-exempt: the same address, refused on purpose
+    "http://[fe80::1%25eth0]:9000",
+]
+
+
+@pytest.mark.parametrize("endpoint", LINK_LOCAL)
+def test_every_spelling_of_a_link_local_address_is_refused(tmp_path, monkeypatch, endpoint):
+    kb = make_kb(tmp_path)
+    added = _cli_add(kb, "--name", "n", "--bucket", "docs", "--endpoint-url", endpoint)
+    assert added.exit_code == 1
+    assert "link-local" in added.output
+    answer = _rest(
+        monkeypatch, kb, "/api/v1/connectors", name="n", bucket="docs", endpoint_url=endpoint
+    )
+    assert answer.status_code == 400
+    assert "link-local" in answer.json()["detail"]
+    assert load_bindings(kb) == []
+
+
+@pytest.fixture
+def names(monkeypatch):
+    """A resolver for tests: name -> one answer per lookup, the last one repeats."""
+    table: dict[str, list[list[str]]] = {}
+    lookups: list[str] = []
+    real = socket.getaddrinfo
+
+    def fake(host, port, *args, **kwargs):
+        answers = table.get(host)
+        if answers is None:
+            return real(host, port, *args, **kwargs)
+        lookups.append(host)
+        found = answers.pop(0) if len(answers) > 1 else answers[0]
+        return [
+            (
+                socket.AF_INET6 if ":" in address else socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (address, port, 0, 0) if ":" in address else (address, port),
+            )
+            for address in found
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+    return table, lookups
+
+
+METADATA = "169.254.169.254"  # lan-pool-exempt: cloud metadata address, refused on purpose
+
+
+def test_a_name_that_resolves_to_a_link_local_address_is_never_connected(
+    tmp_path, names, monkeypatch
+):
+    table, _ = names
+    table["metadata.noname099.xyz"] = [[METADATA, "fe80::1"]]
+    kb = make_kb(tmp_path)
+    upsert_binding(kb, _binding("n", "http://metadata.noname099.xyz"))
+    connected: list[object] = []
+    monkeypatch.setattr(socket.socket, "connect", lambda self, address: connected.append(address))
+    (report,) = _sync(kb)
+    assert report.ok is False
+    assert "link-local" in (report.error or "")
+    assert connected == []
+
+
+def test_the_connection_goes_to_the_address_that_was_checked(tmp_path, names, server):
+    """A second answer of the name server cannot move the connection."""
+    table, lookups = names
+    table["s3.noname099.xyz"] = [["fe80::1", "127.0.0.1"], [METADATA]]
+    one = server({"a.md": b"text"})
+    backend = S3Backend(
+        _binding("n", f"http://s3.noname099.xyz:{one.port}"), "AKIA_TEST", "secret-test"
+    )
+    assert [item.name for item in backend.list_objects()] == ["a.md"]
+    assert lookups == ["s3.noname099.xyz"]
+
+
+def test_the_next_address_is_tried_when_one_is_dead(names, server):
+    table, _ = names
+    one = server({"a.md": b"text"})
+    table["s3.noname099.xyz"] = [["::1", "127.0.0.1"]]  # the server listens on IPv4 only
+    backend = S3Backend(
+        _binding("n", f"http://s3.noname099.xyz:{one.port}"), "AKIA_TEST", "secret-test"
+    )
+    assert len(backend.list_objects()) == 1
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "127.1", "2130706433"])
+def test_a_local_server_still_syncs(tmp_path, server, host):
+    one = server({"a.md": b"text"})
+    kb = make_kb(tmp_path)
+    upsert_binding(kb, _binding("n", f"http://{host}:{one.port}"))
+    (report,) = _sync(kb)
+    assert (report.ok, report.added) == (True, 1)
+
+
+def test_an_unknown_name_is_a_connection_error(monkeypatch):
+    from botocore.exceptions import EndpointConnectionError
+
+    def unknown(*args, **kwargs):
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
+    client = S3Backend(_binding("n", R2), "AKIA_TEST", "secret-test")._s3()
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    with pytest.raises(EndpointConnectionError):
+        client.list_objects_v2(Bucket="docs")

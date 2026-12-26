@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+
+from openkb.connectors.endpoint_address import is_link_local, literal_address
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
@@ -93,13 +94,6 @@ def validate_binding_name(name: str) -> str:
     return cleaned
 
 
-def _is_link_local(host: str) -> bool:
-    try:
-        return ipaddress.ip_address(host).is_link_local
-    except ValueError:
-        return False
-
-
 def parse_s3_endpoint(endpoint_url: str) -> str:
     """Validate an S3-compatible endpoint. Returns it normalized, or ``""`` for AWS.
 
@@ -133,7 +127,8 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
     host = parts.hostname or ""
     if not host:
         raise ValueError("S3 endpoint URL has no host." + hint)
-    if _is_link_local(host):
+    address = literal_address(host)
+    if address is not None and is_link_local(address):
         # 169.254.169.254 and its kind answer cloud metadata, never S3; over
         # REST such an endpoint would let a client probe the server's network.
         raise ValueError("S3 endpoint URL must not be a link-local address." + hint)

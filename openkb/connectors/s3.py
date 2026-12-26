@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
+from openkb.connectors.endpoint_address import connect_to_checked_addresses
 from openkb.connectors.model import S3Binding, s3_object_identity
 
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
@@ -71,6 +72,10 @@ def _raise_translated(exc: Exception) -> None:
             raise TransientError(f"S3 transient error ({code or status})") from exc
         raise ProviderError(f"S3 error ({code or status})") from exc
     if isinstance(exc, BotoCoreError):
+        # botocore wraps an error of our own connection class.
+        inner = getattr(exc, "kwargs", {}).get("error")
+        if isinstance(inner, ProviderError):
+            raise inner from exc
         name = type(exc).__name__
         if "Timeout" in name or "Connection" in name:
             raise TransientError(f"S3 transient error ({name})") from exc
@@ -119,12 +124,15 @@ class S3Backend:
         if self._client is not None:
             return self._client
         boto3 = _load_boto3()
-        return boto3.client(
+        client = boto3.client(
             "s3",
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
             **client_kwargs(self._binding),
         )
+        if self._binding.endpoint_url:
+            connect_to_checked_addresses(client)
+        return client
 
     def list_objects(self) -> list[RemoteObject]:
         client = self._s3()
