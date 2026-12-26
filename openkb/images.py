@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import logging
 import re
 import shutil
@@ -24,9 +25,26 @@ _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
     r"|(?<!`)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 )
-# Matches code, ![alt](data:...) and the definition ``[label]: <data:...>``.
+# An HTML attribute. A quoted value stops at the next "<img", so that many tags that are
+# not closed cannot make the search slow.
+_ATTR = (
+    r"(?P<name>[^\s/\"'<>=]++)(?:\s*=\s*(?:"
+    r"\"(?P<double>[^\"<]*(?:<(?!img)[^\"<]*)*)\""
+    r"|'(?P<single>[^'<]*(?:<(?!img)[^'<]*)*)'"
+    r"|(?P<plain>[^\s\"'<>`]++)))?"
+)
+_ATTR_RE = re.compile(_ATTR, re.IGNORECASE)
+# A whole <img ...> tag. It may be split over lines. The possessive "++" and "*+"
+# keep a broken tag from making the search slow.
+_IMG_TAG = (
+    r"""<img(?=[\s/])(?:(?:[\s/]+|(?<=["']))""" + re.sub(r"\?P<\w+>", "?:", _ATTR) + r")*+[\s/]*>"
+)
+# The ``src`` of a tag that holds an embedded picture.
+_DATA_URI_RE = re.compile(_DATA_HEAD.format("type") + "(?P<data>.*)", re.IGNORECASE | re.DOTALL)
+# Matches code, ![alt](data:...), <img src="data:..."> and ``[label]: <data:...>``.
 _BASE64_RE = re.compile(
     _CODE
+    + rf"|(?P<img>{_IMG_TAG})"
     + r"|!\[(?P<alt>[^\]]*)\]\(\s*(?P<open><)?"
     + _DATA_HEAD.format("type")
     + f"(?P<data>{_DATA_WRAPPED})"
@@ -262,11 +280,24 @@ def _label_key(label: str) -> str:
     return " ".join(label.split()).casefold()
 
 
+def _tag_link_parts(tag: str) -> tuple[str, str, str]:
+    """The ``src`` of an ``img`` tag, and its alt and title as a link writes them."""
+    values: dict[str, str] = {}
+    for match in _ATTR_RE.finditer(tag, len("<img")):
+        value = match["double"] or match["single"] or match["plain"] or ""
+        values.setdefault(match["name"].lower(), html.unescape(value))
+    alt, title = (" ".join(values.get(name, "").split()) for name in ("alt", "title"))
+    alt = alt.replace("\\", "\\\\").replace("[", "(").replace("]", ")")
+    title = title.replace("\\", "\\\\").replace('"', '\\"')
+    return values.get("src", "").strip(), alt, f' "{title}"' if title else ""
+
+
 def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str:
     """Decode base64-embedded images, save to disk, and rewrite markdown links.
 
-    Handles ``![alt](data:image/...;base64,DATA)`` and the reference definition
-    ``[label]: <data:image/...;base64,DATA>``. Code is left as it is.
+    Handles ``![alt](data:image/...;base64,DATA)``, the reference definition
+    ``[label]: <data:image/...;base64,DATA>`` and ``<img src="data:...">``,
+    which becomes a ``![alt](...)`` link. Code is left as it is.
 
     - Decode base64 bytes → save to ``images_dir/img_NNN.ext``
     - Point the link or definition to ``images/{doc_name}/img_NNN.ext``
@@ -280,13 +311,21 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
         if match["code"] is not None:
             return match[0]
         label = match["label"]
-        mime = (match["type"] or match["atype"] or match["btype"]).lower()
-        data = match["data"] or match["adata"] or match["bdata"] or ""
+        if match["img"] is None:
+            alt, title = match["alt"], match["title"] or ""
+            mime = (match["type"] or match["atype"] or match["btype"]).lower()
+            data = match["data"] or match["adata"] or match["bdata"] or ""
+        else:
+            src, alt, title = _tag_link_parts(match["img"])
+            uri = _DATA_URI_RE.fullmatch(src)
+            if uri is None:
+                return match[0]
+            mime, data = uri["type"].lower(), uri["data"]
         image_bytes = _decode_picture(data)
         if image_bytes is None:
             logger.warning(
                 "Failed to decode base64 image (%r, type %r); removed from the text.",
-                match["alt"] if label is None else label,
+                alt if label is None else label,
                 mime,
             )
             if label is not None:
@@ -299,8 +338,7 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
         (images_dir / filename).write_bytes(image_bytes)
 
         if label is None:
-            title = match["title"] or ""
-            return md_image_ref(match["alt"], doc_name, filename)[:-1] + f"{title})"
+            return md_image_ref(alt, doc_name, filename)[:-1] + f"{title})"
         link = f"images/{doc_name}/{filename}"
         return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
