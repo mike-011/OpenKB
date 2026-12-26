@@ -36,7 +36,7 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 ```
 
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
-  .txt .csv` (plus URLs).
+  .txt .csv .sh .bat .cmd` (plus URLs).
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
