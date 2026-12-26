@@ -4005,8 +4005,11 @@ def skill_validate(ctx, name, strict):
         return
 
     if name:
-        target = skill_dir(kb_dir, name)
-        if not target.is_dir():
+        try:
+            target = skill_dir(kb_dir, name)
+        except ValueError:
+            target = None
+        if target is None or not target.is_dir():
             click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
             ctx.exit(1)
         targets = [target]

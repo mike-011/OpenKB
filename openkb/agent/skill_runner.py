@@ -39,6 +39,7 @@ from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.agent.skills import _parse_frontmatter, scan_local_skills
 from openkb.agent.tools import read_kb_file, write_kb_file
 from openkb.config import LlmCredentialBundle, resolve_effective_config
+from openkb.skill import path_inside
 
 MAX_TURNS = 80
 MAX_TURNS_WITH_CRITIQUE = 120
@@ -144,7 +145,10 @@ async def run_skill(
     template = od_meta.get("output_path_template")
     if isinstance(template, str) and slug:
         rel = template.replace("{slug}", slug)
-        output_path = (kb_dir / rel).resolve()
+        try:
+            output_path = path_inside(kb_dir, rel).resolve()
+        except ValueError as exc:
+            raise RuntimeError(f"Skill {skill_name!r} has a wrong output path: {exc}") from exc
         intent = (
             f"Output file (write the artifact here, full file in one "
             f"write_file call): {rel}\n\n{intent}"
