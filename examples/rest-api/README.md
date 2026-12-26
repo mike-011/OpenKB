@@ -526,6 +526,12 @@ Response (`RecompileResponse`, `200`): `status` (`done`), `total`, `recompiled`,
 Start/stop/inspect a filesystem watcher that auto-compiles files dropped into
 `raw/` (same as `openkb watch`), plus an SSE feed of watcher events.
 
+A start also looks through `raw/` and adds the files that are new, for example
+files copied while watching was off. A file whose content was already added is
+left alone, also under another name. A changed file updates its document. A file
+kept with `remove --keep-raw` is no longer in the list of documents, so the next
+start adds it again.
+
 ```http
 POST /api/v1/watch/start
 POST /api/v1/watch/stop
