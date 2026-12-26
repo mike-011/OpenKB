@@ -158,6 +158,26 @@ def get_pdf_page_count(path: Path) -> int:
         return doc.page_count
 
 
+# Picture links without a description: ``![](...)``, and ``![image](...)`` as
+# ``convert_pdf_with_images`` writes them.
+_BARE_IMAGE_LINK_RE = re.compile(r"!\[(?:image)?\]\([^)]*\)")
+
+
+def _require_text(markdown: str, src: Path) -> None:
+    """Raise ``ValueError`` when *markdown* has no letter or digit outside picture links.
+
+    Without text the model has nothing to summarise and makes something up (#554).
+    """
+    if re.search(r"\w", _BARE_IMAGE_LINK_RE.sub("", markdown)):
+        return
+    if src.suffix.lower() == ".pdf":
+        raise ValueError(
+            f"{src.name} has no text. It is probably a scan: "
+            "run text recognition (OCR) on it first, then add the result."
+        )
+    raise ValueError(f"{src.name} has no text, so there is nothing to add.")
+
+
 def convert_document(
     src: Path,
     kb_dir: Path,
@@ -166,6 +186,8 @@ def convert_document(
     identity: str | None = None,
 ) -> ConvertResult:
     """Convert a document and integrate it into the knowledge base.
+
+    Raises ``ValueError`` when the converted document has no text (#554).
 
     Steps:
     1. Hash-check — skip if already known.
@@ -265,6 +287,7 @@ def convert_document(
             markdown = result.text_content
             markdown = extract_base64_images(markdown, doc_name, images_dir)
 
+        _require_text(markdown, src)
         dest_md = sources_dir / f"{doc_name}.md"
         atomic_write_text(dest_md, markdown)
 

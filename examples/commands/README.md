@@ -41,6 +41,8 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   run through a main-content extractor (trafilatura) and ingested as Markdown.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
   [`pageindex-cloud/`](../pageindex-cloud/).
+- **Documents without text** are not added: an empty file, or a short PDF that is
+  only pictures of pages (a scan). Run text recognition (OCR) on a scan first.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
