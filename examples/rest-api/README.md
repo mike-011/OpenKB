@@ -599,4 +599,11 @@ watching stops is finished in the background; `active` is already `false`.
 stop after this many seconds). Stream events: `start`, the watcher's own events
 (e.g. `added`, `updated`, `failed`, `final`), `error`, `done`.
 
+While watching runs, a file that is renamed inside `raw/` is added under its new
+name, so a tool that writes a temporary name first works. The files of a folder
+that is moved into `raw/` or renamed there are added too. A move out of `raw/`
+adds nothing and removes nothing from the wiki. Hidden files and files in hidden
+folders are skipped, at the start and while watching; they are added once they
+get a visible name or place.
+
 The full OpenAPI schema is at [`/openapi.json`](http://127.0.0.1:7566/openapi.json) — importable into Postman or any OpenAPI-compatible client.

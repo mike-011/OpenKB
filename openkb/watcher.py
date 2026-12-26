@@ -17,6 +17,20 @@ from openkb.locks import kb_read_lock
 from openkb.state import HashRegistry
 
 
+def _is_hidden(path: Path, raw_dir: Path | None) -> bool:
+    """A hidden file, or a file in a hidden folder of *raw_dir* (#739).
+
+    Download and sync tools keep unfinished files there. The folders above
+    *raw_dir* do not count: the default place of a knowledge base is hidden.
+    """
+    if raw_dir is not None:
+        # Some systems report events under the resolved path of the folder.
+        for root in (raw_dir, raw_dir.resolve()):
+            if path.is_relative_to(root):
+                return any(part.startswith(".") for part in path.relative_to(root).parts)
+    return path.name.startswith(".")
+
+
 def _files_in(raw_dir: Path) -> set[str]:
     """Supported files that are in *raw_dir* now, without hidden files and folders."""
     from openkb.cli import SUPPORTED_EXTENSIONS
@@ -25,7 +39,7 @@ def _files_in(raw_dir: Path) -> set[str]:
         str(path)
         for path in raw_dir.rglob("*")
         if path.suffix.lower() in SUPPORTED_EXTENSIONS
-        and not any(part.startswith(".") for part in path.relative_to(raw_dir).parts)
+        and not _is_hidden(path, raw_dir)
         and path.is_file()
     }
 
@@ -59,19 +73,25 @@ class DebouncedHandler(FileSystemEventHandler):
 
     Collects file creation, modification and rename events and waits *debounce_seconds*
     after the last event before calling *callback* with all pending paths.
-    Directories and dotfiles (hidden files) are ignored.
+    Directories, hidden files and files in hidden folders are ignored.
 
     Args:
         callback: Called with a sorted list of path strings when the debounce
             timer fires.
         debounce_seconds: How long to wait after the last event before
             flushing. Defaults to 2.0 seconds.
+        raw_dir: The watched folder. Without it only the name of a file decides
+            whether it is hidden.
     """
 
     def __init__(
-        self, callback: Callable[[list[str]], None], debounce_seconds: float = 2.0
+        self,
+        callback: Callable[[list[str]], None],
+        debounce_seconds: float = 2.0,
+        raw_dir: Path | None = None,
     ) -> None:
         super().__init__()
+        self._raw_dir = raw_dir
         self._callback = callback
         self._debounce_seconds = debounce_seconds
         self._pending: set[str] = set()
@@ -125,8 +145,7 @@ class DebouncedHandler(FileSystemEventHandler):
             self._add(Path(event.src_path))
 
     def _add(self, path: Path) -> None:
-        # Ignore hidden/dotfiles
-        if path.name.startswith("."):
+        if _is_hidden(path, self._raw_dir):
             return
         with self._lock:
             self._pending.add(str(path))
@@ -196,7 +215,7 @@ def start_watch(
     Returns:
         The started watchdog Observer.
     """
-    handler = DebouncedHandler(callback, debounce_seconds=debounce)
+    handler = DebouncedHandler(callback, debounce_seconds=debounce, raw_dir=raw_dir)
     observer = Observer()
     observer.schedule(handler, str(raw_dir), recursive=True)
     observer.start()
