@@ -48,12 +48,7 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
-from openkb.add_failure import (
-    failure_code,
-    failure_message,
-    forget_failure,
-    note_failure,
-)
+from openkb.add_failure import failure_code, failure_message, forget_failure, note_failure
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
