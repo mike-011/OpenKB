@@ -68,6 +68,12 @@ endpoint — fail that provider's row while the other providers still run.
 `--non-interactive` turns any need for browser sign-in into a provider
 failure instead of opening a browser.
 
+A provider error keeps its own fixed text in the report. Any other error
+(a failed compile, a file the server could not read) is logged in full, and
+the report row, the saved status and the REST answer get a fixed reason
+such as `Sync of notes.pdf failed: see server logs` — never a server path
+or a raw library message.
+
 ## Access tokens
 
 An access token is not assumed to last a whole run. On HTTP 401 the backend

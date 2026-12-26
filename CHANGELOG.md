@@ -22,6 +22,8 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   or short bucket; the binding fails and no synced document is removed (#526).
 - An S3 endpoint URL with credentials in it is refused before it is parsed, so no part of
   a secret key appears in the error on the command line or in the REST answer (#526).
+- The `error` of a sync report — command line, saved status and REST answer — no longer
+  carries raw exception text or a server path; the full error goes to the log (#526, #703).
 
 ## [0.6.0-rc1] — 2026-12-23
 
