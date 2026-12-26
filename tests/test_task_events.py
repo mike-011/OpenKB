@@ -821,6 +821,23 @@ def test_deliver_messages_saves_progress_per_message_and_stops_on_failure():
     assert saved == [{"n": 1}]  # only delivered messages are recorded
 
 
+def test_deliver_messages_pauses_between_messages_only():
+    steps = [{"key": k, "text": k, "state": {"k": k}} for k in ("a", "b", "c")]
+    events: list[str] = []
+    te.deliver_messages(
+        steps,
+        lambda text: events.append("send " + text),
+        lambda state: None,
+        lambda: events.append("pause"),
+    )
+    assert events == ["send a", "pause", "send b", "pause", "send c"]
+
+
+def test_send_pace_stays_below_the_telegram_group_limit():
+    # About 20 messages a minute in a group: 3 s apart stays below it (#419).
+    assert te.SEND_PACE_SECONDS >= 3.0
+
+
 def test_deliver_messages_without_steps_saves_nothing():
     saved: list[dict] = []
     te.deliver_messages([], lambda text: None, saved.append)
