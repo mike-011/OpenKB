@@ -22,18 +22,20 @@ async def close_clients_of_this_loop() -> None:
 
     ``litellm.close_litellm_async_clients()`` closes those of all loops, also
     the ones that serve a chat in another thread right now. LiteLLM has no call
-    for one loop, but the key of a client made in a loop ends with the id of that
-    loop. The few made while LiteLLM was imported go by the loop of their session.
+    for one loop, but the key of a client made in a loop ends with a mark of that
+    loop. The cache is asked for the mark: its form differs between versions.
+    The few made while LiteLLM was imported go by the loop of their session.
     """
     loop = asyncio.get_running_loop()
     cache = litellm.in_memory_llm_clients_cache
+    suffix = cache.update_cache_key_with_event_loop("")  # not empty inside a loop
     clients = []
     for key, client in list(cache.cache_dict.items()):
         close = getattr(client, "aclose", None) or getattr(client, "close", None)
         if not inspect.iscoroutinefunction(close):
             continue
-        if str(key).endswith(f"-{id(loop)}"):
-            # Forgotten too: a later loop can get the same id and must not find it.
+        if str(key).endswith(suffix):
+            # Forgotten too: a later loop can get the same mark and must not find it.
             cache.cache_dict.pop(key, None)
             cache.ttl_dict.pop(key, None)
             clients.append(close)
