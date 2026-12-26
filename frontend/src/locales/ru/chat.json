@@ -18,6 +18,7 @@
   },
   "step": { "read": "Прочитано: <0>{{path}}</0>" },
   "requestError": "Запрос не выполнен: {{error}}",
+  "unfinished": { "stopped": "Остановлено. Ответ неполный.", "failed": "Ошибка. Ответ неполный." },
   "savedTo": "Сохранено в {{path}}",
   "usage": {
     "deck": "Использование: /deck <название> <назначение>, например “retrieval-intro introduce vectorless retrieval to engineers”",

@@ -43,6 +43,8 @@ missing asset URL (a final path segment with a file extension) returns `404`
 and `/api` paths never resolve to the shell — a broken build or a missing
 endpoint surfaces as an error, not an HTML 200.
 
+In OpenKB CE, **Recompile all** asks first and names the number of documents. A recompile and an upload go on when you close the settings panel or open another page, and their progress is there when you come back. A reload or a closed tab loses the progress and stops the recompile, so the browser asks first.
+
 
 ## REST API
 
@@ -349,6 +351,10 @@ one request), `limit` (what fits) and `context_length`. It is not a failure. Wit
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
 
+A file of a type that cannot be added is `skipped` with the reason `unsupported`;
+the other files of the request are added. A request with only such files answers
+`400`.
+
 Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
 skill) are relative to the knowledge base. An error of the server answers with a
 fixed text such as `Query failed: see server logs`, or one of the reasons above;
@@ -398,6 +404,12 @@ continue), `answer`, `turn_count` (total turns in the session). Stream events:
 `start` (includes `session_id`), `delta`, `tool_call`, `reset`, `final`, `error`,
 `done`.
 
+A turn is saved also when the client closes the stream or the turn fails (with
+`stream: false` too), with the question and the part of the answer that was there. The last
+step of its `assistant_traces` entry is then `{"kind": "stopped"}` or
+`{"kind": "failed"}`. So the `session_id` of `start` can be used for the next
+message at once.
+
 #### Chat Sessions
 
 List, load, or delete persisted multi-turn sessions for a KB. These power the
@@ -446,6 +458,17 @@ missing_entities}]` — `status` is `complete` or `partial`, the registered
 compile state of the document; a `partial` document carries the slugs of the
 concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
+
+#### Document picture
+
+```http
+GET /api/v1/document/image?kb=my-kb&path=sources/images/my-doc/p1_img1.png
+Authorization: Bearer test-token
+```
+
+Returns one picture that OpenKB CE took out of a document. `path` is relative to
+`wiki/`. Only PNG, JPEG, GIF, WebP and BMP files below `wiki/sources/images/` are
+given out: any other path or file type is `400`, a missing picture is `404`.
 
 #### Status
 
