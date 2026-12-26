@@ -170,6 +170,8 @@ def _drop_old_index(con: sqlite3.Connection) -> None:
 
 def _connect(db_path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(str(db_path))
+    # What is deleted or replaced is overwritten, not left in the file (#780).
+    con.execute("PRAGMA secure_delete=ON")
     _drop_old_index(con)
     con.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("

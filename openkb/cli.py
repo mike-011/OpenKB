@@ -2056,7 +2056,8 @@ def _cleanup_pageindex(
         return False, "no PageIndex state"
 
     from openkb.config import resolve_credential_bundle
-    from openkb.indexer import PageIndexClient, _build_index_config
+    from openkb.indexer import PageIndexClient, _build_index_config, _close_pageindex_client
+    from openkb.removed_text import scrub_pageindex_db
 
     _setup_llm_key(kb_dir)
     config = resolve_effective_config(kb_dir)[0]
@@ -2080,6 +2081,8 @@ def _cleanup_pageindex(
         doc_id = candidates[0]["doc_id"]
 
     col.delete_document(doc_id)
+    _close_pageindex_client(client)
+    scrub_pageindex_db(openkb_dir, doc_id)
     return True, f"deleted PageIndex doc ({doc_id[:12]}…)"
 
 
@@ -2348,6 +2351,7 @@ def _execute_remove_plan(
         remove_doc_from_index,
     )
     from openkb.lint import fix_broken_links
+    from openkb.removed_text import purge_search_index
 
     wiki_dir = kb_dir / "wiki"
     openkb_dir = kb_dir / ".openkb"
@@ -2375,6 +2379,7 @@ def _execute_remove_plan(
     if index_md.exists():
         lint_scope.append(index_md)
     files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope)
+    purge_search_index(kb_dir)
 
     pageindex_message: str | None = None
     if plan.cleanup_pageindex:

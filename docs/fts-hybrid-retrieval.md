@@ -156,6 +156,20 @@ An index that another version of the code has built is thrown away and built
 again on the next search; the number `_INDEX_VERSION` in `openkb/fts.py` is
 stored in the database for that.
 
+## Removed documents
+
+`openkb remove` takes the pages out of the index at once and leaves none of their
+text in the bytes of `fts.db`: it syncs the index, runs the FTS5 `optimize`
+command (a delete alone only marks the words) and `VACUUM`. Every writing
+connection has `secure_delete` on. The index has no write-ahead log. For a long
+PDF, `pageindex.db` is vacuumed the same way and its write-ahead log is emptied.
+Cost of the index part, with pages of 400 words: about 0.5 s for 3,000 pages
+(24 MB) and 2 s for 10,000 pages (78 MB).
+
+A knowledge base that had documents removed by an earlier version may still hold
+their text. The next `remove` clears it; deleting `.openkb/fts.db` does too, the
+index is built again on the next search.
+
 ## Rollback
 
 Revert the squash commit for this change; the `fts.db` file is inert
