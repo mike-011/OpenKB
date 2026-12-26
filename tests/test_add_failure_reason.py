@@ -81,7 +81,6 @@ def test_wrapped_model_failure_is_named(monkeypatch, kb_dir):
     ("error", "code", "words"),
     [
         (RuntimeError(RAW), "unreadable", "could not be read"),
-        (ValueError("scan.pdf has no text. It is probably a scan."), "no_text", "OCR"),
         (OSError(errno.ENOSPC, "No space left on device", SERVER_PATH), "storage", "server"),
     ],
 )

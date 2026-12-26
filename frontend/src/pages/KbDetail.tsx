@@ -8,7 +8,7 @@ import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
 import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
-import { uploadReason } from '@/lib/uploadReason'
+import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
@@ -72,6 +72,7 @@ interface UploadFileState {
   status: UploadStatus
   message?: string
   reason_code?: string | null
+  reason_details?: ReasonDetails | null
 }
 
 /** One selected wiki page, derived from its `<type>/<name>` path. */
@@ -270,7 +271,7 @@ export default function KbDetail() {
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
-                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code }
+                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code, reason_details: ev.file.reason_details }
                     : f,
                 ),
               )
@@ -315,6 +316,10 @@ export default function KbDetail() {
             toast.warning(t('kb:upload.partialToast', { summary: line }))
           } else if (res.added_count > 0) {
             toast.success(t('kb:upload.successToast', { summary: line }))
+          } else if (res.files.some((f) => f.reason_code)) {
+            // Empty files and files without text (#680): name them, calmly.
+            const names = res.files.filter((f) => f.reason_code).map((f) => f.original_name)
+            toast.info(t('kb:upload.notProcessedToast', { names: names.join(', ') }))
           } else {
             // Nothing added or failed (all skipped duplicates) — neutral, not
             // an error and not a "added" success.
@@ -1191,6 +1196,9 @@ function DocumentsPane({
                     <div className="text-[13px] text-foreground truncate">{f.name}</div>
                     {f.status === 'failed' && f.message && (
                       <div className="text-[12px] text-red-600 dark:text-red-400 break-words">{uploadReason(t, f)}</div>
+                    )}
+                    {f.status === 'skipped' && f.reason_code && (
+                      <div className="text-[12px] text-muted-foreground break-words">{uploadReason(t, f)}</div>
                     )}
                   </div>
                   <span className="ml-auto text-[11.5px] text-muted-foreground shrink-0">
