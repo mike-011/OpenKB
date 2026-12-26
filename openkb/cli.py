@@ -450,6 +450,19 @@ def _final_artifact_paths(result, kb_dir: Path) -> tuple[Path | None, Path | Non
     return final_raw, final_source
 
 
+def _remove_old_version(kb_dir: Path, doc_name: str, is_long_doc: bool, staged: bool) -> None:
+    """Delete what the new version of a document does not overwrite.
+
+    A long document is ``<doc_name>.json``, a short one ``<doc_name>.md``, so the
+    file of the other kind goes. So do the pictures; the new version brings its
+    own. Without staging those are in place already and nothing is removed.
+    """
+    sources = kb_dir / "wiki" / "sources"
+    (sources / f"{doc_name}{'.md' if is_long_doc else '.json'}").unlink(missing_ok=True)
+    if staged and (sources / "images" / doc_name).is_dir():
+        shutil.rmtree(sources / "images" / doc_name)
+
+
 def _snapshot_add_paths(
     kb_dir: Path,
     doc_name: str,
@@ -470,6 +483,7 @@ def _snapshot_add_paths(
         kb_dir / ".openkb" / "pageindex.db-journal",
         kb_dir / "wiki" / "summaries" / f"{doc_name}.md",
         kb_dir / "wiki" / "sources" / f"{doc_name}.json",
+        kb_dir / "wiki" / "sources" / f"{doc_name}.md",
         kb_dir / "wiki" / "sources" / "images" / doc_name,
         kb_dir / "wiki" / "concepts",
         kb_dir / "wiki" / "entities",
@@ -918,6 +932,7 @@ def _add_single_file_locked_impl(
 
     def commit_body(snapshot) -> None:
         nonlocal index_result, compile_outcome
+        _remove_old_version(kb_dir, doc_name, result.is_long_doc, staging_dir is not None)
         publish_staged_tree(staging_dir, kb_dir)
         if final_raw is not None:
             result.raw_path = final_raw
