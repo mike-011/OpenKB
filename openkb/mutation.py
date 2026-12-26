@@ -142,18 +142,20 @@ class MutationSnapshot:
     hardlinked_dirs: set[Path] = field(default_factory=set)
 
     def _journal_data(self, status: str) -> dict:
+        # Paths are stored relative to the KB folder (#613): a journal must
+        # mean the same after the folder was copied or moved.
         return {
-            "version": 1,
+            "version": 2,
             "operation": self.operation,
             "status": status,
-            "kb_dir": str(self.kb_dir),
-            "backup_dir": str(self.backup_dir),
             "details": self.details,
             "attempts": self.attempts,
             "entries": [
                 {
-                    "target": str(target),
-                    "backup": str(backup) if backup is not None else None,
+                    "target": target.relative_to(self.kb_dir).as_posix(),
+                    "backup": (
+                        backup.relative_to(self.kb_dir).as_posix() if backup is not None else None
+                    ),
                 }
                 for target, backup in self.entries.items()
             ],
@@ -368,18 +370,53 @@ def snapshot_paths(
     return snapshot
 
 
-def _snapshot_from_journal(path: Path, data: dict) -> MutationSnapshot:
+class JournalOutsideKbError(ValueError):
+    """A journal names a path that is not inside the KB it was found in."""
+
+
+def _path_in_kb(raw: str, kb_dir: Path, old_kb_dir: Path | None, below: Path) -> Path:
+    """Map a journal path into ``kb_dir`` and require it to lie under ``below``.
+
+    Journals of version 1 hold absolute paths under the folder the KB had when
+    the journal was written (``old_kb_dir``); they are mapped into the current
+    folder. Symlinked parent folders are followed before the check.
+    """
+    path = Path(raw)
+    if path.is_absolute():
+        if old_kb_dir is None or not path.is_relative_to(old_kb_dir):
+            raise JournalOutsideKbError(f"path outside the knowledge base: {raw}")
+        path = path.relative_to(old_kb_dir)
+    located = kb_dir / path
+    if ".." in path.parts or not located.parent.resolve().is_relative_to(below):
+        raise JournalOutsideKbError(f"path outside the knowledge base: {raw}")
+    return located.parent.resolve() / located.name
+
+
+def _snapshot_from_journal(path: Path, data: dict, kb_dir: Path) -> MutationSnapshot:
+    """Rebuild a snapshot for the KB the journal was found in (#613).
+
+    Every path is taken relative to ``kb_dir``, never from where the journal
+    says the KB was: a rollback must not touch another folder.
+    """
+    kb_dir = kb_dir.resolve()
+    old_kb_dir = Path(data["kb_dir"]) if data.get("kb_dir") else None
+    staging = kb_dir / ".openkb" / "staging"
     snapshot = MutationSnapshot(
-        kb_dir=Path(data["kb_dir"]),
-        backup_dir=Path(data["backup_dir"]),
+        kb_dir=kb_dir,
+        backup_dir=staging / f"rollback-{path.stem}",
         journal_path=path,
         operation=data.get("operation", "mutation"),
         details=data.get("details") or {},
     )
-    snapshot.entries = {
-        Path(item["target"]): Path(item["backup"]) if item.get("backup") else None
-        for item in data.get("entries", [])
-    }
+    # A journal without entries is not one: KeyError, handled as unreadable.
+    for item in data["entries"]:
+        target = _path_in_kb(item["target"], kb_dir, old_kb_dir, kb_dir)
+        backup = (
+            _path_in_kb(item["backup"], kb_dir, old_kb_dir, staging) if item.get("backup") else None
+        )
+        if target == kb_dir:
+            raise JournalOutsideKbError("the knowledge base folder itself is not a target")
+        snapshot.entries[target] = backup
     snapshot.attempts = int(data.get("attempts", 0) or 0)
     return snapshot
 
@@ -394,7 +431,7 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
         snapshot: MutationSnapshot | None = None
         try:
             data = json.loads(journal_path.read_text(encoding="utf-8"))
-            snapshot = _snapshot_from_journal(journal_path, data)
+            snapshot = _snapshot_from_journal(journal_path, data, kb_dir)
             status = data.get("status", "active")
             if status in {"committed", "rolled_back"}:
                 snapshot.discard()
@@ -404,6 +441,15 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
             snapshot.discard()
             messages.append(
                 f"Rolled back interrupted {snapshot.operation} journal {journal_path.name}."
+            )
+        except JournalOutsideKbError as exc:
+            # Never act on it, and keep it for a look: it is either damaged or
+            # was written to make a rollback change files elsewhere (#613).
+            refused = journal_path.with_suffix(".refused")
+            os.replace(journal_path, refused)
+            messages.append(
+                f"Refused mutation journal {journal_path.name} ({exc}); nothing was "
+                f"changed. It is kept as {refused.name}."
             )
         except Exception as exc:
             if snapshot is None:
