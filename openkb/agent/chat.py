@@ -9,12 +9,14 @@ stdout to preserve the existing ``query`` visual.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
+import signal
 import sys
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable, Coroutine, ParamSpec, TypeVar
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
@@ -323,12 +325,53 @@ def _make_prompt_session(
     )
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _stops_on_ctrl_c(
+    func: Callable[_P, Coroutine[Any, Any, _T]],
+) -> Callable[_P, Coroutine[Any, Any, _T]]:
+    """Make Ctrl-C stop only ``func`` and raise ``KeyboardInterrupt`` to its caller.
+
+    ``asyncio.run`` answers Ctrl-C by cancelling the main task, which is the
+    whole chat (#559). So ``func`` gets its own task, and Ctrl-C cancels that
+    one. A second Ctrl-C, when the task does not stop, ends the program.
+    """
+
+    @functools.wraps(func)
+    async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(func(*args, **kwargs))
+        pressed = False
+
+        def on_ctrl_c(signum: int, frame: Any) -> None:
+            nonlocal pressed
+            if pressed:
+                raise KeyboardInterrupt
+            pressed = True
+            loop.call_soon_threadsafe(task.cancel)
+
+        previous = signal.signal(signal.SIGINT, on_ctrl_c)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if pressed:
+                raise KeyboardInterrupt from None
+            raise
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+    return wrapper
+
+
 def _make_rich_console() -> Any:
     from rich.console import Console
 
     return Console()
 
 
+@_stops_on_ctrl_c
 async def _run_turn(
     agent: Any,
     session: ChatSession,
@@ -436,13 +479,26 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     return path
 
 
+async def _add_in_thread(path: Path, kb_dir: Path, style: Style) -> None:
+    from openkb.cli import add_single_file
+
+    try:
+        await asyncio.to_thread(add_single_file, path, kb_dir)
+    except asyncio.CancelledError:
+        # A thread cannot be stopped: the document is finished behind the prompt.
+        _fmt(
+            style, ("class:slash.help", f"\n{path.name} is still being added in the background.\n")
+        )
+        raise
+
+
 async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
     """Add a document or directory to the knowledge base from the chat REPL.
 
     Returns True when at least one document was ingested (the KB catalog
     changed and the caller should rebuild the agent).
     """
-    from openkb.cli import SUPPORTED_EXTENSIONS, add_single_file
+    from openkb.cli import SUPPORTED_EXTENSIONS
 
     target = Path(arg).expanduser()
     if not target.is_absolute():
@@ -466,13 +522,13 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _fmt(style, ("class:slash.help", f"Found {total} supported file(s) in {arg}.\n"))
         for i, f in enumerate(files, 1):
             _fmt(style, ("class:slash.help", f"\n[{i}/{total}] "))
-            await asyncio.to_thread(add_single_file, f, kb_dir)
+            await _add_in_thread(f, kb_dir, style)
         return True
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             _fmt(style, ("class:error", f"Unsupported file type: {target.suffix}\n"))
             return False
-        await asyncio.to_thread(add_single_file, target, kb_dir)
+        await _add_in_thread(target, kb_dir, style)
         return True
 
 
@@ -707,6 +763,7 @@ async def _handle_slash_deck(arg: str, kb_dir: Path, style: Style) -> None:
     )
 
 
+@_stops_on_ctrl_c
 async def _handle_slash(
     cmd: str,
     kb_dir: Path,
