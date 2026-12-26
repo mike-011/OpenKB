@@ -486,6 +486,9 @@ export default function ChatSession() {
     // Seed on any text OR a bare command (e.g. `/visualize` with no text).
     if (id !== "new" || startedRef.current || (!st?.text && !st?.commandId)) return
     startedRef.current = true
+    // The history entry keeps its state over a reload and Back. Drop the message
+    // from it, or it is sent again (#581).
+    navigate("/chat/new", { replace: true, state: { kbId: st.kbId } })
     setKb(st.kbId ?? "")
     const command = st.commandId ? slashCommands.find((c) => c.id === st.commandId) ?? null : null
     const text = st.text ?? ""
