@@ -1,0 +1,274 @@
+"""Scripts as Markdown: what the comments say, then the code.
+
+Scripts are only read, never imported or run.
+"""
+
+from __future__ import annotations
+
+import ast
+import codecs
+import io
+import re
+import tokenize
+from bisect import bisect_right
+from pathlib import Path
+from typing import NamedTuple
+
+# Extension -> language of the Markdown code block.
+SCRIPT_LANGUAGES = {
+    ".sh": "bash",
+    ".bat": "bat",
+    ".cmd": "bat",
+    ".ps1": "powershell",
+    ".py": "python",
+}
+
+# Encodings Russian and Ukrainian scripts are found in when they are not UTF-8.
+# koi8_u and cp1125 are the Ukrainian variants of koi8_r and cp866 and differ
+# from them in a few letters only.
+_CYRILLIC = ("cp1251", "cp866", "koi8_u", "cp1125", "koi8_r")
+# Letters of Russian and Ukrainian text, the most frequent first.
+_LETTERS = "оаеинтрсвлкмдпуяьзбгчйіхжшюцїєщфґыэъё"
+_WEIGHT = {letter: len(_LETTERS) - i for i, letter in enumerate(_LETTERS)}
+_RUN = re.compile(r"(.)\1{2,}")
+_WORD = re.compile(r"\w+")
+_BATCH_COMMENT = re.compile(r"\s*@?(?:rem(?=\s|$)|::)(.*)", re.IGNORECASE)
+_SHELL_COMMENT = re.compile(r"\s*#+(?!!)(.*)")
+_POWERSHELL_BLOCK = re.compile(r"^[ \t]*<#(.*?)#>", re.DOTALL | re.MULTILINE)
+_BATCH_LABEL = re.compile(r"^:(?!:)[ \t]*(\w[\w.-]*)", re.MULTILINE)
+# A line that starts a function or class, for the languages without a tokenizer.
+_DEFINITION = {
+    ".sh": re.compile(
+        r"^[ \t]*(?:function[ \t]+([\w:.-]+)|([\w:.-]+)[ \t]*\([ \t]*\))", re.MULTILINE
+    ),
+    ".bat": _BATCH_LABEL,
+    ".cmd": _BATCH_LABEL,
+    ".ps1": re.compile(
+        r"^[ \t]*(?:function|filter|class)[ \t]+([\w:-]+)", re.MULTILINE | re.IGNORECASE
+    ),
+    ".py": re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)", re.MULTILINE),
+}
+
+
+def _score(text: str) -> float:
+    """How much *text* looks like Russian or Ukrainian; higher is better."""
+    score = 0.0
+    # Runs such as a ruler drawn with one character say nothing about language.
+    for word in _WORD.findall(_RUN.sub(" ", text)):
+        foreign = [c for c in word if ord(c) > 127]
+        if not foreign:
+            continue
+        score += sum(_WEIGHT.get(c.lower(), -20) for c in foreign)
+        # "пРИВЕТ" is the usual sign of KOI8 read as cp1251 or the reverse.
+        if len(word) > 1 and word != word.lower() and word not in (word.upper(), word.capitalize()):
+            score -= 20 * len(foreign)
+        # A Cyrillic letter inside a Latin word: Western text. The Latin "i" is
+        # common in Ukrainian text typed without a Ukrainian layout.
+        if re.search(r"[a-hj-z]", word, re.IGNORECASE):
+            score -= 40 * len(foreign)
+    return score - 20 * text.count("\ufffd")
+
+
+def decode_script(data: bytes) -> str:
+    """Decode *data*, telling the Cyrillic encodings apart by letter frequency."""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    candidates = [data.decode(name, errors="replace") for name in _CYRILLIC]
+    best = max(candidates, key=_score)
+    return best if _score(best) > 0 else data.decode("cp1252", errors="replace")
+
+
+def _looks_greek(data: bytes) -> bool:
+    """Greek marks one vowel in most words; Cyrillic read as Greek does not."""
+    text = data.decode("cp1253", errors="replace")
+    words = re.findall(r"[\u0370-\u03ff]{3,}", text)
+    marked = sum(1 for word in words if re.search("[άέήίόύώ]", word))
+    return marked * 2 > len(words)
+
+
+def decode_if_cyrillic(data: bytes) -> str | None:
+    """Decode *data* if it is clearly Russian or Ukrainian in an old encoding.
+
+    ``None`` means "leave it to the usual path": UTF-8, too little Cyrillic to
+    be sure, or another language. The limits were measured on texts in 24
+    languages; Greek was the only one that needed a check of its own.
+    """
+    try:
+        data.decode("utf-8")
+        return None
+    except UnicodeDecodeError:
+        pass
+    text = max((data.decode(name, errors="replace") for name in _CYRILLIC), key=_score)
+    foreign = sum(ord(c) > 127 for c in text)
+    letters = {c for c in text.lower() if c in _WEIGHT}
+    if len(letters) < 10 or _score(text) < 20 * foreign or _looks_greek(data):
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class Definition(NamedTuple):
+    """A function, class or label. ``start`` includes the comments right above it."""
+
+    start: int
+    line: int
+    end: int
+    name: str
+
+
+class Comment(NamedTuple):
+    """A block of whole-line comments, or a docstring."""
+
+    line: int
+    text: str
+    owner: str  # the function or class it belongs to, or ""
+
+
+def _line_comments(code: str, suffix: str) -> list[tuple[int, str]]:
+    """Return ``(line number, text)`` for every block of whole-line comments."""
+    pattern = _BATCH_COMMENT if suffix in (".bat", ".cmd") else _SHELL_COMMENT
+    blocks: list[tuple[int, str]] = []
+    if suffix == ".ps1":
+        for block in _POWERSHELL_BLOCK.finditer(code):
+            help_text = " ".join(block[1].split())
+            if help_text:
+                blocks.append((code.count("\n", 0, block.start()) + 1, help_text))
+        code = _POWERSHELL_BLOCK.sub(lambda m: "\n" * m[0].count("\n"), code)
+    open_block = False
+    for number, line in enumerate(code.split("\n"), start=1):
+        match = pattern.fullmatch(line)
+        text = match[1].strip() if match else ""
+        if not any(c.isalnum() for c in text):
+            open_block = False  # code, an empty comment or a ruler
+        elif open_block:
+            blocks[-1] = (blocks[-1][0], f"{blocks[-1][1]} {text}")
+        else:
+            blocks.append((number, text))
+            open_block = True
+    return sorted(blocks)
+
+
+def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, str]]]:
+    """Find definitions and docstrings with the tokenizer; the code is not run.
+
+    The tokenizer, unlike a search by line, is not misled by code inside a string.
+    """
+    definitions: list[tuple[int, int, str]] = []
+    docstrings: list[tuple[int, str]] = []
+    skip = {tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.NEWLINE}
+    parents: list[tuple[int, str]] = []
+    keyword = ""
+    line_start = True
+    for token in tokenize.generate_tokens(io.StringIO(code).readline):
+        if token.type == tokenize.DEDENT:
+            while parents and parents[-1][0] >= token.start[1]:
+                parents.pop()
+        if token.type in skip:
+            line_start = line_start or token.type == tokenize.NEWLINE
+            continue
+        if keyword:
+            row, column = token.start[0], len(token.line) - len(token.line.lstrip())
+            while parents and parents[-1][0] >= column:
+                parents.pop()
+            parents.append((column, token.string))
+            definitions.append((row, column, ".".join(name for _, name in parents)))
+            keyword = ""
+        elif token.string in ("def", "class") and token.type == tokenize.NAME:
+            keyword = token.string
+        elif line_start and token.type == tokenize.STRING:
+            value = ast.literal_eval(token.string)
+            if isinstance(value, str) and value.strip():
+                docstrings.append((token.start[0], " ".join(value.split())))
+        line_start = False
+    return definitions, docstrings
+
+
+def scan(code: str, suffix: str) -> tuple[list[Definition], list[Comment]]:
+    """Return the definitions and the comments in *code*, both in file order."""
+    comments = _line_comments(code, suffix)
+    found: list[tuple[int, int, str]] | None = None
+    if suffix == ".py":
+        try:
+            found, docstrings = _scan_python(code)
+            comments = sorted(comments + docstrings)
+        except (tokenize.TokenError, SyntaxError, ValueError):
+            pass  # not valid Python 3: comments and definitions are found by line
+    if found is None:
+        found = [
+            (
+                code.count("\n", 0, match.end()) + 1,
+                len(match[0]) - len(match[0].lstrip()),
+                next(name for name in match.groups() if name),
+            )
+            for match in _DEFINITION[suffix].finditer(code)
+        ]
+
+    lines = code.split("\n")
+    definitions = []
+    for number, (line, indent, name) in enumerate(found):
+        start = line
+        while start > 1 and re.match(r"\s*(#|@|rem\b|::)", lines[start - 2], re.IGNORECASE):
+            start -= 1
+        if suffix in (".bat", ".cmd"):  # a label reaches to the next one
+            end = found[number + 1][0] - 1 if number + 1 < len(found) else len(lines)
+        else:
+            end = _last_line(lines, line, indent, suffix)
+        definitions.append(Definition(start, line, end, name))
+
+    starts = [d.start for d in definitions]
+    owned = []
+    for line, text in comments:
+        index = bisect_right(starts, line) - 1
+        while index >= 0 and definitions[index].end < line:
+            index -= 1
+        owned.append(Comment(line, text, definitions[index].name if index >= 0 else ""))
+    return definitions, owned
+
+
+def _last_line(lines: list[str], line: int, indent: int, suffix: str) -> int:
+    """Return where the function that starts at *line* ends, judged by indentation."""
+    if suffix != ".py" and lines[line - 1].rstrip().endswith("}"):
+        return line
+    for number in range(line + 1, len(lines) + 1):
+        text = lines[number - 1].lstrip()
+        if not text or len(lines[number - 1]) - len(text) > indent:
+            continue
+        if suffix != ".py":
+            if text.startswith("}"):
+                return number
+        elif not text.startswith((")", "]", "#")):
+            return number - 1
+    return len(lines)
+
+
+def fenced(code: str, suffix: str) -> str:
+    """Return *code* as a Markdown code block that no line in it can end."""
+    longest = max((len(run) for run in re.findall(r"`+", code)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{SCRIPT_LANGUAGES[suffix]}\n{code.rstrip()}\n{fence}"
+
+
+def comment_line(comment: Comment) -> str:
+    owner = f", `{comment.owner}`" if comment.owner else ""
+    return f"- Line {comment.line}{owner}: {comment.text}"
+
+
+def read_script(path: Path) -> str:
+    """Return the code of the script at *path* with ``\\n`` line ends."""
+    return decode_script(path.read_bytes()).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def script_to_markdown(path: Path) -> str:
+    """Render the script at *path* as a Markdown page."""
+    suffix = path.suffix.lower()
+    code = read_script(path)
+    parts = [f"# {path.name}"]
+    _, comments = scan(code, suffix)
+    if comments:
+        parts.append("## Comments in the script")
+        parts.append("\n".join(comment_line(comment) for comment in comments))
+    parts += ["## Code", fenced(code, suffix)]
+    return "\n\n".join(parts) + "\n"
