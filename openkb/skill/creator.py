@@ -21,6 +21,7 @@ from agents import Agent, Runner, ToolOutputImage, ToolOutputText, function_tool
 from agents.model_settings import ModelSettings
 
 from openkb.config import LlmCredentialBundle, resolve_model_settings
+from openkb.context_length import context_guard
 from openkb.prompts import load_prompt
 from openkb.schema import get_agents_md
 from openkb.skill import skill_dir
@@ -169,6 +170,7 @@ def build_skill_create_agent(
 
     return Agent(
         name="skill-creator",
+        hooks=context_guard(model, bundle),
         instructions=instructions,
         tools=[
             list_wiki_dir,
