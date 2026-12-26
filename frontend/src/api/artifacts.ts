@@ -1,4 +1,4 @@
-import { apiStream, fetchAsBlobUrl } from "./client"
+import { apiStream, fetchAsBlobUrl, type SseEvent } from "./client"
 
 /**
  * Deck/skill generator streams. Both post `{ kb, name, intent, stream: true }`
@@ -12,12 +12,33 @@ import { apiStream, fetchAsBlobUrl } from "./client"
  * backend `_stream_deck`/`_stream_skill` handlers now honor. Backward-compatible
  * — callers that omit it get an uncancellable stream exactly as before.
  */
-export function runDeckCommand(kb: string, name: string, intent: string, signal?: AbortSignal) {
-  return apiStream("/api/v1/deck", { kb, name, intent, stream: true }, signal)
+export function runDeckCommand(kb: string, name: string, intent: string, signal?: AbortSignal, overwrite = false) {
+  return apiStream("/api/v1/deck", { kb, name, intent, stream: true, overwrite }, signal)
 }
 
-export function runSkillCommand(kb: string, name: string, intent: string, signal?: AbortSignal) {
-  return apiStream("/api/v1/skill", { kb, name, intent, stream: true }, signal)
+export function runSkillCommand(kb: string, name: string, intent: string, signal?: AbortSignal, overwrite = false) {
+  return apiStream("/api/v1/skill", { kb, name, intent, stream: true, overwrite }, signal)
+}
+
+/**
+ * Run a generator; when the name is taken, ask, and run it again with
+ * `overwrite`. The server saves the version from before. Without a yes the
+ * `error` event of the server passes on, with `declined` as its message.
+ */
+export async function* runOrOverwrite(
+  run: (overwrite: boolean) => AsyncGenerator<SseEvent>,
+  ask: () => Promise<boolean>,
+  declined: string,
+): AsyncGenerator<SseEvent> {
+  let refusal: SseEvent | null = null
+  // To its end: the server frees the knowledge base only then.
+  for await (const event of run(false)) {
+    if (event.event === "error" && event.data?.reason_code === "exists") refusal = event
+    else if (!refusal) yield event
+  }
+  if (!refusal) return
+  if (await ask()) yield* run(true)
+  else yield { ...refusal, data: { ...refusal.data, message: declined } }
 }
 
 /**
