@@ -17,6 +17,7 @@
     "advancedToggle": "Custom path",
     "customPathLabel": "Custom path",
     "customPathPlaceholder": "/absolute/path/to/kb",
+    "kept": "Already in the folder and kept as they are: {{files}}",
     "customPathHint": "Leave empty to use the default root"
   }
 }

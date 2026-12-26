@@ -17,6 +17,7 @@
     "advancedToggle": "Свой путь",
     "customPathLabel": "Свой путь",
     "customPathPlaceholder": "/absolute/path/to/kb",
+    "kept": "Уже были в папке и остались без изменений: {{files}}",
     "customPathHint": "Оставьте пустым, чтобы использовать корень по умолчанию"
   }
 }
