@@ -160,8 +160,14 @@ stored in the database for that.
 
 A sync that deletes or replaces rows ends with the FTS5 `optimize` command, so
 the old words leave the bytes of `fts.db`: after a document is added again, after
-a recompile, after a page is deleted. The index is synced by the next search (or
-`remove`); until then it still holds the old page as a row.
+a recompile, after a page is deleted. These also sync the index at once (#794),
+so it does not hold the old page as a row until the next search. So does the
+edit of a page. A sync that fails never fails the operation: a warning is logged
+and the next search syncs again. Without `fts.db` nothing is built.
+
+Added to one operation (a page delete or edit, one compile), on a loaded 4-core
+machine: 0.02 to 0.05 s at 300 pages, 0.15 to 0.6 s at 3,000, 0.5 to 0.7 s at
+10,000.
 
 Cost of one sync with one changed page, without / with `optimize`: 0.01 / 0.02 s
 at 300 pages (3 MB), 0.08 / 0.16 s at 3,000 pages (25 MB), 0.33 / 0.55 s at

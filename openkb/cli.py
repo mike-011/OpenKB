@@ -587,8 +587,12 @@ def _apply_outcome_to_meta(meta: dict, outcome: CompileOutcome) -> None:
 
 def _record_compile_outcome(registry, file_hash: str, meta: dict, outcome: CompileOutcome) -> None:
     """Persist ``outcome`` on the registry entry ``file_hash`` -> ``meta``."""
+    from openkb.removed_text import sync_search_index
+
     _apply_outcome_to_meta(meta, outcome)
     registry.add(file_hash, meta)
+    # A compile has rewritten pages: <kb>/.openkb/hashes.json names the KB.
+    sync_search_index(registry._path.parents[1])
 
 
 def _is_refused(name: str, page: Path, kb_dir: Path, config: dict, model: str) -> bool:

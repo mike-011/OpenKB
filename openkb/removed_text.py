@@ -47,8 +47,26 @@ def purge_search_index(kb_dir: Path) -> None:
             con.execute("VACUUM")
         finally:
             con.close()
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         _warn(db_path.name)
+
+
+def sync_search_index(kb_dir: Path) -> None:
+    """Bring an existing index up to date, so old text leaves it at once (#794).
+
+    Call it after a change of the wiki, with the KB lock held. It never raises:
+    the change is done, and the next search syncs the index again.
+    """
+    if not fts.fts_db_path(kb_dir).exists():
+        return
+    try:
+        fts.ensure_index(kb_dir)
+    except Exception:
+        logger.warning(
+            "Could not update the search index; the next search does it. "
+            "Until then .openkb/fts.db holds the old text."
+        )
+        logger.debug("Sync of the search index failed", exc_info=True)
 
 
 def _is_doc_id(name: str) -> bool:
