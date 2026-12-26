@@ -1371,6 +1371,10 @@ def _sanitize_concept_name(name: str) -> str:
     return sanitized or "unnamed-concept"
 
 
+def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
+    return (wiki_dir / "concepts" / f"{_sanitize_concept_name(name)}.md").exists()
+
+
 _yaml_kv_line = frontmatter.kv_line
 _yaml_list_line = frontmatter.list_line
 _parse_yaml_list_value = frontmatter.parse_list_value
@@ -2190,6 +2194,16 @@ async def _compile_concepts(
     entity_create = entities_plan["create"]
     entity_update = entities_plan["update"]
     entity_related = entities_plan["related"]
+
+    # Whether a concept is new is decided by the file, not by the model
+    # (#608): a "create" for a page that exists would replace its text and its
+    # sources. It is generated as an update instead, as entities already are.
+    update_slugs = {_sanitize_concept_name(c["name"]) for c in update_items}
+    for item in [c for c in create_items if _concept_page_exists(wiki_dir, c["name"])]:
+        create_items.remove(item)
+        if _sanitize_concept_name(item["name"]) not in update_slugs:
+            update_items.append(item)
+            update_slugs.add(_sanitize_concept_name(item["name"]))
 
     # "related" must reference pages that ALREADY exist on disk (the plan
     # prompt asks for existing slugs). The LLM sometimes lists non-existent
