@@ -150,7 +150,8 @@ def test_binding_saved_before_endpoints_loads_unchanged_and_stays_fresh(tmp_path
     old_entry = fresh_entry("s3", {"region": "us-east-1", "bucket": "acme", "prefix": "docs/"})
     old_entry["last_sync_at"] = "2026-12-01T00:00:00+00:00"
     assert is_stale(bound.provider, bound.location(), old_entry) is False
-    assert client_kwargs(bound) == {"region_name": "us-east-1"}
+    assert client_kwargs(bound)["region_name"] == "us-east-1"
+    assert "endpoint_url" not in client_kwargs(bound)
 
 
 def test_endpoint_round_trips_through_config_and_a_change_marks_it_stale(tmp_path):
@@ -184,7 +185,11 @@ def test_a_malformed_endpoint_in_config_is_skipped_not_raised(tmp_path):
 
 def test_aws_client_kwargs_keep_the_botocore_defaults():
     binding = parse_s3_binding(name="papers", region="eu-central-1", bucket="acme")
-    assert client_kwargs(binding) == {"region_name": "eu-central-1"}
+    kwargs = client_kwargs(binding)
+    config = kwargs.pop("config")
+    assert kwargs == {"region_name": "eu-central-1"}
+    # The only setting: no endpoint from the environment or the AWS config file (#743).
+    assert config._user_provided_options == {"ignore_configured_endpoint_urls": True}
 
 
 def test_endpoint_client_kwargs_use_sigv4_path_style_and_optional_checksums():

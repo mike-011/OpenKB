@@ -56,9 +56,27 @@ object whose token is empty/unknown is always downloaded and compiled.
 
 | Provider | Identity | Consequence |
 |---|---|---|
-| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. The endpoint (Cloudflare R2, MinIO, ...) is not part of the identity, so existing pages keep matching; two same-named buckets on different endpoints in one KB would collide. |
+| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. The endpoint (Cloudflare R2, MinIO, ...) is not part of the identity, so existing pages keep matching; two same-named buckets on different endpoints would collide, see below. |
 | Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
 | OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
+
+### Two buckets of the same name
+
+Two S3 bindings of one knowledge base collide when they have the same bucket
+name, different endpoints and overlapping prefixes (one prefix is the start of
+the other): one page name would stand for two objects.
+
+- `openkb source add s3` and `POST /api/v1/connectors` refuse the second
+  binding, and nothing is saved. Use a knowledge base for each.
+- Where two such bindings are saved already, neither is synced. Both rows
+  fail with the names of the two; nothing is downloaded or removed, and the
+  recorded versions stay. Remove one with `openkb source remove`; its
+  documents stay in the wiki, and the other binding syncs again without a
+  new download of unchanged files.
+- A page that both had written keeps the text of the one that synced last. To
+  get the text of the remaining binding, run its `openkb source add` command
+  again: this clears its recorded versions, so the next sync downloads and
+  compiles all of its files. It removes nothing.
 
 ## Failure isolation
 

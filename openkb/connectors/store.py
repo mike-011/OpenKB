@@ -18,6 +18,8 @@ from openkb.connectors.model import (
     GDriveBinding,
     OneDriveBinding,
     S3Binding,
+    colliding_binding,
+    collision_message,
     parse_gdrive_binding,
     parse_onedrive_binding,
     parse_s3_binding,
@@ -104,7 +106,8 @@ def _count_remote_pages(kb_dir: Path, binding: Binding) -> int:
 def upsert_binding(kb_dir: Path, binding: Binding) -> str:
     """Insert or replace ``binding``. Returns ``created`` or ``replaced``.
 
-    A replaced binding's sync status is cleared. Compiled pages stay.
+    A replaced binding's sync status is cleared. Compiled pages stay. A binding
+    whose pages would collide with those of another one is a ``ValueError``.
     """
     message = "created"
     try:
@@ -125,6 +128,12 @@ def upsert_binding(kb_dir: Path, binding: Binding) -> str:
                     previous = parsed
                     continue
                 kept.append(item)
+            other = colliding_binding(binding, map(_parse_item, kept))
+            if isinstance(binding, S3Binding) and other is not None:
+                raise ValueError(
+                    collision_message(binding, other)
+                    + " Nothing was saved. Use another knowledge base for one of them."
+                )
             kept.append({"name": binding.name, "provider": binding.provider, **binding.location()})
             raw["connectors"] = kept
             save_config(path, raw)

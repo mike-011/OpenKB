@@ -26,6 +26,15 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   carries raw exception text or a server path; the full error goes to the log (#526, #703).
 - An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
   cloud metadata address) is refused on the command line and over REST (#526).
+- Two S3 bindings with the same bucket name at different endpoints and overlapping prefixes
+  no longer replace and delete each other's documents: the second one is refused, and two
+  that are saved already are not synced until one of them is removed (#742).
+- `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and `endpoint_url` in the AWS config file no
+  longer send an Amazon S3 binding to another server, where an empty bucket of the same name
+  removed its documents. To read another server, bind it with `--endpoint-url` (#743).
+- The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
+  `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
+  (#749).
 
 ## [0.6.0-rc1] — 2026-12-23
 

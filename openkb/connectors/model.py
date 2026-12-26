@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+
+from openkb.connectors.endpoint_address import is_link_local, literal_address
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
@@ -50,6 +52,33 @@ class S3Binding:
         return f"s3://{self.bucket}/{self.prefix}"
 
 
+def colliding_binding(binding: object, others: Iterable[object]) -> S3Binding | None:
+    """The first of ``others`` that names its pages like ``binding`` for other objects.
+
+    A page is named after bucket and key, without the endpoint. Two buckets of
+    one name at different endpoints with overlapping prefixes would replace and
+    delete each other's documents.
+    """
+    if not isinstance(binding, S3Binding):
+        return None
+    mine = binding.page_prefix()
+    for other in others:
+        if not isinstance(other, S3Binding) or other.endpoint_url == binding.endpoint_url:
+            continue
+        theirs = other.page_prefix()
+        if mine.startswith(theirs) or theirs.startswith(mine):
+            return other
+    return None
+
+
+def collision_message(binding: S3Binding, other: S3Binding) -> str:
+    return (
+        f"Bindings `{binding.name}` ({binding.describe()}) and `{other.name}` "
+        f"({other.describe()}) read buckets of the same name at different endpoints with "
+        "overlapping prefixes, so their documents would replace each other."
+    )
+
+
 def s3_object_identity(bucket: str, key: str) -> str:
     """Registry identity for one S3 object. A rename is a different key."""
     return f"s3://{bucket}/{key}"
@@ -63,13 +92,6 @@ def validate_binding_name(name: str) -> str:
             "and must start with a letter or digit."
         )
     return cleaned
-
-
-def _is_link_local(host: str) -> bool:
-    try:
-        return ipaddress.ip_address(host).is_link_local
-    except ValueError:
-        return False
 
 
 def parse_s3_endpoint(endpoint_url: str) -> str:
@@ -105,7 +127,8 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
     host = parts.hostname or ""
     if not host:
         raise ValueError("S3 endpoint URL has no host." + hint)
-    if _is_link_local(host):
+    address = literal_address(host)
+    if address is not None and is_link_local(address):
         # 169.254.169.254 and its kind answer cloud metadata, never S3; over
         # REST such an endpoint would let a client probe the server's network.
         raise ValueError("S3 endpoint URL must not be a link-local address." + hint)

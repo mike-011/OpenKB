@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
+from openkb.connectors.endpoint_address import connect_to_checked_addresses
 from openkb.connectors.model import S3Binding, s3_object_identity
 
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
@@ -25,7 +26,10 @@ def _load_boto3():
 def client_kwargs(binding: S3Binding) -> dict[str, object]:
     """Keyword arguments for ``boto3.client("s3", ...)`` apart from the keys.
 
-    Amazon S3 (no endpoint) keeps the botocore defaults. A custom endpoint
+    Amazon S3 (no endpoint) keeps the botocore defaults, except that botocore
+    must not take an endpoint from ``AWS_ENDPOINT_URL``, ``AWS_ENDPOINT_URL_S3``
+    or the AWS config file: an empty bucket of the same name on another server
+    would remove every document of the binding (#743). A custom endpoint
     (Cloudflare R2, MinIO, Hetzner, ...) gets a config the S3-compatible
     providers share: SigV4, path-style addressing (``https://host/bucket/key``
     needs no per-bucket DNS name, which a local or self-hosted server lacks),
@@ -33,8 +37,6 @@ def client_kwargs(binding: S3Binding) -> dict[str, object]:
     provider implements the newer flexible checksums.
     """
     kwargs: dict[str, object] = {"region_name": binding.region}
-    if not binding.endpoint_url:
-        return kwargs
     try:
         from botocore.config import Config  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -43,6 +45,9 @@ def client_kwargs(binding: S3Binding) -> dict[str, object]:
             'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
         ) from exc
 
+    if not binding.endpoint_url:
+        kwargs["config"] = Config(ignore_configured_endpoint_urls=True)
+        return kwargs
     kwargs["endpoint_url"] = binding.endpoint_url
     kwargs["config"] = Config(
         signature_version="s3v4",
@@ -67,6 +72,10 @@ def _raise_translated(exc: Exception) -> None:
             raise TransientError(f"S3 transient error ({code or status})") from exc
         raise ProviderError(f"S3 error ({code or status})") from exc
     if isinstance(exc, BotoCoreError):
+        # botocore wraps an error of our own connection class.
+        inner = getattr(exc, "kwargs", {}).get("error")
+        if isinstance(inner, ProviderError):
+            raise inner from exc
         name = type(exc).__name__
         if "Timeout" in name or "Connection" in name:
             raise TransientError(f"S3 transient error ({name})") from exc
@@ -115,12 +124,15 @@ class S3Backend:
         if self._client is not None:
             return self._client
         boto3 = _load_boto3()
-        return boto3.client(
+        client = boto3.client(
             "s3",
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
             **client_kwargs(self._binding),
         )
+        if self._binding.endpoint_url:
+            connect_to_checked_addresses(client)
+        return client
 
     def list_objects(self) -> list[RemoteObject]:
         client = self._s3()
