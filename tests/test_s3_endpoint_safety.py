@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -223,11 +224,11 @@ def test_a_server_in_the_aws_settings_cannot_empty_an_amazon_binding(
 
     empty = server()
     redirect_amazon(empty.url)
-    hosts: list[str] = []
+    hosts: list[str | None] = []
     send = URLLib3Session.send
 
     def only_loopback(self, request):
-        hosts.append(request.url)
+        hosts.append(urlsplit(request.url).hostname)
         if request.url.startswith(empty.url):
             return send(self, request)
         raise RuntimeError("no network in tests")
@@ -237,7 +238,7 @@ def test_a_server_in_the_aws_settings_cannot_empty_an_amazon_binding(
     assert (report.ok, report.removed) == (False, 0)
     assert len(documents(kb)) == 2
     assert empty.requests == []
-    assert hosts and all("amazonaws.com/" in url for url in hosts)
+    assert set(hosts) == {"docs.s3.amazonaws.com"}
 
 
 # --- #749: link-local addresses in every spelling ----------------------------
