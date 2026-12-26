@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+import click
 import yaml
 
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
@@ -66,6 +67,38 @@ def _with_global_config_lock() -> Iterator[None]:
             funlock(fh)
 
 
+class ConfigError(click.ClickException):
+    """A settings file that cannot be read; the CLI prints it without a traceback."""
+
+
+def _read_yaml(path: Path) -> Any:
+    """Parse a settings file; a typing mistake names the file and the line."""
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            return yaml.safe_load(fh)
+    except yaml.MarkedYAMLError as exc:
+        line = f", line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
+        raise ConfigError(f"Cannot read {path}{line}: {exc.problem}") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Cannot read {path}: {exc}") from exc
+
+
+def _as_threshold(value: Any) -> int | float | None:
+    """``pageindex_threshold`` as a number; ``'20'`` counts, other text does not."""
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            pass
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    if value is not None:
+        logger.warning(
+            "config: 'pageindex_threshold' must be a number, got %r — ignoring it.", value
+        )
+    return None
+
+
 def _atomic_yaml_dump(path: Path, config: dict[str, Any]) -> None:
     atomic_write_text(
         path,
@@ -85,8 +118,7 @@ def _load_global_config_unlocked() -> dict[str, Any]:
     command's hot path instead of raising ``AttributeError``.
     """
     if GLOBAL_CONFIG_PATH.exists():
-        with GLOBAL_CONFIG_PATH.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+        data = _read_yaml(GLOBAL_CONFIG_PATH)
         if isinstance(data, dict):
             return data
     return {}
@@ -430,9 +462,12 @@ def load_config(config_path: Path) -> dict[str, Any]:
     """
     config = dict(DEFAULT_CONFIG)
     if config_path.exists():
-        with config_path.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
+        data = _read_yaml(config_path) or {}
         config.update(data)
+        threshold = _as_threshold(config["pageindex_threshold"])
+        config["pageindex_threshold"] = (
+            DEFAULT_CONFIG["pageindex_threshold"] if threshold is None else threshold
+        )
     return config
 
 
@@ -486,19 +521,22 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
     global_config = load_global_config()
     for key in GLOBAL_SCALAR_KEYS:
         value = global_config.get(key)
+        if key == "pageindex_threshold":
+            value = _as_threshold(value)
         if value is not None:
             effective[key] = value
             sources[key] = "global"
 
     kb_path = kb_dir / ".openkb" / "config.yaml"
     if kb_path.exists():
-        with kb_path.open("r", encoding="utf-8") as fh:
-            kb_config = yaml.safe_load(fh) or {}
+        kb_config = _read_yaml(kb_path) or {}
         # Same defensive coercion for a malformed KB config.yaml (list/scalar):
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
         for key, value in kb_config.items():
+            if key == "pageindex_threshold":
+                value = _as_threshold(value)
             # A GLOBAL_SCALAR_KEYS value explicitly nulled — or an empty
             # entity_types list, since an empty vocabulary is meaningless —
             # means "inherit": don't clobber the global/default layer, and keep
@@ -519,8 +557,11 @@ def save_global_config(config: dict[str, Any]) -> None:
         _atomic_yaml_dump(GLOBAL_CONFIG_PATH, config)
 
 
-def register_kb(kb_path: Path) -> None:
-    """Register a KB path in the global config's known_kbs list."""
+def register_kb(kb_path: Path, *, keep_default: bool = False) -> None:
+    """Register a KB path in the global config's known_kbs list.
+
+    It becomes the default one, unless ``keep_default`` and a default is set.
+    """
     with _with_global_config_lock():
         gc = _load_global_config_unlocked()
         known = gc.get("known_kbs", [])
@@ -528,7 +569,8 @@ def register_kb(kb_path: Path) -> None:
         if resolved not in known:
             known.append(resolved)
             gc["known_kbs"] = known
-        gc["default_kb"] = resolved
+        if not (keep_default and gc.get("default_kb")):
+            gc["default_kb"] = resolved
         _atomic_yaml_dump(GLOBAL_CONFIG_PATH, gc)
 
 
@@ -611,6 +653,9 @@ def validate_kb_name(name: str) -> str:
 def register_kb_alias(name: str, kb_path: Path) -> None:
     """Register a portable KB name alias for a KB path.
 
+    Used by the web interface, so it does not change the default KB of the
+    command line; it only sets one when there is none.
+
     Held under the global-config lock so concurrent API writes (uvicorn
     threadpool) can't lose an alias to a read-modify-write race.
     """
@@ -625,7 +670,8 @@ def register_kb_alias(name: str, kb_path: Path) -> None:
         aliases = gc.get("kb_aliases", {})
         aliases[alias] = resolved
         gc["kb_aliases"] = aliases
-        gc["default_kb"] = resolved
+        if not gc.get("default_kb"):
+            gc["default_kb"] = resolved
         _atomic_yaml_dump(GLOBAL_CONFIG_PATH, gc)
 
 
@@ -635,9 +681,10 @@ def resolve_kb_alias(name: str) -> Path:
     Resolution is kept in lock-step with :func:`registered_kbs` (and hence the
     ``/api/v1/kbs`` list) so the two can never disagree. Order:
 
-    1. an explicit ``kb_aliases`` entry (user-set name→path) wins outright;
-    2. else ``<kb_root>/<name>`` when it is a KB dir — a root-level KB is never
-       shadowed by a same-named off-root ``known_kbs`` entry;
+    1. ``<kb_root>/<name>`` when it is a KB dir — a root-level KB is what the
+       list shows under this name, so neither an alias nor a ``known_kbs``
+       entry may lead elsewhere (``delete-kb`` removes what the name leads to);
+    2. else an explicit ``kb_aliases`` entry (user-set name→path);
     3. else a :func:`registered_kbs` name match — an off-root registered KB is
        addressable by its directory basename (e.g. ``~/Documents/笔记`` as
        ``笔记``);
@@ -652,14 +699,14 @@ def resolve_kb_alias(name: str) -> Path:
     alias = validate_kb_name(name)
     with _with_global_config_lock():
         gc = _load_global_config_unlocked()
+    root_candidate = (kb_root_dir() / alias).resolve()
+    if _is_kb_dir(root_candidate):
+        return root_candidate
     aliases = gc.get("kb_aliases", {})
     if isinstance(aliases, dict):
         raw = aliases.get(alias)
         if isinstance(raw, str):
             return Path(raw).expanduser().resolve()
-    root_candidate = (kb_root_dir() / alias).resolve()
-    if _is_kb_dir(root_candidate):
-        return root_candidate
     for reg_name, reg_path in registered_kbs():
         if reg_name == alias:
             return reg_path

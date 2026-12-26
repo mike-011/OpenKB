@@ -399,6 +399,15 @@ first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
 
+The server also reads the `.env` of the folder it is started in. A knowledge
+base created in the web interface does not get a copy of that file: its own
+`.env` holds only the key and endpoint typed for it, so a key changed on the
+server reaches it. To use such a knowledge base from the command line too, put
+the key in `~/.config/openkb/.env`. Knowledge bases made before this change
+still have the copy; remove the lines you do not need from their `.env`.
+Creating one in the web interface does not change the default knowledge base
+of the command line, unless there was none.
+
 OpenKB merges rotated tokens into `<kb>/.env` in place — comment lines in that
 file survive the merge — and refuses values containing line breaks, because
 the file is line-oriented.
