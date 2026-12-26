@@ -389,11 +389,7 @@ async def _run_turn(
 
 
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
-    from openkb.lint import (
-        build_norm_index,
-        list_existing_wiki_targets,
-        strip_ghost_wikilinks,
-    )
+    from openkb.lint import WikiLinks
 
     explore_dir = kb_dir / "wiki" / "explorations"
     explore_dir.mkdir(parents=True, exist_ok=True)
@@ -407,10 +403,8 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     # instructions encourage [[wikilinks]] but it can reference pages
     # that don't exist on disk). User turns are written verbatim — they
     # represent intentional user input, not LLM hallucination.
-    # Build the normalized index once and reuse for every turn — the
-    # whitelist is the same across the whole session.
-    known = list_existing_wiki_targets(kb_dir / "wiki")
-    norm_index = build_norm_index(known)
+    # Read the page names once and reuse them for every turn.
+    links = WikiLinks(kb_dir / "wiki")
 
     lines: list[str] = [
         "---",
@@ -426,7 +420,7 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
         lines.append(f"## [{i}] {u}")
         lines.append("")
         if a:
-            cleaned_a, _ = strip_ghost_wikilinks(a, known, norm_index=norm_index)
+            cleaned_a, _ = links.clean(a)
             lines.append(cleaned_a)
         else:
             lines.append("_(no response recorded)_")

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
@@ -65,6 +66,7 @@ def strip_ghost_wikilinks(
     known_targets: set[str],
     *,
     norm_index: dict[str, str] | None = None,
+    wiki: Path | None = None,
 ) -> tuple[str, list[str]]:
     """Strip [[wikilinks]] whose targets do not exist in ``known_targets``.
 
@@ -84,12 +86,17 @@ def strip_ghost_wikilinks(
         norm_index: Optional pre-built normalized index from
             :func:`build_norm_index`. Pass this when calling in a loop
             with the same ``known_targets`` to skip redundant rebuilds.
+        wiki: The wiki folder. When given, every page on disk is a valid
+            target next to ``known_targets``, and short links are understood
+            (see :class:`WikiLinks`). Pass it for text that is saved.
 
     Returns:
         Tuple of ``(rewritten_content, ghost_targets)`` where
         ``ghost_targets`` is the list of unresolved targets that were
         stripped (one entry per occurrence, in document order).
     """
+    if wiki is not None:
+        return WikiLinks(wiki, known_targets).clean(content)
     if norm_index is None:
         norm_index = build_norm_index(known_targets)
 
@@ -184,20 +191,59 @@ def list_existing_wiki_targets(wiki_dir: Path) -> set[str]:
     return targets
 
 
-def _pages_by_short_name(wiki: Path) -> dict[str, list[str]]:
-    """Map each normalized file name to the pages that have it.
+class WikiLinks:
+    """Decides which page a ``[[wikilink]]`` names. All code that asks uses this.
 
-    ``{"attention": ["concepts/attention"]}``: what a short link such as
-    ``[[attention]]`` can mean. Generated files in the wiki root (AGENTS.md,
-    SCHEMA.md, log.md) are left out, they are not pages to link to.
+    A full path (``concepts/attention``) names its page. A short link
+    (``attention``) names a page when exactly one page has this file name.
+    Upper and lower case, ``_`` and ``-``, and the Unicode form do not matter.
+
+    ``planned`` are pages that are not on disk yet but count as existing.
+    The object is a snapshot: build a new one after pages were added or removed.
     """
-    names: dict[str, list[str]] = {}
-    for md in wiki.rglob("*.md"):
-        rel = md.relative_to(wiki)
-        if len(rel.parts) == 1 and md.name in _EXCLUDED_FILES:
-            continue
-        names.setdefault(_normalize_target(md.stem), []).append(rel.with_suffix("").as_posix())
-    return names
+
+    def __init__(self, wiki: Path, planned: Iterable[str] = ()) -> None:
+        on_disk = (md.relative_to(wiki).with_suffix("").as_posix() for md in wiki.rglob("*.md"))
+        self._pages = {*on_disk, *planned}
+        # Normalized file name -> pages that have it. Generated files in the
+        # wiki root (AGENTS.md, SCHEMA.md, log.md) are not pages to link to.
+        self._names: dict[str, list[str]] = {}
+        for page in sorted(self._pages):
+            if f"{page}.md" not in _EXCLUDED_FILES:
+                name = _normalize_target(page.rsplit("/", 1)[-1])
+                self._names.setdefault(name, []).append(page)
+        # Normalized link -> the one page it is written out as.
+        self._canonical = {name: found[0] for name, found in self._names.items() if len(found) == 1}
+        self._canonical.update(
+            build_norm_index({page for page in self._pages if "/" in page or page == "index"})
+        )
+
+    def resolve(self, target: str) -> str | None:
+        """The page that *target* names; None for no page or several pages."""
+        bare = target.strip("/")
+        return bare if bare in self._pages else self._canonical.get(_normalize_target(bare))
+
+    def _is_rewritten(self, target: str) -> bool:
+        return target not in self._pages and _normalize_target(target) in self._canonical
+
+    def _is_kept(self, target: str) -> bool:
+        """True for a link that stays as it is: it works, or several pages have the name."""
+        if self._is_rewritten(target):
+            return False
+        bare = target.strip("/")
+        return bare in self._pages or _normalize_target(bare) in self._names
+
+    def count_rewritten(self, text: str) -> int:
+        """How many links in *text* :meth:`clean` writes out as another path."""
+        return sum(self._is_rewritten(t) for t in _extract_wikilinks(text))
+
+    def clean(self, text: str) -> tuple[str, list[str]]:
+        """Write links out as full paths; turn links to no page into plain text.
+
+        Returns the text and the targets that became plain text.
+        """
+        kept = {t for t in _extract_wikilinks(text) if self._is_kept(t)}
+        return strip_ghost_wikilinks(text, kept, norm_index=self._canonical)
 
 
 def fix_broken_links(
@@ -233,26 +279,21 @@ def fix_broken_links(
     Returns:
         Tuple of ``(files_changed, ghosts_stripped)``.
     """
-    pages = _all_wiki_pages(wiki)
-    # ``pages`` holds both the full relative path (``concepts/attention``) and
-    # the bare stem (``attention``). Only full paths are canonical targets;
-    # bare stems are resolved through ``short_names`` below.
-    known_targets: set[str] = {key for key in pages if "/" in key or key == "index"}
-    short_names = _pages_by_short_name(wiki)
-    # Build the normalized index once and reuse across every file —
-    # otherwise strip_ghost_wikilinks would rebuild it per file (O(F·M)).
-    norm_index = {name: found[0] for name, found in short_names.items() if len(found) == 1}
-    norm_index.update(build_norm_index(known_targets))
-    # For a file in the wiki root the bare stem is already the full path.
-    known_targets.update(md.stem for md in wiki.glob("*.md"))
+    files_changed, removed, _ = repair_links(wiki, restrict_to=restrict_to)
+    return files_changed, removed
 
-    def _keep_as_is(target: str) -> bool:
-        """True for a link that works, or could, but has no single full path."""
-        if _normalize_target(target) in norm_index:
-            return False
-        bare = target.strip("/")
-        return bare in pages or _normalize_target(bare) in short_names
 
+def repair_links(
+    wiki: Path,
+    *,
+    restrict_to: list[Path] | None = None,
+) -> tuple[int, int, int]:
+    """:func:`fix_broken_links` that also counts the links it rewrote.
+
+    Returns:
+        Tuple of ``(files_changed, links_removed, links_rewritten)``.
+    """
+    links = WikiLinks(wiki)
     if restrict_to is None:
         candidates: list[Path] = [
             md
@@ -275,20 +316,17 @@ def fix_broken_links(
             candidates.append(raw)
 
     files_changed = 0
-    ghosts_stripped = 0
+    removed = 0
+    rewritten = 0
     for md in candidates:
         text = _read_md(md)
-        known_targets.update(t for t in _extract_wikilinks(text) if _keep_as_is(t))
-        cleaned, ghosts = strip_ghost_wikilinks(
-            text,
-            known_targets,
-            norm_index=norm_index,
-        )
+        cleaned, ghosts = links.clean(text)
         if cleaned != text:
             atomic_write_text(md, cleaned)
             files_changed += 1
-            ghosts_stripped += len(ghosts)
-    return files_changed, ghosts_stripped
+            removed += len(ghosts)
+            rewritten += links.count_rewritten(text)
+    return files_changed, removed, rewritten
 
 
 def find_broken_links(wiki: Path) -> list[str]:

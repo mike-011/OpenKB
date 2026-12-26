@@ -7,7 +7,7 @@ from importlib import resources
 from pathlib import Path
 
 from openkb import frontmatter
-from openkb.lint import _extract_wikilinks, _normalize_target
+from openkb.lint import WikiLinks, _extract_wikilinks
 from openkb.schema import PAGE_CONTENT_DIRS
 
 # Singular display type per content dir; falls back to a derived name for any
@@ -53,13 +53,13 @@ def build_graph(wiki_dir: Path) -> dict:
                 "in": 0,
             }
 
-    norm = {_normalize_target(nid): nid for nid in nodes}
+    links = WikiLinks(wiki_dir)
     edges: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for src, text in texts.items():
         for raw in _extract_wikilinks(text):
-            tgt = norm.get(_normalize_target(raw))
-            if not tgt or tgt == src or (src, tgt) in seen:
+            tgt = links.resolve(raw)
+            if tgt not in nodes or tgt == src or (src, tgt) in seen:
                 continue
             seen.add((src, tgt))
             edges.append({"source": src, "target": tgt})

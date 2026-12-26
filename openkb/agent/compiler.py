@@ -2045,7 +2045,7 @@ async def _compile_concepts(
         """
         fallback_targets = list_existing_wiki_targets(wiki_dir)
         fallback_targets.add(f"summaries/{doc_name}")
-        cleaned, ghosts = strip_ghost_wikilinks(summary, fallback_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(summary, fallback_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from fallback v1 summary %s: %s",
@@ -2570,7 +2570,7 @@ async def _compile_concepts(
 
     # Strip ghost wikilinks from entity bodies and write each page.
     for name, page_content, brief, etype in entity_pending:
-        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from entity %s: %s",
@@ -2588,7 +2588,7 @@ async def _compile_concepts(
     # whitelist includes existing files + this round's planned slugs +
     # the summary for this document.
     for i, (name, page_content, is_update, brief) in enumerate(pending_writes):
-        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from concept %s: %s",
@@ -2656,7 +2656,9 @@ async def _compile_concepts(
                 candidate = cand_parts[1].lstrip("\n")
             # Safety net: strip any wikilink the rewrite emitted that is
             # not in the whitelist.
-            candidate, summary_ghosts = strip_ghost_wikilinks(candidate, known_targets)
+            candidate, summary_ghosts = strip_ghost_wikilinks(
+                candidate, known_targets, wiki=wiki_dir
+            )
             if summary_ghosts:
                 logger.info(
                     "stripped %d ghost wikilink(s) from summary %s: %s",
@@ -2686,6 +2688,7 @@ async def _compile_concepts(
             final_summary, fallback_ghosts = strip_ghost_wikilinks(
                 summary,
                 known_targets,
+                wiki=wiki_dir,
             )
             if fallback_ghosts:
                 logger.info(

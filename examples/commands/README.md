@@ -121,7 +121,8 @@ Checks broken `[[wikilinks]]`, orphaned pages, raw files with no wiki entry,
 Reports are written to `wiki/reports/lint_<timestamp>.md`. `--fix` fuzzy-matches
 broken links or strips them to plain text when there's no match. A short link such
 as `[[attention]]` becomes `[[concepts/attention]]` when one page has this name; when
-several pages have it, the link stays as it is.
+several pages have it, the link stays as it is. The same rule applies when a page is
+saved in the editor, by `query --save`, by `/save` in a chat and by the compiler.
 
 ---
 
