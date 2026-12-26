@@ -273,10 +273,8 @@ _POLICY = (
 )
 # Up to the doctype, with comments that every browser ends at the same place. The
 # policy has to stay behind the doctype, or the page loses its standards mode.
-_DOCTYPE = re.compile(
-    r"\ufeff?(?:\s|<\?[^>]*>|<!--(?!-?>)(?:(?!--!?>|<!--).)*-->)*<!doctype[^>]*>",
-    re.IGNORECASE | re.DOTALL,
-)
+_BEFORE_DOCTYPE = re.compile(r"\s+|<\?[^>]*>|<!--(?!-?>)(?:(?!--!?>|<!--).)*-->", re.DOTALL)
+_DOCTYPE = re.compile(r"<!doctype[^>]*>", re.IGNORECASE)
 
 
 def with_network_policy(html: str) -> str:
@@ -286,7 +284,10 @@ def with_network_policy(html: str) -> str:
     and for the web interface, which shows a copy without the HTTP headers. It
     does not stop a script that sends the reader to another page.
     """
-    doctype = _DOCTYPE.match(html)
+    end = 1 if html.startswith("\ufeff") else 0
+    while part := _BEFORE_DOCTYPE.match(html, end):
+        end = part.end()
+    doctype = _DOCTYPE.match(html, end)
     at = doctype.end() if doctype else 0
     if html.startswith(_POLICY, at):
         return html
