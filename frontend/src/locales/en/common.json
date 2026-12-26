@@ -73,6 +73,7 @@
     "synced": "Synced",
     "save": "Save binding",
     "saving": "Saving…",
+    "serverAnswer": "Answer of the server",
     "needKb": "Open a knowledge base to connect Amazon S3.",
     "needKbDrive": "Open a knowledge base to connect Google Drive.",
     "folder": "Folder",

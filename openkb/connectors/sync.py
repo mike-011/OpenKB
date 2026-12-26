@@ -33,7 +33,7 @@ from openkb.connectors.state import (
     read_state,
     update_state,
 )
-from openkb.connectors.store import Binding, load_bindings
+from openkb.connectors.store import Binding, load_bindings, unusable_bindings
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
@@ -384,12 +384,12 @@ def _sync_binding(
     try:
         return _sync_one(kb_dir, binding, backend_factory(), add, remove)
     except Exception as exc:
-        return BindingReport(
-            name=binding.name,
-            provider=binding.provider,
-            ok=False,
-            error=_safe_error(f"Sync of {binding.name}", exc),
-        )
+        message = _safe_error(f"Sync of {binding.name}", exc)
+        try:
+            return _fail_group(kb_dir, [binding], message)[0]
+        except Exception as unsaved:  # a full disk must not stop the other bindings
+            _safe_error(f"Saving the status of {binding.name}", unsaved)
+            return BindingReport(binding.name, binding.provider, ok=False, error=message)
 
 
 def _fail_group(kb_dir: Path, bindings: Sequence[Binding], message: str) -> list[BindingReport]:
@@ -542,9 +542,11 @@ def sync_bindings(
         sign_in = None
         announce = None
     saved = bindings = load_bindings(kb_dir)
+    unusable = unusable_bindings(kb_dir)
     if name is not None:
         bindings = [item for item in bindings if item.name == name]
-        if not bindings:
+        unusable = [item for item in unusable if item.name == name]
+        if not bindings and not unusable:
             return SyncOutcome(
                 reports=[
                     BindingReport(
@@ -587,6 +589,10 @@ def sync_bindings(
             )
         else:
             reports.extend(_fail_group(kb_dir, group, f"Provider {provider} is not available."))
+    reports.extend(
+        BindingReport(name=item.name, provider=item.provider, ok=False, error=item.reason)
+        for item in unusable
+    )
     return SyncOutcome(reports=reports)
 
 
@@ -613,4 +619,15 @@ def binding_views(kb_dir: Path) -> list[dict[str, object]]:
                 "error": None if row is None else row.get("error"),
             }
         )
+    views.extend(
+        {
+            "name": item.name,
+            "provider": item.provider,
+            "location": {},
+            "description": item.reason,
+            "stale": True,
+            "error": item.reason,
+        }
+        for item in unusable_bindings(kb_dir)
+    )
     return views
