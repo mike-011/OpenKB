@@ -2,6 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Pages, documents and answers can hold text somebody else wrote. Nothing in
+         them may load from another server: it would learn who reads (#766). A deck
+         or graph frame gets the same rules, its blob: address inherits them. The
+         Google hosts serve the interface fonts linked below. -->
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; frame-src 'self' blob:; object-src 'none'; base-uri 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OpenKB Studio</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />

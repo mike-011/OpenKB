@@ -27,7 +27,12 @@ from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
-from openkb.agent.chat_session import delete_session, list_sessions, load_session
+from openkb.agent.chat_session import (
+    delete_session,
+    keep_unfinished_turn,
+    list_sessions,
+    load_session,
+)
 from openkb.agent.query import build_run_config_from_bundle, run_query
 from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
@@ -336,10 +341,15 @@ def create_app() -> FastAPI:
         try:
             answer = ""
             append_log(kb_dir / "wiki", "query", request.message)
-            agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
-            async for event in iter_chat_turn_events(
-                agent, session, request.message, run_config=run_config, config=config
-            ):
+
+            def turn() -> Any:
+                agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
+                return iter_chat_turn_events(
+                    agent, session, request.message, run_config=run_config, config=config
+                )
+
+            # Like a streamed turn, one that fails is saved (#723).
+            async for event in keep_unfinished_turn(turn, session, request.message):
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:

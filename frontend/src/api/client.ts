@@ -127,7 +127,8 @@ export async function fetchAsBlobUrl(path: string): Promise<string> {
   const token = getToken()
   const headers: Record<string, string> = {}
   if (token) headers["Authorization"] = `Bearer ${token}`
-  const res = await fetch(baseUrl() + path, { headers })
+  // no-store: a deck or graph is written again under the same address.
+  const res = await fetch(baseUrl() + path, { headers, cache: "no-store" })
   if (res.status === 401) unauthorizedHandler?.()
   if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`)
   const blob = await res.blob()
