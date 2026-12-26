@@ -10,7 +10,7 @@ import codecs
 import io
 import re
 import tokenize
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,7 +34,6 @@ _RUN = re.compile(r"(.)\1{2,}")
 _WORD = re.compile(r"\w+")
 _BATCH_COMMENT = re.compile(r"\s*@?(?:rem(?=\s|$)|::)(.*)", re.IGNORECASE)
 _SHELL_COMMENT = re.compile(r"\s*#+(?!!)(.*)")
-_POWERSHELL_BLOCK = re.compile(r"^[ \t]*<#(.*?)#>", re.DOTALL | re.MULTILINE)
 _BATCH_LABEL = re.compile(r"^:(?!:)[ \t]*(\w[\w.-]*)", re.MULTILINE)
 # A line that starts a function or class, for the languages without a tokenizer.
 _DEFINITION = {
@@ -48,6 +47,127 @@ _DEFINITION = {
     ),
     ".py": re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)", re.MULTILINE),
 }
+
+# The comments and strings, where no definition can be. They are read from left
+# to right in one pass, so a quote in a comment opens nothing and the reverse.
+# An open block comment, here-string or ''' reaches to the end of the file; an
+# unclosed quote hides nothing.
+_TOKENS = {
+    ".sh": re.compile(
+        r"""(?P<hide>(?<![^\s;&|()])\#[^\n]*|'[^']*')
+        |(?P<ansi>\$'[^'\\]*(?:\\.[^'\\]*)*(?:(?P<closed>')|\Z))
+        |(?<!<)<<(?!<)(?P<dash>-?)[ \t]*\\?(?P<quote>["']?)(?P<word>[A-Za-z_]\w*)(?P=quote)
+        |(?P<dquote>")|(?P<open>\()|(?P<close>\))|(?P<newline>\n)|\\.""",
+        re.VERBOSE | re.DOTALL,
+    ),
+    ".ps1": re.compile(
+        r"""(?P<block><\#(?:.*?\#>|.*))
+        |(?P<hide>(?<![\w$])\#[^\n]*|@(["'])[ \t]*\n(?:.*?^\3@|.*)|'[^']*')
+        |(?P<dquote>")|(?P<open>\()|(?P<close>\))|`.""",
+        re.VERBOSE | re.DOTALL | re.MULTILINE,
+    ),
+    ".py": re.compile(
+        r"""(?P<hide>\#[^\n]*
+        |\"\"\"[^"\\]*(?:(?:\\.|"(?!""))[^"\\]*)*(?:\"\"\"|\\?\Z)
+        |'''[^'\\]*(?:(?:\\.|'(?!''))[^'\\]*)*(?:'''|\\?\Z)
+        |'[^'\\\n]*(?:\\.[^'\\\n]*)*'|"[^"\\\n]*(?:\\.[^"\\\n]*)*")|\\.""",
+        re.VERBOSE | re.DOTALL,
+    ),
+}
+# The next thing that matters inside "...": its end, or code in "$( ... )".
+_IN_QUOTES = {
+    ".sh": re.compile(r'(?P<end>")|(?P<code>\$\()|\\.', re.DOTALL),
+    ".ps1": re.compile(r'""|(?P<end>")|(?P<code>\$\()|`.', re.DOTALL),
+}
+
+
+def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Match[str]]]:
+    """Return the spans of the comments and strings in *code*, and its block comments."""
+    tokens = _TOKENS.get(suffix)
+    spans: list[tuple[int, int]] = []
+    blocks: list[re.Match[str]] = []
+    if tokens is None:  # batch files have neither block comments nor long strings
+        return spans, blocks
+    lines: dict[str, list[int]] = {}  # where each line is, to find the end of a here-document
+    offset = 0
+    for line in code.split("\n") if suffix == ".sh" else ():
+        for key in {line, "\t" + line.lstrip("\t")}:  # "<<-" allows leading tabs
+            lines.setdefault(key, []).append(offset)
+        offset += len(line) + 1
+    pending: list[str] = []  # here-documents that start on the next line
+    stack: list[int] = []  # for each open "$(", how many "(" are open around it
+    depth = position = start = 0  # start: of the text inside "..."
+    quoted = False
+    while match := (_IN_QUOTES[suffix] if quoted else tokens).search(code, position):
+        kind, position = match.lastgroup, match.end()
+        if quoted:
+            if kind in ("end", "code"):
+                spans.append((start, match.start()))
+                quoted = False
+            if kind == "code":
+                stack.append(depth)
+                depth = 0
+        elif kind == "dquote":
+            quoted, start = True, position
+        elif kind == "open":
+            depth += 1
+        elif kind == "close" and depth:
+            depth -= 1
+        elif kind == "close" and stack:
+            depth, quoted, start = stack.pop(), True, position
+        elif kind == "block":
+            spans.append(match.span())
+            blocks.append(match)
+        elif kind == "hide" or (kind == "ansi" and match["closed"]):
+            spans.append(match.span())
+        elif kind == "word":
+            pending.append(("\t" if match["dash"] else "") + match["word"])
+        elif kind == "newline" and pending:
+            for word in pending:
+                found = lines.get(word, [])
+                index = bisect_left(found, position)
+                if index == len(found):
+                    continue  # no end: more likely "<<" meant something else
+                end = code.find("\n", found[index])
+                end = len(code) if end < 0 else end
+                spans.append((position, end))
+                position = end + 1
+            pending = []
+    return spans, blocks
+
+
+def _blank(code: str, spans: list[tuple[int, int]]) -> str:
+    """Return *code* with the *spans* turned into spaces; the lines stay."""
+    parts, done = [], 0
+    for start, end in spans:
+        parts += [code[done:start], re.sub(r"[^\n]", " ", code[start:end])]
+        done = end
+    return "".join([*parts, code[done:]])
+
+
+_REST_IS_BLANK = re.compile(r"[^\S\n]*(?=\n|\Z)")
+
+
+def _help_blocks(code: str, blocks: list[re.Match[str]]) -> list[tuple[int, int, str]]:
+    """Return ``(first line, last line, text)`` of the block comments that start a line.
+
+    The last line is 0 if code follows the block on it.
+    """
+    found = []
+    line, counted = 1, 0
+    for block in blocks:
+        line += code.count("\n", counted, block.start())
+        counted = block.start()
+        # No slices of the line here: one line can hold very many blocks.
+        before = counted - 1
+        while before >= 0 and code[before] in " \t":
+            before -= 1
+        if (before >= 0 and code[before] != "\n") or not block[0].endswith("#>"):
+            continue
+        ends_line = _REST_IS_BLANK.match(code, block.end())
+        last = line + block[0].count("\n") if ends_line else 0
+        found.append((line, last, " ".join(block[0][2:-2].split())))
+    return found
 
 
 def _score(text: str) -> float:
@@ -127,16 +247,12 @@ class Comment(NamedTuple):
     owner: str  # the function or class it belongs to, or ""
 
 
-def _line_comments(code: str, suffix: str) -> list[tuple[int, str]]:
+def _line_comments(code: str, suffix: str, blocks: list[re.Match[str]]) -> list[tuple[int, str]]:
     """Return ``(line number, text)`` for every block of whole-line comments."""
     pattern = _BATCH_COMMENT if suffix in (".bat", ".cmd") else _SHELL_COMMENT
-    blocks: list[tuple[int, str]] = []
-    if suffix == ".ps1":
-        for block in _POWERSHELL_BLOCK.finditer(code):
-            help_text = " ".join(block[1].split())
-            if help_text:
-                blocks.append((code.count("\n", 0, block.start()) + 1, help_text))
-        code = _POWERSHELL_BLOCK.sub(lambda m: "\n" * m[0].count("\n"), code)
+    comments = [(first, text) for first, _, text in _help_blocks(code, blocks) if text]
+    code = _blank(code, [block.span() for block in blocks if block[0].endswith("#>")])
+    line_blocks: list[tuple[int, str]] = []
     open_block = False
     for number, line in enumerate(code.split("\n"), start=1):
         match = pattern.fullmatch(line)
@@ -144,11 +260,11 @@ def _line_comments(code: str, suffix: str) -> list[tuple[int, str]]:
         if not any(c.isalnum() for c in text):
             open_block = False  # code, an empty comment or a ruler
         elif open_block:
-            blocks[-1] = (blocks[-1][0], f"{blocks[-1][1]} {text}")
+            line_blocks[-1] = (line_blocks[-1][0], f"{line_blocks[-1][1]} {text}")
         else:
-            blocks.append((number, text))
+            line_blocks.append((number, text))
             open_block = True
-    return sorted(blocks)
+    return sorted(comments + line_blocks)
 
 
 def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, str]]]:
@@ -188,7 +304,10 @@ def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int,
 
 def scan(code: str, suffix: str) -> tuple[list[Definition], list[Comment]]:
     """Return the definitions and the comments in *code*, both in file order."""
-    comments = _line_comments(code, suffix)
+    spans, blocks = _hidden(code, suffix)
+    comments = _line_comments(code, suffix, blocks)
+    # Definitions are looked for, and their ends judged, outside comments and strings.
+    bare = _blank(code, spans)
     found: list[tuple[int, int, str]] | None = None
     if suffix == ".py":
         try:
@@ -199,23 +318,30 @@ def scan(code: str, suffix: str) -> tuple[list[Definition], list[Comment]]:
     if found is None:
         found = [
             (
-                code.count("\n", 0, match.end()) + 1,
+                bare.count("\n", 0, match.end()) + 1,
                 len(match[0]) - len(match[0].lstrip()),
                 next(name for name in match.groups() if name),
             )
-            for match in _DEFINITION[suffix].finditer(code)
+            for match in _DEFINITION[suffix].finditer(bare)
         ]
 
     lines = code.split("\n")
+    bare_lines = bare.split("\n")
+    help_above = {last: first for first, last, _ in _help_blocks(code, blocks) if last}
     definitions = []
     for number, (line, indent, name) in enumerate(found):
         start = line
-        while start > 1 and re.match(r"\s*(#|@|rem\b|::)", lines[start - 2], re.IGNORECASE):
-            start -= 1
+        while start > 1:
+            if start - 1 in help_above:
+                start = help_above[start - 1]
+            elif re.match(r"\s*(#|@|rem\b|::)", lines[start - 2], re.IGNORECASE):
+                start -= 1
+            else:
+                break
         if suffix in (".bat", ".cmd"):  # a label reaches to the next one
             end = found[number + 1][0] - 1 if number + 1 < len(found) else len(lines)
         else:
-            end = _last_line(lines, line, indent, suffix)
+            end = _last_line(bare_lines, line, indent, suffix)
         definitions.append(Definition(start, line, end, name))
 
     starts = [d.start for d in definitions]
