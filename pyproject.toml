@@ -103,19 +103,18 @@ mutation = ["mutmut==3.10.0"]
 # `opentelemetry._logs.get_logger()` positionally on every ASGI request;
 # opentelemetry-api 1.46.0 made those parameters keyword-only, so every request
 # raised TypeError inside site-packages). Vetting: docs/dependency-pins.md.
-#   fastapi==0.139.0        — the version uv.lock already resolves for `api`; its
-#                             `__call__` has no native-telemetry hook, so the otel
-#                             signature mismatch cannot recur on this line.
-#   starlette==1.0.0        — the version fastapi 0.139.0 is locked against; 1.10.0
-#                             deprecates `httpx` in TestClient and wants `httpx2`,
-#                             which the container boot smoke does not install.
-#   uvicorn==0.47.0,        — lock versions, unchanged; pinned so the boot jobs
-#   python-multipart==0.0.29  test what `check` tests.
-#   opentelemetry-api==1.45.2 — last release whose `get_logger()` still accepts the
-#                             positional call fastapi's telemetry makes; also what
-#                             google-api-core pulls into the all-extras install.
-#                             Pinning it keeps a future fastapi bump from
-#                             reintroducing the CI crash.
+#   fastapi==0.139.0        — its `__call__` has no native-telemetry hook, so the
+#                             crash above cannot happen on this line.
+#   starlette==1.11.2       — fastapi 0.139.0 asks only for >=0.46.0. TestClient
+#                             prefers `httpx2`; with `httpx`, which the container
+#                             boot smoke installs, it works and prints a warning.
+#   uvicorn==0.58.0,        — lock versions; pinned so the boot jobs test what
+#   python-multipart==0.0.37  `check` tests.
+#   opentelemetry-api==1.46.2 — google-api-core pulls it into the all-extras
+#                             install. 1.45.2 is no longer needed: 1.46.2 accepts
+#                             the positional `get_logger()` call again. Pinned so
+#                             that a later fastapi does not meet an unchecked
+#                             release such as 1.46.0.
 web = [
     "fastapi==0.139.0",
     "starlette==1.11.2",

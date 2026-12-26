@@ -44,6 +44,19 @@ def is_link_local(address: Address) -> bool:
     return address.is_link_local
 
 
+# Ends of names that a public name server never answers.
+_LOCAL_NAMES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+
+
+def is_public_host(host: str) -> bool:
+    """Whether traffic to ``host`` can leave the local network, judged by its text."""
+    address = literal_address(host)
+    if address is not None:
+        return address.is_global
+    name = host.rstrip(".").lower()
+    return "." in name and not name.endswith(_LOCAL_NAMES)
+
+
 class _CheckedConnection:
     """urllib3 connection that resolves its host once and connects to a checked address."""
 
