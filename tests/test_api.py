@@ -3563,7 +3563,7 @@ def test_delete_kb_maps_oserror_to_clean_500(monkeypatch, tmp_path):
         "/api/v1/kb/delete", json={"kb": "boom-kb", "confirm_name": "boom-kb"}, headers=_auth()
     )
     assert r.status_code == 500
-    assert "Failed to delete" in r.json()["detail"]
+    assert r.json()["detail"] == "Delete of the knowledge base failed: see server logs"
 
 
 def test_delete_kb_filenotfound_is_idempotent(monkeypatch, tmp_path):
