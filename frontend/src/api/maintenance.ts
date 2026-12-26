@@ -1,5 +1,6 @@
 import { apiFetch, apiStream, getToken, getApiBase } from "./client"
 import i18n from "@/lib/i18n"
+import type { ReasonDetails } from "@/lib/uploadReason"
 
 /** One file's outcome in an `/api/v1/add` response (`AddFileItem`). */
 export interface AddFileItem {
@@ -9,6 +10,7 @@ export interface AddFileItem {
   message: string
   /** Why the file failed or was not processed; texts in `kb:upload.failReason`. */
   reason_code?: string | null
+  reason_details?: ReasonDetails | null
 }
 
 /** What to do with a file named like a document: make it the new version of
@@ -78,7 +80,8 @@ export type UploadEvent =
  *
  * Pass an optional `signal` to make the upload cancellable — aborting it rejects
  * the in-flight `fetch`/`reader.read()` with an `AbortError` that propagates out
- * (mirrors `apiStream`/`runRecompile`), so navigating away mid-upload cancels it.
+ * (mirrors `apiStream`/`runRecompile`). That only stops the progress events: the
+ * server still adds every file it has received.
  */
 export async function streamUpload(
   kb: string,

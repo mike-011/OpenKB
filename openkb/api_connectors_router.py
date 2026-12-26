@@ -67,6 +67,7 @@ class NotProcessedView(BaseModel):
     name: str
     reason_code: str
     message: str
+    reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
 class BindingSyncView(BaseModel):

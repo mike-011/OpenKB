@@ -54,6 +54,8 @@ test drives yet are named under "Not covered". Source:
   shows why next to its name, in English and in Russian.
   `frontend/e2e/upload-empty-files.spec.ts` (#680): empty files are named as
   not processed after an upload and after a cloud sync.
+  `frontend/e2e/upload-too-long.spec.ts` (#708): a document over
+  `context_length` is named with its size and the limit, in English and Russian.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 

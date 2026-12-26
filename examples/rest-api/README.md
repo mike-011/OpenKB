@@ -304,7 +304,7 @@ Authorization: Bearer test-token
 | `on_conflict` | Text | `keep_both` (default) or `replace` |
 
 Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
-`.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`. `stream: true` emits per-file
+`.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`, `.sh`, `.bat`, `.cmd`. `stream: true` emits per-file
 SSE events (`uploaded`, `file_start`, `file_done`, `final`); `stream: false`
 returns one JSON body. `400` if no files are uploaded.
 
@@ -328,7 +328,7 @@ route. The per-file cap is checked once the upload has been received.
 
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`
-(already indexed), `failed_count`.
+(already indexed, or not processed), `failed_count`.
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
@@ -339,9 +339,18 @@ hold no server path, key or answer of a provider. The details are in the server
 log.
 
 A file with status `skipped` and a `reason_code` was not processed: `empty` (the
-file is empty) or `no_text` (probably a scan). It is not a failure. Without a
+file is empty), `no_text` (probably a scan) or `document_too_long` (it does not fit
+the `context_length` of the knowledge base). For `document_too_long` the file also
+has `reason_details` with three numbers of tokens: `size` (what the document needs in
+one request), `limit` (what fits) and `context_length`. It is not a failure. Without a
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
+
+Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
+skill) are relative to the knowledge base. An error of the server answers with a
+fixed text such as `Query failed: see server logs`, or one of the reasons above;
+a request over `context_length` is answered with the numbers and the option;
+the full error is in the server log only.
 
 #### Query
 
@@ -547,6 +556,18 @@ Response (`RecompileResponse`, `200`): `status` (`done`), `total`, `recompiled`,
 Start/stop/inspect a filesystem watcher that auto-compiles files dropped into
 `raw/` (same as `openkb watch`), plus an SSE feed of watcher events.
 
+A start also looks through `raw/` and adds the files that are new, for example
+files copied while watching was off. A file whose content was already added is
+left alone, also under another name. A changed file updates its document.
+`my paper.md` and its renamed copy `my-paper.md` are one document: a change of
+either updates it, and a removal deletes both and lists them. If `my-paper.md` is
+another file, it stays as it is: the copy gets a longer name, and the message of
+the add names both. A removal also deletes other files in `raw/` with the same
+content and lists them. Of a link in `raw/` it deletes the link, never the file
+the link points to. A file
+kept with `remove --keep-raw` is no longer in the list of documents, so the next
+start adds it again.
+
 ```http
 POST /api/v1/watch/start
 POST /api/v1/watch/stop
@@ -566,7 +587,9 @@ must be `> 0`). `watch/stop` and `watch/status` take only `kb`.
 All three return `WatchStatusResponse`: `kb`, `active` (bool), `started_at`
 (epoch or `null`), `raw_dir`, `debounce`, `counters` (`{added, updated, failed,
 ...}`), `recent_events` (`[{ts, event, data}]`). `watch/stop` returns `404` if
-no watcher is active for that KB.
+no watcher is active for that KB. A document that is still being added when
+watching stops is finished in the background; `active` is already `false`.
+`watch/start` works at once: new files are added after that document.
 
 `GET /api/v1/watch/events` is always SSE. Query params: `kb` (required),
 `max_events` (int, `>=1`, stop after N events), `timeout_seconds` (float, `>=0`,

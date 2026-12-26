@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react"
 import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { uploadReason, type ReasonDetails } from "@/lib/uploadReason"
 import { ApiError, apiFetch } from "@/api/client"
-import { uploadReason } from "@/lib/uploadReason"
 
 /**
  * Remote document-source connectors.
@@ -64,6 +64,7 @@ const FORMS: Record<string, { needKb: string; hint?: string; fields: FieldSpec[]
 interface NotProcessed {
   name: string
   reason_code: string
+  reason_details?: ReasonDetails | null
   message: string
 }
 
