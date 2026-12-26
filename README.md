@@ -128,21 +128,48 @@ The Workbench UI speaks English and Russian — switch languages with the globe 
 
 > Working on the UI itself? Run the Vite dev server with `cd frontend && npm install && npm run dev` (it proxies `/api` to a running `openkb-web`), or `npm run build` to regenerate the bundled `openkb/web/`.
 
-### Amazon S3
+### S3 and S3-compatible storage
 
-Bind a bucket prefix and compile those objects into the local wiki. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`.
+Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 works out of the box; any S3-compatible service — Cloudflare R2, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi and others — is reached through its endpoint with `--endpoint-url`. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`. Keys are read only from those variables and never written to the binding or the sync status.
 
 ```bash
 pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env
 # OPENKB_S3_ACCESS_KEY_ID=...
 # OPENKB_S3_SECRET_ACCESS_KEY=...
+```
 
+**Amazon S3** — no endpoint, the region is required:
+
+```bash
 openkb source add s3 --name papers --region us-east-1 --bucket my-bucket --prefix papers/
 openkb source sync papers
 ```
 
-An empty `--prefix` is the bucket root. `openkb source remove` deletes the binding and leaves compiled pages in place.
+**Cloudflare R2** — the endpoint carries your account id, and the region is `auto` (the default whenever `--endpoint-url` is given without `--region`):
+
+```bash
+openkb source add s3 --name r2docs \
+  --endpoint-url https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
+  --bucket my-bucket --prefix docs/
+openkb source sync r2docs
+openkb source list    # r2docs  s3  s3://my-bucket/docs/ at https://<ACCOUNT_ID>.r2.cloudflarestorage.com  synced
+```
+
+A bucket created with a jurisdiction uses its own endpoint, for example `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com` ([R2 authentication](https://developers.cloudflare.com/r2/api/tokens/)). Other providers take their documented endpoint and, where they name one, their region: `--endpoint-url http://127.0.0.1:9000` for a local MinIO, `--endpoint-url https://<provider-endpoint> --region <provider-region>` elsewhere.
+
+A read-only R2 key pair for one bucket ([R2 authentication](https://developers.cloudflare.com/r2/api/tokens/)):
+
+1. In the Cloudflare dashboard open **R2 Object Storage** → **Overview** and create the bucket (**Create bucket**; lowercase letters, digits and hyphens, 3–63 characters — [Create new buckets](https://developers.cloudflare.com/r2/buckets/create-buckets/)). Buckets are private by default; leave them so.
+2. Upload the files into a folder of the bucket, for example `docs/` (bucket → **Upload**, [Upload objects](https://developers.cloudflare.com/r2/objects/upload-objects/)).
+3. Back on **Overview**, under **Account Details** select **Manage** next to **API Tokens**, then **Create Account API token** (or **Create User API token**).
+4. Under **Permissions** choose **Object Read only** — read and list objects, nothing else — and scope the token to specific buckets, selecting only this bucket.
+5. Create the token and copy **Access Key ID** and **Secret Access Key** at once — the secret is shown only this one time. They go into `OPENKB_S3_ACCESS_KEY_ID` / `OPENKB_S3_SECRET_ACCESS_KEY`; the API token value itself is not needed.
+6. Your account id is shown on the same **Overview** page (**Account Details**); the endpoint is `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
+
+The endpoint must be `http(s)://host[:port]` — no bucket path, query, embedded credentials or link-local address; anything else is refused when the binding is saved. Link-local means `169.254.0.0/16` and `fe80::/10`, where cloud metadata answers, in every spelling (`http://2852039166` is `169.254.169.254`). A host name is looked up at sync: its link-local addresses are never connected to, and the sync fails when it has no other. Behind an HTTP proxy from the environment the proxy looks the name up, so this check does not apply. Loopback and private addresses are allowed, for example for a local MinIO. It is stored in the binding (`.openkb/config.yaml`) together with the bucket and prefix, and is deliberately not read from an environment variable: it says *where* a binding points, so a global setting would silently re-point every S3 binding of the knowledge base. For the same reason `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and an `endpoint_url` in the AWS config file have no effect: a binding without an endpoint always reads Amazon S3. If you used one of them to reach another server, add the binding again with `--endpoint-url`. With an endpoint, OpenKB signs with SigV4, uses path-style addressing (`https://host/bucket/key`) and sends checksums only where an operation requires them, so self-hosted servers without per-bucket DNS names work too. Bindings saved before endpoints existed keep pointing at Amazon S3 unchanged.
+
+An empty `--prefix` is the bucket root. `openkb source remove` deletes the binding and leaves compiled pages in place. Pages are identified as `s3://<bucket>/<key>` whatever the endpoint. A second binding with the same bucket name, another endpoint and an overlapping prefix is therefore refused, and two such bindings from an older version are not synced until one is removed ([details](docs/connectors-sync.md#two-buckets-of-the-same-name)).
 
 ### Google Drive
 
