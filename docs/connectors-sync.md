@@ -77,6 +77,11 @@ When the ingest lock is held (a concurrent `openkb add` or sync), the sync
 lost, and the report `error` says so. Because the status row also carries the
 version map, the next sync re-checks those objects instead of skipping them.
 
+Over the REST API, syncs of one knowledge base run one after another, beside
+its other changes: a download holds up neither them nor other requests. Adding
+and removing a source wait in line with the other changes of the knowledge
+base and answer 409 when it stays busy.
+
 ## Counters
 
 | Counter | Meaning |

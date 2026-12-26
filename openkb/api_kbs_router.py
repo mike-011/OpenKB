@@ -9,12 +9,13 @@ unregister, so this endpoint needs no create_app closure and extracts cleanly.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from starlette.concurrency import run_in_threadpool
 
+from openkb.api_errors import error_text, refusal_text
 from openkb.api_helpers import _is_kb_dir, require_bearer_token
 from openkb.api_models import KbDeleteRequest, KbDeleteResponse
-from openkb.config import registered_kbs, resolve_kb_alias
+from openkb.config import registered_kbs, resolve_kb_alias, validate_kb_name
 from openkb.kb_admin import delete_kb
+from openkb.kb_queue import run_for_kb
 
 kbs_router = APIRouter()
 
@@ -31,21 +32,23 @@ async def delete_kb_endpoint(
         raise HTTPException(status_code=400, detail="confirm_name does not match the KB name.")
     try:
         kb_dir = resolve_kb_alias(request.kb)
-    except ValueError as exc:  # malformed name
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:  # malformed name, or a broken registry
+        detail = refusal_text("Knowledge base lookup", exc, lambda: validate_kb_name(request.kb))
+        raise HTTPException(status_code=400, detail=detail) from exc
     # Accept a live KB dir OR a registered name whose directory is already gone
     # (a ghost entry) — delete_kb cleans up both; reject anything else with 404.
     registered = any(p == kb_dir for _, p in registered_kbs())
     if not _is_kb_dir(kb_dir) and not registered:
         raise HTTPException(status_code=404, detail=f"No knowledge base named {request.kb!r}.")
     try:
-        await run_in_threadpool(delete_kb, kb_dir)
+        await run_for_kb(delete_kb, kb_dir)
     except ValueError as exc:  # resolved to an existing path that is not a KB
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = error_text("Delete of the knowledge base", exc)
+        raise HTTPException(status_code=400, detail=detail) from exc
     except FileNotFoundError:
         pass  # a concurrent delete already removed it — idempotent success
     except OSError as exc:  # rmtree failed (permission/disk; a still-open file on Windows)
         raise HTTPException(
-            status_code=500, detail=f"Failed to delete the knowledge base: {exc}"
+            status_code=500, detail=error_text("Delete of the knowledge base", exc)
         ) from exc
     return KbDeleteResponse(deleted=True, kb=request.kb, path=str(kb_dir))
