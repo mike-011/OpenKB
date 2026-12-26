@@ -1,0 +1,25 @@
+# Documents shared by every language: an old rule and the one that replaces it.
+language: English
+documents:
+  access-policy-2025: |
+    # Access policy 2025
+
+    Applies to every service of the Marauder project from 1 February 2025.
+
+    - An idle session is closed after 45 days.
+    - Requests for access are approved by Hermione Beckham.
+    - The audit log is stored for 12 months.
+  access-policy-2026: |
+    # Access policy 2026
+
+    Applies to every service of the Marauder project from 1 March 2026 and
+    replaces the access policy 2025.
+
+    - An idle session is closed after 14 days.
+    - Requests for access are approved by Hermione Beckham.
+    - The audit log is stored for 12 months.
+questions:
+  - kind: current-rule
+    q: After how many days is an idle session closed under the rule in force today?
+    document: access-policy-2026
+    expect: ["14"]
