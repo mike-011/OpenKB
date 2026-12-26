@@ -26,7 +26,7 @@ from typing import Any, Callable
 import yaml
 
 from benchmarks.document_pack import CORE, load_pack, write_documents
-from benchmarks.model_suite import apply_sampling_config, harness_sha
+from benchmarks.model_suite import harness_sha
 from benchmarks.refusal import asserts_value, fold_answer, has_refusal
 from benchmarks.scrub import mask_stored
 
@@ -141,12 +141,11 @@ class Run:
         temporary.replace(self.state_path)
 
     def _configure(self, language: str) -> None:
-        """Set the language, the context length and the sampling of the next step."""
+        """Set the language and the context length of the next step."""
         path = self.kb / ".openkb" / "config.yaml"
         config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         config |= {"language": language, "context_length": self.settings["context_length"]}
         path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
-        apply_sampling_config(self.kb, self.settings["provider"], self.settings["seed"])
 
     def _do(self, step: Step, seconds: float) -> dict[str, Any]:
         if not (self.kb / ".openkb" / "config.yaml").exists():
@@ -220,7 +219,9 @@ def render_report(results: dict[str, Any]) -> str:
         f"# Multilingual benchmark: {results['model']}",
         "",
         f"- Run: {head}, {results['minutes']} minutes",
-        f"- Context length: {results['context_length']} tokens; seed: {results['seed']}",
+        f"- Context length: {results['context_length']} tokens",
+        "- sampling: not applied (this benchmark runs the `openkb` CLI, "
+        "which sends no sampling parameters)",
         f"- OpenKB: {results['harness_sha']}",
         "",
         "| Part | Documents added | Questions passed | Wrong | Broke | Not run |",
@@ -281,7 +282,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--languages", default=",".join(known), help="default: %(default)s")
     parser.add_argument("--context-length", type=int, default=65536)
     parser.add_argument("--limit-minutes", type=float, default=90)
-    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
     languages = args.languages.split(",")
     if unknown := set(languages) - set(known):
@@ -291,7 +291,6 @@ def main(argv: list[str] | None = None) -> None:
         "model": args.model,
         "provider": args.provider,
         "context_length": args.context_length,
-        "seed": args.seed,
         "languages": languages,
         "harness_sha": harness_sha(),
     }

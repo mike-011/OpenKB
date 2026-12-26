@@ -324,6 +324,11 @@ python -m benchmarks.multilingual --model mimo-v2.6:9b \
 - **Context length:** `--context-length`, 65536 by default. It limits what OpenKB
   sends and is recorded in the report. It is not sent to the model server: set
   the same length there.
+- **Sampling:** not applied. The benchmark runs the `openkb` CLI and sets no
+  sampling parameters, and the report says so. For repeatable runs, set
+  temperature and seed on the model server (an Ollama Modelfile with
+  `PARAMETER temperature 0` and `PARAMETER seed 42`, used as `--model`, or
+  `llama-server --temp 0 --seed 42`).
 - **Scoring** needs no judge model. The expected text must be in the answer, a
   question without an answer must be refused, and the answer must be in the
   language of the part. The language check counts frequent words, so a very short

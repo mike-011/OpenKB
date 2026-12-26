@@ -24,7 +24,6 @@ SETTINGS = {
     "model": "fake",
     "provider": "ollama_chat",
     "context_length": 65536,
-    "seed": 42,
     "languages": ["en", "ru", "uk"],
     "harness_sha": "abc",
 }
@@ -93,8 +92,10 @@ def test_a_full_run_passes_and_records_its_settings(tmp_path, openkb):
     assert results["complete"] and results["minutes"] == len(run.steps) == 25
     assert set(_statuses(run)) == {"ok", "pass"}
     assert openkb.config()["context_length"] == results["context_length"] == 65536
-    assert openkb.config()["generation"]["options"]["seed"] == 42
-    assert "| core | 6 of 6 | 7 of 7 | 0 | 0 | 0 |" in render_report(results)
+    assert "generation" not in openkb.config()
+    report = render_report(results)
+    assert "- sampling: not applied" in report
+    assert "| core | 6 of 6 | 7 of 7 | 0 | 0 | 0 |" in report
 
 
 def test_the_run_stops_at_the_limit_and_says_what_was_not_run(tmp_path, openkb):
