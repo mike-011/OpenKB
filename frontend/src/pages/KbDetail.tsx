@@ -6,14 +6,18 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { FileText, Link2, Loader2, Pencil, Upload, RefreshCw, Settings2, Trash2, Circle, CheckCircle2, CircleSlash2, XCircle, X, BookOpen } from 'lucide-react'
 import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
-import { streamUpload, removeDocument, type AddResult } from '@/api/maintenance'
+import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
+import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
+import ReplaceUploadDialog from '@/components/ReplaceUploadDialog'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
+import { forgetKbState, useKbState, useWhenDone } from '@/hooks/useKbState'
+import { useUnsavedText } from '@/hooks/useUnsavedText'
 import { cn } from '@/lib/utils'
 
 /** True when `line` looks like a line of a YAML frontmatter block: a blank line,
@@ -69,7 +73,10 @@ interface UploadFileState {
   name: string
   status: UploadStatus
   message?: string
+  reason_code?: string | null
+  reason_details?: ReasonDetails | null
 }
+const NO_UPLOADS: UploadFileState[] = []
 
 /** One selected wiki page, derived from its `<type>/<name>` path. */
 interface SelectedPage {
@@ -110,6 +117,8 @@ export default function KbDetail() {
   const [inv, setInv] = useState<KbInventory | null>(null)
   const [invError, setInvError] = useState<string | null>(null)
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  // Raised to load the open page again: a recompile or an upload may change it.
+  const [pageLoad, setPageLoad] = useState(0)
 
   // Nav-card selection (Sub-project G): the six cards ARE the tab bar. The
   // active card drives which below-area layout renders (Task 13).
@@ -129,18 +138,32 @@ export default function KbDetail() {
   // for the current/most-recent streaming upload; it is reset at the start of
   // each upload and kept afterwards so final per-file statuses stay visible.
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [uploadFiles, setUploadFiles] = useState<UploadFileState[]>([])
+  const [uploading, setUploading] = useKbState<boolean>(id, 'upload:running', false)
+  const [uploadFiles, setUploadFiles] = useKbState(id, 'upload:files', NO_UPLOADS)
+  const [recompiling] = useKbState<boolean>(id, 'recompile:running', false)
   const [dragActive, setDragActive] = useState(false)
-  // Monotonic counter for per-row ids (React keys), and the AbortController for
-  // the in-flight upload — aborted on unmount so navigating away mid-upload
-  // cancels the request (mirrors the recompile/chat abort discipline).
+  // Chosen files that wait for the answer "replace or keep both".
+  const [conflict, setConflict] = useState<{ files: File[]; names: string[] } | null>(null)
+  // Monotonic counter for per-row ids (React keys).
   const rowIdSeq = useRef(0)
-  const uploadAbortRef = useRef<AbortController | null>(null)
-  useEffect(() => () => uploadAbortRef.current?.abort(), [])
 
   const selected = useMemo(() => parseSelected(selectedPath), [selectedPath])
-  const openPath = useCallback((path: string) => setSelectedPath(path), [])
+  const { setUnsaved, mayLeave } = useUnsavedText(t('kb:pageOps.unsaved'))
+  /** The single way to another page: false when the user stays in the editor. */
+  const selectPath = useCallback(
+    (path: string | null) => {
+      if (!mayLeave()) return false
+      setSelectedPath(path)
+      return true
+    },
+    [mayLeave],
+  )
+  const openPath = useCallback(
+    (path: string) => {
+      if (path !== selectedPath) selectPath(path)
+    },
+    [selectPath, selectedPath],
+  )
 
   /** Navigate a `[[type/name]]` wikilink: open its exact page, and if the
    *  type matches a section card (concepts/entities/summaries/reports),
@@ -149,14 +172,14 @@ export default function KbDetail() {
    *  clicked target instead of the section's first page. */
   const onWikiLink = useCallback(
     (target: string) => {
+      if (!selectPath(target)) return
       const slash = target.indexOf('/')
       const type = slash < 0 ? '' : target.slice(0, slash)
       if (type === 'concepts' || type === 'entities' || type === 'summaries' || type === 'reports') {
         setSection(type)
       }
-      openPath(target)
     },
-    [openPath],
+    [selectPath],
   )
 
   // Load the inventory, then auto-select the first page. State is only ever
@@ -197,10 +220,12 @@ export default function KbDetail() {
     return () => {
       cancelled = true
     }
-  }, [id, selectedPath])
+  }, [id, selectedPath, pageLoad])
 
-  /** Re-fetch the inventory (after an upload / recompile that changed docs). */
+  /** Re-fetch the inventory and the open page (after an upload / recompile that
+   *  changed docs). */
   const refreshInventory = useCallback(async () => {
+    setPageLoad((n) => n + 1)
     try {
       const r = await getKbInventory(id)
       setInv(r)
@@ -209,6 +234,9 @@ export default function KbDetail() {
       setInvError(errMsg(e))
     }
   }, [id])
+
+  useWhenDone(uploading, refreshInventory)
+  useWhenDone(recompiling, refreshInventory)
 
   /** The open page was deleted (F2): close the now-gone page and refresh the
    *  inventory — backlink pages changed on disk too (their [[links]] were
@@ -238,7 +266,7 @@ export default function KbDetail() {
   )
 
   const doUpload = useCallback(
-    async (files: File[]) => {
+    async (files: File[], onConflict?: OnConflict) => {
       if (files.length === 0 || uploading) return
       setUploading(true)
       // Seed one row per selected file so the UI shows the full set immediately,
@@ -247,9 +275,6 @@ export default function KbDetail() {
       // events by array index (event order == files order), NOT by basename, so
       // two same-basename files from different folders no longer collide.
       setUploadFiles(files.map((f) => ({ id: String(rowIdSeq.current++), name: f.name, status: 'pending' as const })))
-      // Fresh controller for this upload — aborted on unmount.
-      const controller = new AbortController()
-      uploadAbortRef.current = controller
       let summary: AddResult | null = null
       let streamError: string | null = null
       try {
@@ -265,7 +290,7 @@ export default function KbDetail() {
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
-                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message }
+                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code, reason_details: ev.file.reason_details }
                     : f,
                 ),
               )
@@ -275,7 +300,8 @@ export default function KbDetail() {
               streamError = ev.message
             }
           },
-          controller.signal,
+          undefined,
+          onConflict,
         )
         // A stream-level `error` frame, or a stream that ends WITHOUT a `final`
         // summary, must not leave rows spinning forever — settle any still-
@@ -301,13 +327,18 @@ export default function KbDetail() {
           if (res.added_count === 0 && res.failed_count > 0) {
             // Every file failed — surface the first failure's message so the
             // user learns WHY (e.g. compile error / missing LLM API key).
-            const reason = res.files.find((f) => f.status === 'failed')?.message
+            const failed = res.files.find((f) => f.status === 'failed')
+            const reason = failed && uploadReason(t, failed)
             toast.error(t('kb:upload.errorToast', { summary: line }) + (reason ? t('kb:upload.reasonSuffix', { reason }) : ''))
           } else if (res.failed_count > 0) {
             // Some added, some failed — not a clean success.
             toast.warning(t('kb:upload.partialToast', { summary: line }))
           } else if (res.added_count > 0) {
             toast.success(t('kb:upload.successToast', { summary: line }))
+          } else if (res.files.some((f) => f.reason_code)) {
+            // Empty files and files without text (#680): name them, calmly.
+            const names = res.files.filter((f) => f.reason_code).map((f) => f.original_name)
+            toast.info(t('kb:upload.notProcessedToast', { names: names.join(', ') }))
           } else {
             // Nothing added or failed (all skipped duplicates) — neutral, not
             // an error and not a "added" success.
@@ -319,20 +350,13 @@ export default function KbDetail() {
           // isn't left with a silent no-op.
           toast.error(t('kb:upload.incompleteToast'))
         }
-        // Refresh regardless of outcome: a failed compile may still have
-        // written a raw file, and the user needs to see current state.
-        await refreshInventory()
       } catch (e) {
-        // An abort (component unmounted / navigated away mid-upload) is a clean
-        // cancel: no toast, no refresh — the component is gone. Real failures
-        // still surface.
-        const aborted = controller.signal.aborted || (e as { name?: string })?.name === 'AbortError'
-        if (!aborted) toast.error(errMsg(e))
+        toast.error(errMsg(e))
       } finally {
         setUploading(false)
       }
     },
-    [id, uploading, refreshInventory, t],
+    [id, uploading, setUploading, setUploadFiles, t],
   )
 
   /** Remove one document via `/api/v1/remove`, then refresh + toast. It is
@@ -368,19 +392,25 @@ export default function KbDetail() {
     [id, refreshInventory, t],
   )
 
+  /** Upload the files, but ask first when one is named like a document. */
+  const requestUpload = (files: File[]) => {
+    const known = new Set(inv?.documents.map((d) => d.name))
+    const names = [...new Set(files.map((f) => f.name))].filter((name) => known.has(name))
+    if (names.length > 0) setConflict({ files, names })
+    else void doUpload(files)
+  }
+
   // Card selection handler: Index opens index.md, a type card auto-selects
   // its first page, Documents shows no reader.
   const selectSection = useCallback(
     (next: Section) => {
+      let path = selectedPath // Documents shows no reader and keeps the page
+      if (next === 'index') path = 'index.md'
+      else if (next !== 'documents') path = inv?.[next]?.[0] ? `${next}/${inv[next][0]}` : null
+      if ((next === section && path === selectedPath) || !selectPath(path)) return
       setSection(next)
-      if (next === 'index') {
-        openPath('index.md')
-      } else if (next !== 'documents') {
-        const first = inv?.[next]?.[0]
-        setSelectedPath(first ? `${next}/${first}` : null)
-      }
     },
-    [inv, openPath],
+    [inv, section, selectPath, selectedPath],
   )
 
   const docCount = inv?.document_count ?? 0
@@ -431,8 +461,18 @@ export default function KbDetail() {
             onWikiLink={onWikiLink}
             onDeleted={onPageDeleted}
             onSaved={onPageSaved}
+            onUnsaved={setUnsaved}
+            mayLeave={mayLeave}
           />
         ) : section === 'documents' ? (
+          <>
+          <ReplaceUploadDialog
+            names={conflict?.names ?? []}
+            onCancel={() => setConflict(null)}
+            onChoose={(choice) => {
+              if (conflict) void doUpload(conflict.files, choice)
+            }}
+          />
           <DocumentsPane
             kb={id}
             documents={documents}
@@ -442,10 +482,11 @@ export default function KbDetail() {
             dragActive={dragActive}
             fileInputRef={fileInputRef}
             onDragActiveChange={setDragActive}
-            onUpload={doUpload}
+            onUpload={requestUpload}
             onRefresh={refreshInventory}
             onDelete={onDeleteDocument}
           />
+          </>
         ) : (
           <div className="h-full flex">
             <div className="w-[300px] shrink-0 border-r border-[hsl(var(--glass-border))] glass-2 flex flex-col min-h-0">
@@ -475,6 +516,8 @@ export default function KbDetail() {
               onWikiLink={onWikiLink}
               onDeleted={onPageDeleted}
               onSaved={onPageSaved}
+              onUnsaved={setUnsaved}
+              mayLeave={mayLeave}
             />
           </div>
         )}
@@ -485,9 +528,9 @@ export default function KbDetail() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         docCount={docCount}
-        onChanged={refreshInventory}
         onDeleted={() => {
           setSettingsOpen(false)
+          forgetKbState(id)
           // Refresh the sidebar's KB list (same event CreateKbDialog fires) so
           // the just-deleted KB disappears without a manual reload.
           window.dispatchEvent(new CustomEvent('openkb:reload-kbs'))
@@ -516,6 +559,10 @@ interface ReaderProps {
   /** The open page was saved: adopt `content` (the saved file, frontmatter and
    *  all) or re-fetch when null, then refresh the inventory. */
   onSaved: (path: string, content: string | null) => void
+  /** Tells whether the editor holds text that is not saved. */
+  onUnsaved: (unsaved: boolean) => void
+  /** Asks before such text is lost; false means stay. */
+  mayLeave: () => boolean
 }
 
 /** The actual page body: breadcrumb + Markdown, or an empty/loading state.
@@ -524,7 +571,7 @@ interface ReaderProps {
  *  carry inline Edit/Delete controls (F2/F3): delete previews its backlink
  *  impact via a dry-run before the destructive call; edit swaps the rendered
  *  Markdown for a body-only textarea plus a read-only outlink/backlink panel. */
-function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved }: ReaderProps) {
+function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved, onUnsaved, mayLeave }: ReaderProps) {
   const { t } = useTranslation(['kb', 'common'])
 
   // Edit mode (F3). `links`/`linksError` are tagged with the path they belong
@@ -532,6 +579,9 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   // never renders under a different page.
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  // The page the edit started from: its text and its version on the server.
+  const [original, setOriginal] = useState({ content: '', version: '' })
+  const [opening, setOpening] = useState(false)
   const [saving, setSaving] = useState(false)
   const [links, setLinks] = useState<{ path: string; outlinks: string[]; backlinks: string[] } | null>(null)
   const [linksError, setLinksError] = useState<{ path: string; message: string } | null>(null)
@@ -542,17 +592,11 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   const [deleteImpact, setDeleteImpact] = useState<{ path: string; backlinks: string[] } | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  // Switching pages must never leak edit/confirm state into the next page.
+  const unsaved = editing && draft !== original.content
   useEffect(() => {
-    setEditing(false)
-    setDraft('')
-    setSaving(false)
-    setLinks(null)
-    setLinksError(null)
-    setCheckingDelete(false)
-    setDeleteImpact(null)
-    setDeleting(false)
-  }, [selectedPath])
+    onUnsaved(unsaved)
+    return () => onUnsaved(false)
+  }, [unsaved, onUnsaved])
 
   const pageReady = page && page.path === selectedPath
   const pageFailed = pageError && pageError.path === selectedPath
@@ -578,11 +622,23 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   const linksReady = links && links.path === selected.path
   const linksFailed = linksError && linksError.path === selected.path
 
-  const startEdit = () => {
-    if (!page || page.path !== selected.path) return
-    setDraft(page.content)
-    setEditing(true)
+  const startEdit = async () => {
+    if (opening) return
     const path = selected.path
+    // Start from the page as it is now, not as it was when it was opened (#579).
+    setOpening(true)
+    try {
+      const current = await getPage(kb, path)
+      const content = stripFrontmatter(current.content)
+      setOriginal({ content, version: current.version })
+      setDraft(content)
+      setEditing(true)
+    } catch (e) {
+      toast.error(t('common:pageLoadError', { error: errMsg(e) }))
+      return
+    } finally {
+      setOpening(false)
+    }
     setLinks(null)
     setLinksError(null)
     getPageLinks(kb, path)
@@ -594,7 +650,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
     if (saving) return
     setSaving(true)
     try {
-      const res = await editPage(kb, selected.path, draft)
+      const res = await editPage(kb, selected.path, draft, original.version)
       const ghosts = res.ghosts_stripped ?? []
       if (ghosts.length > 0) {
         toast.warning(t('kb:pageOps.ghostsDemoted', { links: ghosts.join(', ') }))
@@ -606,7 +662,8 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
       setDraft('')
     } catch (e) {
       // Keep edit mode (and the draft) so a transient failure loses nothing.
-      toast.error(t('kb:pageOps.saveError', { error: errMsg(e) }))
+      const changed = e instanceof ApiError && e.status === 409
+      toast.error(changed ? t('kb:pageOps.saveChanged') : t('kb:pageOps.saveError', { error: errMsg(e) }))
     } finally {
       setSaving(false)
     }
@@ -652,6 +709,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
             {canEdit && (
               <button
                 onClick={startEdit}
+                disabled={opening}
                 className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[12px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
               >
                 <Pencil className="w-3 h-3" />
@@ -710,11 +768,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
         </div>
       )}
 
-      {pageFailed ? (
-        <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
-          {t('common:pageLoadError', { error: pageError.message })}
-        </div>
-      ) : editing && pageReady ? (
+      {editing ? (
         /* Edit mode (F3): body-only textarea + save/cancel + links panel. */
         <div className="space-y-3">
           <textarea
@@ -737,6 +791,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
             </button>
             <button
               onClick={() => {
+                if (!mayLeave()) return
                 setEditing(false)
                 setDraft('')
               }}
@@ -767,6 +822,10 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
               </div>
             )}
           </div>
+        </div>
+      ) : pageFailed ? (
+        <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
+          {t('common:pageLoadError', { error: pageError.message })}
         </div>
       ) : pageReady ? (
         <MarkdownView source={page.content} onWikiLink={onWikiLink} />
@@ -805,7 +864,7 @@ function LinkRefList({ label, refs }: { label: string; refs: string[] }) {
 function Reader(props: ReaderProps) {
   return (
     <div className="flex-1 min-w-0 overflow-y-auto scroll-edge-top">
-      <ReaderBody {...props} />
+      <ReaderBody key={props.selectedPath} {...props} />
     </div>
   )
 }
@@ -814,7 +873,7 @@ function Reader(props: ReaderProps) {
 function IndexReader(props: ReaderProps) {
   return (
     <div className="h-full overflow-y-auto scroll-edge-top">
-      <ReaderBody {...props} />
+      <ReaderBody key={props.selectedPath} {...props} />
     </div>
   )
 }
@@ -1152,7 +1211,15 @@ function DocumentsPane({
                   className="rounded-xl border border-[hsl(var(--glass-border))] glass-2 px-3 py-2 flex items-center gap-2.5"
                 >
                   <UploadStatusIcon status={f.status} />
-                  <span className="text-[13px] text-foreground truncate">{f.name}</span>
+                  <div className="min-w-0">
+                    <div className="text-[13px] text-foreground truncate">{f.name}</div>
+                    {f.status === 'failed' && f.message && (
+                      <div className="text-[12px] text-red-600 dark:text-red-400 break-words">{uploadReason(t, f)}</div>
+                    )}
+                    {f.status === 'skipped' && f.reason_code && (
+                      <div className="text-[12px] text-muted-foreground break-words">{uploadReason(t, f)}</div>
+                    )}
+                  </div>
                   <span className="ml-auto text-[11.5px] text-muted-foreground shrink-0">
                     {t(`kb:upload.fileStatus.${f.status}`)}
                   </span>

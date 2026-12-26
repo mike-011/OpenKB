@@ -118,8 +118,6 @@ def _row_for(rel: str, kind: str, page, text: str):
 
 def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
     """Incremental update: returns (files_seen, rows_written)."""
-    cur = con.execute("SELECT path, mtime, size FROM files")
-    known = {p: (m, s) for p, m, s in cur.fetchall()}
     seen: dict[str, list] = {}
     files_seen = 0
     rows_written = 0
@@ -128,32 +126,47 @@ def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
     for rel, kind, page, text in _iter_targets(wiki_root):
         seen.setdefault(rel, []).append((rel, kind, page, text))
 
+    # Lock before reading what is known: a second search that builds the index at
+    # the same moment would otherwise add the same rows again.
+    con.execute("BEGIN IMMEDIATE")
+    cur = con.execute("SELECT path, mtime, size FROM files")
+    known = {p: (m, s) for p, m, s in cur.fetchall()}
+
     wiki_files = {rel: (wiki_root / rel) for rel in seen}
     stale = [p for p in known if p not in seen]
+    changed: dict[str, tuple[float, int]] = {}
 
-    for rel, rows in seen.items():
+    for rel in seen:
         f = wiki_files[rel]
         try:
             st = f.stat()
         except OSError:
             continue
         files_seen += 1
-        if known.get(rel) == (st.st_mtime, st.st_size):
-            continue
-        con.execute("DELETE FROM fts WHERE path = ?", (rel,))
+        if known.get(rel) != (st.st_mtime, st.st_size):
+            changed[rel] = (st.st_mtime, st.st_size)
+
+    # ``path`` has no index in an FTS5 table: each DELETE reads all of it. So
+    # remove every old row in one pass, and nothing at all on a first build.
+    outdated = stale + [rel for rel in changed if rel in known]
+    if outdated:
+        con.execute(
+            "DELETE FROM fts WHERE path IN (SELECT value FROM json_each(?))",
+            (json.dumps(outdated),),
+        )
+    con.executemany("DELETE FROM files WHERE path = ?", [(rel,) for rel in stale])
+
+    for rel, (mtime, size) in changed.items():
+        rows = seen[rel]
         con.executemany(
             "INSERT INTO fts (content, raw, kind, path, page) VALUES (?,?,?,?,?)",
             [_row_for(rel, kind, page, text) for rel, kind, page, text in rows],
         )
         con.execute(
             "INSERT OR REPLACE INTO files (path, mtime, size) VALUES (?,?,?)",
-            (rel, st.st_mtime, st.st_size),
+            (rel, mtime, size),
         )
         rows_written += len(rows)
-
-    for rel in stale:
-        con.execute("DELETE FROM fts WHERE path = ?", (rel,))
-        con.execute("DELETE FROM files WHERE path = ?", (rel,))
 
     con.commit()
     return files_seen, rows_written
@@ -188,6 +201,17 @@ def rebuild_index(kb_dir: Path) -> tuple[int, int]:
     finally:
         con.close()
     return stats
+
+
+def _word_start(word: str) -> str:
+    """Return the part of *word* to search for: long words without the ending.
+
+    Many languages change the end of a word, so "администратора" has to find
+    "администратор". Two letters less gave the best results on 461 Ukrainian
+    questions (#505); preferring the exact form made them worse. Short words and
+    names with digits or underscores are kept whole.
+    """
+    return word[:-2] if len(word) >= 6 and word.isalpha() else word
 
 
 def _fts_expr(query: str) -> tuple[str, str, list[str]]:
@@ -225,7 +249,7 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
             continue
         if len(parts) == 1:
             # Quoting keeps FTS5 keywords (AND/OR/NOT) as literal words.
-            expr = f'"{parts[0]}"' + ("" if n_cjk else "*")
+            expr = f'"{parts[0]}"' if n_cjk else f'"{_word_start(parts[0])}"*'
         else:
             # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
             # adjacency phrase, no prefix star.
@@ -236,22 +260,17 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
 
 
 def _snippet(raw: str, terms: list[str], width: int = 90) -> str:
-    low = raw.lower()
-    best = -1
-    for t in terms:
-        i = low.find(t.lower())
-        if i >= 0 and (best < 0 or i < best):
-            best = i
+    """Return the text around the longest term that occurs in *raw*."""
     flat = re.sub(r"\s+", " ", raw)
-    if best < 0:
+    low = flat.lower()
+    for term in sorted(terms, key=len, reverse=True):
+        i = low.find(_word_start(term).lower())
+        if i >= 0:
+            break
+    else:
         return flat[: width * 2] + ("…" if len(flat) > width * 2 else "")
-    start = max(0, best - width)
-    end = min(len(flat), best + width)
-    # `best` indexes into raw; recompute on flat text approximately.
-    i = flat.lower().find(terms[0].lower()) if terms else -1
-    if i >= 0:
-        start = max(0, i - width)
-        end = min(len(flat), i + width)
+    start = max(0, i - width)
+    end = min(len(flat), i + width)
     return ("…" if start > 0 else "") + flat[start:end] + ("…" if end < len(flat) else "")
 
 

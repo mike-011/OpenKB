@@ -1,5 +1,6 @@
 import { apiFetch, apiStream, getToken, getApiBase } from "./client"
 import i18n from "@/lib/i18n"
+import type { ReasonDetails } from "@/lib/uploadReason"
 
 /** One file's outcome in an `/api/v1/add` response (`AddFileItem`). */
 export interface AddFileItem {
@@ -7,7 +8,14 @@ export interface AddFileItem {
   saved_path: string | null
   status: string
   message: string
+  /** Why the file failed or was not processed; texts in `kb:upload.failReason`. */
+  reason_code?: string | null
+  reason_details?: ReasonDetails | null
 }
+
+/** What to do with a file named like a document: make it the new version of
+ *  that document, or add it as another one (the backend default). */
+export type OnConflict = "keep_both" | "replace"
 
 /** `/api/v1/add` JSON response (`AddResponse`). */
 export interface AddResult {
@@ -72,17 +80,20 @@ export type UploadEvent =
  *
  * Pass an optional `signal` to make the upload cancellable — aborting it rejects
  * the in-flight `fetch`/`reader.read()` with an `AbortError` that propagates out
- * (mirrors `apiStream`/`runRecompile`), so navigating away mid-upload cancels it.
+ * (mirrors `apiStream`/`runRecompile`). That only stops the progress events: the
+ * server still adds every file it has received.
  */
 export async function streamUpload(
   kb: string,
   files: File[],
   onEvent: (ev: UploadEvent) => void,
   signal?: AbortSignal,
+  onConflict: OnConflict = "keep_both",
 ): Promise<void> {
   const form = new FormData()
   form.append("kb", kb)
   form.append("stream", "true")
+  form.append("on_conflict", onConflict)
   files.forEach((f) => form.append("files", f))
   const token = getToken()
   const res = await fetch(getApiBase().replace(/\/$/, "") + "/api/v1/add", {
@@ -186,11 +197,9 @@ export function watchStatus(kb: string): Promise<WatchStatus> {
  * `start` / `doc` / `final` / `error` / `done` (see `_stream_recompile`).
  * With no `docName` it recompiles every indexed doc (`all_docs: true`).
  *
- * Pass an optional `signal` to make the stream cancellable — the caller aborts
- * it to stop the SSE (e.g. when the settings sheet closes) without leaving the
- * recompile running headless. Backward-compatible: omit it and nothing changes.
+ * The server stops the recompile when the request is cancelled.
  */
-export function runRecompile(kb: string, docName?: string, signal?: AbortSignal) {
+export function runRecompile(kb: string, docName?: string) {
   return apiStream(
     "/api/v1/recompile",
     {
@@ -199,7 +208,6 @@ export function runRecompile(kb: string, docName?: string, signal?: AbortSignal)
       all_docs: !docName,
       stream: true,
     },
-    signal,
   )
 }
 

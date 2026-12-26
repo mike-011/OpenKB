@@ -14,6 +14,7 @@ All writes run under the KB ingest lock (crash-safe serial mutation, matching
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from openkb import frontmatter
@@ -191,7 +192,14 @@ def page_link_context(kb_dir: Path, path: str) -> dict:
     return {"status": "ok", "target": target, "outlinks": sorted(out), "backlinks": backlinks}
 
 
-def edit_wiki_page(kb_dir: Path, path: str, content: str) -> dict:
+def page_version(text: str) -> str:
+    """A fingerprint of a page's body. Its frontmatter is code-managed and kept
+    on save, so a change there does not make an open editor outdated."""
+    parts = frontmatter.split(text)
+    return hashlib.sha256((parts[1] if parts else text).encode("utf-8")).hexdigest()
+
+
+def edit_wiki_page(kb_dir: Path, path: str, content: str, *, version: str | None = None) -> dict:
     """Replace a concept/entity page's BODY, preserving its OKF frontmatter.
 
     The ``type:``/``description:``/``sources:`` frontmatter is code-managed, so
@@ -199,7 +207,9 @@ def edit_wiki_page(kb_dir: Path, path: str, content: str) -> dict:
     block is re-attached verbatim. Dead ``[[wikilinks]]`` the user typed are
     demoted to plain text on save (OpenKB keeps the wiki free of broken links);
     the demoted targets are returned so the UI can warn. Write is atomic, under
-    the KB ingest lock. Returns ``status`` ``not_found`` when the page is absent.
+    the KB ingest lock. Returns ``status`` ``not_found`` when the page is absent,
+    and ``changed`` (nothing written) when ``version`` is given and the page is
+    not the one the edit started from (#579).
     """
     section, stem = validate_page_ref(path)
     wiki = kb_dir / "wiki"
@@ -215,7 +225,10 @@ def edit_wiki_page(kb_dir: Path, path: str, content: str) -> dict:
         # the op is atomic against its own inputs (no lost-update).
         if not page.is_file():
             return {"status": "not_found", "target": target, "ghosts_stripped": []}
-        existing = frontmatter.split(_read_md(page))
+        current = _read_md(page)
+        if version is not None and version != page_version(current):
+            return {"status": "changed", "target": target, "ghosts_stripped": []}
+        existing = frontmatter.split(current)
         fm_block = existing[0] if existing else ""
         # `content` IS the body: the reader strips the code-managed OKF
         # frontmatter before editing, so it is NEVER re-split here — a body that

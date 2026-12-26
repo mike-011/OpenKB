@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { uploadReason, type ReasonDetails } from "@/lib/uploadReason"
 import { ApiError, apiFetch } from "@/api/client"
 
 /**
@@ -36,9 +37,10 @@ const FORMS: Record<string, { needKb: string; hint?: string; fields: FieldSpec[]
     needKb: "connector.needKb",
     fields: [
       { key: "name", label: "connector.name" },
-      { key: "region", label: "connector.region" },
+      { key: "region", label: "connector.region", hint: "connector.regionHint" },
       { key: "bucket", label: "connector.bucket" },
       { key: "prefix", label: "connector.prefix", hint: "connector.prefixHint" },
+      { key: "endpoint_url", label: "connector.endpointUrl", hint: "connector.endpointUrlHint" },
     ],
   },
   gdrive: {
@@ -59,15 +61,26 @@ const FORMS: Record<string, { needKb: string; hint?: string; fields: FieldSpec[]
   },
 }
 
+/** A remote file that is empty or has no text (#680). */
+interface NotProcessed {
+  name: string
+  reason_code: string
+  reason_details?: ReasonDetails | null
+  message: string
+}
+
 function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) {
-  const { t } = useTranslation("common")
+  const { t } = useTranslation(["common", "kb"])
   const spec = FORMS[connector.id]
   const Icon = connector.icon
   const [bindings, setBindings] = useState<BindingView[]>([])
   const [adding, setAdding] = useState(false)
   const [pending, setPending] = useState<"save" | "sync" | "remove" | null>(null)
+  // The answer to a save. It can carry a warning, so it stays until closed (#793).
+  const [saved, setSaved] = useState<{ kb: string; message: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
+  const [notProcessed, setNotProcessed] = useState<NotProcessed[]>([])
 
   const reload = useCallback(async () => {
     if (!kb) return
@@ -93,10 +106,11 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     setPending("save")
     setError(null)
     try {
-      await apiFetch("/api/v1/connectors", {
+      const { message } = await apiFetch<{ message: string }>("/api/v1/connectors", {
         method: "POST",
         body: { kb, provider: connector.id, ...values },
       })
+      setSaved({ kb, message })
       setValues({})
       setAdding(false)
       await reload()
@@ -112,11 +126,13 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     if (!kb) return
     setPending("sync")
     setError(null)
+    setNotProcessed([])
     try {
-      await apiFetch("/api/v1/connectors/sync", {
+      const body = await apiFetch<{ results: { not_processed: NotProcessed[] }[] }>("/api/v1/connectors/sync", {
         method: "POST",
         body: { kb, name: bindingName, non_interactive: true },
       })
+      setNotProcessed(body.results.flatMap((result) => result.not_processed))
       await reload()
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
@@ -184,6 +200,28 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
                   {t("connector.remove")}
                 </button>
               </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {saved && saved.kb === kb && (
+        <div role="status" className="mt-2 rounded-lg bg-muted px-2.5 py-2 text-[12px]">
+          <div className="font-medium text-foreground">{t("connector.serverAnswer")}</div>
+          <p className="whitespace-pre-line break-words text-muted-foreground">{saved.message}</p>
+          <button
+            type="button"
+            className="mt-1 font-medium text-accent-brand"
+            onClick={() => setSaved(null)}
+          >
+            {t("actions.close")}
+          </button>
+        </div>
+      )}
+      {notProcessed.length > 0 && (
+        <ul className="mt-2 space-y-1 text-[12px] text-muted-foreground">
+          {notProcessed.map((file, index) => (
+            <li key={index} className="break-words">
+              <span className="text-foreground">{file.name}</span>: {uploadReason(t, file)}
             </li>
           ))}
         </ul>

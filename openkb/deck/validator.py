@@ -2,7 +2,7 @@
 
 Default mode (``grammar=None``) only enforces SKILL-AGNOSTIC invariants:
 file exists, parses as HTML, ≥ 5 ``<section class="slide">`` blocks,
-self-contained (no external link/script/img references), reasonable size.
+self-contained (nothing loads from the network), reasonable size.
 
 A skill that wants stricter checks can declare its slide grammar in the
 SKILL.md frontmatter under ``od.deck_grammar`` and pass it as the
@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Optional, TypedDict
+
+from openkb.deck.external_refs import find_external_refs
 
 __all__ = [
     "ALLOWED_DATA_TYPES",
@@ -89,7 +91,7 @@ class ValidationResult:
 
 
 class _DeckParser(HTMLParser):
-    """Collects ``<section class="slide">`` blocks and any external refs.
+    """Collects ``<section class="slide">`` blocks.
 
     The slide kind (e.g. ``data-type="cover"`` for Editorial Monocle) is
     extracted lazily — ``slide_kinds`` is keyed by the configured
@@ -101,7 +103,6 @@ class _DeckParser(HTMLParser):
         super().__init__()
         self.kind_attr = kind_attr
         self.slide_kinds: list[str] = []
-        self.external_links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = dict(attrs)
@@ -111,18 +112,6 @@ class _DeckParser(HTMLParser):
                 self.slide_kinds.append("")
             else:
                 self.slide_kinds.append((a.get(self.kind_attr) or "").strip())
-        elif tag == "link":
-            href = (a.get("href") or "").strip()
-            if href.startswith(("http://", "https://", "//")):
-                self.external_links.append(f"<link href={href!r}>")
-        elif tag == "script":
-            src = (a.get("src") or "").strip()
-            if src.startswith(("http://", "https://", "//")):
-                self.external_links.append(f"<script src={src!r}>")
-        elif tag == "img":
-            src = (a.get("src") or "").strip()
-            if src.startswith(("http://", "https://", "//")):
-                self.external_links.append(f"<img src={src!r}>")
 
 
 def validate_deck(
@@ -162,6 +151,7 @@ def validate_deck(
     try:
         parser.feed(text)
         parser.close()
+        external = find_external_refs(text)
     except Exception as exc:
         result.errors.append(f"index.html failed to parse: {exc}")
         return result
@@ -174,15 +164,11 @@ def validate_deck(
             f'deck has {n} slides; need at least {MIN_SLIDES_HARD} <section class="slide"> blocks.'
         )
 
-    if parser.external_links:
+    if external:
         result.errors.append(
             "deck is not self-contained: external references found: "
-            + ", ".join(parser.external_links[:3])
-            + (
-                f", … (+{len(parser.external_links) - 3} more)"
-                if len(parser.external_links) > 3
-                else ""
-            )
+            + ", ".join(external[:3])
+            + (f", … (+{len(external) - 3} more)" if len(external) > 3 else "")
         )
 
     if n and (n < MIN_SLIDES_SOFT or n > MAX_SLIDES_SOFT):

@@ -56,8 +56,14 @@ async def test_generator_run_delegates_to_skill_creator(tmp_path):
         kb_dir=kb,
         model="gpt-4o-mini",
     )
+
+    async def fake_run(skill_root, **_kw):
+        (skill_root / "SKILL.md").write_text("---\nname: demo\n---\n")
+
     with (
-        patch("openkb.skill.generator.run_skill_create", new=AsyncMock()) as runner,
+        patch(
+            "openkb.skill.generator.run_skill_create", new=AsyncMock(side_effect=fake_run)
+        ) as runner,
         patch("openkb.skill.generator.regenerate_marketplace") as regen,
     ):
         await g.run()
@@ -95,11 +101,15 @@ async def test_generator_deck_dispatches_to_deck_creator(tmp_path):
         metadata={"mode": "deck"},
     )
 
+    async def fake_run(deck_root, **_kw):
+        (deck_root / "index.html").write_text("<html></html>")
+        return fake_run_result
+
     with (
         patch("openkb.skill.generator.run_deck_create", new_callable=AsyncMock) as run_dc,
         patch("openkb.skill.generator.regenerate_marketplace") as regen,
     ):
-        run_dc.return_value = fake_run_result
+        run_dc.side_effect = fake_run
         result = await gen.run()
 
     run_dc.assert_awaited_once_with(
@@ -109,6 +119,7 @@ async def test_generator_deck_dispatches_to_deck_creator(tmp_path):
         model="openai/gpt-4o",
         critique=False,
         skill_name="openkb-deck-neon",
+        deck_root=kb_dir / "output" / "decks" / "my-deck-workspace" / "draft",
         bundle=None,
     )
     regen.assert_not_called()  # marketplace is skill-only

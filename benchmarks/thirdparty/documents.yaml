@@ -1,0 +1,667 @@
+# Third-party test documents: where each file comes from, and what to ask about it.
+# Thanks, licences and the rules for adding a file: README.md in this folder.
+sources:
+  sinabis:
+    title: Sinabis Green Energy – Synthetic Document Dataset (10k PDFs)
+    authors: Sinabis GmbH
+    url: https://huggingface.co/datasets/sinabis-group/sinabis-10k-synthetic-pdf
+    revision: 40cc6716836baa5c3629ae9dba11c3319875a34c
+    licence: CC-BY-4.0
+  unlp-2026:
+    title: UNLP 2026 Shared Task on Multi-Domain Document Understanding, development set
+    authors: the organisers of the UNLP 2026 shared task
+    url: https://github.com/unlp-workshop/unlp-2026-shared-task
+    revision: 13b9144ccb3ec41166b5fbf492c4c303e46a2f1f
+    licence: none stated
+  rag-multi-corpus:
+    title: RAG-Multi-Corpus
+    authors: Uday Allu, Sonu Kedia, Tanmay Odapally
+    url: https://github.com/udayallu/RAG-Multi-Corpus
+    revision: 39071af3f4dd25e59f5c59a6f9b6e8e99cd643b3
+    licence: MIT
+documents:
+- file: sinabis/cs-00768.pdf
+  source: sinabis
+  language: cs
+  original: pdf/order_confirmation/0000/0000768_SO-00756.pdf
+  questions:
+  - q: Jaká je celková částka v dokumentu SO-00756?
+    expect:
+    - 97 467,30
+- file: sinabis/cs-00038.txt
+  source: sinabis
+  language: cs
+  original: pdf/quote/0000/0000038_Q-202300696.pdf
+  questions:
+  - q: Jaká je celková částka v dokumentu Q-202300696?
+    expect:
+    - 529 227,00
+- file: sinabis/da-04085.pdf
+  source: sinabis
+  language: da
+  original: pdf/invoice/0004/0004085_2006-736.pdf
+  questions:
+  - q: Hvad er det samlede beløb i dokument 2006-736?
+    expect:
+    - 2.394,00
+- file: sinabis/da-01092.txt
+  source: sinabis
+  language: da
+  original: pdf/bank_statement/0001/0001092_0645.pdf
+  questions:
+  - q: Hvad er det samlede beløb i dokument 0645?
+    expect:
+    - 134.327,37
+- file: sinabis/de-02694.pdf
+  source: sinabis
+  language: de
+  original: pdf/order_confirmation/0002/0002694_AB-2020-0234.pdf
+  questions:
+  - q: Wie hoch ist der Gesamtbetrag im Dokument AB-2020/0234?
+    expect:
+    - 612,94
+- file: sinabis/de-00391.txt
+  source: sinabis
+  language: de
+  original: pdf/quote/0000/0000391_AN-000021.pdf
+  questions:
+  - q: Wie hoch ist der Gesamtbetrag im Dokument AN-000021?
+    expect:
+    - 35.208,15
+- file: sinabis/el-00346.pdf
+  source: sinabis
+  language: el
+  original: pdf/invoice/0000/0000346_PAP-19-00736.pdf
+  questions:
+  - q: Ποιο είναι το συνολικό ποσό στο έγγραφο PAP/19/00736;
+    expect:
+    - 2.145,78
+- file: sinabis/el-00012.txt
+  source: sinabis
+  language: el
+  original: pdf/utility_bill/0000/0000012_AEG190947.pdf
+  questions:
+  - q: Ποιο είναι το συνολικό ποσό στο έγγραφο AEG190947;
+    expect:
+    - 3.692,78
+- file: sinabis/en-00033.pdf
+  source: sinabis
+  language: en
+  original: pdf/order_confirmation/0000/0000033_SO-SUN-23-00443.pdf
+  questions:
+  - q: What is the total amount in document SO-SUN/23/00443?
+    expect:
+    - 7,819.13
+- file: sinabis/en-00085.txt
+  source: sinabis
+  language: en
+  original: pdf/quote/0000/0000085_Q-2017-00362.pdf
+  questions:
+  - q: What is the total amount in document Q-2017-00362?
+    expect:
+    - 11,518.28
+- file: sinabis/es-02010.pdf
+  source: sinabis
+  language: es
+  original: pdf/quote/0002/0002010_PRE-TEC00767.pdf
+  questions:
+  - q: ¿Cuál es el importe total del documento PRE-TEC00767?
+    expect:
+    - 61.306,24
+- file: sinabis/es-01000.txt
+  source: sinabis
+  language: es
+  original: pdf/invoice/0001/0001000_TEC241153.pdf
+  questions:
+  - q: ¿Cuál es el importe total del documento TEC241153?
+    expect:
+    - 254,12
+- file: sinabis/fi-07338.pdf
+  source: sinabis
+  language: fi
+  original: pdf/order_confirmation/0007/0007338_SO-VAL-2021-0898.pdf
+  questions:
+  - q: Mikä on asiakirjan SO-VAL-2021-0898 loppusumma?
+    expect:
+    - 966,52
+- file: sinabis/fi-05949.txt
+  source: sinabis
+  language: fi
+  original: pdf/quote/0005/0005949_Q-HCC210411.pdf
+  questions:
+  - q: Mikä on asiakirjan Q-HCC210411 loppusumma?
+    expect:
+    - 2 114,78
+- file: sinabis/fr-03183.pdf
+  source: sinabis
+  language: fr
+  original: pdf/order_confirmation/0003/0003183_CDE-TOI-25-00420.pdf
+  questions:
+  - q: Quel est le montant total du document CDE-TOI/25/00420 ?
+    expect:
+    - 1 171,56
+- file: sinabis/fr-01855.txt
+  source: sinabis
+  language: fr
+  original: pdf/quote/0001/0001855_DEV-2009-624.pdf
+  questions:
+  - q: Quel est le montant total du document DEV-2009-624 ?
+    expect:
+    - 7 511,40
+- file: sinabis/hu-00866.pdf
+  source: sinabis
+  language: hu
+  original: pdf/invoice/0000/0000866_-00358.pdf
+  questions:
+  - q: 'Mennyi a végösszeg a(z) #00358 számú dokumentumban?'
+    expect:
+    - 197 447,00
+- file: sinabis/hu-00387.txt
+  source: sinabis
+  language: hu
+  original: pdf/hotel_invoice/0000/0000387_DAN201353.pdf
+  questions:
+  - q: Mennyi a végösszeg a(z) DAN201353 számú dokumentumban?
+    expect:
+    - 409 099
+- file: sinabis/id-06968.pdf
+  source: sinabis
+  language: id
+  original: pdf/quote/0006/0006968_Q-250540.pdf
+  questions:
+  - q: Berapa jumlah total dalam dokumen Q-250540?
+    expect:
+    - 2.572.200.800
+- file: sinabis/id-01291.txt
+  source: sinabis
+  language: id
+  original: pdf/invoice/0001/0001291_201600300.pdf
+  questions:
+  - q: Berapa jumlah total dalam dokumen 201600300?
+    expect:
+    - 1.759.937.652
+- file: sinabis/it-06519.pdf
+  source: sinabis
+  language: it
+  original: pdf/order_confirmation/0006/0006519_ORD-21-0668.pdf
+  questions:
+  - q: Qual è l'importo totale del documento ORD-21-0668?
+    expect:
+    - 1.692,19
+- file: sinabis/it-00024.txt
+  source: sinabis
+  language: it
+  original: pdf/invoice/0000/0000024_TOS-20-00407.pdf
+  questions:
+  - q: Qual è l'importo totale del documento TOS/20/00407?
+    expect:
+    - 1.387,14
+- file: sinabis/ja-00795.pdf
+  source: sinabis
+  language: ja
+  original: pdf/order_confirmation/0000/0000795_SO-SAT00108.pdf
+  questions:
+  - q: 文書 SO-SAT00108 の合計金額はいくらですか？
+    expect:
+    - 888,100
+- file: sinabis/ja-00678.txt
+  source: sinabis
+  language: ja
+  original: pdf/quote/0000/0000678_Q-20-0903.pdf
+  questions:
+  - q: 文書 Q-20-0903 の合計金額はいくらですか？
+    expect:
+    - 727,881
+- file: sinabis/ko-01053.pdf
+  source: sinabis
+  language: ko
+  original: pdf/invoice/0001/0001053_2022-0508.pdf
+  questions:
+  - q: 문서 2022/0508의 총금액은 얼마입니까?
+    expect:
+    - 6,957,603
+- file: sinabis/ko-03188.txt
+  source: sinabis
+  language: ko
+  original: pdf/dunning/0003/0003188_REM-2601-271.pdf
+  questions:
+  - q: 문서 REM-2601-271의 총금액은 얼마입니까?
+    expect:
+    - 34,346,400
+- file: sinabis/nb-01631.pdf
+  source: sinabis
+  language: nb
+  original: pdf/order_confirmation/0001/0001631_SO-FJO250891.pdf
+  questions:
+  - q: Hva er totalbeløpet i dokument SO-FJO250891?
+    expect:
+    - 49 210,89
+- file: sinabis/nb-00591.txt
+  source: sinabis
+  language: nb
+  original: pdf/quote/0000/0000591_Q-21-0481.pdf
+  questions:
+  - q: Hva er totalbeløpet i dokument Q-21-0481?
+    expect:
+    - 65 260,10
+- file: sinabis/nl-01611.pdf
+  source: sinabis
+  language: nl
+  original: pdf/quote/0001/0001611_OFF-000063.pdf
+  questions:
+  - q: Wat is het totaalbedrag in document OFF-000063?
+    expect:
+    - 11.330,70
+- file: sinabis/nl-01262.txt
+  source: sinabis
+  language: nl
+  original: pdf/invoice/0001/0001262_000632.pdf
+  questions:
+  - q: Wat is het totaalbedrag in document 000632?
+    expect:
+    - 4.493,55
+- file: sinabis/pl-01824.pdf
+  source: sinabis
+  language: pl
+  original: pdf/order_confirmation/0001/0001824_SO-VIS00082.pdf
+  questions:
+  - q: Jaka jest łączna kwota w dokumencie SO-VIS00082?
+    expect:
+    - 2 747,13
+- file: sinabis/pl-02422.txt
+  source: sinabis
+  language: pl
+  original: pdf/invoice/0002/0002422_2020-0484.pdf
+  questions:
+  - q: Jaka jest łączna kwota w dokumencie 2020/0484?
+    expect:
+    - 15 830,26
+- file: sinabis/pt-02661.pdf
+  source: sinabis
+  language: pt
+  original: pdf/order_confirmation/0002/0002661_ENC-LIS-2022-0328.pdf
+  questions:
+  - q: Qual é o valor total do documento ENC-LIS-2022-0328?
+    expect:
+    - 2.336,69
+- file: sinabis/pt-06430.txt
+  source: sinabis
+  language: pt
+  original: pdf/quote/0006/0006430_ORC-190463.pdf
+  questions:
+  - q: Qual é o valor total do documento ORC-190463?
+    expect:
+    - 31.283,69
+- file: sinabis/ro-06746.pdf
+  source: sinabis
+  language: ro
+  original: pdf/quote/0006/0006746_Q-202200221.pdf
+  questions:
+  - q: Care este suma totală din documentul Q-202200221?
+    expect:
+    - 15.150,00
+- file: sinabis/ro-00965.txt
+  source: sinabis
+  language: ro
+  original: pdf/invoice/0000/0000965_INV-2025-00272.pdf
+  questions:
+  - q: Care este suma totală din documentul INV-2025-00272?
+    expect:
+    - 1.889,70
+- file: sinabis/ru-01538.pdf
+  source: sinabis
+  language: ru
+  original: pdf/order_confirmation/0001/0001538_SO-ZHA00865.pdf
+  questions:
+  - q: Какая общая сумма в документе SO-ZHA00865?
+    expect:
+    - 1 965 253,00
+- file: sinabis/ru-05079.txt
+  source: sinabis
+  language: ru
+  original: pdf/order_confirmation/0005/0005079_SO-16-0800.pdf
+  questions:
+  - q: Какая общая сумма в документе SO-16-0800?
+    expect:
+    - 2 163 832,00
+- file: sinabis/ru-09906.pdf
+  source: sinabis
+  language: ru
+  original: pdf/bank_statement/0009/0009906_1091.pdf
+  questions:
+  - q: Какой остаток на конец периода в выписке 1091?
+    expect:
+    - 92 551 366,31
+- file: sinabis/ru-01421.txt
+  source: sinabis
+  language: ru
+  original: pdf/bank_statement/0001/0001421_2019-001.pdf
+  questions:
+  - q: Какой остаток на конец периода в выписке 2019/001?
+    expect:
+    - 15 317 726,94
+- file: sinabis/sv-06874.pdf
+  source: sinabis
+  language: sv
+  original: pdf/quote/0006/0006874_Q-160494.pdf
+  questions:
+  - q: Vad är totalbeloppet i dokument Q-160494?
+    expect:
+    - 11 478,80
+- file: sinabis/sv-00659.txt
+  source: sinabis
+  language: sv
+  original: pdf/invoice/0000/0000659_NOR-16-00392.pdf
+  questions:
+  - q: Vad är totalbeloppet i dokument NOR/16/00392?
+    expect:
+    - 4 050,00
+- file: sinabis/tr-01906.pdf
+  source: sinabis
+  language: tr
+  original: pdf/invoice/0001/0001906_001024.pdf
+  questions:
+  - q: 001024 numaralı belgedeki toplam tutar nedir?
+    expect:
+    - 1.155.604,82
+- file: sinabis/tr-02512.txt
+  source: sinabis
+  language: tr
+  original: pdf/expense_report/0002/0002512_EXP-IST190462.pdf
+  questions:
+  - q: EXP-IST190462 numaralı belgedeki toplam tutar nedir?
+    expect:
+    - 33.622,79
+- file: sinabis/uk-00064.pdf
+  source: sinabis
+  language: uk
+  original: pdf/order_confirmation/0000/0000064_SO-000189.pdf
+  questions:
+  - q: Яка загальна сума в документі SO-000189?
+    expect:
+    - 1 147 682,40
+- file: sinabis/uk-09792.txt
+  source: sinabis
+  language: uk
+  original: pdf/quote/0009/0009792_Q-260888.pdf
+  questions:
+  - q: Яка загальна сума в документі Q-260888?
+    expect:
+    - 52 450,61
+- file: sinabis/uk-01531.pdf
+  source: sinabis
+  language: uk
+  original: pdf/invoice/0001/0001531_20-0541.pdf
+  questions:
+  - q: Яка загальна сума в документі 20-0541?
+    expect:
+    - 44 477,52
+- file: sinabis/uk-09385.txt
+  source: sinabis
+  language: uk
+  original: pdf/invoice/0009/0009385_COD240668.pdf
+  questions:
+  - q: Яка загальна сума в документі COD240668?
+    expect:
+    - 263 469,60
+- file: sinabis/vi-02895.pdf
+  source: sinabis
+  language: vi
+  original: pdf/invoice/0002/0002895_2010-452.pdf
+  questions:
+  - q: Tổng số tiền trong tài liệu 2010-452 là bao nhiêu?
+    expect:
+    - 231.523.110
+- file: sinabis/vi-01099.txt
+  source: sinabis
+  language: vi
+  original: pdf/dunning/0001/0001099_REM-00287.pdf
+  questions:
+  - q: Tổng số tiền trong tài liệu REM-00287 là bao nhiêu?
+    expect:
+    - 44.017.600
+- file: sinabis/zh-00274.pdf
+  source: sinabis
+  language: zh
+  original: pdf/order_confirmation/0000/0000274_SO-2023-0292.pdf
+  questions:
+  - q: 文件 SO-2023/0292 的总金额是多少？
+    expect:
+    - 189,839.55
+- file: sinabis/zh-01155.txt
+  source: sinabis
+  language: zh
+  original: pdf/quote/0001/0001155_Q-2507-789.pdf
+  questions:
+  - q: 文件 Q-2507-789 的总金额是多少？
+    expect:
+    - 102,145.28
+- file: unlp-2026/4e779acee13fa6e0763fb33d1c83030b8e6ea33d.pdf
+  source: unlp-2026
+  language: uk
+  original: 'data/domain_2/dev.zip: dev/4e779acee13fa6e0763fb33d1c83030b8e6ea33d.pdf'
+  questions:
+  - id: 0
+    q: Як рекомендовано приймати ретаболіл дорослим?
+    options:
+      A: внутрішньо
+      B: підшкірно
+      C: орально
+      D: внутрішньовенно
+      E: внутрішньом’язово
+      F: інгаляційно
+    answer: E
+    page: 1
+  - id: 84
+    q: Який період напіввиведення нандролону деканоату, що міститься в препараті ретаболіл?
+    options:
+      A: 1 доба
+      B: 48 годин
+      C: 12 годин
+      D: 6 діб
+      E: 24 години
+      F: 3 доби
+    answer: D
+    page: 4
+  - id: 216
+    q: Яка активна речовина міститься у препараті Ретаболіл?
+    options:
+      A: нандролон
+      B: амінофенілсульфонову кислоту
+      C: фенілпропаноламін
+      D: естрадіол
+      E: тестостерон
+      F: оксандролон
+    answer: A
+    page: 1
+- file: unlp-2026/61990b93694d93444332fc6fa6a0f837ee312bdb.pdf
+  source: unlp-2026
+  language: uk
+  original: 'data/domain_1/dev.zip: dev/61990b93694d93444332fc6fa6a0f837ee312bdb.pdf'
+  questions:
+  - id: 105
+    q: Яка максимальна ширина поверхі удару ракетки для пляжного тенісу?
+    options:
+      A: 20 см
+      B: 30 см
+      C: 22 см
+      D: 26 см
+      E: 28 см
+      F: 24 см
+    answer: D
+    page: 20
+  - id: 152
+    q: Яку максимальну довжину має ракетка для пляжного тенісу?
+    options:
+      A: 65 см
+      B: 45 см
+      C: 55 см
+      D: 40 см
+      E: 60 см
+      F: 50 см
+    answer: F
+    page: 20
+  - id: 169
+    q: Яка максимальна маса м'яча для пляжного тенісу?
+    options:
+      A: 55 грам
+      B: 50 грам
+      C: 46,9 грам
+      D: 30 грам
+      E: 40 грам
+      F: 60 грам
+    answer: C
+    page: 19
+  - id: 234
+    q: Яка тривалість медичного тайм-ауту у випадку травми на змаганнях з пляжного тенісу?
+    options:
+      A: Чотири хвилини
+      B: П'ять хвилин
+      C: Одна хвилина
+      D: Дві хвилини
+      E: Три хвилини
+      F: Десять хвилин
+    answer: E
+    page: 14
+- file: unlp-2026/67bfbcbe3cfd8f845785a8664b9b73b6b4751d72.pdf
+  source: unlp-2026
+  language: uk
+  original: 'data/domain_2/dev.zip: dev/67bfbcbe3cfd8f845785a8664b9b73b6b4751d72.pdf'
+  questions:
+  - id: 434
+    q: Яка форма випуску препарату Інфакол?
+    options:
+      A: гель
+      B: порошок
+      C: розчин для ін'єкцій
+      D: суспензія оральна
+      E: крем
+      F: таблетки
+    answer: D
+    page: 1
+  - id: 133
+    q: Які умови зберігання препарату Інфакол?
+    options:
+      A: при температурі не вище 15 °С
+      B: в холодильнику
+      C: в морозильнику
+      D: при температурі не вище 30 °С
+      E: при кімнатній температурі
+      F: при температурі не вище 25 °С
+    answer: F
+    page: 3
+  - id: 443
+    q: Яка діюча речовина міститься у препараті Інфакол?
+    options:
+      A: симетикон
+      B: метилпарагідроксибензоат
+      C: пропілпарагідроксибензоат
+      D: сахарин натрію
+      E: вода очищена
+      F: гідроксипропілметилцелюлоза
+    answer: A
+    page: 1
+- file: unlp-2026/986dbec74e7ac870dfcf8b14337b301227c61238.pdf
+  source: unlp-2026
+  language: uk
+  original: 'data/domain_2/dev.zip: dev/986dbec74e7ac870dfcf8b14337b301227c61238.pdf'
+  questions:
+  - id: 69
+    q: Які допоміжні речовини містять супозиторії метилурацилу?
+    options:
+      A: ПЕО-400 і ПЕО-1500
+      B: сахароза, крохмаль
+      C: метилурацил
+      D: тетрагідропіримідин
+      E: олія рицинова
+      F: гліцерин, вода
+    answer: A
+    page: 1
+  - id: 182
+    q: Яка міжнародна назва препарату метилурацилу?
+    options:
+      A: ПЕО-400
+      B: methyluracil
+      C: пуринова основа
+      D: 2,4-діоксо-6-метил-1,2,3,4-тетрагідропіримідин
+      E: метил урацил
+      F: метилпурин
+    answer: B
+    page: 1
+  - id: 245
+    q: Яка форма випуску метилурацилу?
+    options:
+      A: супозиторії вагінальні
+      B: порошок
+      C: супозиторії ректальні
+      D: капсули
+      E: Препарати супроводу
+      F: таблетки
+    answer: C
+    page: 1
+- file: unlp-2026/b0e35f26831baa753925da047ca36d318a100825.pdf
+  source: unlp-2026
+  language: uk
+  original: 'data/domain_2/dev.zip: dev/b0e35f26831baa753925da047ca36d318a100825.pdf'
+  questions:
+  - id: 55
+    q: Які діючі речовини містить препарат Сікапротект?
+    options:
+      A: декспантенол та полівініловий спирт
+      B: калію гідрофосфат та тальк
+      C: декспантенол, полівініловий спирт, бензалконію хлорид, калію гідрофосфат, калію дигідрофосфат та вода для
+        ін’єкцій
+      D: кофеїн та глюкоза
+      E: фенітоїн та декстроза
+      F: бензалконію хлорид та вода
+    answer: A
+    page: 1
+  - id: 175
+    q: Який інтервал між застосуванням Сікапротекту та інших місцевих офтальмологічних препаратів?
+    options:
+      A: необхідно застосовувати одночасно
+      B: 30 хвилин
+      C: 1 година
+      D: 5 хвилин
+      E: 6 тижнів
+      F: 15 хвилин
+    answer: F
+    page: 3
+  - id: 288
+    q: Скільки флаконів-крапельниць міститься в одній упаковці сікапротекту?
+    options:
+      A: '10'
+      B: '12'
+      C: '6'
+      D: '1'
+      E: '5'
+      F: 30 мг
+    answer: D
+    page: 4
+- file: rag-multi-corpus/warranty_and_service.md
+  source: rag-multi-corpus
+  language: en
+  original: datasets/Velvera Technologies/md/warranty_and_service.md
+  questions:
+  - q: How does Velvera's warranty for smartwatches differ from that for audio products?
+    expect:
+    - '24'
+    - '12'
+- file: rag-multi-corpus/servicing_details.docx
+  source: rag-multi-corpus
+  language: en
+  original: datasets/Velvera Technologies/docx/servicing_details.docx
+  questions:
+  - q: How does the service turnaround time differ between Mumbai and Hyderabad centers?
+    expect:
+    - 2-4
+    - 2-3
+- file: rag-multi-corpus/software_upgrade_policy.html
+  source: rag-multi-corpus
+  language: en
+  original: datasets/Velvera Technologies/html/software_upgrade_policy.html
+  questions:
+  - q: When will the official support end for the One and Core Series?
+    expect:
+    - December 2030
+    - August 2028
