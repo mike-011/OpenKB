@@ -6,13 +6,16 @@ import { X } from 'lucide-react'
  *  write, so the editor renders it as a fixed, non-removable chip. */
 const ALWAYS_INCLUDED = 'other'
 
+/** What the server drops from a type (`_clean` in `openkb/entity_types.py`). */
+const NOT_KEPT = /[^\p{L}\p{M}\p{N}_ '-]/gu
+
 /**
  * Chips editor for the entity-extraction vocabulary, shared by the per-KB
  * override row (KbSettingsSheet) and the global editor (Settings › general).
  * Controlled: renders `value` as removable chips + an add input (Enter to add,
  * commas split), and calls `onChange` with the FULL next list on each
- * add/remove. Client-side it only trims/lowercases and drops empties/dupes —
- * the authoritative cleaning (charset, dedupe, "other") happens server-side.
+ * add/remove. A type is cleaned as the server will clean it, with a note when
+ * characters were dropped: nothing may change only on save (#770).
  */
 export default function EntityTypesEditor({
   value,
@@ -27,12 +30,15 @@ export default function EntityTypesEditor({
 }) {
   const { t } = useTranslation('common')
   const [draft, setDraft] = useState('')
+  const [dropped, setDropped] = useState(false)
 
   const add = () => {
     const seen = new Set(value.map((v) => v.toLowerCase()))
     const added: string[] = []
-    for (const part of draft.split(',')) {
-      const v = part.trim().toLowerCase()
+    const typed = draft.normalize('NFC').replace(/[\u2019\u02bc]/g, "'").toLowerCase()
+    setDropped(typed.replace(/,/g, '').search(NOT_KEPT) >= 0)
+    for (const part of typed.split(',')) {
+      const v = part.replace(NOT_KEPT, '').replace(/^[ ']+|[ ']+$/g, '')
       if (v === '' || seen.has(v)) continue
       seen.add(v)
       added.push(v)
@@ -79,6 +85,11 @@ export default function EntityTypesEditor({
         aria-label={t('entityTypes.placeholder')}
         className="h-6 min-w-[140px] flex-1 bg-transparent text-[12.5px] font-mono2 outline-none placeholder:text-muted-foreground/70 disabled:opacity-60"
       />
+      {dropped && (
+        <p role="status" className="w-full text-[11.5px] text-amber-700 dark:text-amber-400">
+          {t('entityTypes.dropped')}
+        </p>
+      )}
     </div>
   )
 }

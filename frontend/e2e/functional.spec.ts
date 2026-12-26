@@ -513,7 +513,9 @@ test.describe("Settings tabs", () => {
     await save.click();
 
     // Minimal merge-patch: only the changed scalar, RFC-7386 style.
-    expect(state.globalPatches).toEqual([{ config: { pageindex_threshold: 25 } }]);
+    await expect
+      .poll(() => state.globalPatches)
+      .toEqual([{ config: { pageindex_threshold: 25 } }]);
     await expect(page.getByText("Global defaults saved")).toBeVisible(); // toast
     await expect(page.getByText("Unsaved changes")).toHaveCount(0);
   });

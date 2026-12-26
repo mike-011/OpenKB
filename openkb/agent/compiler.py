@@ -44,6 +44,7 @@ from openkb.context_length import (
     refuse_long_document,
     resolve_context_length,
 )
+from openkb.entity_types import entity_type_title
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
@@ -1478,7 +1479,7 @@ def _write_entity(
 
     def _build_entity_frontmatter(sources: list[str]) -> str:
         fm_lines = [_yaml_list_line("sources", sources)]
-        fm_lines.append(_yaml_kv_line("type", (type_ or "other").title()))
+        fm_lines.append(_yaml_kv_line("type", entity_type_title(type_ or "other")))
         if brief:
             fm_lines.append(_yaml_kv_line("description", brief))
         if aliases:
@@ -1493,7 +1494,9 @@ def _write_entity(
         if ex_parts is not None:
             fm_block, _ = ex_parts
             fm_block = _set_fm_line(fm_block, "description", brief) if brief else fm_block
-            fm_block = _set_fm_line(fm_block, "type", type_.title()) if type_ else fm_block
+            fm_block = (
+                _set_fm_line(fm_block, "type", entity_type_title(type_)) if type_ else fm_block
+            )
             # Drop any legacy ``brief:`` key (migrated to ``description:``),
             # mirroring _write_concept's update path.
             fm_block = frontmatter.drop_line(fm_block, "brief")

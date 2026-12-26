@@ -40,6 +40,11 @@ test drives yet are named under "Not covered". Source:
   half is driven (`watch/start` asserted) and the delete-arming prompt (the
   type-the-name confirmation appears; deletion itself is never executed —
   see Not covered).
+- **Small findings (#586)** — `frontend/e2e/web-small-findings.spec.ts`: the
+  chat (scrolling, line breaks, typing and focus during an answer, the session
+  of stopped and failed turns (also after a reload), the source panel, a result made again),
+  errors of the knowledge base pages, the page in the address, a typed API key
+  and the local time of a session.
 - **Settings tabs** — Model (fields, inline threshold validation, minimal
   RFC-7386 save patch asserted exactly), General (language combobox, entity
   vocabulary chips, KB root), Data sources (honest "connect from a KB" note +
@@ -59,6 +64,15 @@ test drives yet are named under "Not covered". Source:
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 
+## Long work (`long-work.spec.ts`, #585)
+
+A second spec drives upload (`POST /api/v1/add`) and "Recompile all"
+(`POST /api/v1/recompile`) of OpenKB CE, with streams that the test feeds by
+hand: the confirmation and its document count, closing the settings panel,
+leaving the page and coming back (also for an upload started by the
+"Replace" / "Keep both" answer), the reload of the document list after the
+run, and the browser's question before a reload.
+
 ## Not covered (#213)
 
 No test drives these flows yet — all of them are mockable through this
@@ -69,7 +83,6 @@ parentheses against `frontend/e2e/`:
   (`POST /api/v1/page/delete`) — the Delete buttons are only counted.
 - **KB delete execution** (`POST /api/v1/kb/delete`) — "Delete this knowledge
   base" arms the prompt; "Delete permanently" only gets `toHaveCount(1)`.
-- **recompile** (`POST /api/v1/recompile`) — "Recompile all" is only counted.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
 - **connector bind / remove** (`POST /api/v1/connectors`,
@@ -77,13 +90,15 @@ parentheses against `frontend/e2e/`:
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
-- **document source** (`POST /api/v1/document/source`) — never requested.
+- **document source** (`POST /api/v1/document/source`) — not in this suite;
+  `frontend/e2e/pictures.spec.ts` opens the reader to check its pictures.
 - **watch stop** (`POST /api/v1/watch/stop`) — the Stop button is only counted.
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
-  `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
+  `POST /api/v1/query`, `GET /api/v1/graph`) — `/deck` and `/visualize` are
+  sent only to check that the open panel is loaded again (#586); `/skill` never.
 
-Harness gaps to close before these can be added: `mockApi` has no route for `POST /api/v1/kb/delete`,
-`POST /api/v1/recompile` or the `/api/v1/connectors*` endpoints — those fall
+Harness gaps to close before these can be added: `mockApi` has no route for
+`POST /api/v1/kb/delete` or the `/api/v1/connectors*` endpoints — those fall
 through to the JSON 404. The other endpoints above are modeled already and
 need only new tests.
 
@@ -105,6 +120,19 @@ need only new tests.
   EXACT accessible name); several labels are siblings of their inputs, not
   associations (locate those inputs by placeholder).
 
+## Connection (`connection.spec.ts`, #765)
+
+The dialog with the API address and the access token tries both before it saves
+them and names the problem. A stored connection that does not work is asked for
+again on load. The dialog also opens from the settings, and from the message
+that replaces a page that could not be drawn.
+
+## Incomplete documents (`partial-documents.spec.ts`, #768)
+
+The server adds a document also when some of its wiki pages could not be
+written. The upload message, the file row, the recompile summary and the
+document list say so, and an unknown status gets a neutral text.
+
 ## Running
 
 ```sh
@@ -117,6 +145,11 @@ PATH=/path/to/venv/bin:$PATH npx playwright test e2e/functional.spec.ts
 The Playwright `webServer` boots the packaged REST app
 (`python3 -m uvicorn openkb.api:create_app --factory`), so `python3` must see
 the installed `openkb[web,api]`.
+
+The server of the tests uses port 8123. `E2E_PORT` picks another one, so that
+two runs on one machine do not collide: `E2E_PORT=8124 npx playwright test`.
+
+CI also runs `npm run lint` (job `web`).
 
 ## Proof the suite bites (sabotage runs)
 

@@ -9,6 +9,9 @@ import { useRef } from "react"
  */
 export function useAnimatedSwitch(key: string, minGapMs = 260): boolean {
   const last = useRef<{ key: string; at: number }>({ key, at: 0 })
+  // #751: the answer is kept in a ref written during render, so the second
+  // render of StrictMode loses it. To be fixed there, not by the lint change.
+  /* eslint-disable react-hooks/refs, react-hooks/purity */
   if (key !== last.current.key) {
     const now = performance.now()
     const animate = now - last.current.at >= minGapMs
@@ -16,4 +19,5 @@ export function useAnimatedSwitch(key: string, minGapMs = 260): boolean {
     return animate
   }
   return false
+  /* eslint-enable react-hooks/refs, react-hooks/purity */
 }

@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation, Trans } from "react-i18next"
 import {
   ArrowUp, BookOpen, ChevronDown, X,
-  Presentation, Sparkles, Waypoints,
-  type LucideIcon,
 } from "lucide-react"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -11,28 +9,9 @@ import {
 import { toast } from "sonner"
 import { listKbs, type KbSummary } from "@/api/kb"
 import { cn } from "@/lib/utils"
+import { slashCommands, type SlashCommand } from "@/lib/slashCommands"
 
-export interface SlashCommand {
-  id: string
-  cmd: string
-  icon: LucideIcon
-}
-
-/**
- * Slash commands for generators. Plain text (no command) is a grounded chat turn
- * that answers questions from the wiki — asking IS the default, so there is no
- * separate `/ask` command. `/html` is intentionally absent. KB-lifecycle actions
- * (recompile / add documents) deliberately live on the KB's own surface (the
- * settings gear + Documents pane), NOT here — chat is for Q&A and generation.
- *
- * `id`/`cmd`/`icon` are code; user-facing `label`/`desc` are looked up at render
- * time via `t(\`commands.${id}.label|desc\`)` (i18n `chat` namespace).
- */
-export const slashCommands: SlashCommand[] = [
-  { id: "deck", cmd: "/deck", icon: Presentation },
-  { id: "skill", cmd: "/skill", icon: Sparkles },
-  { id: "visualize", cmd: "/visualize", icon: Waypoints },
-]
+export type { SlashCommand }
 
 /** Decorative accent colors, cycled by position — the API carries no color. */
 const DOTS = ["bg-blue-500", "bg-emerald-500", "bg-amber-500", "bg-violet-500", "bg-rose-500"]
@@ -73,14 +52,24 @@ export default function ChatInput({
     )
   }, [query, t])
 
-  useEffect(() => {
+  const [menuFor, setMenuFor] = useState({ query, matches: filtered.length })
+  if (menuFor.query !== query || menuFor.matches !== filtered.length) {
+    setMenuFor({ query, matches: filtered.length })
     setMenuOpen(query !== null && filtered.length > 0)
     setIdx(0)
-  }, [query, filtered.length])
+  }
 
   useEffect(() => {
     if (autoFocus) taRef.current?.focus()
   }, [autoFocus])
+
+  // `disabled` holds back sending only, so the focus stays in the text. A click
+  // on Stop takes it away with the button: give it back when the turn is over.
+  const wasDisabled = useRef(disabled)
+  useEffect(() => {
+    if (wasDisabled.current && !disabled && document.activeElement === document.body) taRef.current?.focus()
+    wasDisabled.current = disabled
+  }, [disabled])
 
   const pick = (c: SlashCommand) => {
     setCmd(c)
@@ -168,10 +157,9 @@ export default function ChatInput({
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={onKeyDown}
-          disabled={disabled}
           rows={2}
           placeholder={placeholder ?? (cmd ? t("input.cmdPlaceholder", { label: t(`commands.${cmd.id}.label`) }) : t("input.defaultPlaceholder"))}
-          className="w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          className="w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground"
         />
         <div className="flex items-center gap-2 px-3 pb-3">
           {/* 作用域选择：必须选择一个真实知识库（无「自动选择」） */}

@@ -128,7 +128,6 @@ export default function CreateKbDialog({ children }: { children: ReactNode }) {
                         open, and this is the first focusable control. */}
                     <input
                       id="create-kb-name"
-                      // eslint-disable-next-line jsx-a11y/no-autofocus
                       autoFocus
                       value={name}
                       disabled={submitting}
