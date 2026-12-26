@@ -46,21 +46,23 @@ def looks_like_url(s: str) -> bool:
 def _ascii_url(url: str) -> str:
     """Return ``url`` in ASCII, the only thing ``urllib`` accepts (#632).
 
-    A non-Latin host name gets its IDNA form (``xn--…``). Other characters are
-    percent-encoded. ``%`` is printable ASCII and stays, so a link that is
-    already encoded is not encoded twice.
+    A non-Latin host name gets its IDNA form (``xn--…``). Other characters,
+    also those of a user name and password before the host, are percent-encoded.
+    ``%`` is printable ASCII and stays, so a link that is already encoded is not
+    encoded twice.
     """
     url = url.strip()
-    host = urlparse(url).netloc
+    netloc = urlparse(url).netloc
+    userinfo, at, host = netloc.rpartition("@")
     if not host.isascii():
         # Not the "idna" codec: it turns "ß" into "ss", which is another name.
         labels = unicodedata.normalize("NFKC", host).lower().replace("\u3002", ".")
         ascii_host = re.sub(
-            r"[^.:@]+",
+            r"[^.:]+",
             lambda m: m[0] if m[0].isascii() else "xn--" + m[0].encode("punycode").decode(),
             labels,
         )
-        url = url.replace(host, ascii_host, 1)
+        url = url.replace(netloc, userinfo + at + ascii_host, 1)
     return re.sub(r"[^!-~]+", lambda m: quote(m[0]), url)
 
 

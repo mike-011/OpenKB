@@ -54,6 +54,26 @@ def _requested(url: str, tmp_path) -> str:
         # The IDNA codec of the standard library would ask "strasse", another name.
         pytest.param("http://straße.invalid/", "http://xn--strae-oqa.invalid/", id="sharp-s"),
         pytest.param("http://приклад。укр", "http://xn--80aikifvh.xn--j1amh", id="ideographic-dot"),
+        pytest.param(
+            "https://user:päss@example.com/", "https://user:p%C3%A4ss@example.com/", id="password"
+        ),
+        pytest.param(
+            "https://Користувач:a.Ж@приклад.укр:8443/a",
+            "https://%D0%9A%D0%BE%D1%80%D0%B8%D1%81%D1%82%D1%83%D0%B2%D0%B0%D1%87:a.%D0%96"
+            "@xn--80aikifvh.xn--j1amh:8443/a",
+            id="user-password-host-port",
+        ),
+        pytest.param(
+            "https://me@пошта:x@example.com/",
+            "https://me@%D0%BF%D0%BE%D1%88%D1%82%D0%B0:x@example.com/",
+            id="at-sign-in-the-user-name",
+        ),
+        pytest.param(
+            "https://приклад.укр@приклад.укр/",
+            "https://%D0%BF%D1%80%D0%B8%D0%BA%D0%BB%D0%B0%D0%B4.%D1%83%D0%BA%D1%80"
+            "@xn--80aikifvh.xn--j1amh/",
+            id="user-name-equal-to-the-host",
+        ),
     ],
 )
 def test_link_is_requested_as_ascii(typed, sent, tmp_path):
