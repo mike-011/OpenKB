@@ -27,14 +27,11 @@ keywords = ["ai", "rag", "retrieval", "knowledge-base", "llm", "pageindex", "age
 # All dependencies are pinned exactly (supply-chain caution — e.g. the
 # litellm package-poisoning incident). Bump deliberately after vetting
 # each release.
-# litellm 1.87.2 was yanked from PyPI (no longer installable — see #238),
-# so this pins to 1.98.0, the latest stable release at the time of the
-# bump. Verified against openai-agents 0.17.3 / openai 2.44.0 below:
-# litellm 1.98.0 requires openai>=2.20.0,<3.0.0, so the existing
-# openai==2.44.0 pin (kept below 2.45 for openai-agents 0.17.3
-# compatibility, see #187) remains satisfied.
+# pageindex, litellm, openai and openai-agents depend on each other's versions
+# and move together (#627): pageindex 0.8.13 needs litellm>=1.109.0,
+# openai>=2.45.0 and openai-agents>=0.20.0.
 dependencies = [
-    "pageindex==0.3.0.dev3",
+    "pageindex==0.8.13",
     # 0.1.8b1 (pre-release) fixes microsoft/markitdown#2360: charset guessing
     # only sampled the first 4KB, misdetecting ASCII for CSV/text files whose
     # non-ASCII bytes appear later (sample bumped to 64KB upstream).
@@ -42,13 +39,9 @@ dependencies = [
     "trafilatura==2.4.0",
     "click==8.5.1",
     "watchdog==6.0.0",
-    "litellm==1.100.5",
-    "openai-agents==0.17.3",
-    # openai 2.45.0 added a required `cache_write_tokens` field to
-    # InputTokensDetails that openai-agents 0.17.3 does not set, crashing
-    # usage parsing on every response (issue #187). Pin below 2.45 until
-    # openai-agents catches up.
-    "openai==2.44.0",
+    "litellm==1.115.1",
+    "openai-agents==0.30.0",
+    "openai==3.76.1",
     "pyyaml==6.0.5",
     "python-dotenv==1.2.4",
     "json-repair==0.64.10",
