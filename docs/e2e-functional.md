@@ -72,15 +72,15 @@ parentheses against `frontend/e2e/`:
 - **recompile** (`POST /api/v1/recompile`) — "Recompile all" is only counted.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
-- **connector bind / remove** (`POST /api/v1/connectors`,
-  `/connectors/remove`) — the connect form and the Remove button are never used.
+- **connector remove** (`POST /api/v1/connectors/remove`) — the Remove button is
+  never used. Saving a source is in `frontend/e2e/connector-save-message.spec.ts` (#793).
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
 - **document source** (`POST /api/v1/document/source`) — never requested.
 - **watch stop** (`POST /api/v1/watch/stop`) — the Stop button is only counted.
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
-  `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
+  `POST /api/v1/query`, `POST /api/v1/graph`) — no slash command is ever sent.
 
 Harness gaps to close before these can be added: `mockApi` has no route for `POST /api/v1/kb/delete`,
 `POST /api/v1/recompile` or the `/api/v1/connectors*` endpoints — those fall

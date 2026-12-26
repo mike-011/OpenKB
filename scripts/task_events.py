@@ -98,8 +98,6 @@ import json
 import os
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -107,15 +105,14 @@ from pathlib import Path
 # Sibling module: make it importable when this file is loaded by path (tests).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from github_api import BOARD_ITEMS_QUERY, REPO_ACTIVITY_QUERY  # noqa: E402
+from github_api import graphql as graphql  # noqa: E402
 from telegram_send import RETRY_AFTER_CAP as RETRY_AFTER_CAP  # noqa: E402
 from telegram_send import SEND_ATTEMPTS as SEND_ATTEMPTS  # noqa: E402
 from telegram_send import SEND_BACKOFF_SECONDS as SEND_BACKOFF_SECONDS  # noqa: E402
 from telegram_send import TELEGRAM_API as TELEGRAM_API  # noqa: E402
 from telegram_send import retry_delay as retry_delay  # noqa: E402
 from telegram_send import send_message as send_message  # noqa: E402
-
-GITHUB_GRAPHQL = "https://api.github.com/graphql"
-
 
 # Owner-mandated targets (#122): the watched Projects v2 board and repository.
 DEFAULT_PROJECT_OWNER = "mike-011"
@@ -168,40 +165,6 @@ IDLE_DISABLE_DAYS = IDLE_THRESHOLD_DAYS + IDLE_STOP_OFFSET_DAYS
 IDLE_WARNING_COOLDOWN = timedelta(hours=24)
 
 STATE_VERSION = 1
-
-BOARD_ITEMS_QUERY = """
-query($owner: String!, $number: Int!, $cursor: String) {
-  user(login: $owner) {
-    projectV2(number: $number) {
-      items(first: 50, after: $cursor) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          id
-          content {
-            ... on Issue { number title url }
-            ... on PullRequest { number title url }
-          }
-          fieldValues(first: 20) {
-            nodes {
-              ... on ProjectV2ItemFieldSingleSelectValue {
-                name
-                field { ... on ProjectV2SingleSelectField { name options { name color } } }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-"""
-
-REPO_ACTIVITY_QUERY = """
-query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { pushedAt updatedAt }
-}
-"""
-
 
 # --- message formats (letter-exact, Telegram HTML) --------------------------
 
@@ -615,37 +578,8 @@ def save_state(path: str | Path, state: Mapping) -> None:
     tmp_path.replace(state_path)
 
 
-# --- network (Telegram send retries live in telegram_send.py and are unit-
-# tested through injected seams -- no real traffic; the GraphQL helpers are
-# exercised in CI only) -----------------------------------------------------
-
-
-def graphql(token: str, query: str, variables: Mapping | None = None) -> dict:
-    """POST a GraphQL query with the PAT in the Authorization header.
-
-    The token travels ONLY in the header and is never printed; error output
-    shows the status code and response body (which carry no secrets).
-    """
-    request = urllib.request.Request(
-        GITHUB_GRAPHQL,
-        data=json.dumps({"query": query, "variables": dict(variables or {})}).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise SystemExit(f"GraphQL failed: HTTP {exc.code} {detail}") from None
-    except urllib.error.URLError as exc:
-        raise SystemExit(f"GraphQL failed: {exc.reason}") from None
-    if body.get("errors"):
-        raise SystemExit(f"GraphQL errors: {str(body['errors'])[:300]}")
-    return body
+# --- network (Telegram sends live in telegram_send.py, GitHub requests in
+# github_api.py; both retry and are tested without real traffic) -------------
 
 
 def fetch_board_items(
@@ -745,7 +679,9 @@ def main(argv: list[str] | None = None) -> int:
                     int(env.get("PROJECT_NUMBER", "").strip() or DEFAULT_PROJECT_NUMBER),
                 )
                 status, status_color = pick_issue_status(items, colors, int(number))
-            except Exception as exc:  # lookup must never block the notification
+            except (Exception, SystemExit) as exc:
+                # The lookup must never block the notification. graphql() ends
+                # with SystemExit, which is not an Exception (#775).
                 print(f"board status lookup skipped: {type(exc).__name__}")
         text = format_new_issue(int(number), title, url, status=status, status_color=status_color)
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)

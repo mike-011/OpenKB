@@ -26,6 +26,19 @@ from openkb.locks import kb_ingest_lock, kb_ingest_lock_held
 from openkb.state import HashRegistry
 
 
+def _s3_answer(text: str) -> dict:
+    """What ``get_object`` returns, as far as the backend reads it."""
+
+    class _Body:
+        def iter_chunks(self, chunk_size):
+            yield text.encode("utf-8")
+
+        def close(self):
+            pass
+
+    return {"Body": _Body(), "ContentLength": len(text.encode("utf-8"))}
+
+
 def _kb(tmp_path: Path) -> Path:
     kb = tmp_path / "kb"
     (kb / ".openkb").mkdir(parents=True)
@@ -296,9 +309,9 @@ def test_s3_lists_pages_and_empty_prefix_is_the_bucket_root(tmp_path):
             assert name == "list_objects_v2"
             return self.paginator
 
-        def download_file(self, bucket: str, key: str, dest: str) -> None:
-            self.downloaded.append(f"{bucket}/{key}")
-            Path(dest).write_text(key, encoding="utf-8")
+        def get_object(self, Bucket: str, Key: str) -> dict:
+            self.downloaded.append(f"{Bucket}/{Key}")
+            return _s3_answer(Key)
 
     client = _Client()
     binding = _binding(prefix="")
@@ -588,9 +601,9 @@ def test_s3_stub_boto3_runs_the_sdk_client_path(tmp_path, monkeypatch):
             calls["operation"] = name
             return _Paginator()
 
-        def download_file(self, bucket: str, key: str, dest: str) -> None:
-            calls["download"] = (bucket, key, dest)
-            Path(dest).write_text(key, encoding="utf-8")
+        def get_object(self, Bucket: str, Key: str) -> dict:
+            calls["download"] = (Bucket, Key)
+            return _s3_answer(Key)
 
     def client_factory(service_name: str, **kwargs):
         constructions = calls.setdefault("constructions", [])
@@ -615,7 +628,7 @@ def test_s3_stub_boto3_runs_the_sdk_client_path(tmp_path, monkeypatch):
 
     out = tmp_path / "notes.txt"
     backend.download(found[0], out)
-    assert calls["download"] == ("acme", "docs/notes.txt", str(out))
+    assert calls["download"] == ("acme", "docs/notes.txt")
     assert out.read_text(encoding="utf-8") == "docs/notes.txt"
     # every _s3() call takes the boto3 branch — the client is not cached
     assert len(calls["constructions"]) == 2
@@ -632,7 +645,7 @@ def test_s3_stub_boto3_translates_sdk_errors(tmp_path, monkeypatch):
     boom: list[BaseException] = []
 
     class _Client:
-        def download_file(self, bucket: str, key: str, dest: str) -> None:
+        def get_object(self, Bucket: str, Key: str) -> dict:
             raise boom[0]
 
     _fake_boto3(monkeypatch, lambda *args, **kwargs: _Client())
@@ -692,8 +705,8 @@ def test_sync_end_to_end_ingests_through_the_real_add_pipeline(tmp_path, monkeyp
         def get_paginator(self, name: str):
             return _Paginator()
 
-        def download_file(self, bucket: str, key: str, dest: str) -> None:
-            Path(dest).write_text("# Notes\n\nBody", encoding="utf-8")
+        def get_object(self, Bucket: str, Key: str) -> dict:
+            return _s3_answer("# Notes\n\nBody")
 
     _fake_boto3(monkeypatch, lambda *args, **kwargs: _Client())
     monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", compile_noop)
