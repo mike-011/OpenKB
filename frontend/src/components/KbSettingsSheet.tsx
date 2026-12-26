@@ -159,15 +159,15 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        const next = await patchKbConfig(kb, { config: { [field]: value } })
-        apply(next)
+        // Not apply(): a typed, not yet saved key or address stays.
+        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, apply, t],
+    [kb, t],
   )
 
   // Persist the entity-types override (list) or revert to inherited (null).
@@ -176,14 +176,14 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (value: string[] | null) => {
       setBusy(true)
       try {
-        apply(await patchKbConfig(kb, { config: { entity_types: value } }))
+        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, apply, t],
+    [kb, t],
   )
 
   const saveCredentials = useCallback(async () => {

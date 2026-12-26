@@ -344,6 +344,10 @@ file is empty) or `no_text` (probably a scan). It is not a failure. Without a
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
 
+A file of a type that cannot be added is `skipped` with the reason `unsupported`;
+the other files of the request are added. A request with only such files answers
+`400`.
+
 Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
 skill) are relative to the knowledge base. An error of the server answers with a
 fixed text such as `Query failed: see server logs`, or one of the reasons above;
@@ -391,6 +395,10 @@ Non-streaming response (`ChatResponse`, `200`): `session_id` (pass back to
 continue), `answer`, `turn_count` (total turns in the session). Stream events:
 `start` (includes `session_id`), `delta`, `tool_call`, `reset`, `final`, `error`,
 `done`.
+
+The session of a first turn is saved also when the stream is closed by the
+client or the turn fails, with the question and the part of the answer that was
+there. So the `session_id` of `start` can be used for the next message at once.
 
 #### Chat Sessions
 

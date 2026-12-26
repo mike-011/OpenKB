@@ -81,6 +81,14 @@ export default function ChatInput({
     if (autoFocus) taRef.current?.focus()
   }, [autoFocus])
 
+  // `disabled` holds back sending only, so the focus stays in the text. A click
+  // on Stop takes it away with the button: give it back when the turn is over.
+  const wasDisabled = useRef(disabled)
+  useEffect(() => {
+    if (wasDisabled.current && !disabled && document.activeElement === document.body) taRef.current?.focus()
+    wasDisabled.current = disabled
+  }, [disabled])
+
   const pick = (c: SlashCommand) => {
     setCmd(c)
     setValue("")
@@ -163,10 +171,9 @@ export default function ChatInput({
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={onKeyDown}
-          disabled={disabled}
           rows={2}
           placeholder={placeholder ?? (cmd ? t("input.cmdPlaceholder", { label: t(`commands.${cmd.id}.label`) }) : t("input.defaultPlaceholder"))}
-          className="w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          className="w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground"
         />
         <div className="flex items-center gap-2 px-3 pb-3">
           {/* 作用域选择：必须选择一个真实知识库（无「自动选择」） */}

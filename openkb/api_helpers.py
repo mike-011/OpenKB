@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import time
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -17,7 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
-from openkb.agent.chat_session import ChatSession, load_session
+from openkb.agent.chat_session import ChatSession, keep_first_turn, load_session
 from openkb.agent.query import (
     build_query_agent,
     build_run_config_from_bundle,
@@ -39,8 +40,10 @@ from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
     raw_candidates,
+    refuse_if_nothing_supported,
     replace_document,
     reserve_replacement,
+    reserve_unsupported,
     settle_upload,
 )
 from openkb.cli import (
@@ -206,15 +209,8 @@ def _reserve_upload_path(
     (potentially slow) body transfer in :func:`_write_upload`.
     """
     original_name = _safe_upload_name(upload.filename)
-    suffix = Path(original_name).suffix.lower()
-    if suffix not in SUPPORTED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Unsupported file type: {suffix}. "
-                f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
-            ),
-        )
+    if Path(original_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return reserve_unsupported(raw_dir.parent, original_name), original_name
     if replace and (new_version := reserve_replacement(raw_dir.parent, original_name)):
         return new_version, original_name
     saved_path = _unique_raw_path(raw_dir, original_name)
@@ -305,6 +301,7 @@ def _reserve_add_uploads(
         for saved_path, _ in reserved:
             discard_upload(saved_path, kb_dir)
         raise
+    refuse_if_nothing_supported(reserved, kb_dir)
     return reserved
 
 
@@ -483,12 +480,14 @@ async def _stream_chat(
     try:
         append_log(kb_dir / "wiki", "query", request.message)
         agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
-        async for event in iter_chat_turn_events(
+        turn = iter_chat_turn_events(
             agent, session, request.message, run_config=run_config, config=config
-        ):
-            if await fastapi_request.is_disconnected():
-                break
-            yield _sse(event["event"], event["data"])
+        )
+        async with aclosing(keep_first_turn(turn, session, request.message)) as events:
+            async for event in events:
+                if await fastapi_request.is_disconnected():
+                    break
+                yield _sse(event["event"], event["data"])
     except Exception as exc:
         yield _sse("error", {"message": error_text("Chat", exc)})
     yield _sse("done", {})

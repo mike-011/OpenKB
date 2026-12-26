@@ -58,7 +58,7 @@ for (const [name, leave] of Object.entries(EXITS)) {
     await leave(page);
     await expect.poll(() => asked).toEqual(["This page has text that is not saved. Leave without saving?"]);
     await expect(editor(page)).toHaveValue("my text");
-    await expect(page).toHaveURL(new RegExp(`${KB_ALPHA}$`));
+    await expect(page).toHaveURL(new RegExp(`${KB_ALPHA}\\?page=concepts%2F${CONCEPT_1}$`));
 
     answer = true;
     await leave(page);

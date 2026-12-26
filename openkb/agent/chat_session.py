@@ -17,7 +17,7 @@ import string
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncGenerator, AsyncIterator
 
 _IMAGE_HISTORY_NOTE = "Image output omitted from chat history to avoid persisting raw data URLs."
 
@@ -230,6 +230,32 @@ def load_session(kb_dir: Path, session_id: str) -> ChatSession:
         assistant_traces=data.get("assistant_traces", []),
         path=path,
     )
+
+
+async def keep_first_turn(
+    events: AsyncIterator[dict[str, Any]], session: ChatSession, message: str
+) -> AsyncGenerator[dict[str, Any], None]:
+    """Pass *events* on; save a first turn that is stopped or fails (#586).
+
+    The page knows the session id from the start, so the session has to exist
+    and know the question when the next one comes.
+    """
+    first = session.turn_count == 0
+    answer = ""
+    try:
+        async for event in events:
+            if event["event"] == "delta":
+                answer += event["data"].get("text", "")
+            elif event["event"] == "reset":
+                answer = ""
+            yield event
+    finally:
+        if first and session.turn_count == 0:
+            history = [{"role": "user", "content": message}]
+            if answer:
+                history.append({"role": "assistant", "content": answer})
+            trace = [{"kind": "text", "text": answer}] if answer else []
+            session.record_turn(message, answer, history, trace=trace)
 
 
 def list_sessions(kb_dir: Path) -> list[dict[str, Any]]:

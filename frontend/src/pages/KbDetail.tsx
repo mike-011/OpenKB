@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useNavigate, useParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
@@ -19,47 +19,7 @@ import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
 import { forgetKbState, useKbState, useWhenDone } from '@/hooks/useKbState'
 import { useUnsavedText } from '@/hooks/useUnsavedText'
 import { cn } from '@/lib/utils'
-
-/** True when `line` looks like a line of a YAML frontmatter block: a blank line,
- *  a `#` comment, a `- ` list item, an indented continuation, or a `key: value`
- *  mapping entry whose value is YAML-shaped (empty, quoted, a `[`/`{` flow
- *  collection, or a single bare token). A mapping value that is free prose
- *  (multiple unquoted words, e.g. `see below`) is NOT YAML-shaped — that is what
- *  separates real OKF frontmatter (values are always JSON-quoted) from a prose
- *  line like `Note: see below`. ASCII-only. */
-function looksLikeYamlLine(line: string): boolean {
-  if (line.trim() === '') return true
-  if (/^[ \t]*#/.test(line)) return true // comment
-  if (/^[ \t]*-([ \t]|$)/.test(line)) return true // list item
-  if (/^[ \t]+\S/.test(line)) return true // indented continuation / nested block
-  const m = /^[ \t]*[\w.-]+[ \t]*:([ \t]+(.*))?$/.exec(line)
-  if (!m) return false // no `key:` mapping — a prose line
-  const value = (m[2] ?? '').trim()
-  if (value === '') return true // `key:` with an empty / block value
-  if (/^["'[{]/.test(value)) return true // quoted string or flow collection
-  return !/\s/.test(value) // a single bare scalar (Concept / 42 / true), not prose
-}
-
-/** Strip a leading YAML frontmatter block (`--- ... ---`) from a raw wiki page.
- *  Pages are served verbatim by `GET /api/v1/page`, so an OKF frontmatter block
- *  would otherwise render in the reader as junk metadata lines — and, now that
- *  MarkdownView renders thematic breaks, its `---` delimiters as horizontal
- *  rules. The block is stripped ONLY when it genuinely looks like frontmatter:
- *  it opens at the VERY START of the document, is closed by a line-anchored
- *  `---`, and EVERY non-blank inner line looks like YAML (see `looksLikeYamlLine`).
- *  A block containing a prose line is left intact, so a body that legitimately
- *  opens with a `---` thematic break followed by prose (`---\nIntro paragraph\n---`
- *  or `---\nNote: see below\n---`) is NOT mistaken for frontmatter. Real OKF
- *  frontmatter (`title:`/`type:`/`links:`, values JSON-quoted) still strips.
- *  No-op when there is no leading frontmatter. Only the reader strips it; chat
- *  answers (which carry no frontmatter) go through MarkdownView untouched.
- *  ASCII-only. */
-function stripFrontmatter(md: string): string {
-  const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(md)
-  if (!m) return md
-  if (!m[1].split(/\r?\n/).every(looksLikeYamlLine)) return md
-  return md.slice(m[0].length)
-}
+import { stripFrontmatter } from '@/lib/frontmatter'
 
 /** Per-file lifecycle during a streaming upload. `pending` → `processing`
  *  (backend `file_start`) → terminal `added`/`skipped`/`failed` (`file_done`,
@@ -108,6 +68,15 @@ function pageTotal(inv: KbInventory): number {
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+/** The section card that goes with the address, or undefined when the page
+ *  (a source, an exploration) has no card of its own. */
+function sectionOf(pageParam: string | null): Section | undefined {
+  if (pageParam === null || pageParam === 'index.md') return 'index'
+  const type = pageParam.slice(0, pageParam.indexOf('/'))
+  if (type === 'concepts' || type === 'entities' || type === 'summaries' || type === 'reports') return type
+  return undefined
+}
+
 export default function KbDetail() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
@@ -115,13 +84,23 @@ export default function KbDetail() {
 
   const [inv, setInv] = useState<KbInventory | null>(null)
   const [invError, setInvError] = useState<string | null>(null)
-  const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  // The open page is part of the address, so Back, a reload and a sent link
+  // work. No `page` is the wiki home, an empty one is no page at all.
+  const [search, setSearch] = useSearchParams()
+  const pageParam = search.get('page')
+  const selectedPath = pageParam === null ? (inv ? 'index.md' : null) : pageParam || null
   // Raised to load the open page again: a recompile or an upload may change it.
   const [pageLoad, setPageLoad] = useState(0)
 
   // Nav-card selection (Sub-project G): the six cards ARE the tab bar. The
   // active card drives which below-area layout renders (Task 13).
-  const [section, setSection] = useState<Section>('index')
+  const [section, setSection] = useState<Section>(() => sectionOf(pageParam) ?? 'index')
+  // Follow the address when Back or a link changes it.
+  const [sectionFor, setSectionFor] = useState(pageParam)
+  if (sectionFor !== pageParam) {
+    setSectionFor(pageParam)
+    setSection((current) => sectionOf(pageParam) ?? current)
+  }
   const [settingsOpen, setSettingsOpen] = useState(false)
   const reduce = useReducedMotion()
   // Frequency-gated enter spring (Apple §3): rapid card clicking renders the
@@ -152,10 +131,14 @@ export default function KbDetail() {
   const selectPath = useCallback(
     (path: string | null) => {
       if (!mayLeave()) return false
-      setSelectedPath(path)
+      if (path !== selectedPath) {
+        // The user has answered: the router must not ask a second time.
+        setUnsaved(false)
+        setSearch({ page: path ?? '' })
+      }
       return true
     },
-    [mayLeave],
+    [selectedPath, mayLeave, setUnsaved, setSearch],
   )
   const openPath = useCallback(
     (path: string) => {
@@ -190,9 +173,6 @@ export default function KbDetail() {
       .then((r) => {
         if (cancelled) return
         setInv(r)
-        // Land on the wiki home (index.md) like a real wiki, not the first concept.
-        setSection('index')
-        setSelectedPath('index.md')
       })
       .catch((e) => {
         if (!cancelled) setInvError(errMsg(e))
@@ -241,9 +221,10 @@ export default function KbDetail() {
    *  inventory — backlink pages changed on disk too (their [[links]] were
    *  demoted to plain text). */
   const onPageDeleted = useCallback(() => {
-    setSelectedPath(null)
+    // Replaced, not added: Back must not lead to the deleted page.
+    setSearch({ page: '' }, { replace: true })
     void refreshInventory()
-  }, [refreshInventory])
+  }, [refreshInventory, setSearch])
 
   /** The open page was saved (F3): adopt the returned file content (stripping
    *  frontmatter exactly like the load effect) or re-fetch when the backend
@@ -350,7 +331,13 @@ export default function KbDetail() {
           toast.error(t('kb:upload.incompleteToast'))
         }
       } catch (e) {
-        toast.error(errMsg(e))
+        const message = errMsg(e)
+        setUploadFiles((prev) =>
+          prev.map((f) =>
+            f.status === 'pending' || f.status === 'processing' ? { ...f, status: 'failed' as const, message } : f,
+          ),
+        )
+        toast.error(message)
       } finally {
         setUploading(false)
       }
@@ -448,7 +435,11 @@ export default function KbDetail() {
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={reduce ? { duration: 0.12 } : { type: 'spring', bounce: 0, duration: 0.3 }}
       >
-        {section === 'index' ? (
+        {!inv && invError ? (
+          <div className="m-6 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
+            {t('kb:loadError', { error: invError })}
+          </div>
+        ) : section === 'index' ? (
           <IndexReader
             kb={id}
             selected={selected}

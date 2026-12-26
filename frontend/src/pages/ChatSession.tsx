@@ -13,6 +13,8 @@ import {
   Sheet, SheetContent, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet"
 import { getGraph, getPage } from "@/api/wiki"
+import { stripFrontmatter } from "@/lib/frontmatter"
+import { useFollowEnd } from "@/hooks/useFollowEnd"
 import { listKbs } from "@/api/kb"
 import { runDeckCommand, runSkillCommand } from "@/api/artifacts"
 import { ApiError, type SseEvent } from "@/api/client"
@@ -299,22 +301,25 @@ export default function ChatSession() {
   // same graph key; a same-name /deck overwrites; a re-written output/*.html
   // path collapses to its latest) so the switcher shows one pill per artifact
   // and never emits duplicate React keys; the latest occurrence wins.
+  const producedArtifacts = msgs
+    .flatMap((m): Artifact[] => {
+      if (m.role === "artifact" && m.art.artifact && m.art.artifact.type !== "skill") {
+        return [m.art.artifact]
+      }
+      if (m.role === "assistant") {
+        return m.turn.artifacts.map((f) => ({ type: "file", kb: f.kb, name: f.name, path: f.path }))
+      }
+      return []
+    })
   const viewableArtifacts = Array.from(
-    msgs
-      .flatMap((m): Artifact[] => {
-        if (m.role === "artifact" && m.art.artifact && m.art.artifact.type !== "skill") {
-          return [m.art.artifact]
-        }
-        if (m.role === "assistant") {
-          return m.turn.artifacts.map((f) => ({ type: "file", kb: f.kb, name: f.name, path: f.path }))
-        }
-        return []
-      })
-      .reduce((map, a) => map.set(artifactKey(a), a), new Map<string, Artifact>())
-      .values(),
+    producedArtifacts.reduce((map, a) => map.set(artifactKey(a), a), new Map<string, Artifact>()).values(),
   )
+  // Grows when the open artifact is produced again (/visualize, same /deck).
+  const panelRevision = panelArtifact
+    ? producedArtifacts.filter((a) => artifactKey(a) === artifactKey(panelArtifact)).length
+    : 0
 
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const { scrollRef, onScroll, follow } = useFollowEnd(msgs)
   const startedRef = useRef(false)
   // The session id whose turns are currently held in `msgs`. Set both when the
   // restore effect finishes loading a session AND when runTurn adopts a real
@@ -428,7 +433,9 @@ export default function ChatSession() {
       const stream = streamChat(activeKb, sessionIdRef.current, question, controller.signal)
       for await (const event of stream) {
         patch((t) => foldSseEvent(t, event, activeKb))
-        if (event.event === "final" && typeof event.data?.session_id === "string") {
+        // `start` already names the session: a first answer that is stopped or
+        // fails must not leave the next question in another one.
+        if ((event.event === "start" || event.event === "final") && typeof event.data?.session_id === "string") {
           const sid = event.data.session_id as string
           if (sid && sid !== sessionIdRef.current) {
             sessionIdRef.current = sid
@@ -530,6 +537,7 @@ export default function ChatSession() {
     setMsgs([])
     setPanel(CLOSED_PANEL)
     setPanelArtifact(null)
+    follow()
 
     let cancelled = false
     const restore = async () => {
@@ -603,11 +611,6 @@ export default function ChatSession() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
-  // Auto-scroll to the newest content.
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" })
-  }, [msgs])
-
   // Abort the in-flight turn's fetch when the user navigates away (real
   // unmount), so a half-finished stream stops burning tokens and can't fire
   // setMsgs after the component is gone. A settled turn already cleared the ref,
@@ -650,6 +653,7 @@ export default function ChatSession() {
   const send = (text: string, command: SlashCommand | null) => {
     // A selected command may carry no text (e.g. `/visualize` takes no args).
     if (running || restoringRef.current || !kbRef.current || (!text.trim() && !command)) return false
+    follow()
     setMsgs((m) => [...m, { id: nid(), role: "user", text, command: command?.cmd }])
     void runTurn(text, command)
   }
@@ -697,7 +701,7 @@ export default function ChatSession() {
       </div>
 
       {/* 消息流 */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
+      <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto">
         <div className="max-w-[860px] xl:max-w-[1000px] mx-auto px-6 py-6 space-y-6">
           {msgs.map((m) =>
             m.role === "user" ? (
@@ -706,7 +710,7 @@ export default function ChatSession() {
                   {m.command && (
                     <span className="inline-block font-mono2 text-[11.5px] text-white/90 bg-white/15 rounded px-1.5 py-0.5 mr-2 mb-0.5">{m.command}</span>
                   )}
-                  <span className="text-[14px] leading-relaxed">{m.text}</span>
+                  <span className="text-[14px] leading-relaxed whitespace-pre-wrap break-words">{m.text}</span>
                 </div>
               </div>
             ) : m.role === "artifact" ? (
@@ -747,6 +751,7 @@ export default function ChatSession() {
             onKbChange={switchKb}
             onSend={send}
             disabled={running}
+            autoFocus
             placeholder={t("chat:inputPlaceholder")}
           />
         </div>
@@ -769,7 +774,7 @@ export default function ChatSession() {
                 {t("common:pageLoadError", { error: panel.error })}
               </div>
             )}
-            {panel.content !== null && <MarkdownView kb={kb} source={panel.content} path={panel.path} />}
+            {panel.content !== null && <MarkdownView kb={kb} source={stripFrontmatter(panel.content)} path={panel.path} />}
           </div>
         </SheetContent>
       </Sheet>
@@ -782,6 +787,7 @@ export default function ChatSession() {
             key="artifact-panel"
             artifacts={viewableArtifacts}
             active={panelArtifact}
+            revision={panelRevision}
             onSwitch={setPanelArtifact}
             onClose={() => setPanelArtifact(null)}
           />

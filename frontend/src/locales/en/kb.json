@@ -23,6 +23,7 @@
     "progressHeading": "Upload progress · {{count}}",
     "notProcessedToast": "Nothing to add, not processed: {{names}}",
     "failReason": {
+      "unsupported": "The file type is not supported.",
       "empty": "The file is empty and will not be processed.",
       "no_text": "The file has no text. If it is a scan, run text recognition (OCR) on it first.",
       "unreadable": "The file could not be read. It may be damaged or protected by a password.",

@@ -54,6 +54,11 @@ test drives yet are named under "Not covered". Source:
   shows why next to its name, in English and in Russian.
   `frontend/e2e/upload-empty-files.spec.ts` (#680): empty files are named as
   not processed after an upload and after a cloud sync.
+- **Small findings (#586)** — `frontend/e2e/web-small-findings.spec.ts`: the
+  chat (scrolling, line breaks, typing and focus during an answer, the session
+  of a stopped or failed first answer, the source panel, a result made again),
+  errors of the knowledge base pages, the page in the address, a typed API key
+  and the local time of a session.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 
@@ -87,7 +92,8 @@ parentheses against `frontend/e2e/`:
   `frontend/e2e/pictures.spec.ts` opens the reader to check its pictures.
 - **watch stop** (`POST /api/v1/watch/stop`) — the Stop button is only counted.
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
-  `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
+  `POST /api/v1/query`, `GET /api/v1/graph`) — `/deck` and `/visualize` are
+  sent only to check that the open panel is loaded again (#586); `/skill` never.
 
 Harness gaps to close before these can be added: `mockApi` has no route for
 `POST /api/v1/kb/delete` or the `/api/v1/connectors*` endpoints — those fall
