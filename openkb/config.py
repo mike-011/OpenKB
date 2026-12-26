@@ -464,8 +464,9 @@ def _warn_removed_generation(config_path: Path) -> None:
     if config_path not in _warned_generation:
         _warned_generation.add(config_path)
         logger.warning(
-            "config: 'generation' was removed and is ignored. No sampling parameters "
-            "are sent to the model. Delete the key from %s.",
+            "config: 'generation' was removed and is ignored: nothing under it is sent "
+            "to the model. Set such values on the model server and delete the key "
+            "from %s.",
             config_path,
         )
 
