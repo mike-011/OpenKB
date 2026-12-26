@@ -93,6 +93,9 @@ Eval set persisted to .openkb/eval-sets/transformer-attention.json
 `--save` lets you re-run the *same* eval set later (`--eval-set <path>`) so you can
 compare iterations apples-to-apples.
 
+An answer of the model that is not clearly one of the asked words counts neither as right
+nor as wrong: it is listed as unclear and left out of the score.
+
 ---
 
 ## Anatomy of the generated skill
