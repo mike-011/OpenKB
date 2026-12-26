@@ -5,13 +5,17 @@ from __future__ import annotations
 import json as json_mod
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import click
+import litellm
 from pageindex import IndexConfig
 from pageindex import PageIndexClient as _PageIndexClient
 
+from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
@@ -280,6 +284,53 @@ def _preexisting_doc_ids(col) -> set[str] | None:
         return None
 
 
+def _check_model(model: str, llm_params: dict[str, Any]) -> None:
+    """Ask the model for one word before a long document is indexed (#589).
+
+    PageIndex tries every failed call ten times and goes on with an empty text,
+    so a wrong key or a missing connection would show only after hundreds of
+    calls. ``llm_params`` are the ones PageIndex uses.
+    """
+    for attempt in range(1, retry_policy.MAX_LLM_ATTEMPTS + 1):
+        try:
+            litellm.completion(
+                model=model.removeprefix("litellm/"),
+                messages=[{"role": "user", "content": "Reply with the word OK."}],
+                **{"drop_params": True, "num_retries": 0, **llm_params},
+            )
+            return
+        except Exception as exc:
+            if attempt == retry_policy.MAX_LLM_ATTEMPTS or not retry_policy.is_retryable(exc):
+                raise RuntimeError(f"The model {model} does not answer: {exc}") from exc
+            time.sleep(retry_policy.backoff_seconds(attempt))
+
+
+def _check_summaries(structure: list) -> None:
+    """Notice sections that PageIndex left without a summary (#589).
+
+    The summary page is what search, questions and concepts are built on. When
+    half of it or more is missing, the document is refused; single gaps, which
+    a model can also cause with an empty answer, give a warning.
+    """
+    sections: list[dict[str, Any]] = []
+    todo = list(structure)
+    while todo:
+        node = todo.pop()
+        todo.extend(node.get("nodes") or [])
+        if str(node.get("text") or "").strip():
+            sections.append(node)
+    missing = sum(not str(node.get("summary") or "").strip() for node in sections)
+    if not missing:
+        return
+    problem = f"the model gave no summary for {missing} of {len(sections)} sections"
+    if missing * 2 >= len(sections):
+        raise RuntimeError(f"{problem}. Nothing was added; try again when the model answers.")
+    click.echo(
+        f"  [WARN] {problem[0].upper()}{problem[1:]}. To repeat it, remove the document "
+        "and add it again."
+    )
+
+
 def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = None) -> IndexResult:
     """Index a long PDF document using PageIndex and write wiki pages.
 
@@ -295,6 +346,8 @@ def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = Non
     bundle = resolve_credential_bundle(kb_dir)
 
     index_config = _build_index_config(config, bundle)
+    if not pageindex_api_key:
+        _check_model(model, getattr(index_config, "llm_params", None) or {})
 
     client = PageIndexClient(
         api_key=pageindex_api_key or None,
@@ -349,6 +402,10 @@ def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = Non
             indexed_doc_name: str = doc.get("doc_name", pdf_path.stem)
             description: str = doc.get("doc_description", "")
             structure: list = doc.get("structure", [])
+            # Only what this call has indexed: the cloud makes its own
+            # summaries, and a document from before cannot be repeated here.
+            if not pageindex_api_key and doc_id not in (preexisting_doc_ids or ()):
+                _check_summaries(structure)
 
             # Debug: print doc keys and page_count to diagnose get_page_content range
             logger.info("Doc keys: %s", list(doc.keys()))
