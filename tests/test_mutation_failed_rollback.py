@@ -5,6 +5,8 @@ from __future__ import annotations
 import errno
 from pathlib import Path
 
+import pytest
+
 from openkb.mutation import recover_pending_journals, snapshot_paths
 
 
@@ -80,3 +82,155 @@ def test_folder_rollback_removes_leftovers_of_a_stopped_try(tmp_path):
 
     assert sorted(p.name for p in concepts.parent.iterdir()) == ["concepts"]
     assert (concepts / "a.md").read_text(encoding="utf-8") == "before"
+
+
+def test_kept_backup_still_works_after_giving_up(tmp_path, monkeypatch):
+    """The copy fails five times and then works: the kept files are enough."""
+    import shutil
+
+    import openkb.mutation as mut
+
+    concepts = _kb_with_interrupted_concept_change(tmp_path)
+    monkeypatch.setattr(shutil, "copytree", _full_disk)
+    for _ in range(mut.MAX_ROLLBACK_ATTEMPTS):
+        recover_pending_journals(tmp_path)
+    monkeypatch.undo()
+    (kept,) = (tmp_path / ".openkb" / "journal").glob("*.gave-up")
+    kept.rename(kept.with_suffix(".json"))
+
+    recover_pending_journals(tmp_path)
+
+    assert (concepts / "a.md").read_text(encoding="utf-8") == "before"
+    assert not (concepts / "new.md").exists()
+
+
+class _Killed(BaseException):
+    """Stands for a killed process: nothing in the code under test runs after it."""
+
+
+def _kill_rollback(kb_dir: Path, monkeypatch, point: str) -> None:
+    """Run the recovery and stop it at ``point`` of the folder swap."""
+    import os
+    import shutil
+
+    real_copytree, real_replace, real_rmtree = shutil.copytree, os.replace, shutil.rmtree
+    dead = False
+
+    def die():
+        nonlocal dead
+        dead = True
+        raise _Killed
+
+    def copytree(src, dst, *args, **kwargs):
+        if point == "during the copy":
+            Path(dst).mkdir()
+            (Path(dst) / "a.md").write_text("bef", encoding="utf-8")
+            die()
+        real_copytree(src, dst, *args, **kwargs)
+        if point == "after the copy":
+            die()
+
+    def replace(src, dst):
+        if dead:  # a dead process cleans nothing up
+            raise _Killed
+        real_replace(src, dst)
+        if point == "after the first rename" and ".restore-old-" in str(dst):
+            die()
+        if point == "after the second rename" and ".restore-new-" in str(src):
+            die()
+
+    def rmtree(path, *args, **kwargs):
+        if dead:
+            raise _Killed
+        if point == "during the clean-up" and ".restore-old-" in str(path):
+            (Path(path) / "a.md").unlink()
+            die()
+        real_rmtree(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "copytree", copytree)
+        patched.setattr(os, "replace", replace)
+        patched.setattr(shutil, "rmtree", rmtree)
+        with pytest.raises(_Killed):
+            recover_pending_journals(kb_dir)
+
+
+CRASH_POINTS = {
+    # point: content of the live page that must survive a failed next try
+    "during the copy": "after",
+    "after the copy": "after",
+    "after the first rename": "after",
+    "after the second rename": "before",
+    "during the clean-up": "before",
+}
+
+
+@pytest.mark.parametrize(("point", "content"), CRASH_POINTS.items(), ids=list(CRASH_POINTS))
+def test_killed_swap_loses_nothing(point, content, tmp_path, monkeypatch):
+    import shutil
+
+    concepts = _kb_with_interrupted_concept_change(tmp_path)
+    _kill_rollback(tmp_path, monkeypatch, point)
+
+    with monkeypatch.context() as patched:  # the next try cannot copy
+        patched.setattr(shutil, "copytree", _full_disk)
+        recover_pending_journals(tmp_path)
+    assert (concepts / "a.md").read_text(encoding="utf-8") == content
+    assert (concepts / "new.md").exists() == (content == "after")
+
+    recover_pending_journals(tmp_path)  # and the one after that can
+    assert (concepts / "a.md").read_text(encoding="utf-8") == "before"
+    assert sorted(p.name for p in concepts.parent.iterdir()) == ["concepts"]
+
+
+def test_second_kill_puts_back_the_folder_that_was_live_last(tmp_path, monkeypatch):
+    """Killed in the clean-up, then between the renames: two old folders."""
+    import shutil
+
+    concepts = _kb_with_interrupted_concept_change(tmp_path)
+    _kill_rollback(tmp_path, monkeypatch, "during the clean-up")
+    _kill_rollback(tmp_path, monkeypatch, "after the first rename")
+    assert len(list(concepts.parent.glob(".concepts.restore-old-*"))) == 2
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "copytree", _full_disk)
+        recover_pending_journals(tmp_path)
+
+    assert [p.name for p in concepts.iterdir()] == ["a.md"]
+    assert (concepts / "a.md").read_text(encoding="utf-8") == "before"
+
+
+def test_page_restored_first_does_not_hide_the_moved_folder(tmp_path, monkeypatch):
+    """The journal names a page and its folder; the page is restored first."""
+    import shutil
+
+    concepts = tmp_path / "wiki" / "concepts"
+    concepts.mkdir(parents=True)
+    (tmp_path / ".openkb").mkdir()
+    (concepts / "a.md").write_text("before", encoding="utf-8")
+    snapshot_paths(tmp_path, [concepts, concepts / "a.md"], operation="add")
+    (concepts / "new.md").write_text("new", encoding="utf-8")
+    _kill_rollback(tmp_path, monkeypatch, "after the first rename")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "copytree", _full_disk)
+        recover_pending_journals(tmp_path)
+
+    assert (concepts / "new.md").read_text(encoding="utf-8") == "new"
+
+
+def test_failed_second_rename_puts_the_folder_back(tmp_path, monkeypatch):
+    import os
+
+    concepts = _kb_with_interrupted_concept_change(tmp_path)
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if ".restore-new-" in str(src):
+            raise PermissionError(errno.EACCES, "folder is in use")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    recover_pending_journals(tmp_path)
+
+    assert (concepts / "a.md").read_text(encoding="utf-8") == "after"

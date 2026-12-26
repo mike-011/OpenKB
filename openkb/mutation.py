@@ -201,6 +201,11 @@ class MutationSnapshot:
             self.write_journal("active")
 
     def rollback(self) -> None:
+        # First of all: a child restored below would create an empty parent in
+        # the place of a folder that a stopped swap has moved away.
+        for target, backup in self.entries.items():
+            if backup is not None and backup.is_dir():
+                _finish_stopped_swap(target)
         # Restore children before parents so directory deletes cannot remove
         # paths that still need to be restored from a more specific backup.
         for target, backup in sorted(
@@ -261,15 +266,35 @@ class MutationSnapshot:
         return None
 
 
+def _finish_stopped_swap(target: Path) -> None:
+    """Repair what a killed :func:`_restore_dir_by_swap` left behind.
+
+    ``restore-new-<tag>`` is a copy of the backup and can be made again.
+    ``restore-old-<tag>`` is the live folder: when ``target`` is missing, it is
+    the only copy of it and goes back. Otherwise it stays here untouched; only
+    a finished swap deletes it.
+    """
+    olds = list(target.parent.glob(f".{target.name}.restore-old-*"))
+    if olds and not os.path.lexists(target):
+        # Killed between the two renames. That try still has its "new" folder;
+        # an "old" without one is a leftover of an earlier, finished swap.
+        def was_live(old: Path) -> bool:
+            return old.with_name(old.name.replace(".restore-old-", ".restore-new-")).exists()
+
+        os.replace(max(olds, key=was_live), target)
+        _fsync_directory(target.parent)
+    for stale in target.parent.glob(f".{target.name}.restore-new-*"):
+        shutil.rmtree(stale, ignore_errors=True)
+
+
 def _restore_dir_by_swap(backup: Path, target: Path) -> None:
     """Replace ``target`` with a copy of ``backup``, complete or not at all.
 
     The copy is built next to ``target`` and renamed into place. If the copy
-    fails (a full disk), ``target`` is left as it was. Leftovers of an earlier
-    try that was stopped are removed first.
+    fails (a full disk), ``target`` is left as it was. A process killed at any
+    step leaves the live content in ``target`` or in ``restore-old-<tag>``;
+    :func:`_finish_stopped_swap` repairs that at the start of the next rollback.
     """
-    for stale in target.parent.glob(f".{target.name}.restore-*"):
-        shutil.rmtree(stale, ignore_errors=True)
     tag = uuid.uuid4().hex[:8]
     fresh = target.with_name(f".{target.name}.restore-new-{tag}")
     try:
@@ -280,12 +305,17 @@ def _restore_dir_by_swap(backup: Path, target: Path) -> None:
     if target.is_dir() and not target.is_symlink():
         old = target.with_name(f".{target.name}.restore-old-{tag}")
         os.replace(target, old)
-        os.replace(fresh, target)
-        shutil.rmtree(old, ignore_errors=True)
+        try:
+            os.replace(fresh, target)
+        except BaseException:
+            os.replace(old, target)
+            raise
     else:
         target.unlink(missing_ok=True)
         os.replace(fresh, target)
-    _fsync_directory(target.parent)
+    _fsync_directory(target.parent)  # both renames are on disk before "old" goes
+    for old in target.parent.glob(f".{target.name}.restore-old-*"):
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
@@ -468,7 +498,8 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
                     f"GAVE UP on {snapshot.operation} journal {journal_path.name} after "
                     f"{snapshot.attempts} failed rollback(s): {type(exc).__name__}: {exc}. "
                     f"The KB may be in a partially-rolled-back state — manual review needed. "
-                    f"The backup is kept in {snapshot.backup_dir}, the journal as {kept}."
+                    f"The backup is kept in {snapshot.backup_dir}, the journal as {kept}; "
+                    f"nothing removes them later, delete both when the KB is in order."
                 )
             else:
                 snapshot.write_journal("active")  # persist incremented attempts
