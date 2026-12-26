@@ -207,6 +207,8 @@ openkb source sync papers
 
 `openkb source sync` compiles what changed since the last sync (ETag / modifiedTime / eTag change tokens), propagates remote deletions through the regular remove pipeline, keeps each provider's failures to its own report row, and renews an expired access token mid-run. Google Drive files are identified by file id, so same-named files never overwrite each other. The full contract — counters, identity rules, busy-KB behavior — is in [docs/connectors-sync.md](docs/connectors-sync.md).
 
+What the cloud connectors read, where tokens and copies are kept, what is sent to the model provider and how to revoke access: [Privacy Policy](PRIVACY.md).
+
 # 🧩 How OpenKB Works
 
 ### Architecture
