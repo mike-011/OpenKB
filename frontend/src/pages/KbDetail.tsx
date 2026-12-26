@@ -412,19 +412,19 @@ export default function KbDetail() {
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="shrink-0 px-6 pt-5 pb-3 glass-2 relative">
-        {/* pr-28 reserves the global top-right chrome lane (theme pill + future
+      <div className="shrink-0 px-4 pt-3 md:px-6 md:pt-5 pb-3 glass-2 relative">
+        {/* md:pr-28 reserves the global top-right chrome lane (theme pill + future
             i18n switcher, see App.tsx) so the ml-auto gear clears the pill with
             room to spare. The reserve lives on this control row (not the header
             div) so the overview cards below keep symmetric px-6 width. */}
-        <div className="flex items-center gap-3 pr-28">
-          <span className="w-3 h-3 rounded-full bg-accent-brand" />
-          <h1 className="text-[19px] font-extrabold tracking-tight text-foreground">{id}</h1>
+        <div className="flex items-center gap-3 md:pr-28">
+          <span className="w-3 h-3 shrink-0 rounded-full bg-accent-brand" />
+          <h1 className="min-w-0 truncate text-[19px] font-extrabold tracking-tight text-foreground" title={id}>{id}</h1>
           <button
             onClick={() => setSettingsOpen(true)}
             title={t('kb:settingsButton')}
             aria-label={t('kb:settingsButton')}
-            className="ml-auto grid h-8 w-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="ml-auto grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <Settings2 className="w-4 h-4" />
           </button>
@@ -484,8 +484,8 @@ export default function KbDetail() {
           />
           </>
         ) : (
-          <div className="h-full flex">
-            <div className="w-[300px] shrink-0 border-r border-[hsl(var(--glass-border))] glass-2 flex flex-col min-h-0">
+          <div className="h-full flex flex-col md:flex-row">
+            <div className="max-h-[35%] md:max-h-none md:w-[300px] shrink-0 border-b md:border-b-0 md:border-r border-[hsl(var(--glass-border))] glass-2 flex flex-col min-h-0">
               {invError ? (
                 <div className="m-2 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12px] text-red-600 dark:text-red-400">
                   {t('kb:loadError', { error: invError })}
@@ -493,11 +493,11 @@ export default function KbDetail() {
               ) : !inv ? (
                 <div className="px-4 py-3 text-[12px] text-muted-foreground">{t('common:loading')}</div>
               ) : (
-                <div className="flex-1 min-h-0">
+                <div className="flex-1 min-h-0 flex flex-col">
                   <PageList key={section} inv={inv} type={section} activePath={selected?.path ?? null} onOpen={openPath} />
                 </div>
               )}
-              <div className="shrink-0 m-2 mt-1 rounded-lg border border-dashed border-[hsl(var(--glass-border))] px-3 py-2 text-[11px] text-muted-foreground leading-relaxed">
+              <div className="hidden md:block shrink-0 m-2 mt-1 rounded-lg border border-dashed border-[hsl(var(--glass-border))] px-3 py-2 text-[11px] text-muted-foreground leading-relaxed">
                 {t('kb:wikiNote')}
               </div>
             </div>
@@ -694,14 +694,14 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
   }
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto px-8 lg:px-12 py-7 anim-fade-up" key={selected.path}>
-      <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground mb-4">
-        <span className="font-mono2 bg-muted rounded px-1.5 py-0.5">
+    <div className="w-full max-w-[1600px] mx-auto px-4 md:px-8 lg:px-12 py-7 anim-fade-up" key={selected.path}>
+      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground mb-4">
+        <span className="min-w-0 break-all font-mono2 bg-muted rounded px-1.5 py-0.5">
           wiki/{selected.group}
           {selected.title}
         </span>
         {(canEdit || canDelete) && pageReady && !editing && !confirmActive && (
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {canEdit && (
               <button
                 onClick={startEdit}
@@ -968,7 +968,7 @@ function DocumentReaderDrawer({
               }}
             >
               <motion.aside
-                className="fixed inset-y-0 right-0 z-50 flex w-[min(70vw,900px)] max-w-full flex-col glass border-l border-[hsl(var(--glass-border))] shadow-glass-lg rounded-l-apple-lg"
+                className="fixed inset-y-0 right-0 z-50 flex w-[min(92vw,900px)] md:w-[min(70vw,900px)] max-w-full flex-col glass border-l border-[hsl(var(--glass-border))] shadow-glass-lg rounded-l-apple-lg"
                 initial={reduce ? { opacity: 0 } : { opacity: 0, x: 24 }}
                 animate={reduce ? { opacity: 1 } : { opacity: 1, x: 0 }}
                 exit={reduce ? { opacity: 0 } : { opacity: 0, x: 24 }}
@@ -1145,7 +1145,7 @@ function DocumentsPane({
   return (
     <>
     <div className="h-full overflow-y-auto scroll-edge-top">
-      <div className="max-w-[1280px] mx-auto px-8 lg:px-12 py-6">
+      <div className="max-w-[1280px] mx-auto px-4 md:px-8 lg:px-12 py-6">
         <p className="text-[13px] text-muted-foreground">
           {t('kb:upload.note')}
         </p>

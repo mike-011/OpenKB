@@ -8,7 +8,7 @@ import {
 
 // Responsive-testing leg (#97): for EVERY page — and both dialogs
 // (CreateKbDialog, KbSettingsSheet) — run the layout measurement at 1920 /
-// 1280 / 820 via viewport emulation. Three metrics per width:
+// 1280 / 820 / 390 via viewport emulation. Four metrics per width:
 //
 //   M1  LEAF FIT — no leaf text node wider than its box: a leaf element with a
 //       layout box and overflow-x VISIBLE must contain its own text. Boxes
@@ -24,18 +24,21 @@ import {
 //       own rectangle (±2px), exactly the #93 contract spring.
 //   M3  DOCUMENT SCROLL — no horizontal document scroll: the document must
 //       never be wider than the visible viewport (html and body).
+//   M4  CONTROLS REACHABLE — no button, field or link is cut off at the side of
+//       the window. The app root hides what is too wide, so M3 cannot see it.
 //
 // All API traffic is mocked with LONG fake-id fixtures (helpers.ts) so the
 // widgets render in production shapes — a fresh empty app has no cards to
 // measure (the known e2e pitfall). Fixture values are fake (data-hygiene).
 
-const WIDTHS = [1920, 1280, 820];
+const WIDTHS = [1920, 1280, 820, 390];
 const TOL = 2;
 
 interface LayoutReport {
   leafSpills: string[];
   cardSpills: string[];
   docOverflowPx: number;
+  cutControls: string[];
 }
 
 async function measure(page: Page): Promise<LayoutReport> {
@@ -90,7 +93,20 @@ async function measure(page: Page): Promise<LayoutReport> {
     );
     const docOverflowPx = docScroll - de.clientWidth;
 
-    return { leafSpills, cardSpills, docOverflowPx };
+    // M4 — controls inside the window (left/right).
+    const cutControls: string[] = [];
+    for (const el of Array.from(
+      document.querySelectorAll<HTMLElement>("button, input, select, textarea, a"),
+    )) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      if (r.left < -tol || r.right > de.clientWidth + tol) {
+        const name = el.getAttribute("aria-label") || el.textContent || el.tagName;
+        cutControls.push(`"${name.trim().slice(0, 40)}" from ${Math.round(r.left)} to ${Math.round(r.right)}`);
+      }
+    }
+
+    return { leafSpills, cardSpills, docOverflowPx, cutControls };
   }, TOL);
 }
 
@@ -111,6 +127,7 @@ async function checkAllWidths(
       m.docOverflowPx,
       `${label} @ ${w}px: horizontal document scroll (${m.docOverflowPx}px overflow)`,
     ).toBeLessThanOrEqual(1);
+    expect(m.cutControls, `${label} @ ${w}px: controls cut off: ${JSON.stringify(m.cutControls)}`).toEqual([]);
   }
 }
 
@@ -137,7 +154,7 @@ const goto = (url: string) => async (page: Page) => {
 // Pages
 // ---------------------------------------------------------------------------
 
-test.describe("Responsive pages (1920/1280/820)", () => {
+test.describe("Responsive pages (1920/1280/820/390)", () => {
   test("Home fits at every width", async ({ page }) => {
     await openApp(page, "/#/");
     await checkAllWidths(page, "home", goto("/#/"));
@@ -204,7 +221,7 @@ test.describe("Responsive pages (1920/1280/820)", () => {
 // Dialogs
 // ---------------------------------------------------------------------------
 
-test.describe("Responsive dialogs (1920/1280/820)", () => {
+test.describe("Responsive dialogs (1920/1280/820/390)", () => {
   test("CreateKbDialog fits at every width", async ({ page }) => {
     await openApp(page, "/#/kb");
     await checkAllWidths(page, "dialog/create-kb", async (p) => {

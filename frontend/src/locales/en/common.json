@@ -28,6 +28,7 @@
     "uploadFailed": "Upload failed: {{detail}}"
   },
   "nav": {
+    "menu": "Menu",
     "home": "Home",
     "kbs": "Knowledge bases",
     "settings": "Settings"

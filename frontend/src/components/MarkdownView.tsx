@@ -116,7 +116,7 @@ function wikiButton(
       key={key}
       type="button"
       onClick={() => onWikiLink(target)}
-      className="text-accent-brand bg-accent-brand/10 rounded px-1 py-px cursor-pointer hover:bg-accent-brand/20 transition-colors"
+      className="max-w-full break-words text-left text-accent-brand bg-accent-brand/10 rounded px-1 py-px cursor-pointer hover:bg-accent-brand/20 transition-colors"
     >
       {label}
     </button>
@@ -639,5 +639,5 @@ export default function MarkdownView({
     else out.push(<p key={key++} className="my-1.5 text-[14px] leading-relaxed text-muted-foreground">{text(line)}</p>)
   }
   flushBlocks()
-  return <PictureKb.Provider key={kb} value={kb}><div>{out}</div></PictureKb.Provider>
+  return <PictureKb.Provider key={kb} value={kb}><div className="break-words">{out}</div></PictureKb.Provider>
 }

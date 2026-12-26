@@ -569,7 +569,7 @@ export default function ChatSession() {
   const title = firstUser?.text.slice(0, 24) || t("chat:newSession")
 
   return (
-    <div className="h-full flex">
+    <div className="relative h-full flex">
       <div className="flex-1 min-w-0 flex flex-col">
         {/* 会话头 */}
       <div className="shrink-0 h-12 flex items-center gap-3 px-5 border-b border-[hsl(var(--glass-border))] glass-2 backdrop-blur">

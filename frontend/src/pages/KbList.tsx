@@ -29,16 +29,16 @@ export default function KbList() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="max-w-screen-xl mx-auto px-6 lg:px-8 py-8">
-        {/* pr-28 reserves the global top-right chrome lane (theme pill + future
+        {/* md:pr-28 reserves the global top-right chrome lane (theme pill + future
             i18n switcher, see App.tsx) so 新建知识库 never sits under the pill.
             Only this control row reserves — the card grid below keeps full width. */}
-        <div className="flex items-end justify-between anim-fade-up pr-28">
-          <div>
+        <div className="flex flex-wrap items-end justify-between gap-3 anim-fade-up md:pr-28">
+          <div className="min-w-0">
             <h1 className="text-[22px] font-extrabold tracking-tight text-foreground">{t('title')}</h1>
             <p className="mt-1 text-[13px] text-muted-foreground">{t('subtitle')}</p>
           </div>
           <CreateKbDialog>
-            <button className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-accent-brand text-white text-[13px] font-medium hover:opacity-90 shadow-sm transition duration-fast ease-out-apple active:scale-[0.97]">
+            <button className="inline-flex shrink-0 items-center gap-1.5 h-9 px-4 rounded-xl bg-accent-brand text-white text-[13px] font-medium hover:opacity-90 shadow-sm transition duration-fast ease-out-apple active:scale-[0.97]">
               <Plus className="w-4 h-4" />{t('common:actions.newKb')}
             </button>
           </CreateKbDialog>

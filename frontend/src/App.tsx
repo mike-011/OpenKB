@@ -1,4 +1,7 @@
-import { Routes, Route, useParams } from "react-router"
+import { useState } from "react"
+import { Routes, Route, useLocation, useParams } from "react-router"
+import { useTranslation } from "react-i18next"
+import { Menu } from "lucide-react"
 import { MotionConfig } from "motion/react"
 import AppSidebar from "@/components/AppSidebar"
 import ConnectionDialog from "@/components/ConnectionDialog"
@@ -7,6 +10,8 @@ import TitleBar from "@/components/TitleBar"
 import { ThemeToggle } from "@/lib/theme"
 import { LanguageToggle } from "@/lib/language"
 import { cn } from "@/lib/utils"
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { Toaster } from "@/components/ui/sonner"
 import Home from "@/pages/Home"
 import ChatSession from "@/pages/ChatSession"
@@ -21,6 +26,13 @@ function KbDetailRoute() {
 }
 
 export default function App() {
+  const { t } = useTranslation("common")
+  const location = useLocation()
+  const isMobile = useIsMobile()
+  // The entry of the history the side bar was opened on: any navigation closes it.
+  const [menuAt, setMenuAt] = useState<string | null>(null)
+  const menuOpen = menuAt === location.key
+
   const isDesktopShell =
     typeof (window as { __OPENKB_DESKTOP__?: unknown }).__OPENKB_DESKTOP__ !== "undefined"
 
@@ -34,38 +46,61 @@ export default function App() {
         )}
         <ErrorBoundary>
           <div className="flex flex-1 min-h-0 w-full">
-            <AppSidebar />
-            <main className="relative flex-1 min-w-0 overflow-hidden">
+            {isMobile ? (
+              <Sheet open={menuOpen} onOpenChange={(open) => setMenuAt(open ? location.key : null)}>
+                <SheetContent side="left" aria-describedby={undefined} className="w-auto gap-0 border-0 bg-transparent shadow-none">
+                  <SheetTitle className="sr-only">{t("nav.menu")}</SheetTitle>
+                  <AppSidebar className="bg-background" />
+                </SheetContent>
+              </Sheet>
+            ) : (
+              <AppSidebar />
+            )}
+            <main className="relative flex-1 min-w-0 flex flex-col overflow-hidden">
               {/* Global floating chrome cluster: overlays content on every route
                   (not the sidebar). It owns a reserved top-right "chrome lane"
-                  (~112px from main's right edge) sized for the theme toggle NOW
-                  plus Sub-project H's future i18n switcher + gaps. Page-level
-                  right-anchored controls reserve that lane with `pr-28` so they
-                  always clear the pill — see KbList's header row and KbDetail's
-                  gear row. Clears the desktop TitleBar via a top offset. */}
+                  (~112px from main's right edge) for the theme and language
+                  buttons. Page-level right-anchored controls reserve that lane
+                  with `md:pr-28` so they always clear the pill — see KbList's
+                  header row and KbDetail's gear row. Clears the desktop TitleBar
+                  via a top offset. Below 768px it is a row of its own above the
+                  page, with the button for the side bar. */}
               <div
                 className={cn(
-                  "absolute right-3 z-40 flex items-center gap-1 rounded-full glass px-1 py-1",
-                  isDesktopShell ? "top-10" : "top-2.5",
+                  "shrink-0 flex items-center gap-1 px-3 pt-2 md:absolute md:right-3 md:z-40 md:rounded-full md:glass md:px-1 md:py-1",
+                  isDesktopShell ? "mt-8 md:mt-0 md:top-10" : "md:top-2.5",
                 )}
               >
+                {isMobile && (
+                  <button
+                    type="button"
+                    onClick={() => setMenuAt(location.key)}
+                    aria-label={t("nav.menu")}
+                    title={t("nav.menu")}
+                    className="mr-auto grid h-8 w-8 place-items-center rounded-lg text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <Menu className="w-5 h-5" />
+                  </button>
+                )}
                 <ThemeToggle className="text-muted-foreground hover:text-foreground transition-colors" />
                 <LanguageToggle className="text-muted-foreground hover:text-foreground transition-colors" />
               </div>
-              <Routes>
-                <Route path="/" element={<Home />} />
-                {/* No key={id}: ChatSession must NOT remount when runTurn adopts a
-                    real session id mid-turn (the new→/chat/<sid> self-navigate) —
-                    a remount there would abort the live stream and drop the
-                    just-finished turn's artifact cards. Its restore effect instead
-                    re-runs on an `id` change and reloads only when navigating to a
-                    DIFFERENT saved session, so switching /chat/A→/chat/B still
-                    shows the right one. */}
-                <Route path="/chat/:id" element={<ChatSession />} />
-                <Route path="/kb" element={<KbList />} />
-                <Route path="/kb/:id" element={<KbDetailRoute />} />
-                <Route path="/settings" element={<Settings />} />
-              </Routes>
+              <div className="flex-1 min-h-0">
+                <Routes>
+                  <Route path="/" element={<Home />} />
+                  {/* No key={id}: ChatSession must NOT remount when runTurn adopts a
+                      real session id mid-turn (the new→/chat/<sid> self-navigate) —
+                      a remount there would abort the live stream and drop the
+                      just-finished turn's artifact cards. Its restore effect instead
+                      re-runs on an `id` change and reloads only when navigating to a
+                      DIFFERENT saved session, so switching /chat/A→/chat/B still
+                      shows the right one. */}
+                  <Route path="/chat/:id" element={<ChatSession />} />
+                  <Route path="/kb" element={<KbList />} />
+                  <Route path="/kb/:id" element={<KbDetailRoute />} />
+                  <Route path="/settings" element={<Settings />} />
+                </Routes>
+              </div>
             </main>
           </div>
         </ErrorBoundary>

@@ -41,7 +41,7 @@ export default function PageList({
   const slice = names.slice(clampedPage * PAGE_SIZE, (clampedPage + 1) * PAGE_SIZE)
 
   return (
-    <div className="flex flex-col h-full min-h-0">
+    <div className="flex flex-col flex-1 min-h-0">
       <div className="flex-1 min-h-0 overflow-y-auto scroll-edge-top px-2 pt-2 pb-2">
         {slice.length === 0 ? (
           <div className="text-[12px] text-muted-foreground px-2 py-6 text-center">
