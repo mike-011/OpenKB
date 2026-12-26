@@ -9,8 +9,6 @@ import sqlite3
 
 import pytest
 
-import pytest
-
 from openkb.fts import (
     _bigramize,
     _fts_expr,
