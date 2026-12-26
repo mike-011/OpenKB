@@ -722,7 +722,7 @@ function KbMaintenanceSection({
                 key={k}
                 className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground bg-muted border border-[hsl(var(--glass-border))] rounded-full px-2.5 py-1"
               >
-                <span className="text-muted-foreground">{k}</span>
+                <span className="text-muted-foreground">{fileStatusText(t, k)}</span>
                 <span className="font-semibold text-foreground">{v}</span>
               </span>
             ))}
