@@ -1674,6 +1674,10 @@ def init(ctx, model, language):
         click.echo("Knowledge base already initialized.")
         return
 
+    # Offer what applies without a value of its own: the global default, else
+    # the built-in one. Enter returns "", so only a real choice is stored (#572).
+    defaults = resolve_effective_config(openkb_dir.parent)[0]
+
     # Interactive prompts
     click.echo("Pick an LLM in `provider/model` LiteLLM format:")
     click.echo("  OpenAI:    gpt-5.4, gpt-5.4-mini")
@@ -1685,13 +1689,11 @@ def init(ctx, model, language):
     if model is None and _stdin_is_tty():
         model = _coerce_model(
             click.prompt(
-                f"Model (enter for default {DEFAULT_CONFIG['model']})",
-                default=DEFAULT_CONFIG["model"],
+                f"Model (enter for default {defaults['model']})",
+                default="",
                 show_default=False,
             )
         )
-    if not model:
-        model = DEFAULT_CONFIG["model"]
     api_key = click.prompt(
         "LLM API Key (saved to .env, enter to skip)",
         default="",
@@ -1701,13 +1703,11 @@ def init(ctx, model, language):
     if language is None and _stdin_is_tty():
         language = _coerce_language(
             click.prompt(
-                f"Wiki language (enter for default {DEFAULT_CONFIG['language']})",
-                default=DEFAULT_CONFIG["language"],
+                f"Wiki language (enter for default {defaults['language']})",
+                default="",
                 show_default=False,
             )
         )
-    if not language:
-        language = DEFAULT_CONFIG["language"]
     # Create directory structure
     (root / "raw").mkdir(exist_ok=True)
     (root / "wiki/sources/images").mkdir(parents=True, exist_ok=True)
@@ -1725,9 +1725,9 @@ def init(ctx, model, language):
     config = {
         "model": model,
         "language": language,
-        "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
     }
-    save_config(openkb_dir / "config.yaml", config)
+    # Values written here win over the global ones, so write only the chosen ones.
+    save_config(openkb_dir / "config.yaml", {k: v for k, v in config.items() if v})
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Keep .env out of git: API keys and refresh tokens land there
@@ -4432,25 +4432,15 @@ def initialize_kb(
     openkb_dir.mkdir()
     # Seed config.yaml: an explicit model wins; otherwise inherit the
     # operator's project-root config.yaml (model/language/optional blocks)
-    # so a KB created via the REST UI matches the deployed setup instead of
-    # the hardcoded DEFAULT_CONFIG (gpt-5.4 / en). Defaults are the last resort.
+    # so a KB created via the REST UI matches the deployed setup. Nothing else
+    # is written: the global and built-in defaults then stay in effect (#572).
     template_config = Path.cwd() / "config.yaml"
     if model is not None:
-        config = {
-            "model": model,
-            "language": DEFAULT_CONFIG["language"],
-            "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
-        }
-        save_config(openkb_dir / "config.yaml", config)
+        save_config(openkb_dir / "config.yaml", {"model": model})
     elif template_config.exists():
         shutil.copy2(template_config, openkb_dir / "config.yaml")
     else:
-        config = {
-            "model": DEFAULT_CONFIG["model"],
-            "language": DEFAULT_CONFIG["language"],
-            "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
-        }
-        save_config(openkb_dir / "config.yaml", config)
+        save_config(openkb_dir / "config.yaml", {})
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Seed KB-local .env: inherit LLM credentials from the project-root .env so
