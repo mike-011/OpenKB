@@ -20,6 +20,8 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
+- An S3 endpoint URL with credentials in it is refused before it is parsed, so no part of
+  a secret key appears in the error on the command line or in the REST answer (#526).
 
 ## [0.6.0-rc1] — 2026-12-23
 

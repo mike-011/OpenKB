@@ -76,19 +76,24 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
     hint = " Expected http(s)://host[:port], for example https://<account_id>.r2.cloudflarestorage.com."
     if any(ch.isspace() for ch in text):
         raise ValueError("S3 endpoint URL must not contain spaces." + hint)
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-    except ValueError as exc:
-        raise ValueError(f"S3 endpoint URL is malformed ({exc})." + hint) from exc
-    scheme = parts.scheme.lower()
-    if scheme not in {"http", "https"}:
-        raise ValueError("S3 endpoint URL must start with http:// or https://." + hint)
-    if parts.username is not None or parts.password is not None:
+    # Credentials are refused before anything parses the URL: the text of a
+    # parser error could quote part of a secret key (``https://id:a/b@host``).
+    if "@" in text:
         raise ValueError(
             "S3 endpoint URL must not contain credentials. Keys go into "
             "OPENKB_S3_ACCESS_KEY_ID and OPENKB_S3_SECRET_ACCESS_KEY."
         )
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        # The parser's own message quotes the input; it is not repeated.
+        raise ValueError(
+            "S3 endpoint URL is malformed (check the host and the port)." + hint
+        ) from None
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError("S3 endpoint URL must start with http:// or https://." + hint)
     host = parts.hostname or ""
     if not host:
         raise ValueError("S3 endpoint URL has no host." + hint)
