@@ -1,8 +1,10 @@
-import React, { useEffect, useId, useRef, useState } from 'react'
+import React, { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
+import { ImageOff } from 'lucide-react'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
+import { getPictureBlobUrl } from '@/api/artifacts'
 import { useTheme } from '@/lib/theme'
-import { wikiLinkTarget } from '@/lib/wikiPath'
+import { wikiLinkTarget, wikiPicturePath } from '@/lib/wikiPath'
 
 /** Guard for [text](url) links: only render a real anchor for http(s) or
  *  scheme-less (relative) URLs. Anything with another scheme (javascript:,
@@ -20,6 +22,83 @@ const isSafeUrl = (u: string) => {
 
 /** A backslash before ASCII punctuation stands for that character. */
 const ESCAPED = /\\([!-/:-@[-`{-~])/g
+
+/** `![alt](src)`. The alt text may hold one pair of brackets, the path pairs of
+ *  parentheses. */
+const PICTURE = /!\[(?:\\.|[^[\]\\]|\[[^[\]]*\])*\]\([^()]*(?:\([^()]*\)[^()]*)*\)/.source
+/** `[text](url)`. The text may hold pictures. */
+const LINK_TEXT = `(?:${PICTURE}|(?!!\\[)[^\\]])+`
+
+/** Knowledge base the pictures are read from. */
+const PictureKb = createContext<string | undefined>(undefined)
+
+/** The alt text and the address of a `![alt](src "title")` token. */
+function pictureParts(token: string) {
+  const split = token.lastIndexOf('](')
+  const inner = token.slice(split + 2, -1).trim()
+  const address = /^(?:<([^<>]*)>|(.*?))(?:\s+(?:"[^"]*"|'[^']*'))?$/.exec(inner)
+  return {
+    alt: token.slice(2, split).replace(ESCAPED, '$1'),
+    src: (address?.[1] ?? address?.[2] ?? inner).replace(ESCAPED, '$1'),
+  }
+}
+
+/** A picture of a document. It is fetched when it comes into view, because a
+ *  long document can hold hundreds, and as a blob, because `<img src>` cannot
+ *  carry the API token. */
+function Picture({ path, alt }: { path: string | null; alt: string }) {
+  const kb = useContext(PictureKb)
+  const holder = useRef<HTMLSpanElement>(null)
+  const [seen, setSeen] = useState(false)
+  const [url, setUrl] = useState('')
+  const [failed, setFailed] = useState(false)
+  const missing = failed || !path || !kb
+
+  useEffect(() => {
+    if (!holder.current) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setSeen(true)
+    })
+    observer.observe(holder.current)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!seen || !path || !kb) return
+    let cancelled = false
+    let blobUrl = ''
+    getPictureBlobUrl(kb, path)
+      .then((u) => {
+        if (cancelled) return URL.revokeObjectURL(u)
+        blobUrl = u
+        setUrl(u)
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true)
+      })
+    return () => {
+      cancelled = true
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+    }
+  }, [seen, kb, path])
+
+  if (missing)
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[hsl(var(--glass-border))] px-2.5 py-1 text-[12px] text-muted-foreground">
+        <ImageOff className="w-3.5 h-3.5 shrink-0" aria-hidden />
+        {alt}
+      </span>
+    )
+  if (!url) return <span ref={holder} role="img" aria-label={alt} className="my-3 block h-32 animate-pulse rounded-lg bg-muted" />
+  return (
+    <img
+      src={url}
+      alt={alt}
+      onError={() => setFailed(true)}
+      className="my-3 inline-block max-w-full rounded-lg border border-[hsl(var(--glass-border))]"
+    />
+  )
+}
 
 /** A link to a wiki page. Only clickable when a handler is wired — never imply
  *  navigation that does nothing (the previous bug: cursor-pointer with no
@@ -64,7 +143,8 @@ function mathSpan(tex: string, displayMode: boolean, key: number) {
 /**
  * Minimal inline Markdown renderer. Tokens (in match-priority order):
  *   [[wikilink|alias]] · \( math \) · \* escape · $$ math $$ · $ math $ ·
- *   **bold** · __bold__ · ~~strike~~ · `code` · [text](url) · *italic* / _italic_.
+ *   **bold** · __bold__ · ~~strike~~ · `code` · ![alt](src) · [text](url) ·
+ *   *italic* / _italic_.
  * ORDER IS LOAD-BEARING inside the alternation: wikilink must precede the link
  * pattern (so `[[x]]` is not parsed as a link), bold must precede italic
  * (so `**x**` is not parsed as `*`-italic-`*`), and `\(` must precede the
@@ -81,7 +161,8 @@ function inline(text: string, onWikiLink?: (target: string) => void, page?: stri
   const parts: React.ReactNode[] = []
   // Bold is non-greedy (`.+?`) so it tolerates an inner opposite-emphasis
   // (`**a *b* c**`).
-  const re = /(\[\[[^\]]+\]\]|\\\([\s\S]+?\\\)|\\[!-/:-@[-`{-~]|\$\$(?:(?!\$\$).)+\$\$|(?<![\w$])\$(?![\s$])(?:\\.|[^$\\])*?(?<!\s)\$(?![\w$])|\*\*.+?\*\*|(?<!\w)__(?![\s_]).*?(?<![\s\\])__(?!\w)|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\([^)]+\)|\*(?:\\.|[^*\\])+\*|_(?:\\.|[^_\\])+_)/g
+  const rest = /\\\([\s\S]+?\\\)|\\[!-/:-@[-`{-~]|\$\$(?:(?!\$\$).)+\$\$|(?<![\w$])\$(?![\s$])(?:\\.|[^$\\])*?(?<!\s)\$(?![\w$])|\*\*.+?\*\*|(?<!\w)__(?![\s_]).*?(?<![\s\\])__(?!\w)|~~[^~]+~~|`[^`]+`|\*(?:\\.|[^*\\])+\*|_(?:\\.|[^_\\])+_/.source
+  const re = new RegExp(`\\[\\[[^\\]]+\\]\\]|${PICTURE}|\\[${LINK_TEXT}\\]\\([^)]+\\)|${rest}`, 'g')
   let last = 0, m: RegExpExecArray | null, k = 0
   while ((m = re.exec(text))) {
     if (m.index > last) parts.push(text.slice(last, m.index))
@@ -111,13 +192,37 @@ function inline(text: string, onWikiLink?: (target: string) => void, page?: stri
       parts.push(<del key={k++} className="line-through">{inline(tok.slice(2, -2), onWikiLink, page)}</del>)
     } else if (tok.startsWith('`')) {
       parts.push(<code key={k++} className="font-mono2 text-[12px] bg-muted rounded px-1 py-px">{tok.slice(1, -1)}</code>)
+    } else if (tok.startsWith('![')) {
+      const { alt, src } = pictureParts(tok)
+      const path = wikiPicturePath(src, page)
+      const name = alt || (/^data:/i.test(src) ? '' : src.split('/').pop())
+      parts.push(
+        // A foreign picture is a link: loading it would tell that server who reads.
+        /^(https?:)?\/\//i.test(src) ? (
+          <a
+            key={k++}
+            href={src}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent-brand hover:underline"
+          >
+            {name || src}
+          </a>
+        ) : (
+          <Picture key={`${k++} ${path}`} path={path} alt={name ?? ''} />
+        ),
+      )
     } else if (tok.startsWith('[')) {
       // Inline link [text](url). `[[…]]` was already consumed above, so any
       // `[` reaching here is a genuine link. A link to a page of the wiki opens
       // that page. Otherwise only emit an anchor for an http(s) address;
       // anything else is literal text.
-      const lm = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok)
-      const label = lm ? lm[1] : tok
+      const lm = new RegExp(`^\\[(${LINK_TEXT})\\]\\(([^)]+)\\)$`).exec(tok)
+      // A foreign picture would be a link inside this link: keep its alt text.
+      const label = (lm ? lm[1] : tok).replace(new RegExp(PICTURE, 'g'), (p) => {
+        const { alt, src } = pictureParts(p)
+        return wikiPicturePath(src, page) ? p : alt || 'image'
+      })
       // Trim the captured URL BEFORE the guard so ` javascript:x` can't slip
       // past the scheme test (browsers trim & would run it). Same trimmed
       // value is used for href. The label is recursed so `[**x**](url)` works.
@@ -138,7 +243,7 @@ function inline(text: string, onWikiLink?: (target: string) => void, page?: stri
           </a>,
         )
       } else {
-        parts.push(<span key={k++}>{tok}</span>)
+        parts.push(<span key={k++}>{new RegExp(PICTURE).test(tok) ? inline(label, undefined, page) : tok}</span>)
       }
     } else {
       // *italic* / _italic_ (bold `**…**` was consumed above). Enforce a
@@ -302,8 +407,11 @@ export default function MarkdownView({
   source,
   onWikiLink,
   path,
+  kb,
 }: {
   source: string
+  /** Knowledge base of the text, for its pictures. */
+  kb?: string
   /** Wiki path of the page shown, for links relative to its folder. */
   path?: string
   /** Navigate to a `[[target]]` wikilink's page. Omit to render plain,
@@ -522,5 +630,5 @@ export default function MarkdownView({
     else out.push(<p key={key++} className="my-1.5 text-[14px] leading-relaxed text-muted-foreground">{text(line)}</p>)
   }
   flushBlocks()
-  return <div>{out}</div>
+  return <PictureKb.Provider key={kb} value={kb}><div>{out}</div></PictureKb.Provider>
 }
