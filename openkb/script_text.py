@@ -58,6 +58,8 @@ _TOKENS = {
         r"""(?P<hide>(?<![^\s;&|()])\#[^\n]*|'[^']*')
         |(?P<ansi>\$'[^'\\]*(?:\\.[^'\\]*)*(?:(?P<closed>')|\Z))
         |(?<!<)<<(?!<)(?P<dash>-?)[ \t]*\\?(?P<quote>["']?)(?P<word>[A-Za-z_]\w*)(?P=quote)
+        |(?<![^\s;&|()])(?P<case>case(?=[ \t][^\n;]{0,200}?[ \t]in(?!\S)))
+        |(?<![^\s;&|()])(?P<esac>esac(?![\w-]))
         |(?P<dquote>")|(?P<open>\()|(?P<close>\))|(?P<newline>\n)|\\.""",
         re.VERBOSE | re.DOTALL,
     ),
@@ -82,6 +84,16 @@ _IN_QUOTES = {
 }
 
 
+def _starts_command(code: str, position: int) -> bool:
+    """Tell whether the shell word at *position* is a command and not an argument."""
+    before = position - 1
+    while before >= 0 and code[before] in " \t":
+        before -= 1
+    if before < 0 or code[before] in "\n;&|()":
+        return True
+    return code[max(0, before - 3) : before + 1].endswith(("then", "do", "else"))
+
+
 def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Match[str]]]:
     """Return the spans of the comments and strings in *code*, and its block comments."""
     tokens = _TOKENS.get(suffix)
@@ -96,7 +108,9 @@ def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Matc
             lines.setdefault(key, []).append(offset)
         offset += len(line) + 1
     pending: list[str] = []  # here-documents that start on the next line
-    stack: list[int] = []  # for each open "$(", how many "(" are open around it
+    # For each open "$(": how many "(" and which "case" are open around it.
+    stack: list[tuple[int, list[int]]] = []
+    cases: list[int] = []  # for each open "case", the number of "(" at its start
     depth = position = start = 0  # start: of the text inside "..."
     quoted = False
     while match := (_IN_QUOTES[suffix] if quoted else tokens).search(code, position):
@@ -106,16 +120,22 @@ def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Matc
                 spans.append((start, match.start()))
                 quoted = False
             if kind == "code":
-                stack.append(depth)
-                depth = 0
+                stack.append((depth, cases))
+                depth, cases = 0, []
         elif kind == "dquote":
             quoted, start = True, position
         elif kind == "open":
             depth += 1
+        elif kind == "close" and cases and cases[-1] == depth:
+            continue  # the ")" after a pattern of "case" closes nothing
         elif kind == "close" and depth:
             depth -= 1
         elif kind == "close" and stack:
-            depth, quoted, start = stack.pop(), True, position
+            (depth, cases), quoted, start = stack.pop(), True, position
+        elif kind == "case" and _starts_command(code, match.start()):
+            cases.append(depth)
+        elif kind == "esac" and cases and _starts_command(code, match.start()):
+            cases.pop()
         elif kind == "block":
             spans.append(match.span())
             blocks.append(match)

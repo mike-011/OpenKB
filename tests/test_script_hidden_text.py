@@ -176,3 +176,18 @@ def test_very_many_functions_and_comments_are_read_in_one_pass(suffix, code):
     started = time.monotonic()
     scan(code, suffix)
     assert time.monotonic() - started < 20
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'x="$(case $1 in\na) echo "b\nfake() {\n" ;;\nesac)"\nF() { :; }\n',
+        "x=\"$(case $1 in\na) echo '\"' ;;\nesac)\"\nF() { :; }\necho '\"'\n",
+        'x="$( (case $1 in a|b) echo "c\nfake() {\n";; (d) ;; esac) )"\nF() { :; }\n',
+        # "case" and "esac" as plain words change nothing
+        'x="$(echo the case is in)"\ny="a\nfake() {\n"\nF() { :; }\n',
+        'x="$(case $1 in\na) echo esac "b\nfake() {\n" ;;\nesac)"\nF() { :; }\n',
+    ],
+)
+def test_case_inside_a_substitution_in_quotes(code):
+    assert _scan(code, ".sh")[0] == ["F"]
