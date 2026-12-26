@@ -50,6 +50,12 @@ test drives yet are named under "Not covered". Source:
   the answer, Cancel sends nothing, a new name is sent without a question.
   `mockApi` parses `request.postDataJSON()` unconditionally and cannot read a
   multipart body, so the spec mocks `POST /api/v1/add` itself.
+  `frontend/e2e/upload-fail-reason.spec.ts` (#665): a file that was not added
+  shows why next to its name, in English and in Russian.
+  `frontend/e2e/upload-empty-files.spec.ts` (#680): empty files are named as
+  not processed after an upload and after a cloud sync.
+  `frontend/e2e/upload-too-long.spec.ts` (#708): a document over
+  `context_length` is named with its size and the limit, in English and Russian.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 
@@ -74,9 +80,8 @@ parentheses against `frontend/e2e/`:
   base" arms the prompt; "Delete permanently" only gets `toHaveCount(1)`.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
-- **connector bind / sync / remove** (`POST /api/v1/connectors`,
-  `/connectors/sync`, `/connectors/remove`) — only the no-KB Settings cards
-  are asserted; the KB-page connector cards never open.
+- **connector bind / remove** (`POST /api/v1/connectors`,
+  `/connectors/remove`) — the connect form and the Remove button are never used.
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
