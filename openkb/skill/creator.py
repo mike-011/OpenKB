@@ -192,6 +192,7 @@ async def run_skill_create(
     skill_name: str,
     intent: str,
     model: str,
+    skill_root: Path | None = None,
     bundle: LlmCredentialBundle | None = None,
 ) -> Path:
     """Compile a single skill from the KB's wiki.
@@ -200,12 +201,15 @@ async def run_skill_create(
     ``RuntimeError`` if the agent finishes without writing ``SKILL.md``,
     or if the SDK hits its turn cap before the agent declares done.
 
+    ``skill_root`` is the folder to write to, ``output/skills/<name>`` by
+    default.
+
     ``bundle`` is an optional per-request LLM credential/config bundle
     forwarded to :func:`build_skill_create_agent`; ``None`` (CLI default)
     preserves the existing behavior.
     """
     wiki_root = str(kb_dir / "wiki")
-    skill_root = skill_dir(kb_dir, skill_name)
+    skill_root = skill_root or skill_dir(kb_dir, skill_name)
 
     agent = build_skill_create_agent(
         wiki_root=wiki_root,

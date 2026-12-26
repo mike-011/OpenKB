@@ -118,7 +118,11 @@ Common status codes across all endpoints:
 - `403` — state-changing request carrying a foreign `Origin` header (see
   [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
-- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
+- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`;
+  for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
+  run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
+  current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
+  A run that fails changes nothing.
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
@@ -216,6 +220,10 @@ Server-Sent Events (`Content-Type: text/event-stream`). Each frame is:
 event: <name>
 data: <json-object>
 ```
+
+While the server is working and has nothing to report, it sends the comment line
+`: ping` every 15 seconds, so that a proxy does not close the connection. Clients
+skip it, as the SSE standard asks.
 
 SSE event names:
 
