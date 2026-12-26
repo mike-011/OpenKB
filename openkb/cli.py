@@ -1665,9 +1665,11 @@ def _gitignore_env(kb_dir: Path) -> None:
     callback=_language_option_callback,
     help="Wiki output language (e.g. 'en', 'ko'). Skips the interactive prompt when set.",
 )
-def init(model, language):
-    """Initialise a new knowledge base in the current directory."""
-    openkb_dir = Path(".openkb")
+@click.pass_context
+def init(ctx, model, language):
+    """Initialise a new knowledge base in the current directory, or in --kb-dir."""
+    root = ctx.obj.get("kb_dir_override") or Path.cwd()
+    openkb_dir = root / ".openkb"
     if openkb_dir.exists():
         click.echo("Knowledge base already initialized.")
         return
@@ -1707,16 +1709,16 @@ def init(model, language):
     if not language:
         language = DEFAULT_CONFIG["language"]
     # Create directory structure
-    Path("raw").mkdir(exist_ok=True)
-    Path("wiki/sources/images").mkdir(parents=True, exist_ok=True)
-    Path("wiki/summaries").mkdir(parents=True, exist_ok=True)
-    Path("wiki/concepts").mkdir(parents=True, exist_ok=True)
-    Path("wiki/entities").mkdir(parents=True, exist_ok=True)
+    (root / "raw").mkdir(exist_ok=True)
+    (root / "wiki/sources/images").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/summaries").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/concepts").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/entities").mkdir(parents=True, exist_ok=True)
 
     # Write wiki files
-    atomic_write_text(Path("wiki/AGENTS.md"), AGENTS_MD)
-    atomic_write_text(Path("wiki/index.md"), INDEX_SEED)
-    atomic_write_text(Path("wiki/log.md"), "# Operations Log\n\n")
+    atomic_write_text(root / "wiki/AGENTS.md", AGENTS_MD)
+    atomic_write_text(root / "wiki/index.md", INDEX_SEED)
+    atomic_write_text(root / "wiki/log.md", "# Operations Log\n\n")
 
     # Create .openkb/ state directory
     openkb_dir.mkdir()
@@ -1729,11 +1731,11 @@ def init(model, language):
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Keep .env out of git: API keys and refresh tokens land there
-    _gitignore_env(Path.cwd())
+    _gitignore_env(root)
 
     # Write API key to KB-local .env (0600) if the user provided one
     if api_key:
-        env_path = Path(".env")
+        env_path = root / ".env"
         if env_path.exists():
             click.echo(".env already exists, skipping write. Add LLM_API_KEY manually if needed.")
         else:
@@ -1742,7 +1744,7 @@ def init(model, language):
             click.echo("Saved LLM API key to .env.")
 
     # Register this KB in the global config
-    register_kb(Path.cwd())
+    register_kb(root)
 
     click.echo("Knowledge base initialized.")
 
