@@ -176,7 +176,6 @@ def build_query_agent(
     model: str,
     language: str = "en",
     bundle: "LlmCredentialBundle | None" = None,
-    generation_params: dict | None = None,
 ) -> Agent:
     """Build and return the Q&A agent."""
     schema_md = get_agents_md(Path(wiki_root))
@@ -280,8 +279,6 @@ def build_query_agent(
         }
     else:
         model_settings = resolve_model_settings()
-    if generation_params:
-        model_settings = {**model_settings, "extra_body": generation_params}
 
     return Agent(
         name="wiki-query",
@@ -400,7 +397,6 @@ def build_chat_agent(
     model: str,
     language: str = "en",
     bundle: "LlmCredentialBundle | None" = None,
-    generation_params: dict | None = None,
 ) -> Agent:
     """Build the chat agent: query agent + a write tool restricted to
     ``<kb>/wiki/explorations/**`` and ``<kb>/output/**`` + a ``ShellTool``
@@ -419,9 +415,7 @@ def build_chat_agent(
     """
     wiki_root = str(kb_dir / "wiki")
     kb_root = str(kb_dir)
-    base = build_query_agent(
-        wiki_root, model, language=language, bundle=bundle, generation_params=generation_params
-    )
+    base = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
     @function_tool
     def write_file(path: str, content: str) -> str:
@@ -568,13 +562,10 @@ async def run_query(
 
     config = resolve_effective_config(kb_dir)[0]
     language: str = config.get("language", "en")
-    generation_params: dict | None = config.get("generation") or None
 
     wiki_root = str(kb_dir / "wiki")
 
-    agent = build_query_agent(
-        wiki_root, model, language=language, bundle=bundle, generation_params=generation_params
-    )
+    agent = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
     if not stream:
         if is_ollama_backend(model):

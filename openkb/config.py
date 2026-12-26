@@ -456,6 +456,20 @@ GLOBAL_SCALAR_KEYS: tuple[str, ...] = (
 )
 
 
+_warned_generation: set[Path] = set()
+
+
+def _warn_removed_generation(config_path: Path) -> None:
+    """Say once per process that a KB still sets the removed ``generation:``."""
+    if config_path not in _warned_generation:
+        _warned_generation.add(config_path)
+        logger.warning(
+            "config: 'generation' was removed and is ignored. No sampling parameters "
+            "are sent to the model. Delete the key from %s.",
+            config_path,
+        )
+
+
 def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
     """Layer DEFAULT_CONFIG -> global.yaml (whitelisted scalars) -> KB config.yaml.
 
@@ -493,6 +507,8 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
+        if "generation" in kb_config:
+            _warn_removed_generation(kb_path)
         for key, value in kb_config.items():
             # A GLOBAL_SCALAR_KEYS value explicitly nulled — or an empty
             # entity_types list, since an empty vocabulary is meaningless —
