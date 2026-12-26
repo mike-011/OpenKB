@@ -324,6 +324,9 @@ LLM_API_KEY=your-key-here
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
 
+The command line reads no other `.env` file: not one of the current folder
+outside the knowledge base, and not one near the installed package.
+
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
 `OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local

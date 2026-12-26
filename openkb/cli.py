@@ -89,8 +89,6 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-load_dotenv()  # load from cwd (covers running inside the KB dir)
-
 logger = logging.getLogger(__name__)
 
 
@@ -3335,6 +3333,8 @@ def print_status(kb_dir: Path) -> None:
             count = len(list(path.glob("*.md")))
         else:
             count = 0
+        if subdir == "sources":  # the source of a long document is JSON
+            count += len(list(path.glob("*.json")))
         click.echo(f"  {subdir:<20} {count:<10}")
 
     # Raw files

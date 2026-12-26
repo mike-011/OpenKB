@@ -781,8 +781,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7566)
     parser.add_argument("--reload", action="store_true")
     args = parser.parse_args()
+    load_dotenv(".env")  # the bind check reads OPENKB_API_TOKEN
     ensure_safe_bind(args.host)
-
     import uvicorn
 
     # Factory form: reload gets a fresh app, and importing has no side effects.
