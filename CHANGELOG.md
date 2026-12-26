@@ -24,6 +24,8 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   a secret key appears in the error on the command line or in the REST answer (#526).
 - The `error` of a sync report — command line, saved status and REST answer — no longer
   carries raw exception text or a server path; the full error goes to the log (#526, #703).
+- An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
+  cloud metadata address) is refused on the command line and over REST (#526).
 
 ## [0.6.0-rc1] — 2026-12-23
 

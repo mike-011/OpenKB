@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -64,6 +65,13 @@ def validate_binding_name(name: str) -> str:
     return cleaned
 
 
+def _is_link_local(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_link_local
+    except ValueError:
+        return False
+
+
 def parse_s3_endpoint(endpoint_url: str) -> str:
     """Validate an S3-compatible endpoint. Returns it normalized, or ``""`` for AWS.
 
@@ -97,6 +105,10 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
     host = parts.hostname or ""
     if not host:
         raise ValueError("S3 endpoint URL has no host." + hint)
+    if _is_link_local(host):
+        # 169.254.169.254 and its kind answer cloud metadata, never S3; over
+        # REST such an endpoint would let a client probe the server's network.
+        raise ValueError("S3 endpoint URL must not be a link-local address." + hint)
     if parts.path not in {"", "/"}:
         raise ValueError(
             "S3 endpoint URL must not contain a path. Pass the bucket with --bucket." + hint

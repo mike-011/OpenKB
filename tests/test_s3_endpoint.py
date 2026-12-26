@@ -572,3 +572,21 @@ def test_sync_reports_no_server_path_from_an_unexpected_error(tmp_path):
     assert str(tmp_path) not in report.error
     (view,) = binding_views(kb)
     assert str(tmp_path) not in str(view["error"])
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://169.254.169.254",  # lan-pool-exempt: cloud metadata address, refused on purpose
+        "http://169.254.0.1:9000",  # lan-pool-exempt: link-local range, refused on purpose
+        "http://[fe80::1]:9000",
+    ],
+)
+def test_a_link_local_endpoint_is_refused(endpoint):
+    with pytest.raises(ValueError, match="link-local"):
+        parse_s3_endpoint(endpoint)
+
+
+def test_a_private_and_a_loopback_endpoint_stay_allowed():
+    assert parse_s3_endpoint(LOCAL_ENDPOINT) == LOCAL_ENDPOINT
+    assert parse_s3_endpoint("http://192.168.0.17:9000") == "http://192.168.0.17:9000"
