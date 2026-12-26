@@ -12,7 +12,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from openkb.add_failure import REASONS, forget_failure, skip_code, skip_message
+from openkb.add_failure import (
+    REASONS,
+    forget_failure,
+    reason_details,
+    skip_code,
+    skip_message,
+)
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
 from openkb.connectors.model import GDriveBinding, OneDriveBinding, S3Binding
@@ -26,7 +32,6 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings
-from openkb.context_length import take_refusals
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
@@ -38,11 +43,12 @@ SignInFn = Callable[[], object]
 
 @dataclass
 class NotProcessed:
-    """One object that has nothing to compile: empty, or without text (#680)."""
+    """One object that is empty, has no text (#680) or is too long (#708)."""
 
     name: str
     reason_code: str
     message: str
+    reason_details: dict[str, int] | None = None
 
 
 @dataclass
@@ -234,7 +240,6 @@ def _sync_one(
     allowed = _extensions()
     remote_ids: set[str] = set()
     versions: dict[str, str] = {}
-    refused: list[str] = []
     for obj in objects:
         if not isinstance(obj, RemoteObject):
             continue
@@ -277,7 +282,8 @@ def _sync_one(
             skipped += 1
             if reason := skip_code():
                 reasons[obj.identity] = reason
-                not_processed.append(NotProcessed(obj.name, reason, skip_message(obj.name, reason)))
+                text = skip_message(obj.name, reason)
+                not_processed.append(NotProcessed(obj.name, reason, text, reason_details()))
         elif status == "failed":
             failed += 1
             error = f"Failed to compile {obj.name}."
@@ -290,8 +296,7 @@ def _sync_one(
         # must be downloaded and compiled again on the next sync.
         # So must a document over ``context_length``: the limit can be raised.
         if status in ("added", "skipped"):
-            too_long = take_refusals()
-            refused.extend(too_long)
+            too_long = status == "skipped" and skip_code() == "document_too_long"
             versions[obj.identity] = "" if too_long else obj.version
     # Remote deletions propagate: anything the last completed sync compiled
     # and the listing no longer shows is removed from the wiki. Only a full
@@ -317,8 +322,6 @@ def _sync_one(
             error = f"Failed to remove {identity}."
             versions[identity] = previous[identity]
     ok = failed == 0
-    if refused:
-        error = " ".join([error, *refused] if error else refused)
     note = _record(
         kb_dir,
         binding,

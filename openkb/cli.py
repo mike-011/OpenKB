@@ -53,8 +53,10 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     note_failure,
+    reason_details,
     skip_code,
     skip_message,
+    too_long_text,
 )
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
@@ -77,10 +79,8 @@ from openkb.config import (
 from openkb.context_length import (
     refuse_cut_requests,
     refuse_long_pdf,
-    refusals,
     resolve_context_length,
     set_context_length,
-    take_refusals,
     watch_requests,
 )
 from openkb.debug_log import debug_requested
@@ -604,6 +604,7 @@ def _is_refused(name: str, page: Path, kb_dir: Path, config: dict, model: str) -
             refuse_too_long(name, page, kb_dir, model, length)
     except litellm.ContextWindowExceededError as exc:
         click.echo(f"  [SKIP] {exc.message}")
+        note_failure(exc)
         return True
     return False
 
@@ -873,9 +874,13 @@ class _FolderAdd:
     failed: int = 0
     deleted: int = 0
     empty: list[Path] = field(default_factory=list)
+    too_long: list[str] = field(default_factory=list)
 
-    def record(self, file_path: Path, outcome: AddStatus) -> None:
-        """Count one outcome and delete the file if ``auto_delete_added_files`` says so."""
+    def record(self, file_path: Path, outcome: AddStatus, too_long: str | None = None) -> None:
+        """Count one outcome and delete the file if ``auto_delete_added_files`` says so.
+
+        ``too_long`` is ``too_long_text()`` of the thread that ran the add.
+        """
         if outcome == "added":
             self.added += 1
         elif outcome == "skipped":
@@ -883,6 +888,8 @@ class _FolderAdd:
             # Not skip_code(): the chat runs the add in another thread.
             if is_empty_file(file_path):
                 self.empty.append(file_path)
+            elif too_long:
+                self.too_long.append(f"{file_path}: {too_long}")
         else:
             self.failed += 1
         if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
@@ -902,6 +909,9 @@ class _FolderAdd:
         if self.empty:
             summary += f"\nEmpty files, not processed ({len(self.empty)}):"
             summary += "".join(f"\n  - {path}" for path in self.empty)
+        if self.too_long:
+            summary += f"\nToo long for the model, not processed ({len(self.too_long)}):"
+            summary += "".join(f"\n  - {line}" for line in self.too_long)
         return f"Summary: {summary}"
 
 
@@ -1001,7 +1011,7 @@ def _add_single_file_locked_impl(
         missing slugs — #224 — so a re-add of this file runs a targeted retry
         and ``openkb recompile`` can converge it), ``"skipped"`` when the
         file's hash is already in the registry (dedup of a complete entry) or
-        the file is empty or has no text (then ``skip_code()`` says which, #680),
+        the file is empty, has no text or is too long (``skip_code()`` says which, #680),
         or ``"failed"`` when any pipeline stage raised. URL-ingest
         distinguishes these so it can unlink the just-downloaded raw file on
         dedup (it would otherwise be an orphan) while preserving it on
@@ -1072,7 +1082,6 @@ def _add_single_file_locked_impl(
     if page is not None and _is_refused(file_path.name, page, kb_dir, config, model):
         _cleanup_staging_dirs([staging_dir])
         return "skipped"
-    refused_before = refusals()
     index_result = None  # populated only on the long-doc branch
     # Normalized compile state; .complete is False if any planned
     # concept/entity update is missing.
@@ -1211,7 +1220,7 @@ def _add_single_file_locked_impl(
         staging_dirs=[staging_dir],
     )
     if not run_add_mutation(kb_dir, plan):
-        if refusals() != refused_before:
+        if too_long_text():
             return "skipped"  # refused after the indexing, and rolled back
         return "failed"
     if note := _raw_name_note(file_path.name, doc_name, final_raw):
@@ -1243,6 +1252,7 @@ class AddFileResult:
     status: str
     message: str
     reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
+    reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
 
 
 def _add_for_api(
@@ -1272,8 +1282,6 @@ def _add_for_api(
         )
     else:
         message = f"Added: {file_path.name}"
-    # A refused document is not "already in the knowledge base" (#708).
-    message = " ".join(take_refusals()) or message
     if status_str in ("added", "added_partial"):
         message = " ".join(filter(None, [message, _raw_name_note_of(file_path, kb_dir)]))
     return AddFileResult(
@@ -1282,6 +1290,7 @@ def _add_for_api(
         status=status_str,
         message=message,
         reason_code=failure_code() if status_str == "failed" else not_processed,
+        reason_details=reason_details() if status_str in ("failed", "skipped") else None,
     )
 
 
@@ -1435,9 +1444,8 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                     kb_dir / "wiki" / "entities",
                 },
             )
-            refused_before = refusals()
             if not run_add_mutation(kb_dir, plan):
-                return "failed" if refusals() == refused_before else "skipped"
+                return "skipped" if too_long_text() else "failed"
     except DirtyRollbackError:
         raise
     except Exception as exc:
@@ -1825,14 +1833,13 @@ def add(ctx, path, from_pageindex_cloud):
         if not files:
             click.echo(f"No supported files found in {target}.")
             return
-        # At the very end, under the summary, also when the exit code is 1.
-        ctx.call_on_close(_list_refused)
         total = len(files)
         folder_add = _FolderAdd(kb_dir, config)
         click.echo(f"Found {total} supported file(s) in {target}.")
         for i, f in enumerate(files, 1):
             click.echo(f"\n[{i}/{total}] ", nl=False)
-            folder_add.record(f, add_single_file(f, kb_dir))
+            outcome = add_single_file(f, kb_dir)
+            folder_add.record(f, outcome, too_long_text())
 
         click.echo(f"\n\n{folder_add.finish()}")
         # The exit code must agree with the printed summary: anything counted
@@ -1851,15 +1858,6 @@ def add(ctx, path, from_pageindex_cloud):
         _delete_if_auto_cleanup_enabled(target, outcome, config, kb_dir)
         if outcome in ("failed", "added_partial"):
             ctx.exit(1)
-
-
-def _list_refused() -> None:
-    """List the documents of a folder that did not fit ``context_length`` (#708)."""
-    refused = take_refusals()
-    if refused:
-        click.echo(f"Too long for the context, not processed ({len(refused)}):")
-    for text in refused:
-        click.echo(f"  - {text.removeprefix('Not processed: ')}")
 
 
 def _stream_to_tty() -> bool:

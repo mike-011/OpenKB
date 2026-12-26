@@ -16,9 +16,12 @@ import yaml
 from agents import Runner
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
+from prompt_toolkit.styles import Style
 
 from openkb import context_length as cl
+from openkb.add_failure import error_text, forget_failure, too_long_text
 from openkb.agent import compiler
+from openkb.agent.chat import _run_add
 from openkb.agent.linter import build_lint_agent
 from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.api import create_app
@@ -46,7 +49,7 @@ def _clean(monkeypatch):
     monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
     monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     yield
-    cl.take_refusals()
+    forget_failure()
     cl.set_context_length(None)
     cl.watch_requests(None)
     if cl._size_logger in litellm.callbacks:
@@ -104,7 +107,7 @@ def test_the_command_line_refuses_one_file(kb, model, tmp_path_factory):
     before = _wiki(kb)
     result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "add", str(source)])
     assert result.exit_code == 0, result.output
-    assert "[SKIP] Not processed: big.md: about 71" in result.output
+    assert "[SKIP] Not processed: big.md: it needs about 71" in result.output
     assert ROOM in result.output
     assert "rough estimate" in result.output
     model.assert_not_called()
@@ -115,14 +118,17 @@ def test_the_command_line_refuses_one_file(kb, model, tmp_path_factory):
 
 def test_a_folder_lists_every_refused_file_and_adds_the_others(kb, model, tmp_path_factory):
     folder = tmp_path_factory.mktemp("in")
-    for name, text in {"a.md": LONG, "b.md": SHORT, "c.md": LONG}.items():
+    for name, text in {"a.md": LONG, "b.md": SHORT, "c.md": LONG, "empty.md": ""}.items():
         _write(folder / name, text)
     result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "add", str(folder)])
     assert result.exit_code == 0, result.output
-    assert "Added: 1, Skipped: 2, Failed: 0" in result.output
-    listed = result.output.split("Too long for the context, not processed (2):")[1]
-    assert "- a.md: about" in listed
-    assert "- c.md: about" in listed
+    assert "Added: 1, Skipped: 3, Failed: 0" in result.output
+    empty, listed = result.output.split("Empty files, not processed (1):")[1].split(
+        "Too long for the model, not processed (2):"
+    )
+    assert empty.split() == ["-", str(folder / "empty.md")]
+    assert f"- {folder / 'a.md'}: it needs about" in listed
+    assert f"- {folder / 'c.md'}: it needs about" in listed
     assert listed.count(ROOM) == 2
 
 
@@ -145,12 +151,39 @@ def test_a_rest_upload_says_why_and_keeps_no_copy(kb, model, monkeypatch, stream
         body = response.json()
     big, small = body["files"]
     assert (big["status"], big["saved_path"]) == ("skipped", None)
-    assert big["message"].startswith("Not processed: big.md: about 71")
+    assert big["message"].startswith("Not processed: big.md: it needs about 71")
     assert ROOM in big["message"]
     assert str(kb) not in big["message"]
+    assert big["reason_code"] == "document_too_long"
+    assert big["reason_details"].pop("size") // 1000 == 71
+    assert big["reason_details"] == {"limit": 55854, "context_length": LENGTH}
+    assert "reason_code" not in small and "reason_details" not in small
     assert (small["status"], small["message"]) == ("added", "Added: small.md")
     assert body["skipped_count"] == 1
     assert not (kb / "raw" / "big.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_folder_in_the_chat_has_the_same_list(kb, model, tmp_path_factory, capsys):
+    """The chat runs each add in another thread."""
+    folder = tmp_path_factory.mktemp("in")
+    for name, text in {"a.md": LONG, "empty.md": ""}.items():
+        _write(folder / name, text)
+    with patch("openkb.agent.chat._fmt", lambda style, *parts: print(*(t for _, t in parts))):
+        await _run_add(str(folder), kb, Style([]))
+    output = capsys.readouterr().out
+    assert "Empty files, not processed (1):" in output
+    listed = output.split("Too long for the model, not processed (1):")[1]
+    assert f"- {folder / 'a.md'}: it needs about 71" in listed
+    model.assert_not_called()
+
+
+def test_a_chat_over_rest_names_the_option():
+    """The fixed texts of the API keep the advice of our own refusal."""
+    error = cl._too_long(9, 8192, 2048, MODEL, "ask a narrower question")
+    text = error_text("Chat", error)
+    assert text.startswith("Chat failed: it needs about 9 tokens")
+    assert text.endswith("ask a narrower question") and "context_length 8192" in text
 
 
 class _Bucket:
@@ -181,12 +214,15 @@ def test_a_sync_names_the_file_and_tries_again_after_the_limit_is_raised(kb, mod
     bucket = _Bucket("2", LONG)
     report = sync(bucket)
     assert (report.ok, report.skipped, report.updated) == (True, 1, 0)
-    assert "Not processed: big.md" in report.error and ROOM in report.error
+    (item,) = report.not_processed
+    assert (item.name, item.reason_code, report.error) == ("big.md", "document_too_long", None)
+    assert item.message.startswith("Not processed: big.md: it needs about 71")
+    assert ROOM in item.message and item.reason_details["limit"] == 55854
     assert read_state(kb)["docs"]["versions"] == {"s3://b/big.md": ""}
     assert SHORT in (kb / "wiki" / "sources" / "big.md").read_text()
     _configure(kb, context_length=200_000)
     report = sync(bucket)
-    assert (report.updated, report.error, bucket.downloads) == (1, None, 2)
+    assert (report.updated, report.not_processed, bucket.downloads) == (1, [], 2)
     assert removed == []
 
 
@@ -203,7 +239,7 @@ def test_without_the_option_nothing_is_refused(kb, model, config, caplog):
     _configure(kb, **config)
     assert add_single_file(_write(kb / "in" / "big.md", LONG), kb) == "added"
     assert model.called
-    assert cl.refusals() == ()
+    assert too_long_text() is None
     pdf = _pdf(kb / "in" / "long.pdf", 21, 4000)
     with patch("openkb.indexer.index_long_document", side_effect=RuntimeError("reached")) as index:
         assert add_single_file(pdf, kb) == "failed"
@@ -218,7 +254,7 @@ def test_recompile_leaves_the_pages_of_a_document_that_no_longer_fits(kb, model)
     _configure(kb, context_length=LENGTH)
     before = _wiki(kb)
     result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "recompile", "big"])
-    assert "[ERROR] Compilation failed: Not processed: big: about" in result.output
+    assert "[ERROR] Compilation failed: Not processed: big: it needs about" in result.output
     assert ROOM in result.output
 
     async def rest():
@@ -227,6 +263,8 @@ def test_recompile_leaves_the_pages_of_a_document_that_no_longer_fits(kb, model)
 
     doc = next(event for event in asyncio.run(rest()) if event["event"] == "doc")
     assert doc["status"] == "error"
+    assert "Compilation failed: it needs about 71" in doc["message"] and ROOM in doc["message"]
+    assert str(kb) not in doc["message"]
     model.assert_not_called()
     after = _wiki(kb)
     before.pop(str(kb / "wiki" / "log.md")), after.pop(str(kb / "wiki" / "log.md"))
@@ -243,7 +281,7 @@ def test_an_incomplete_document_that_no_longer_fits_is_not_retried(kb, model):
     model.reset_mock()
     _configure(kb, context_length=LENGTH)
     assert add_single_file(document, kb) == "skipped"
-    assert ROOM in cl.refusals()[0]
+    assert ROOM in (too_long_text() or "")
     model.assert_not_called()
 
 
@@ -256,7 +294,7 @@ def test_a_long_pdf_counts_by_its_pieces_and_not_as_a_whole(kb):
         _configure(kb, context_length=32768)
         assert add_single_file(pdf, kb) == "skipped"
         index.assert_called_once()
-    assert "pieces of up to about 44" in cl.refusals()[0]
+    assert "it needs about 44" in (too_long_text() or "")
 
 
 def test_a_long_pdf_in_the_cloud_is_not_limited(kb, monkeypatch):
@@ -407,7 +445,7 @@ def test_a_request_of_pageindex_that_was_cut_refuses_the_pdf(kb, server):
     with patch("openkb.indexer.index_long_document", side_effect=index):
         assert add_single_file(pdf, kb) == "skipped"
     assert len(server) == 1
-    assert "PageIndex sent about 7" in cl.refusals()[0]
-    assert "context_length 65536 in config.yaml" in cl.refusals()[0]
+    assert "it needs about 7" in (too_long_text() or "")
+    assert "context_length 65536 in config.yaml" in (too_long_text() or "")
     assert _wiki(kb) == before
     assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == {}

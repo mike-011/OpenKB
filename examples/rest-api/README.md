@@ -326,10 +326,6 @@ spooled in full. The request limit applies to every form body
 (`multipart/form-data` and `application/x-www-form-urlencoded`), on any
 route. The per-file cap is checked once the upload has been received.
 
-A document that does not fit the `context_length` of the knowledge base is
-`skipped`: its `message` starts with `Not processed:` and names its size and the
-limit.
-
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`
 (already indexed, or not processed), `failed_count`.
@@ -342,13 +338,17 @@ hold no server path, key or answer of a provider. The details are in the server
 log.
 
 A file with status `skipped` and a `reason_code` was not processed: `empty` (the
-file is empty) or `no_text` (probably a scan). It is not a failure. Without a
+file is empty), `no_text` (probably a scan) or `document_too_long` (it does not fit
+the `context_length` of the knowledge base). For `document_too_long` the file also
+has `reason_details` with three numbers of tokens: `size` (what the document needs in
+one request), `limit` (what fits) and `context_length`. It is not a failure. Without a
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
 
 Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
 skill) are relative to the knowledge base. An error of the server answers with a
 fixed text such as `Query failed: see server logs`, or one of the reasons above;
+a request over `context_length` is answered with the numbers and the option;
 the full error is in the server log only.
 
 #### Query

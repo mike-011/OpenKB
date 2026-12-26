@@ -11,12 +11,14 @@ from __future__ import annotations
 import logging
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, NoReturn
 
 import litellm
 import pymupdf
 from agents import AgentHooks
 from litellm.integrations.custom_logger import CustomLogger
+
+from openkb.add_failure import TooLong
 
 logger = logging.getLogger(__name__)
 
@@ -74,25 +76,33 @@ def limit_text(length: int) -> str:
     return f"context_length {length} in config.yaml"
 
 
-def _too_long(message: str, model: str) -> litellm.ContextWindowExceededError:
-    error = litellm.ContextWindowExceededError(message=message, model=model, llm_provider="")
-    error.message = message  # without the class names that LiteLLM puts in front
-    return error
-
-
 def _room(length: int, reserve: int) -> int:
     """How many estimated tokens fit next to *reserve*, with the margin."""
     return int((length - reserve) / _ESTIMATE_MARGIN)
 
 
-def _refuse_if_longer(tokens: int, length: int, model: str, advice: str = "") -> None:
-    room = _room(length, _ANSWER_TOKENS)
-    if tokens > room:
-        raise _too_long(
-            f"about {tokens} tokens, but only {room} fit into {limit_text(length)} "
-            f"next to the answer{advice}",
-            model,
-        )
+def _too_long(
+    tokens: int, length: int, reserve: int, model: str, advice: str, name: str = ""
+) -> litellm.ContextWindowExceededError:
+    """The error for a request over the limit, with a text that is safe to show."""
+    room = _room(length, reserve)
+    text = (
+        f"it needs about {tokens} tokens in one request (a rough estimate), but at most "
+        f"{room} fit into {limit_text(length)} next to the answer and a margin; {advice}"
+    )
+    message = f"Not processed: {name}: {text}" if name else text
+    error = litellm.ContextWindowExceededError(message=message, model=model, llm_provider="")
+    error.message = message  # without the class names that LiteLLM puts in front
+    numbers = {"size": tokens, "limit": room, "context_length": length}
+    error.too_long = TooLong(text, numbers)  # type: ignore[attr-defined]
+    return error
+
+
+def _refuse_if_longer(
+    tokens: int, length: int, model: str, advice: str = "raise context_length"
+) -> None:
+    if tokens > _room(length, _ANSWER_TOKENS):
+        raise _too_long(tokens, length, _ANSWER_TOKENS, model, advice)
 
 
 def ensure_fits(model: str, messages: list[dict], bundle=None) -> None:
@@ -128,7 +138,7 @@ class _ContextGuard(AgentHooks):
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
         text = "\n".join(_texts([system_prompt or "", input_items]))
         tokens = litellm.token_counter(model=self.model, text=text)
-        advice = "; ask a narrower question or start a new chat"
+        advice = "ask a narrower question or start a new chat"
         _refuse_if_longer(tokens, self.length, self.model, advice)
 
 
@@ -138,31 +148,9 @@ def context_guard(model: str, bundle=None) -> AgentHooks | None:
     return None if length is None else _ContextGuard(model, length)
 
 
-# The documents refused since the last ``take_refusals()``, one text each.
-_refusals: ContextVar[tuple[str, ...]] = ContextVar("openkb_refusals", default=())
-
-
-def refusals() -> tuple[str, ...]:
-    """Why documents were refused in this context, oldest first."""
-    return _refusals.get()
-
-
-def take_refusals() -> tuple[str, ...]:
-    """Like ``refusals()``, and forget them."""
-    refused = _refusals.get()
-    _refusals.set(())
-    return refused
-
-
-def _refuse(name: str, size: str, length: int, model: str) -> None:
-    text = (
-        f"Not processed: {name}: {size} (a rough estimate), but at most "
-        f"{_room(length, _DOCUMENT_RESERVE)} fit into {limit_text(length)} next to the "
-        "answer and a margin. The wiki is unchanged. Split the document, or raise the "
-        "length on the model server and in config.yaml."
-    )
-    _refusals.set((*_refusals.get(), text))
-    raise _too_long(text, model)
+def _refuse(name: str, tokens: int, length: int, model: str) -> NoReturn:
+    advice = "split the document, or raise the length on the model server and in config.yaml"
+    raise _too_long(tokens, length, _DOCUMENT_RESERVE, model, advice, name)
 
 
 def refuse_long_document(name: str, text: str, length: int | None, model: str) -> None:
@@ -171,7 +159,7 @@ def refuse_long_document(name: str, text: str, length: int | None, model: str) -
         return
     tokens = litellm.token_counter(model=model, text=text)
     if tokens > _room(length, _DOCUMENT_RESERVE):
-        _refuse(name, f"about {tokens} tokens with the instructions", length, model)
+        _refuse(name, tokens, length, model)
 
 
 def refuse_long_pdf(name: str, pdf: Path, length: int | None, model: str) -> None:
@@ -189,8 +177,7 @@ def refuse_long_pdf(name: str, pdf: Path, length: int | None, model: str) -> Non
     )
     piece = max(section, min(sum(pages), _PAGEINDEX_GROUP_TOKENS))
     if piece > _room(length, _DOCUMENT_RESERVE):
-        size = f"PageIndex reads it in pieces of up to about {piece} tokens"
-        _refuse(name, size, length, model)
+        _refuse(name, piece, length, model)
 
 
 _request_sizes: ContextVar[list[int] | None] = ContextVar("openkb_request_sizes", default=None)
@@ -224,4 +211,4 @@ def refuse_cut_requests(name: str, length: int | None, model: str) -> None:
     largest = max(_request_sizes.get() or [0])
     _request_sizes.set(None)
     if length is not None and largest > _room(length, _ANSWER_TOKENS):
-        _refuse(name, f"PageIndex sent about {largest} tokens in one request", length, model)
+        _refuse(name, largest, length, model)

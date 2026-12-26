@@ -230,7 +230,8 @@ What the number does:
 - **A document that does not fit is refused when it is added**, before any
   request to the model. The message names the size, the limit and the option. The
   file is counted as `skipped`, and nothing of it is stored. After a folder, the
-  refused files are listed under the summary.
+  refused files are listed under the summary. The web page shows the reason under
+  the name of the file.
 - **What counts.** The context holds the document, the instructions around it and
   the answer. OpenKB CE keeps 4096 tokens free for the answer and the steps after
   the first one. The number of tokens is a rough estimate, because the tokenizer
