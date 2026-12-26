@@ -358,42 +358,31 @@ export default function KbDetail() {
     [id, uploading, setUploading, setUploadFiles, t],
   )
 
-  /** Remove one document via `/api/v1/remove`, then refresh + toast. The
-   *  identifier is the document's original filename (`WikiDocument.name`),
-   *  which the backend resolves by exact-name match first. `/api/v1/remove`
-   *  returns HTTP 200 for both `removed` (full success) and `partial` (local
-   *  files gone, PageIndex cleanup failed), so success is claimed ONLY on
-   *  `removed`; `partial` warns and surfaces the PageIndex error. A 409
-   *  multiple-match carries a structured `{ message, candidates }` detail — its
-   *  candidate names are shown so the user can disambiguate. */
+  /** Remove one document via `/api/v1/remove`, then refresh + toast. It is
+   *  named by its `hash`, so an outdated list can never hit another document:
+   *  one that is already gone gives a 404. `/api/v1/remove` returns HTTP 200
+   *  for both `removed` (full success) and `partial` (local files gone,
+   *  PageIndex cleanup failed), so success is claimed ONLY on `removed`. */
   const onDeleteDocument = useCallback(
-    async (identifier: string) => {
+    async ({ hash, name }: WikiDocument) => {
       try {
-        const res = await removeDocument(id, identifier)
+        const res = await removeDocument(id, hash)
         if (res.status === 'partial') {
           // HTTP 200, but PageIndex cleanup failed: local wiki files were removed
           // while the remote index was not. Warn (not success) and say why.
           const reason = res.pageindex_error || res.message || ''
           toast.warning(
-            t('kb:docs.delete.partial', { name: res.name || identifier }) +
+            t('kb:docs.delete.partial', { name }) +
               (reason ? t('kb:docs.delete.reasonSuffix', { reason }) : ''),
           )
         } else {
-          toast.success(t('kb:docs.delete.success', { name: res.name || identifier }))
+          toast.success(t('kb:docs.delete.success', { name }))
         }
         await refreshInventory()
       } catch (e) {
-        // A 409 multiple-match carries a structured detail `{ message, candidates }`
-        // (see client.ts `ApiError.detail`); show the message + candidate names so
-        // the user can pick a more specific identifier, instead of a raw JSON blob.
-        const detail =
-          e instanceof ApiError
-            ? (e.detail as { message?: string; candidates?: Array<{ name?: string; doc_name?: string }> } | undefined)
-            : undefined
-        const candidates = detail?.candidates
-        if (candidates && candidates.length > 0) {
-          const names = candidates.map((c) => c.name || c.doc_name || '?').join(', ')
-          toast.error(t('kb:docs.delete.multiple', { message: detail?.message || errMsg(e), names }))
+        if (e instanceof ApiError && e.status === 404) {
+          toast.error(t('kb:docs.delete.gone', { name }))
+          await refreshInventory()
         } else {
           toast.error(t('kb:docs.delete.error', { error: errMsg(e) }))
         }
@@ -1082,13 +1071,13 @@ function DocumentsPane({
   onDragActiveChange: (active: boolean) => void
   onUpload: (files: File[]) => void
   onRefresh: () => void
-  onDelete: (identifier: string) => Promise<void>
+  onDelete: (doc: WikiDocument) => Promise<void>
 }) {
   const { t } = useTranslation(['kb', 'common'])
-  // Inline delete confirm: `confirmName` is the row awaiting confirmation;
-  // `deletingName` is the row whose remove request is in flight.
-  const [confirmName, setConfirmName] = useState<string | null>(null)
-  const [deletingName, setDeletingName] = useState<string | null>(null)
+  // Inline delete confirm: `confirmHash` is the row awaiting confirmation;
+  // `deletingHash` is the row whose remove request is in flight.
+  const [confirmHash, setConfirmHash] = useState<string | null>(null)
+  const [deletingHash, setDeletingHash] = useState<string | null>(null)
   // Document reader drawer. State lives HERE (not in the drawer, which unmounts
   // on close via Radix) so the per-hash cache and memoized body survive
   // open/close and re-opening is instant without re-parsing Markdown.
@@ -1147,13 +1136,13 @@ function DocumentsPane({
   )
   const readerEmpty = docSource != null && docSource.content.trim().length === 0
 
-  const handleDelete = async (name: string) => {
-    setDeletingName(name)
+  const handleDelete = async (doc: WikiDocument) => {
+    setDeletingHash(doc.hash)
     try {
-      await onDelete(name)
+      await onDelete(doc)
     } finally {
-      setDeletingName(null)
-      setConfirmName(null)
+      setDeletingHash(null)
+      setConfirmHash(null)
     }
   }
   return (
@@ -1297,21 +1286,21 @@ function DocumentsPane({
                     {d.hash.slice(0, 8)}
                   </span>
                 )}
-                {d.name &&
-                  (confirmName === d.name ? (
+                {d.hash &&
+                  (confirmHash === d.hash ? (
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11.5px] text-muted-foreground">{t('kb:docs.delete.prompt')}</span>
                       <button
-                        onClick={() => handleDelete(d.name)}
-                        disabled={deletingName === d.name}
+                        onClick={() => handleDelete(d)}
+                        disabled={deletingHash === d.hash}
                         className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[12px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors disabled:opacity-60"
                       >
-                        {deletingName === d.name && <Loader2 className="w-3 h-3 animate-spin" />}
+                        {deletingHash === d.hash && <Loader2 className="w-3 h-3 animate-spin" />}
                         {t('kb:docs.delete.confirm')}
                       </button>
                       <button
-                        onClick={() => setConfirmName(null)}
-                        disabled={deletingName === d.name}
+                        onClick={() => setConfirmHash(null)}
+                        disabled={deletingHash === d.hash}
                         className="inline-flex items-center h-7 px-2 rounded-lg text-[12px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors disabled:opacity-60"
                       >
                         {t('kb:docs.delete.cancel')}
@@ -1319,7 +1308,7 @@ function DocumentsPane({
                     </div>
                   ) : (
                     <button
-                      onClick={() => setConfirmName(d.name)}
+                      onClick={() => setConfirmHash(d.hash)}
                       title={t('kb:docs.delete.action')}
                       aria-label={t('kb:docs.delete.action')}
                       className="grid h-7 w-7 place-items-center rounded-lg text-muted-foreground hover:bg-red-50 dark:hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 transition-colors"

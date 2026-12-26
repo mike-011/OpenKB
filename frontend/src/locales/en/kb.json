@@ -75,7 +75,7 @@
       "error": "Delete failed: {{error}}",
       "partial": "Deleted local files, but remote index cleanup failed: {{name}}",
       "reasonSuffix": " ({{reason}})",
-      "multiple": "Delete failed: {{message}} (candidates: {{names}})"
+      "gone": "{{name}} was already deleted"
     }
   },
   "pageOps": {
