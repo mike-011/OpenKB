@@ -84,7 +84,7 @@ _RELATIVE_RE = re.compile(
     r"\s*\)"
 )
 
-# In HTML only files with these suffixes are copied.
+# Only files with these suffixes are copied.
 _PICTURE_SUFFIXES = frozenset(
     {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".ico"}
 )
@@ -386,8 +386,6 @@ def copy_relative_images(
     source_dir: Path,
     doc_name: str,
     images_dir: Path,
-    *,
-    pictures_only: bool = False,
 ) -> str:
     """Copy locally-referenced images into the KB images directory and rewrite links.
 
@@ -397,8 +395,7 @@ def copy_relative_images(
     - Replace link with ``![alt](images/{doc_name}/{filename})``, keeping the title
     - Unusable link (missing, a folder, outside ``source_dir``): log a warning
       and leave the original text unchanged.
-
-    With ``pictures_only``, files without a picture suffix are left as well.
+    - Files without a picture suffix are not copied, and their links are left.
     """
     # Track the destination chosen for each already-copied source so the same
     # image referenced twice isn't duplicated, plus the set of taken names so
@@ -414,7 +411,7 @@ def copy_relative_images(
         if target.startswith(("http://", "https://", "data:")):
             return match[0]
         src = _find_linked_file(target, source_dir)
-        if src is None or (pictures_only and src.suffix.lower() not in _PICTURE_SUFFIXES):
+        if src is None or src.suffix.lower() not in _PICTURE_SUFFIXES:
             return match[0]
 
         filename = assigned.get(src)

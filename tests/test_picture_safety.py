@@ -41,3 +41,15 @@ def test_picture_type_from_the_document_does_not_become_a_suffix(tmp_path, caplo
     slash = f"![a](data:image/x/../../q;base64,{B64})"
     assert extract_base64_images(slash, "doc", images) == slash
     assert [p.name for p in images.iterdir()] == ["img_001.png"]
+
+
+@pytest.mark.parametrize("name", [".env", "notes.txt", "link.png"])
+def test_picture_link_copies_only_picture_files(tmp_path, name):
+    (tmp_path / ".env").write_text("KEY=1", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("private", encoding="utf-8")
+    (tmp_path / "link.png").symlink_to(tmp_path / ".env")
+    (tmp_path / "pic.PNG").write_bytes(PNG)
+    out = tmp_path / "out"
+    result = copy_relative_images(f"![x]({name}) ![p](pic.PNG)", tmp_path, "doc", out)
+    assert result == f"![x]({name}) ![p](images/doc/pic.PNG)"
+    assert [p.name for p in out.iterdir()] == ["pic.PNG"]
