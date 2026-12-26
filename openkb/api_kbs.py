@@ -25,12 +25,10 @@ def _kb_list_item(kb_dir: Path, name: str) -> dict[str, Any]:
     and ``last_compile`` from the newest ``wiki/summaries/*.md`` mtime.
     """
     hashes_file = kb_dir / ".openkb" / "hashes.json"
-    doc_count = 0
-    if hashes_file.exists():
-        try:
-            doc_count = len(json.loads(hashes_file.read_text(encoding="utf-8")))
-        except (ValueError, OSError):
-            doc_count = 0
+    try:
+        doc_count = len(json.loads(hashes_file.read_text(encoding="utf-8")))
+    except (ValueError, OSError):  # absent, corrupt or no permission
+        doc_count = 0
     last_compile = None
     summaries_dir = kb_dir / "wiki" / "summaries"
     if summaries_dir.is_dir():
