@@ -7,7 +7,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import litellm
 from agents import set_tracing_disabled
@@ -33,6 +33,7 @@ from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
 from openkb.api_documents_router import documents_router
+from openkb.api_errors import relative_path, server_error
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
@@ -98,6 +99,7 @@ from openkb.api_models import (
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind
+from openkb.api_stream import event_stream
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -240,10 +242,7 @@ def create_app() -> FastAPI:
                 detail=str(exc),
             ) from exc
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Init failed: {exc}",
-            ) from exc
+            raise server_error("Init", exc) from exc
 
         return InitResponse(kb=kb_name, **result)
 
@@ -251,6 +250,7 @@ def create_app() -> FastAPI:
     async def add_endpoint(
         kb: str = Form(...),
         stream: str = Form("true"),
+        on_conflict: Literal["keep_both", "replace"] = Form("keep_both"),
         files: list[UploadFile] = File(default=[]),
         _: None = Depends(require_bearer_token),
     ) -> Any:
@@ -261,17 +261,15 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No files uploaded.",
             )
-        # Reserve unique raw paths under the lock so concurrent same-name
-        # uploads cannot race on _unique_raw_path and overwrite each other,
-        # then stream the bodies outside it so a large or slow upload does not
-        # block other same-KB mutations (lint/recompile/other adds).
+        # Reserve paths under the lock so concurrent same-name uploads cannot
+        # overwrite each other, then stream the bodies outside it so a large or
+        # slow upload does not block other same-KB mutations.
         async with _kb_mutation_lock(kb):
-            reserved = _reserve_add_uploads(resolved_kb_dir, files)
-        saved_uploads = await _write_add_uploads(reserved, files)
+            reserved = _reserve_add_uploads(resolved_kb_dir, files, on_conflict)
+        saved_uploads = await _write_add_uploads(reserved, files, resolved_kb_dir)
         if _parse_stream_form(stream):
-            return StreamingResponse(
-                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
             )
         return await _run_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
 
@@ -288,9 +286,8 @@ def create_app() -> FastAPI:
         run_config = build_run_config_from_bundle(model, bundle)
 
         if request.stream:
-            return StreamingResponse(
-                _stream_query(request, kb_dir, model, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_query(request, kb_dir, model, fastapi_request, bundle=bundle)
             )
 
         try:
@@ -307,13 +304,10 @@ def create_app() -> FastAPI:
                 _save_query_answer(kb_dir, request.question, answer) if request.save else None
             )
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Query failed: {exc}",
-            ) from exc
+            raise server_error("Query", exc) from exc
         return QueryResponse(
             answer=answer,
-            saved_path=str(saved_path) if saved_path else None,
+            saved_path=relative_path(saved_path, kb_dir),
         )
 
     @app.post("/api/v1/chat", response_model=ChatResponse)
@@ -329,9 +323,8 @@ def create_app() -> FastAPI:
         config = resolve_effective_config(kb_dir)[0]
 
         if request.stream:
-            return StreamingResponse(
-                _stream_chat(request, kb_dir, session, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_chat(request, kb_dir, session, fastapi_request, bundle=bundle)
             )
 
         try:
@@ -344,10 +337,7 @@ def create_app() -> FastAPI:
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Chat failed: {exc}",
-            ) from exc
+            raise server_error("Chat", exc) from exc
         return ChatResponse(
             session_id=session.id,
             answer=answer,
@@ -363,10 +353,7 @@ def create_app() -> FastAPI:
         try:
             sessions = list_sessions(kb_dir)
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"List sessions failed: {exc}",
-            ) from exc
+            raise server_error("List sessions", exc) from exc
         return ChatSessionListResponse(kb=request.kb, sessions=sessions)
 
     @app.post("/api/v1/chat/sessions/load", response_model=ChatSessionLoadResponse)
@@ -383,10 +370,7 @@ def create_app() -> FastAPI:
                 detail=f"Chat session not found: {request.session_id}",
             ) from exc
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Load session failed: {exc}",
-            ) from exc
+            raise server_error("Load session", exc) from exc
         return ChatSessionLoadResponse(
             session_id=session.id,
             title=session.title,
@@ -405,10 +389,7 @@ def create_app() -> FastAPI:
         try:
             deleted = delete_session(kb_dir, request.session_id)
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Delete session failed: {exc}",
-            ) from exc
+            raise server_error("Delete session", exc) from exc
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -425,10 +406,7 @@ def create_app() -> FastAPI:
         try:
             return ListResponse(**get_kb_list(kb_dir))
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"List failed: {exc}",
-            ) from exc
+            raise server_error("List", exc) from exc
 
     @app.post("/api/v1/status", response_model=StatusResponse)
     async def status_endpoint(
@@ -439,10 +417,7 @@ def create_app() -> FastAPI:
         try:
             return StatusResponse(**get_kb_status(kb_dir))
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Status failed: {exc}",
-            ) from exc
+            raise server_error("Status", exc) from exc
 
     @app.post("/api/v1/lint", response_model=LintResponse)
     async def lint_endpoint(
@@ -459,10 +434,7 @@ def create_app() -> FastAPI:
                     return LintResponse(**await run_lint_report(kb_dir, fix=True, bundle=bundle))
             return LintResponse(**await run_lint_report(kb_dir, fix=False, bundle=bundle))
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Lint failed: {exc}",
-            ) from exc
+            raise server_error("Lint", exc) from exc
 
     @app.post("/api/v1/remove", response_model=RemoveResponse)
     async def remove_endpoint(
@@ -471,10 +443,7 @@ def create_app() -> FastAPI:
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
         if request.stream:
-            return StreamingResponse(
-                _stream_remove(request, kb_dir),
-                media_type="text/event-stream",
-            )
+            return event_stream(_stream_remove(request, kb_dir))
         result = await run_in_threadpool(
             run_remove_for_api,
             kb_dir,
@@ -508,9 +477,8 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_recompile(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_recompile(request, kb_dir, lock, fastapi_request, bundle=bundle)
             )
         # Aggregate the async generator into a single JSON response. Terminal
         # errors map to HTTP codes; the final event carries the aggregate.
@@ -563,10 +531,7 @@ def create_app() -> FastAPI:
         try:
             registry.start(request.kb, kb_dir, debounce=request.debounce)
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Watch start failed: {exc}",
-            ) from exc
+            raise server_error("Watch start", exc) from exc
         return WatchStatusResponse(**registry.status(request.kb))
 
     @app.post("/api/v1/watch/stop", response_model=WatchStatusResponse)
@@ -580,9 +545,8 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No active watcher for KB: {request.kb}",
             )
-        # Return the real post-stop status. If the worker was mid-compile and
-        # entered draining mode, status() reports active=True; otherwise it
-        # reports active=False after the watcher has been removed.
+        # active=False in both cases: the watcher is gone, or its worker still
+        # finishes a document but new files are no longer noticed.
         return WatchStatusResponse(**registry.status(request.kb))
 
     @app.post("/api/v1/watch/status", response_model=WatchStatusResponse)
@@ -602,9 +566,8 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         _resolve_kb(kb)
-        return StreamingResponse(
-            _stream_watch_events(registry, kb, max_events, timeout_seconds, request),
-            media_type="text/event-stream",
+        return event_stream(
+            _stream_watch_events(registry, kb, max_events, timeout_seconds, request)
         )
 
     @app.post("/api/v1/deck", response_model=DeckResponse)
@@ -617,10 +580,7 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_deck(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
-            )
+            return event_stream(_stream_deck(request, kb_dir, lock, fastapi_request, bundle=bundle))
         error_code: int | None = None
         error_message: str | None = None
         result: dict = {}
@@ -685,9 +645,8 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_skill(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_skill(request, kb_dir, lock, fastapi_request, bundle=bundle)
             )
         error_code: int | None = None
         error_message: str | None = None
