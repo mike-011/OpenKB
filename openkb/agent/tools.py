@@ -79,6 +79,11 @@ def read_wiki_files(paths: list[str], wiki_root: str) -> str:
     return "\n\n".join(parts)
 
 
+# No document is longer. The model picks the ranges, and one typo such as
+# "1-99999999999" would otherwise be written out number by number.
+_MAX_PAGE = 100_000
+
+
 def parse_pages(pages: str) -> list[int]:
     """Parse a page specification string into a sorted, deduplicated list of page numbers.
 
@@ -87,6 +92,7 @@ def parse_pages(pages: str) -> list[int]:
 
     Returns:
         Sorted list of positive page numbers, e.g. ``[3, 4, 5, 7, 10, 11, 12]``.
+        Ranges are cut off at ``_MAX_PAGE``.
     """
     result: set[int] = set()
     for part in pages.split(","):
@@ -102,7 +108,7 @@ def parse_pages(pages: str) -> list[int]:
             with contextlib.suppress(ValueError):
                 if len(segments) == 2:
                     start, end = int(segments[0]), int(segments[1])
-                    result.update(range(start, end + 1))
+                    result.update(range(max(start, 1), min(end, _MAX_PAGE) + 1))
                 elif len(segments) == 3 and segments[0] == "":
                     # e.g. "-1" split gives ['', '1']
                     result.add(-int(segments[1]))
