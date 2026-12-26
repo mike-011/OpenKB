@@ -563,7 +563,7 @@ def test_cli_remove_unknown_identifier(kb_dir):
     _seed_two_doc_kb(kb_dir)
     result = _invoke(kb_dir, ["remove", "no-such-doc", "--yes"])
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "No document matching" in result.output
     # Nothing modified
     assert (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
@@ -574,7 +574,7 @@ def test_cli_remove_ambiguous_identifier(kb_dir):
     # "h_" substring matches both doc_names; should refuse to act.
     result = _invoke(kb_dir, ["remove", "h_", "--yes"])
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "matches multiple" in result.output
     assert (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
     assert (kb_dir / "wiki" / "summaries" / "llm-h_l.md").exists()
@@ -1190,9 +1190,9 @@ def test_cli_remove_pageindex_failure_preserves_registry_for_retry(kb_dir):
     ):
         result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
 
-    # Command exits cleanly with a WARN — not an error code — because the
-    # user has a clear path forward (re-run).
-    assert result.exit_code == 0, result.output
+    # A WARN with a clear path forward (re-run), and an error code, because
+    # the document is still registered (#571).
+    assert result.exit_code == 1, result.output
     assert "[WARN]" in result.output
     assert "re-run" in result.output
 
@@ -1221,7 +1221,7 @@ def test_cli_remove_retry_after_pageindex_failure_completes(kb_dir):
         patch("openkb.cli._setup_llm_key"),
     ):
         first = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
-    assert first.exit_code == 0
+    assert first.exit_code == 1
     assert "[WARN]" in first.output
     # Registry entry survived for retry.
     assert "h_paper" in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
