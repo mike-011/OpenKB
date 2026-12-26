@@ -15,6 +15,8 @@ import { wikiLinkTarget, wikiPicturePath } from '@/lib/wikiPath'
  *  that: collapse ALL whitespace/control chars, then only permit an explicit
  *  `scheme:` when it is http(s). The caller also trims the raw URL for the href. */
 const isSafeUrl = (u: string) => {
+  // Matching control characters is the point of this expression.
+  // eslint-disable-next-line no-control-regex
   const s = u.replace(/[\u0000-\u0020\u007f-\u009f]/g, '')
   const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(s)
   return scheme ? /^https?:/i.test(scheme[0]) : true
@@ -373,9 +375,16 @@ function MermaidBlock({ code }: { code: string }) {
   const [error, setError] = useState(false)
   const id = 'mmd-' + useId().replace(/[^a-zA-Z0-9]/g, '')
 
+  // A new diagram or theme is tried again: draw the box for it, not the error.
+  const drawing = `${resolved}\n${code}`
+  const [tried, setTried] = useState(drawing)
+  if (tried !== drawing) {
+    setTried(drawing)
+    setError(false)
+  }
+
   useEffect(() => {
     let cancelled = false
-    setError(false)
     import('mermaid')
       .then(async ({ default: mermaid }) => {
         mermaid.initialize({

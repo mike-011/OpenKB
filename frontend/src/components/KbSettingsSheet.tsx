@@ -352,7 +352,11 @@ function OverrideRow({
   const { t } = useTranslation(['kbSettings', 'common'])
   const overridden = source === 'kb'
   const [draft, setDraft] = useState(effective)
-  useEffect(() => setDraft(effective), [effective])
+  const [draftOf, setDraftOf] = useState(effective)
+  if (draftOf !== effective) {
+    setDraftOf(effective)
+    setDraft(effective)
+  }
 
   // The language row shows names, never raw codes (helpers show names — design
   // contract): both the inherited badge and the override picker map the stored

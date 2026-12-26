@@ -135,9 +135,25 @@ export async function fetchAsBlobUrl(path: string): Promise<string> {
   return URL.createObjectURL(blob)
 }
 
+/** Payload of an event: the server's JSON, not checked here. The listed fields
+ *  are the ones a reader takes without a check of its own. */
+export interface SseData {
+  [field: string]: unknown
+  doc_name?: string
+  name?: string
+  type?: string
+  status?: string
+  elapsed?: number
+  message?: string
+  total?: number
+  recompiled?: number
+  skipped?: number
+  session_id?: string
+}
+
 export interface SseEvent {
   event: string
-  data: any
+  data: SseData
 }
 
 /**

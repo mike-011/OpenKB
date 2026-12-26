@@ -53,13 +53,15 @@ function ConnectionDialog({
   const [submitting, setSubmitting] = useState(false)
 
   // Prefill from the stored connection each time the dialog opens.
-  useEffect(() => {
+  const [wasOpen, setWasOpen] = useState(false)
+  if (open !== wasOpen) {
+    setWasOpen(open)
     if (open) {
       setBase(getApiBase())
       setToken(getToken())
       setSubmitting(false)
     }
-  }, [open])
+  }
 
   const submit = () => {
     setSubmitting(true)
