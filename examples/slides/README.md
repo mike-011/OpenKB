@@ -108,3 +108,7 @@ od:
 [`attention-intro.html`](attention-intro.html) satisfies it with 9 slides spanning
 `cover · thesis · quote · compare · data · closing` — which is what stops it from
 collapsing into a wall of identical bullet slides.
+
+A skill for `--skill` must have exactly this `output_path_template`; another one is refused
+before the model is called. The result of `--critique` is checked too: when the critic fails
+or makes the deck worse, the deck stays as it was and a warning says so.
