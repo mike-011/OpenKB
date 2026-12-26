@@ -868,16 +868,23 @@ def build_chat_session_agent(
 ) -> Any:
     """Build the write- and skill-capable agent for one chat session (REST ``/chat``).
 
-    Thin wrapper that resolves language from the session/config and delegates
-    to ``build_chat_agent`` with the session's model. Kept in chat.py (not
-    query.py) so the query module's ``build_chat_agent`` signature stays
-    unchanged for the CLI; the API uses this session-aware variant instead.
+    Thin wrapper that resolves language and ``generation:`` from the
+    session/config and delegates to ``build_chat_agent`` with the session's
+    model. Kept in chat.py (not query.py) so the query module's
+    ``build_chat_agent`` signature stays unchanged for the CLI; the API uses
+    this session-aware variant instead.
     """
     from openkb.config import resolve_effective_config
 
     config = resolve_effective_config(kb_dir)[0]
     language = session.language or config.get("language", "en")
-    return build_chat_agent(kb_dir, session.model, language=language, bundle=bundle)
+    return build_chat_agent(
+        kb_dir,
+        session.model,
+        language=language,
+        bundle=bundle,
+        generation_params=config.get("generation") or None,
+    )
 
 
 async def iter_chat_turn_events(

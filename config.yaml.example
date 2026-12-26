@@ -18,10 +18,9 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #           parallel_tool_calls is sent at all (any value). See #175.
 # parallel_tool_calls: null
 
-# Optional: sampling parameters sent with the request body of `openkb query`,
-# `openkb chat` and the non-streaming REST /query. Not applied to compilation,
-# lint, skills, REST /chat or streaming REST requests. Use names your provider
-# accepts.
+# Optional: sampling parameters sent with the request body of questions and chat,
+# in the terminal, the web interface and the REST API. Not applied to
+# compilation, lint, skills or decks. Use names your provider accepts.
 # generation:
 #   temperature: 0.2
 #   top_p: 0.9

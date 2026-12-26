@@ -415,7 +415,13 @@ async def _stream_query(
     try:
         config = resolve_effective_config(kb_dir)[0]
         language = config.get("language", "en")
-        agent = build_query_agent(str(kb_dir / "wiki"), model, language=language, bundle=bundle)
+        agent = build_query_agent(
+            str(kb_dir / "wiki"),
+            model,
+            language=language,
+            bundle=bundle,
+            generation_params=config.get("generation") or None,
+        )
         final_answer = ""
         async for event in iter_agent_response_events(
             agent, request.question, run_config=run_config, config=config
