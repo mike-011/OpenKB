@@ -340,7 +340,11 @@ hold no server path, key or answer of a provider. The details are in the server
 log. The other statuses have no `reason_code`.
 
 Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
-skill) are relative to the knowledge base. An error of the server answers with a
+skill, `raw_dir` and the `path` of a watch event) are relative to the knowledge
+base. A refused request (`400`) says which value is wrong, or gives the same
+fixed text; it names no server path. The exceptions are the list of knowledge
+bases (`path`), the settings (`kb_root`) and the answer to a delete of a
+knowledge base (`path`): they hold full paths. An error of the server answers with a
 fixed text such as `Query failed: see server logs`, or one of the reasons above;
 the full error is in the server log only.
 

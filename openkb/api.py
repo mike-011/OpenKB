@@ -33,7 +33,7 @@ from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
 from openkb.api_documents_router import documents_router
-from openkb.api_errors import relative_path, server_error
+from openkb.api_errors import init_refusal, relative_path, server_error
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
@@ -239,7 +239,7 @@ def create_app() -> FastAPI:
         except (ValueError, FileExistsError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
+                detail=init_refusal(exc, request.kb),
             ) from exc
         except Exception as exc:
             raise server_error("Init", exc) from exc

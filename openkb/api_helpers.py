@@ -23,7 +23,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.api_detached import detached_stream
-from openkb.api_errors import error_text, relative_path, server_error
+from openkb.api_errors import error_text, refusal_text, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -57,6 +57,7 @@ from openkb.config import (
     register_kb_alias,
     resolve_effective_config,
     resolve_kb_alias,
+    validate_kb_name,
 )
 from openkb.log import append_log
 from openkb.watch_service import WatchRegistry
@@ -129,10 +130,8 @@ def _resolve_kb(value: str) -> Path:
     try:
         kb_dir = resolve_kb_alias(value)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+        detail = refusal_text("Knowledge base lookup", exc, lambda: validate_kb_name(value))
+        raise HTTPException(status_code=400, detail=detail) from exc
     if not _is_kb_dir(kb_dir):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
