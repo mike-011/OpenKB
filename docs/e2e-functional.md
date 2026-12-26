@@ -133,6 +133,11 @@ The Playwright `webServer` boots the packaged REST app
 (`python3 -m uvicorn openkb.api:create_app --factory`), so `python3` must see
 the installed `openkb[web,api]`.
 
+The server of the tests uses port 8123. `E2E_PORT` picks another one, so that
+two runs on one machine do not collide: `E2E_PORT=8124 npx playwright test`.
+
+CI also runs `npm run lint` (job `web`).
+
 ## Proof the suite bites (sabotage runs)
 
 Each break of app code below turns the listed tests RED (run against a

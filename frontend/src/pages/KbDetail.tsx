@@ -921,9 +921,7 @@ function DocumentReaderDrawer({
   const open = doc !== null
   // Keep the last doc visible during the exit animation (doc is null once closed).
   const [shown, setShown] = useState<WikiDocument | null>(doc)
-  useEffect(() => {
-    if (doc) setShown(doc)
-  }, [doc])
+  if (doc && doc !== shown) setShown(doc)
   // Reset scroll to top when switching documents.
   useEffect(() => {
     if (doc) scrollRef.current?.scrollTo(0, 0)
