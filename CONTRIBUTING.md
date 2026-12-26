@@ -20,7 +20,7 @@ The merge result is checked once more after the merge: every squash commit on `d
 
 There is exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server.
 
-And the main rule: **only the repository owner merges**. Green checks are not permission, only a precondition. An agent or an outside contributor prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
+And the main rule: **who merges depends on the class of the change** ([golden principles](docs/golden-principles.md#autonomy-classes)). Tests, documentation, CI infrastructure and UI fixes against the design contract may be merged by their author once the conditions of that class are met. Everything else waits for the repository owner: there, green checks are not permission, only a precondition. An outside contributor always prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
 
 # Change discipline
 
@@ -55,6 +55,8 @@ Everything installs with one command: `uv sync --extra dev --extra api --python 
 
 Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
 
+Mutation testing runs weekly on `dev` (`.github/workflows/mutation.yml`) and only reports: a surviving mutant is a line that no test would miss. Locally: `uv sync --extra dev --extra api --extra mutation`, then `mutmut run "openkb.locks*"` for one module and `mutmut browse` for the results. A full run takes over an hour.
+
 The browser end-to-end tests live in `frontend` and run through Playwright. They are the slowest, so locally they are run on purpose, and the full set is left to CI.
 
 # Dependency updates
@@ -64,6 +66,14 @@ The frontend pins every npm dependency to an exact version in `frontend/package.
 Upstream stopped moving in July 2026, so dependency fixes no longer arrive on their own. Dependabot fills that gap. Everything it opens targets `dev`, never `main`: work lands on `dev`, and only a release pull request promotes it.
 
 The configuration is `.github/dependabot.yml` and it is commented line by line — each block says why it looks the way it does. If you change a group there, change this section too, otherwise the two drift apart.
+
+Dependabot reads that file from `main`, the default branch: a change to it has no effect until it is there, so it goes into `main` and, as with a hotfix, into `dev` as the same change.
+
+Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
+
+- `boto3` and `botocore` have their own group and arrive together.
+- `litellm` is excluded from the Python group and arrives alone. It stays at 1.100.5 until `pageindex` stops calling `litellm.get_api_key` (#460); its red pull request is the reminder.
+- `pageindex`, `openai-agents`, and `fastapi` with `starlette` are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
 
 Three kinds of pull request arrive, and they are handled differently.
 
