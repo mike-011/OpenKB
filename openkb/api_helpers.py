@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import os
 import time
@@ -24,7 +23,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.api_detached import detached_stream
-from openkb.api_errors import error_text, relative_path, server_error
+from openkb.api_errors import error_text, refusal_text, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -54,11 +53,14 @@ from openkb.cli import (
 )
 from openkb.config import (
     DEFAULT_CONFIG,
+    _is_kb_dir,
     register_kb_alias,
     resolve_effective_config,
     resolve_kb_alias,
+    validate_kb_name,
 )
 from openkb.log import append_log
+from openkb.own_thread import in_own_thread
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -116,7 +118,9 @@ def require_bearer_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer token required.",
         )
-    if not hmac.compare_digest(credentials.credentials, expected):
+    from openkb.api_security import token_matches
+
+    if not token_matches(credentials.credentials, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid bearer token.",
@@ -127,21 +131,14 @@ def _resolve_kb(value: str) -> Path:
     try:
         kb_dir = resolve_kb_alias(value)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+        detail = refusal_text("Knowledge base lookup", exc, lambda: validate_kb_name(value))
+        raise HTTPException(status_code=400, detail=detail) from exc
     if not _is_kb_dir(kb_dir):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Not a knowledge base: {value}",
         )
     return kb_dir
-
-
-def _is_kb_dir(kb_dir: Path) -> bool:
-    """A directory counts as a KB when it has both ``.openkb`` and ``wiki``."""
-    return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
 
 
 def _init_kb_for_api(
@@ -159,6 +156,14 @@ def _init_kb_for_api(
     ``threading.local`` so ``kb_ingest_lock``'s reentrancy bookkeeping is
     correct, and avoids blocking the event loop.
     """
+    # Each value becomes one line of ``.env``; a line break would add more lines.
+    for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
+        if value is not None and "".join(value.splitlines()) != value:
+            raise ValueError(f"{name} must not contain newline characters")
+    if model is not None:  # the rule of the settings; its error is a ValueError
+        from openkb.api_models import _KbConfigWritable
+
+        model = _KbConfigWritable(model=model).model
     result = initialize_kb(
         kb_dir,
         model=model,
@@ -183,6 +188,8 @@ def _parse_stream_form(value: str | bool | None) -> bool:
 
 def _safe_upload_name(filename: str | None) -> str:
     name = Path(filename or "").name
+    if "\0" in name:
+        raise HTTPException(status_code=400, detail="A file name must not contain a zero byte.")
     if not name:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -390,7 +397,7 @@ async def _add_saved_file(
     if item.status == "skipped":
         # A running watch may have added this very file first (#574): then it is
         # the original of the document, not a spare copy.
-        if _is_registered_raw_artifact(saved_path, kb_dir):
+        if await run_in_threadpool(_is_registered_raw_artifact, saved_path, kb_dir):
             item.saved_path = str(saved_path)
         else:
             saved_path.unlink(missing_ok=True)
@@ -445,12 +452,10 @@ async def _stream_query(
                 # drops at the last moment must not lose the write. Only the
                 # client-facing SSE frame is skipped when disconnected.
                 final_answer = data["answer"]
-                saved_path = (
-                    _save_query_answer(kb_dir, request.question, final_answer)
-                    if request.save
-                    else None
-                )
                 append_log(kb_dir / "wiki", "query", request.question)
+                save = (_save_query_answer, kb_dir, request.question, final_answer)
+                # In a thread, which finishes even if the client leaves meanwhile.
+                saved_path = await run_in_threadpool(*save) if request.save else None
                 if await fastapi_request.is_disconnected():
                     break
                 yield _sse(
@@ -560,12 +565,12 @@ async def _stream_recompile(
     they happen, without waiting on an HTTP error.
     """
     yield _sse("start", {"endpoint": "recompile"})
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB recompiles are serialized before kb_ingest_lock (which uses
-    # threading.local and miscounts reentrancy on the event-loop thread).
+    # Hold the per-KB asyncio.Lock for the entire stream: the recompiles of
+    # one KB wait here, not each in a thread of its own.
     async with mutation_lock:
         try:
-            async for event in iter_recompile(
+            async for event in in_own_thread(
+                iter_recompile,
                 kb_dir,
                 request.doc_name,
                 all_docs=request.all_docs,
@@ -646,30 +651,6 @@ async def _iter_deck(
     }
 
 
-async def _stream_deck(
-    request: DeckRequest,
-    kb_dir: Path,
-    mutation_lock: asyncio.Lock,
-    fastapi_request: Request,
-    *,
-    bundle=None,
-) -> AsyncIterator[str]:
-    """SSE-formatted view of ``_iter_deck``, for the ``stream=true`` branch."""
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB deck generations are serialized (mirrors ``_stream_recompile``);
-    # ``_preflight_skill_new`` does not gate overwrite, so unlocked concurrent
-    # streams would race on the same ``output_dir`` bytes.
-    async with mutation_lock:
-        async for event in _iter_deck(request, kb_dir, bundle=bundle):
-            # Cooperative stop on client abort so the lock is released rather
-            # than held for the whole unwatched generation (see recompile).
-            if await fastapi_request.is_disconnected():
-                break
-            name = event.pop("event")
-            yield _sse(name, event)
-    yield _sse("done", {})
-
-
 async def _iter_skill(
     request: SkillRequest,
     kb_dir: Path,
@@ -708,30 +689,6 @@ async def _iter_skill(
     }
 
 
-async def _stream_skill(
-    request: SkillRequest,
-    kb_dir: Path,
-    mutation_lock: asyncio.Lock,
-    fastapi_request: Request,
-    *,
-    bundle=None,
-) -> AsyncIterator[str]:
-    """SSE-formatted view of ``_iter_skill``, for the ``stream=true`` branch."""
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB skill generations are serialized (mirrors ``_stream_recompile``);
-    # ``_preflight_skill_new`` does not gate overwrite, so unlocked concurrent
-    # streams would race on the same ``output_dir`` bytes.
-    async with mutation_lock:
-        async for event in _iter_skill(request, kb_dir, bundle=bundle):
-            # Cooperative stop on client abort so the lock is released rather
-            # than held for the whole unwatched generation (see recompile).
-            if await fastapi_request.is_disconnected():
-                break
-            name = event.pop("event")
-            yield _sse(name, event)
-    yield _sse("done", {})
-
-
 # Default cap for /watch/events SSE so abandoned clients do not poll forever.
 _WATCH_SSE_TIMEOUT = float(os.environ.get("OPENKB_WATCH_SSE_TIMEOUT", "300"))
 
@@ -750,7 +707,7 @@ async def _stream_watch_events(
     bounded clients and tests can drain without hanging). With both unset the
     stream is capped by a default timeout when none is given.
     """
-    state = registry.get(kb)
+    state = await run_in_threadpool(registry.get, kb)  # a start may hold its lock
     yield _sse("start", {"endpoint": "watch", "kb": kb, "active": state is not None})
     if state is None:
         yield _sse("error", {"message": f"No active watcher for KB: {kb}"})
