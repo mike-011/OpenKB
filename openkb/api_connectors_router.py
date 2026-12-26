@@ -49,6 +49,7 @@ class ConnectorAddRequest(BaseModel):
     region: str = ""
     bucket: str = ""
     prefix: str = ""
+    endpoint_url: str = ""
     folder: str = ""
     path: str = ""
 
@@ -119,6 +120,7 @@ def _add(kb_dir, request: ConnectorAddRequest) -> str:
         region=request.region,
         bucket=request.bucket,
         prefix=request.prefix,
+        endpoint_url=request.endpoint_url,
     )
     return upsert_binding(kb_dir, binding)
 

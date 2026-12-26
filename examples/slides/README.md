@@ -64,6 +64,22 @@ the built-in).
 
 ---
 
+## A deck stays inside its file
+
+A deck is written by a model that reads your documents, and a document can carry
+instructions for the model. So:
+
+- A run may write only `output/decks/<name>/index.html`. The critic may write
+  only the file it checks.
+- A deck must load nothing from the network: no web fonts, remote images,
+  `@import`, frames and so on. The check covers HTML, CSS and SVG, and reports a
+  deck that does. Links for the reader to click are fine.
+- Every new deck carries a content security policy that makes the browser refuse
+  network requests, also those of a script. It does not stop a script that sends
+  the reader to another page.
+
+---
+
 ## A grammar keeps decks from degrading
 
 Each deck skill declares a slide grammar that the output must satisfy. The

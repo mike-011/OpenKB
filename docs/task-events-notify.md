@@ -172,6 +172,13 @@ repository as well.
 notifications of any kind (including the idle warning); the run just records
 the current board.
 
+## Pacing (#419)
+
+Messages of one run are sent **3 seconds apart** (`SEND_PACE_SECONDS` in
+`scripts/task_events.py`), below Telegram's per-chat flood limit of about
+20 messages a minute in a group. A large batch therefore does not hit
+HTTP 429 in the first place; a dry run sends nothing and does not wait.
+
 ## Send retries (#204)
 
 One sender, `scripts/telegram_send.py`, serves both the task/board alerts
