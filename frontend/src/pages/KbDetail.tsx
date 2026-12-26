@@ -809,7 +809,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
           </div>
         </div>
       ) : pageReady ? (
-        <MarkdownView source={page.content} onWikiLink={onWikiLink} />
+        <MarkdownView source={page.content} path={page.path} onWikiLink={onWikiLink} />
       ) : (
         <div className="flex items-center gap-2 text-[13px] text-muted-foreground">
           <Loader2 className="w-3.5 h-3.5 animate-spin" />{t('common:loading')}

@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { useTheme } from '@/lib/theme'
+import { wikiLinkTarget } from '@/lib/wikiPath'
 
 /** Guard for [text](url) links: only render a real anchor for http(s) or
  *  scheme-less (relative) URLs. Anything with another scheme (javascript:,
@@ -17,25 +18,70 @@ const isSafeUrl = (u: string) => {
   return scheme ? /^https?:/i.test(scheme[0]) : true
 }
 
+/** A backslash before ASCII punctuation stands for that character. */
+const ESCAPED = /\\([!-/:-@[-`{-~])/g
+
+/** A link to a wiki page. Only clickable when a handler is wired — never imply
+ *  navigation that does nothing (the previous bug: cursor-pointer with no
+ *  onClick). */
+function wikiButton(
+  target: string,
+  label: React.ReactNode,
+  key: number,
+  onWikiLink?: (target: string) => void,
+) {
+  return onWikiLink ? (
+    <button
+      key={key}
+      type="button"
+      onClick={() => onWikiLink(target)}
+      className="text-accent-brand bg-accent-brand/10 rounded px-1 py-px cursor-pointer hover:bg-accent-brand/20 transition-colors"
+    >
+      {label}
+    </button>
+  ) : (
+    <span key={key} className="text-accent-brand bg-accent-brand/10 rounded px-1 py-px transition-colors">
+      {label}
+    </span>
+  )
+}
+
+/** Inline formula. On a KaTeX error it falls back to a code chip. */
+function mathSpan(tex: string, displayMode: boolean, key: number) {
+  let html = ''
+  try {
+    html = katex.renderToString(tex, { displayMode, throwOnError: false })
+  } catch {
+    html = ''
+  }
+  return html ? (
+    <span key={key} className="text-foreground" dangerouslySetInnerHTML={{ __html: html }} />
+  ) : (
+    <code key={key} className="font-mono2 text-[12px] bg-muted rounded px-1 py-px">{tex}</code>
+  )
+}
+
 /**
  * Minimal inline Markdown renderer. Tokens (in match-priority order):
- *   [[wikilink|alias]] · \( math \) · **bold** · ~~strike~~ · `code` ·
- *   [text](url) · *italic* / _italic_.
+ *   [[wikilink|alias]] · \( math \) · \* escape · $$ math $$ · $ math $ ·
+ *   **bold** · __bold__ · ~~strike~~ · `code` · [text](url) · *italic* / _italic_.
  * ORDER IS LOAD-BEARING inside the alternation: wikilink must precede the link
- * pattern (so `[[x]]` is not parsed as a link), and bold must precede italic
- * (so `**x**` is not parsed as `*`-italic-`*`). Alternatives use bounded `[^…]+`
- * classes or a single non-greedy `.+?` (bold/math) — no nested quantifiers — so
- * there is no catastrophic backtracking. The inner text of bold/italic/strike
- * and a link's LABEL are re-run through inline() so nested markup resolves; the
- * recursed slice is always strictly shorter, which bounds the recursion (the
- * wikilink target is NOT recursed). Single `*`/`_` obey a minimal left/right
- * flanking rule so intraword runs (`a_b_c`, `2*3*4`) stay literal.
+ * pattern (so `[[x]]` is not parsed as a link), bold must precede italic
+ * (so `**x**` is not parsed as `*`-italic-`*`), and `\(` must precede the
+ * escape (so it stays a formula). The repeated parts are disjoint character
+ * classes or a single non-greedy run — no nested quantifiers — so there is no
+ * catastrophic backtracking. The inner text of bold/italic/strike and a link's
+ * LABEL are re-run through inline() so nested markup resolves; the recursed
+ * slice is always strictly shorter, which bounds the recursion (the wikilink
+ * target is NOT recursed). `$`, `__` and single `*`/`_` obey a minimal
+ * left/right flanking rule so intraword runs (`a_b_c`, `2*3*4`) and amounts of
+ * money (`$5 and $10`) stay literal.
  */
-function inline(text: string, onWikiLink?: (target: string) => void): React.ReactNode[] {
+function inline(text: string, onWikiLink?: (target: string) => void, page?: string): React.ReactNode[] {
   const parts: React.ReactNode[] = []
   // Bold is non-greedy (`.+?`) so it tolerates an inner opposite-emphasis
-  // (`**a *b* c**`); italic keeps a bounded `[^*]+`/`[^_]+` class.
-  const re = /(\[\[[^\]]+\]\]|\\\([\s\S]+?\\\)|\*\*.+?\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\([^)]+\)|\*[^*]+\*|_[^_]+_)/g
+  // (`**a *b* c**`).
+  const re = /(\[\[[^\]]+\]\]|\\\([\s\S]+?\\\)|\\[!-/:-@[-`{-~]|\$\$(?:(?!\$\$).)+\$\$|(?<![\w$])\$(?![\s$])(?:\\.|[^$\\])*?(?<!\s)\$(?![\w$])|\*\*.+?\*\*|(?<!\w)__(?![\s_]).*?(?<![\s\\])__(?!\w)|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\([^)]+\)|\*(?:\\.|[^*\\])+\*|_(?:\\.|[^_\\])+_)/g
   let last = 0, m: RegExpExecArray | null, k = 0
   while ((m = re.exec(text))) {
     if (m.index > last) parts.push(text.slice(last, m.index))
@@ -49,59 +95,38 @@ function inline(text: string, onWikiLink?: (target: string) => void): React.Reac
       const pipe = inner.indexOf('|')
       const target = (pipe === -1 ? inner : inner.slice(0, pipe)).trim()
       const display = (pipe === -1 ? '' : inner.slice(pipe + 1)).trim() || target
-      // Only clickable when a handler is wired — never imply navigation that
-      // does nothing (the previous bug: cursor-pointer with no onClick).
-      parts.push(
-        onWikiLink ? (
-          <button
-            key={k++}
-            type="button"
-            onClick={() => onWikiLink(target)}
-            className="text-accent-brand bg-accent-brand/10 rounded px-1 py-px cursor-pointer hover:bg-accent-brand/20 transition-colors"
-          >
-            {display}
-          </button>
-        ) : (
-          <span key={k++} className="text-accent-brand bg-accent-brand/10 rounded px-1 py-px transition-colors">
-            {display}
-          </span>
-        ),
-      )
+      parts.push(wikiButton(target, display, k++, onWikiLink))
     } else if (tok.startsWith('\\(')) {
-      // Inline math \( … \) via KaTeX; on a KaTeX error fall back to a code chip.
-      const tex = tok.slice(2, -2)
-      let html = ''
-      try {
-        html = katex.renderToString(tex, { displayMode: false, throwOnError: false })
-      } catch {
-        html = ''
-      }
-      parts.push(
-        html ? (
-          <span key={k++} className="text-foreground" dangerouslySetInnerHTML={{ __html: html }} />
-        ) : (
-          <code key={k++} className="font-mono2 text-[12px] bg-muted rounded px-1 py-px">{tex}</code>
-        ),
-      )
-    } else if (tok.startsWith('**')) {
+      parts.push(mathSpan(tok.slice(2, -2), false, k++))
+    } else if (tok.startsWith('\\')) {
+      parts.push(tok.slice(1))
+    } else if (tok.startsWith('$$')) {
+      parts.push(mathSpan(tok.slice(2, -2), true, k++))
+    } else if (tok.startsWith('$')) {
+      parts.push(mathSpan(tok.slice(1, -1), false, k++))
+    } else if (tok.startsWith('**') || tok.startsWith('__')) {
       // Recurse so nested markup (e.g. `**[docs](url)**`) resolves. slice is strictly shorter.
-      parts.push(<strong key={k++} className="font-semibold text-foreground">{inline(tok.slice(2, -2), onWikiLink)}</strong>)
+      parts.push(<strong key={k++} className="font-semibold text-foreground">{inline(tok.slice(2, -2), onWikiLink, page)}</strong>)
     } else if (tok.startsWith('~~')) {
-      parts.push(<del key={k++} className="line-through">{inline(tok.slice(2, -2), onWikiLink)}</del>)
+      parts.push(<del key={k++} className="line-through">{inline(tok.slice(2, -2), onWikiLink, page)}</del>)
     } else if (tok.startsWith('`')) {
       parts.push(<code key={k++} className="font-mono2 text-[12px] bg-muted rounded px-1 py-px">{tok.slice(1, -1)}</code>)
     } else if (tok.startsWith('[')) {
       // Inline link [text](url). `[[…]]` was already consumed above, so any
-      // `[` reaching here is a genuine link. Only emit an anchor when the URL
-      // passes the scheme guard; otherwise render the raw token as literal text.
+      // `[` reaching here is a genuine link. A link to a page of the wiki opens
+      // that page. Otherwise only emit an anchor for an http(s) address;
+      // anything else is literal text.
       const lm = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok)
       const label = lm ? lm[1] : tok
       // Trim the captured URL BEFORE the guard so ` javascript:x` can't slip
       // past the scheme test (browsers trim & would run it). Same trimmed
       // value is used for href. The label is recursed so `[**x**](url)` works.
-      const url = lm ? lm[2].trim() : ''
-      parts.push(
-        lm && isSafeUrl(url) ? (
+      const url = lm ? lm[2].trim().replace(ESCAPED, '$1') : ''
+      const target = wikiLinkTarget(url, page)
+      if (target) {
+        parts.push(wikiButton(target, inline(label, onWikiLink, page), k++, onWikiLink))
+      } else if (lm && isSafeUrl(url) && /^(https?:)?\/\//i.test(url)) {
+        parts.push(
           <a
             key={k++}
             href={url}
@@ -109,12 +134,12 @@ function inline(text: string, onWikiLink?: (target: string) => void): React.Reac
             rel="noopener noreferrer"
             className="text-accent-brand hover:underline"
           >
-            {inline(label, onWikiLink)}
-          </a>
-        ) : (
-          <span key={k++}>{tok}</span>
-        ),
-      )
+            {inline(label, onWikiLink, page)}
+          </a>,
+        )
+      } else {
+        parts.push(<span key={k++}>{tok}</span>)
+      }
     } else {
       // *italic* / _italic_ (bold `**…**` was consumed above). Enforce a
       // minimal CommonMark-ish flanking rule so intraword runs stay literal:
@@ -135,7 +160,7 @@ function inline(text: string, onWikiLink?: (target: string) => void): React.Reac
         re.lastIndex = m.index + 1
         continue
       }
-      parts.push(<em key={k++} className="italic">{inline(innerEm, onWikiLink)}</em>)
+      parts.push(<em key={k++} className="italic">{inline(innerEm, onWikiLink, page)}</em>)
     }
     last = m.index + tok.length
   }
@@ -155,6 +180,63 @@ function CodeBox({ code, lang }: { code: string; lang?: string }) {
       </pre>
     </div>
   )
+}
+
+interface ListItem {
+  indent: number
+  ordered: boolean
+  /** Source number of an ordered item. */
+  num: number
+  text: string
+}
+
+const LIST_ITEM = /^([ \t]*)(?:[-*+]|(\d{1,9})[.)])[ \t]+(.*)$/
+
+/** Draw list items as nested lists. An item indented by two or more columns
+ *  than the one above belongs to it. A change between `ul` and `ol` on one level
+ *  starts a new list. An `ol` keeps the number it starts at. */
+function renderList(items: ListItem[], text: (s: string) => React.ReactNode): React.ReactNode[] {
+  const lists: React.ReactNode[] = []
+  let i = 0
+  while (i < items.length) {
+    const first = items[i]
+    const rows: React.ReactNode[] = []
+    while (i < items.length && items[i].ordered === first.ordered) {
+      const item = items[i]
+      let end = i + 1
+      while (end < items.length && items[end].indent >= item.indent + 2) end++
+      const children = renderList(items.slice(i + 1, end), text)
+      rows.push(
+        first.ordered ? (
+          <li key={i} className="pl-1 text-[14px] leading-relaxed text-muted-foreground marker:text-muted-foreground">
+            <span>{text(item.text)}</span>
+            {children}
+          </li>
+        ) : (
+          <li key={i} className="flex gap-2 text-[14px] leading-relaxed text-muted-foreground">
+            <span className="mt-[9px] w-1 h-1 rounded-full bg-muted-foreground shrink-0" />
+            <div className="min-w-0">
+              <span>{text(item.text)}</span>
+              {children}
+            </div>
+          </li>
+        ),
+      )
+      i = end
+    }
+    lists.push(
+      first.ordered ? (
+        <ol key={lists.length} start={first.num} className="my-2.5 space-y-1.5 pl-6 list-decimal">
+          {rows}
+        </ol>
+      ) : (
+        <ul key={lists.length} className="my-2.5 space-y-1.5 pl-1">
+          {rows}
+        </ul>
+      ),
+    )
+  }
+  return lists
 }
 
 /** Display (block) math via KaTeX. On a KaTeX error, falls back to the raw TeX
@@ -219,65 +301,46 @@ function MermaidBlock({ code }: { code: string }) {
 export default function MarkdownView({
   source,
   onWikiLink,
+  path,
 }: {
   source: string
+  /** Wiki path of the page shown, for links relative to its folder. */
+  path?: string
   /** Navigate to a `[[target]]` wikilink's page. Omit to render plain,
    *  non-interactive tokens (no `cursor-pointer` implying a dead click). */
   onWikiLink?: (target: string) => void
 }) {
   const lines = source.split('\n')
   const out: React.ReactNode[] = []
-  let list: string[] = []
-  let olist: string[] = []
-  // Source number of the first `<ol>` item, so a list starting at N≠1 keeps it.
-  let olistStart = 1
+  let list: ListItem[] = []
   let key = 0
+  const text = (s: string) => inline(s, onWikiLink, path)
 
-  const flushList = () => {
+  // Block boundary: any line that is not a list item closes the pending list.
+  const flushBlocks = () => {
     if (!list.length) return
-    out.push(
-      <ul key={key++} className="my-2.5 space-y-1.5 pl-1">
-        {list.map((li, i) => (
-          <li key={i} className="flex gap-2 text-[14px] leading-relaxed text-muted-foreground">
-            <span className="mt-[9px] w-1 h-1 rounded-full bg-muted-foreground shrink-0" />
-            <span>{inline(li, onWikiLink)}</span>
-          </li>
-        ))}
-      </ul>,
-    )
+    out.push(<React.Fragment key={key++}>{renderList(list, text)}</React.Fragment>)
     list = []
   }
-
-  const flushOList = () => {
-    if (!olist.length) return
-    out.push(
-      <ol key={key++} start={olistStart} className="my-2.5 space-y-1.5 pl-6 list-decimal">
-        {olist.map((li, i) => (
-          <li key={i} className="pl-1 text-[14px] leading-relaxed text-muted-foreground marker:text-muted-foreground">
-            <span>{inline(li, onWikiLink)}</span>
-          </li>
-        ))}
-      </ol>,
-    )
-    olist = []
-    olistStart = 1
-  }
-
-  // Block boundary: any non-list line closes BOTH pending lists.
-  const flushBlocks = () => { flushList(); flushOList() }
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trimEnd()
 
-    // Fenced code block: ``` or ```lang … ``` (accumulate until the closing fence)
-    const fence = /^```(\w*)\s*$/.exec(line.trim())
+    // Fenced code block: three or more ``` or ~~~, then any info string. It ends
+    // at a fence of the same character that is at least as long.
+    const fence = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line)
     if (fence) {
       flushBlocks()
-      const lang = fence[1]
+      const [, indent, mark, info] = fence
+      const lang = info.trim().split(/\s+/)[0]
+      const closing = new RegExp(`^${mark[0]}{${mark.length},}$`)
       const body: string[] = []
       i++
-      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
-        body.push(lines[i])
+      while (i < lines.length && !closing.test(lines[i].trim())) {
+        // A fence inside a list is indented; its body is indented as much.
+        let skip = 0
+        while (skip < indent.length && /[ \t]/.test(lines[i][skip] ?? '')) skip++
+        body.push(lines[i].slice(skip))
         i++
       }
       // i now sits on the closing fence (or past the end if unterminated).
@@ -304,8 +367,30 @@ export default function MarkdownView({
       continue
     }
 
-    // Horizontal rule / thematic break: ---, ***, or ___
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
+    // Display math $$ … $$, on one line or on lines of their own. Without a
+    // closing `$$` before the next blank line it is ordinary text.
+    const oneLineDollars = /^\$\$((?:(?!\$\$).)+)\$\$$/.exec(line.trim())
+    if (oneLineDollars) {
+      flushBlocks()
+      out.push(<MathBlock key={key++} tex={oneLineDollars[1].trim()} />)
+      continue
+    }
+    const dollars = /^\$\$((?:(?!\$\$).)*)$/.exec(line.trim())
+    if (dollars) {
+      let end = i + 1
+      while (end < lines.length && lines[end].trim() && !lines[end].includes('$$')) end++
+      const last = lines[end]?.trim() ?? ''
+      if (last.endsWith('$$')) {
+        flushBlocks()
+        const tex = [dollars[1], ...lines.slice(i + 1, end), last.slice(0, -2)]
+        out.push(<MathBlock key={key++} tex={tex.join('\n').trim()} />)
+        i = end
+        continue
+      }
+    }
+
+    // Horizontal rule / thematic break: ---, ***, ___, also with spaces
+    if (/^([-*_])(\s*\1){2,}$/.test(line.trim())) {
       flushBlocks()
       out.push(<hr key={key++} className="my-4 border-0 border-t border-[hsl(var(--glass-border))]" />)
       continue
@@ -382,7 +467,7 @@ export default function MarkdownView({
                     key={c}
                     className={`border border-[hsl(var(--glass-border))] bg-muted/50 px-3 py-1.5 font-semibold text-foreground ${alignOf(c)}`}
                   >
-                    {inline(h, onWikiLink)}
+                    {text(h)}
                   </th>
                 ))}
               </tr>
@@ -395,7 +480,7 @@ export default function MarkdownView({
                       key={c}
                       className={`border border-[hsl(var(--glass-border))] px-3 py-1.5 text-muted-foreground ${alignOf(c)}`}
                     >
-                      {inline(r[c] ?? '', onWikiLink)}
+                      {text(r[c] ?? '')}
                     </td>
                   ))}
                 </tr>
@@ -407,26 +492,34 @@ export default function MarkdownView({
       continue
     }
 
-    // Unordered item: close any open ordered list, keep accumulating the ul.
-    if (line.startsWith('- ')) { flushOList(); list.push(line.slice(2)); continue }
-    // Ordered item `N. …`: close any open unordered list, strip the marker, and
-    // accumulate into a real <ol> (mirrors the ul buffer/flush pattern). The
-    // first item's source number seeds `<ol start>` so a list beginning at N≠1
-    // keeps its numbering (a blank line still ends the list).
-    const om = /^(\d+)\.\s+/.exec(line)
-    if (om) {
-      flushList()
-      if (!olist.length) olistStart = parseInt(om[1], 10)
-      olist.push(line.slice(om[0].length))
+    const item = LIST_ITEM.exec(line)
+    if (item) {
+      const [, indent, num, content] = item
+      list.push({
+        indent: indent.replace(/\t/g, '    ').length,
+        ordered: num !== undefined,
+        num: Number(num ?? 1),
+        text: content,
+      })
       continue
     }
+    // A blank line before an indented item does not end the list it belongs to.
+    if (!line && list.length && LIST_ITEM.exec(lines[i + 1] ?? '')?.[1]) continue
     flushBlocks()
     if (!line.trim()) { out.push(<div key={key++} className="h-2" />); continue }
-    if (line.startsWith('### ')) out.push(<h3 key={key++} className="mt-4 mb-1.5 text-[14px] font-semibold text-foreground">{inline(line.slice(4), onWikiLink)}</h3>)
-    else if (line.startsWith('## ')) out.push(<h2 key={key++} className="mt-5 mb-2 text-[16px] font-bold text-foreground">{inline(line.slice(3), onWikiLink)}</h2>)
-    else if (line.startsWith('# ')) out.push(<h1 key={key++} className="mb-3 text-[22px] font-extrabold tracking-tight text-foreground">{inline(line.slice(2), onWikiLink)}</h1>)
-    else if (line.startsWith('> ')) out.push(<div key={key++} className="my-2.5 border-l-2 border-amber-400/70 bg-amber-400/10 rounded-r-lg px-3 py-2 text-[13px] text-muted-foreground">{inline(line.slice(2), onWikiLink)}</div>)
-    else out.push(<p key={key++} className="my-1.5 text-[14px] leading-relaxed text-muted-foreground">{inline(line, onWikiLink)}</p>)
+    const heading = /^(#{1,6}) (.*)$/.exec(line)
+    if (heading) {
+      const level = heading[1].length
+      const Tag = `h${level}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
+      const style = [
+        'mb-3 text-[22px] font-extrabold tracking-tight',
+        'mt-5 mb-2 text-[16px] font-bold',
+        'mt-4 mb-1.5 text-[14px] font-semibold',
+      ][level - 1] ?? 'mt-3 mb-1 text-[13px] font-semibold'
+      out.push(<Tag key={key++} className={`${style} text-foreground`}>{text(heading[2])}</Tag>)
+    }
+    else if (line.startsWith('> ')) out.push(<div key={key++} className="my-2.5 border-l-2 border-amber-400/70 bg-amber-400/10 rounded-r-lg px-3 py-2 text-[13px] text-muted-foreground">{text(line.slice(2))}</div>)
+    else out.push(<p key={key++} className="my-1.5 text-[14px] leading-relaxed text-muted-foreground">{text(line)}</p>)
   }
   flushBlocks()
   return <div>{out}</div>
