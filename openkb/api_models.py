@@ -115,6 +115,9 @@ class AddFileItem(BaseModel):
     saved_path: str | None = None
     status: str
     message: str
+    # Why the file was not added, a key of ``add_failure.REASONS``. Not set for a
+    # file that was added or is already in the knowledge base.
+    reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
 
 
 class AddResponse(BaseModel):
