@@ -28,7 +28,7 @@ import pytest
 from click.testing import CliRunner
 
 from openkb.cli import SUPPORTED_EXTENSIONS, cli
-from openkb.connectors.model import S3Binding
+from openkb.connectors.model import S3Binding, parse_s3_endpoint
 from openkb.connectors.store import load_bindings
 from openkb.connectors.sync import BindingReport, sync_bindings
 from openkb.state import HashRegistry
@@ -163,7 +163,8 @@ def live_run(r2: R2Settings, tmp_path_factory: pytest.TempPathFactory) -> LiveRu
 def test_binding_uses_the_endpoint_and_region_auto(live_run: LiveRun, r2: R2Settings) -> None:
     (binding,) = load_bindings(live_run.kb)
     assert isinstance(binding, S3Binding)
-    assert binding.endpoint_url == r2.endpoint_url
+    # Saved normalized: a trailing slash in the setting is dropped.
+    assert binding.endpoint_url == parse_s3_endpoint(r2.endpoint_url)
     assert binding.region == "auto"
     assert binding.prefix == PREFIX
 
