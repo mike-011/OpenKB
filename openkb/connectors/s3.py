@@ -2,14 +2,34 @@
 
 from __future__ import annotations
 
+import re
+import socket
+from contextlib import closing
 from pathlib import Path
 
-from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
+from openkb.connectors.backend import (
+    MAX_DOWNLOAD_BYTES,
+    ProviderError,
+    RemoteObject,
+    TransientError,
+)
 from openkb.connectors.endpoint_address import connect_to_checked_addresses
 from openkb.connectors.model import S3Binding, s3_object_identity
 
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _TRANSIENT_CODES = {"SlowDown", "RequestTimeout", "Throttling", "RequestTimeoutException"}
+# The server chooses the code, so only a plain word of it is shown.
+_CODE_RE = re.compile(r"[A-Za-z0-9]{1,64}")
+# The connection broke in the middle of a file.
+_BROKEN_BODY = {"IncompleteReadError", "ResponseStreamingError"}
+_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+# botocore waits 60 seconds five times by default, and sync tries three times:
+# 15 minutes for a server that does not answer.
+_NETWORK_LIMITS: dict[str, object] = {
+    "connect_timeout": 10,
+    "read_timeout": 30,
+    "retries": {"total_max_attempts": 3},
+}
 
 
 def _load_boto3():
@@ -46,7 +66,7 @@ def client_kwargs(binding: S3Binding) -> dict[str, object]:
         ) from exc
 
     if not binding.endpoint_url:
-        kwargs["config"] = Config(ignore_configured_endpoint_urls=True)
+        kwargs["config"] = Config(ignore_configured_endpoint_urls=True, **_NETWORK_LIMITS)
         return kwargs
     kwargs["endpoint_url"] = binding.endpoint_url
     kwargs["config"] = Config(
@@ -54,6 +74,7 @@ def client_kwargs(binding: S3Binding) -> dict[str, object]:
         s3={"addressing_style": "path"},
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
+        **_NETWORK_LIMITS,
     )
     return kwargs
 
@@ -68,6 +89,8 @@ def _raise_translated(exc: Exception) -> None:
         meta = exc.response.get("ResponseMetadata", {}) if isinstance(exc.response, dict) else {}
         status = meta.get("HTTPStatusCode")
         code = str(error.get("Code", ""))
+        if not _CODE_RE.fullmatch(code):
+            code = ""
         if status in _TRANSIENT_STATUS or code in _TRANSIENT_CODES:
             raise TransientError(f"S3 transient error ({code or status})") from exc
         raise ProviderError(f"S3 error ({code or status})") from exc
@@ -76,11 +99,32 @@ def _raise_translated(exc: Exception) -> None:
         inner = getattr(exc, "kwargs", {}).get("error")
         if isinstance(inner, ProviderError):
             raise inner from exc
+        if type(exc).__name__ == "EndpointConnectionError":
+            unknown = isinstance(getattr(inner, "__cause__", None), socket.gaierror)
+            raise TransientError(
+                "S3 endpoint host name could not be resolved. Check the name and the DNS."
+                if unknown
+                else "S3 endpoint refused or cannot be reached. Check the host and the port."
+            ) from exc
         name = type(exc).__name__
-        if "Timeout" in name or "Connection" in name:
+        if "Timeout" in name or "Connection" in name or name in _BROKEN_BODY:
             raise TransientError(f"S3 transient error ({name})") from exc
         raise ProviderError(f"S3 error ({name})") from exc
     raise exc
+
+
+def _refuse_redirect(response_dict: dict, **_: object) -> None:
+    """Stop at a redirect of a custom endpoint.
+
+    botocore takes it for an Amazon bucket in another region and asks again
+    until Python's recursion limit.
+    """
+    status = response_dict.get("status_code")
+    if isinstance(status, int) and 300 <= status < 400:
+        raise ProviderError(
+            f"The S3 endpoint answered with a redirect (HTTP {status}), which is not followed. "
+            "Check the endpoint URL, for example http instead of https."
+        )
 
 
 def _check_listing_page(page: object) -> None:
@@ -90,7 +134,9 @@ def _check_listing_page(page: object) -> None:
     answer that only looks like an empty or short listing must fail instead:
     a body that is no listing at all (an HTML maintenance page, an empty body)
     has no ``IsTruncated``, and a server without ListObjectsV2 can say
-    ``IsTruncated=true`` without the token for the next page.
+    ``IsTruncated=true`` without the token for the next page. A page that
+    contradicts itself fails too: botocore reads any ``IsTruncated`` but
+    ``true`` as the end, also ``True`` and ``1``.
     """
     if not isinstance(page, dict) or "IsTruncated" not in page:
         raise ProviderError(
@@ -101,6 +147,14 @@ def _check_listing_page(page: object) -> None:
         raise ProviderError(
             "S3 listing failed: the endpoint returned a partial listing without a "
             "continuation token (ListObjectsV2 is not supported). Nothing was removed."
+        )
+    count = page.get("KeyCount")
+    if (page.get("NextContinuationToken") and not page.get("IsTruncated")) or (
+        count is not None and count != len(page.get("Contents") or [])
+    ):
+        raise ProviderError(
+            "S3 listing failed: the endpoint returned a listing that contradicts itself. "
+            "Nothing was removed."
         )
 
 
@@ -124,14 +178,21 @@ class S3Backend:
         if self._client is not None:
             return self._client
         boto3 = _load_boto3()
-        client = boto3.client(
-            "s3",
-            aws_access_key_id=self._access_key,
-            aws_secret_access_key=self._secret_key,
-            **client_kwargs(self._binding),
-        )
+        try:
+            client = boto3.client(
+                "s3",
+                aws_access_key_id=self._access_key,
+                aws_secret_access_key=self._secret_key,
+                **client_kwargs(self._binding),
+            )
+        except ValueError as exc:
+            raise ProviderError(
+                "S3 client could not be set up: check the endpoint host and the region of the "
+                "binding."
+            ) from exc
         if self._binding.endpoint_url:
             connect_to_checked_addresses(client)
+            client.meta.events.register("before-parse.s3", _refuse_redirect)
         return client
 
     def list_objects(self) -> list[RemoteObject]:
@@ -170,8 +231,27 @@ class S3Backend:
         key = obj.identity[len(prefix) :]
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
-            self._s3().download_file(self._binding.bucket, key, str(dest))
+            self._stream(self._s3().get_object(Bucket=self._binding.bucket, Key=key), dest)
         except Exception as exc:
             if isinstance(exc, (ProviderError, TransientError)):
                 raise
             _raise_translated(exc)
+
+    @staticmethod
+    def _stream(response: dict, dest: Path) -> None:
+        """Write the body to ``dest``, at most ``MAX_DOWNLOAD_BYTES`` of it.
+
+        boto3's own ``download_file`` has no size limit and adds a suffix to the
+        file name, which makes a long Cyrillic name too long for the file system.
+        """
+        oversize = f"S3 object exceeds the {MAX_DOWNLOAD_BYTES}-byte download cap."
+        with closing(response["Body"]) as body:
+            if (response.get("ContentLength") or 0) > MAX_DOWNLOAD_BYTES:
+                raise ProviderError(oversize)
+            written = 0
+            with dest.open("wb") as handle:
+                for chunk in body.iter_chunks(_DOWNLOAD_CHUNK_BYTES):
+                    written += len(chunk)
+                    if written > MAX_DOWNLOAD_BYTES:
+                        raise ProviderError(oversize)
+                    handle.write(chunk)
