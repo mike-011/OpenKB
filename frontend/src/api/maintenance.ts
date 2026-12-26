@@ -78,7 +78,8 @@ export type UploadEvent =
  *
  * Pass an optional `signal` to make the upload cancellable — aborting it rejects
  * the in-flight `fetch`/`reader.read()` with an `AbortError` that propagates out
- * (mirrors `apiStream`/`runRecompile`), so navigating away mid-upload cancels it.
+ * (mirrors `apiStream`/`runRecompile`). That only stops the progress events: the
+ * server still adds every file it has received.
  */
 export async function streamUpload(
   kb: string,
