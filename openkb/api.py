@@ -97,7 +97,7 @@ from openkb.api_models import (
     WatchStartRequest,
     WatchStatusResponse,
 )
-from openkb.api_output import output_router
+from openkb.api_output import ARTIFACT_HEADERS, output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind
 from openkb.api_stream import event_stream
@@ -627,19 +627,18 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         from openkb.cli import _validate_skill_name
-        from openkb.deck import deck_dir, decks_root
+        from openkb.deck import decks_root
 
         if _validate_skill_name(name):
             raise HTTPException(status_code=400, detail="Invalid deck name.")
         kb_dir = _resolve_kb(kb)
         root = decks_root(kb_dir).resolve()
-        target = deck_dir(kb_dir, name).resolve()
-        if not target.is_relative_to(root):
+        index = os.path.realpath(root / name / "index.html")
+        if not index.startswith(f"{root}{os.sep}"):
             raise HTTPException(status_code=400, detail="Invalid deck name.")
-        index = target / "index.html"
-        if not index.is_file():
+        if not os.path.isfile(index):
             raise HTTPException(status_code=404, detail=f"Deck not found: {name}")
-        return FileResponse(index, media_type="text/html")
+        return FileResponse(index, media_type="text/html", headers=ARTIFACT_HEADERS)
 
     @app.post("/api/v1/skill", response_model=SkillResponse)
     async def skill_endpoint(
