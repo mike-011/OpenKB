@@ -396,9 +396,11 @@ continue), `answer`, `turn_count` (total turns in the session). Stream events:
 `start` (includes `session_id`), `delta`, `tool_call`, `reset`, `final`, `error`,
 `done`.
 
-The session of a first turn is saved also when the stream is closed by the
-client or the turn fails, with the question and the part of the answer that was
-there. So the `session_id` of `start` can be used for the next message at once.
+A streamed turn is saved also when the client closes the stream or the turn
+fails, with the question and the part of the answer that was there. The last
+step of its `assistant_traces` entry is then `{"kind": "stopped"}` or
+`{"kind": "failed"}`. So the `session_id` of `start` can be used for the next
+message at once.
 
 #### Chat Sessions
 

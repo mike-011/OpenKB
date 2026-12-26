@@ -17,7 +17,7 @@ import string
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncGenerator, AsyncIterator
+from typing import Any, AsyncGenerator, AsyncIterator, Callable
 
 _IMAGE_HISTORY_NOTE = "Image output omitted from chat history to avoid persisting raw data URLs."
 
@@ -232,30 +232,49 @@ def load_session(kb_dir: Path, session_id: str) -> ChatSession:
     )
 
 
-async def keep_first_turn(
-    events: AsyncIterator[dict[str, Any]], session: ChatSession, message: str
+async def keep_unfinished_turn(
+    make_events: Callable[[], AsyncIterator[dict[str, Any]]], session: ChatSession, message: str
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Pass *events* on; save a first turn that is stopped or fails (#586).
+    """Pass the events of a turn on; save a turn that is stopped or fails (#719).
 
-    The page knows the session id from the start, so the session has to exist
-    and know the question when the next one comes.
+    A finished turn is recorded by the events themselves. An unfinished one is
+    saved with its question, the part of the answer that arrived and a last
+    trace step of kind ``stopped`` or ``failed``.
     """
-    first = session.turn_count == 0
+    from openkb.agent.chat import _TRACE_READ_TOOLS  # chat.py imports this module
+
+    turns = session.turn_count
     answer = ""
+    trace: list[dict[str, Any]] = []
+    end = "stopped"
     try:
-        async for event in events:
-            if event["event"] == "delta":
-                answer += event["data"].get("text", "")
-            elif event["event"] == "reset":
+        async for event in make_events():
+            kind, data = event["event"], event["data"]
+            if kind == "delta" and data.get("text"):
+                answer += data["text"]
+                if trace and trace[-1]["kind"] == "text":
+                    trace[-1]["text"] += data["text"]
+                else:
+                    trace.append({"kind": "text", "text": data["text"]})
+            elif kind == "tool_call" and data.get("name") in _TRACE_READ_TOOLS:
+                arguments = data.get("arguments")
+                trace.append({"kind": "tool", "name": data["name"], "arguments": arguments})
+            elif kind == "reset":
+                # A new attempt: nothing of the failed one belongs to the turn.
                 answer = ""
+                trace.clear()
             yield event
+    except Exception:
+        end = "failed"
+        raise
     finally:
-        if first and session.turn_count == 0:
-            history = [{"role": "user", "content": message}]
+        if session.turn_count == turns:
+            asked = [{"role": "user", "content": message}]
             if answer:
-                history.append({"role": "assistant", "content": answer})
-            trace = [{"kind": "text", "text": answer}] if answer else []
-            session.record_turn(message, answer, history, trace=trace)
+                asked.append({"role": "assistant", "content": answer})
+            session.record_turn(
+                message, answer, session.history + asked, trace=[*trace, {"kind": end}]
+            )
 
 
 def list_sessions(kb_dir: Path) -> list[dict[str, Any]]:

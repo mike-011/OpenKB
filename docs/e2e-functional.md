@@ -42,7 +42,7 @@ test drives yet are named under "Not covered". Source:
   see Not covered).
 - **Small findings (#586)** — `frontend/e2e/web-small-findings.spec.ts`: the
   chat (scrolling, line breaks, typing and focus during an answer, the session
-  of a stopped or failed first answer, the source panel, a result made again),
+  of stopped and failed turns (also after a reload), the source panel, a result made again),
   errors of the knowledge base pages, the page in the address, a typed API key
   and the local time of a session.
 - **Settings tabs** — Model (fields, inline threshold validation, minimal

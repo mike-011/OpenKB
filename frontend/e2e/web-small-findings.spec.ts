@@ -342,3 +342,50 @@ test("unsaved text is asked about once when the address changes", async ({ page 
   await expect(page.getByRole("heading", { name: `${KB_ALPHA} wiki` })).toBeVisible();
   expect(asked).toBe(2);
 });
+
+test("a stopped answer is marked", async ({ page }) => {
+  await openChat(page);
+  await feedSse(page, "delta", { text: "Half an" });
+  await stop(page);
+  await expect(page.getByText("Stopped. The answer is not complete.")).toBeVisible();
+});
+
+test("a finished answer is not marked", async ({ page }) => {
+  await openChat(page);
+  await finish(page, "A whole answer.");
+  await expect(page.getByText("A whole answer.", { exact: true })).toBeVisible();
+  await expect(page.getByText(/The answer is not complete/)).toHaveCount(0);
+});
+
+test("unfinished turns are shown after a reload", async ({ page }) => {
+  await mockApi(page);
+  await forceEnglish(page);
+  await page.route("**/api/v1/chat/sessions/load", (route) =>
+    route.fulfill({
+      json: {
+        session_id: RESTORE_SESSION_ID,
+        title: "Unfinished",
+        turn_count: 3,
+        user_turns: ["Whole question", "Stopped question", "Failed question"],
+        assistant_texts: ["Whole answer.", "Half an", ""],
+        assistant_traces: [
+          [{ kind: "text", text: "Whole answer." }],
+          [{ kind: "text", text: "Half an" }, { kind: "stopped" }],
+          [{ kind: "failed" }],
+        ],
+      },
+    }),
+  );
+  await page.goto(`/#/chat/${RESTORE_SESSION_ID}`);
+  const main = page.locator("main");
+  const check = async () => {
+    for (const text of ["Stopped question", "Half an", "Failed question"]) {
+      await expect(main.getByText(text, { exact: true })).toBeVisible();
+    }
+    await expect(main.getByText("Stopped. The answer is not complete.")).toHaveCount(1);
+    await expect(main.getByText("Failed. The answer is not complete.")).toHaveCount(1);
+  };
+  await check();
+  await page.reload();
+  await check();
+});

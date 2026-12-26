@@ -54,7 +54,8 @@ class ChatTraceStep(BaseModel):
     with the raw ``name``/``arguments`` so the frontend applies on restore the
     same read-only whitelist it uses live). Turns recorded before traces
     existed or via the CLI have an empty trace, and the client then falls back
-    to the flat ``assistant_texts`` entry."""
+    to the flat ``assistant_texts`` entry. A turn that was stopped or failed
+    ends with a step of kind ``stopped`` or ``failed``."""
 
     kind: str
     text: str | None = None

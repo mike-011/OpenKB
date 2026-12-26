@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
-from openkb.agent.chat_session import ChatSession, keep_first_turn, load_session
+from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
     build_query_agent,
     build_run_config_from_bundle,
@@ -479,11 +479,14 @@ async def _stream_chat(
     config = resolve_effective_config(kb_dir)[0]
     try:
         append_log(kb_dir / "wiki", "query", request.message)
-        agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
-        turn = iter_chat_turn_events(
-            agent, session, request.message, run_config=run_config, config=config
-        )
-        async with aclosing(keep_first_turn(turn, session, request.message)) as events:
+
+        def turn() -> AsyncIterator[dict[str, Any]]:
+            agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
+            return iter_chat_turn_events(
+                agent, session, request.message, run_config=run_config, config=config
+            )
+
+        async with aclosing(keep_unfinished_turn(turn, session, request.message)) as events:
             async for event in events:
                 if await fastapi_request.is_disconnected():
                     break
