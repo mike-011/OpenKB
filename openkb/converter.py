@@ -171,7 +171,7 @@ def convert_document(
     1. Hash-check — skip if already known.
     2. Copy source to ``raw/``.
     3. If PDF and page count >= threshold → return :attr:`ConvertResult.is_long_doc`.
-    4. If ``.md`` — read, process relative images, save to ``wiki/sources/``.
+    4. If ``.md`` — read, process relative and embedded images, save to ``wiki/sources/``.
     5. Otherwise — run MarkItDown, extract base64 images, save to ``wiki/sources/``.
     6. Register hash in the registry.
     """
@@ -247,6 +247,7 @@ def convert_document(
         if src.suffix.lower() == ".md":
             markdown = src.read_text(encoding="utf-8")
             markdown = copy_relative_images(markdown, src.parent, doc_name, images_dir)
+            markdown = extract_base64_images(markdown, doc_name, images_dir)
         elif src.suffix.lower() == ".pdf":
             # Use pymupdf dict-mode for PDFs: text + images inline at correct positions
             markdown = convert_pdf_with_images(src, doc_name, images_dir)

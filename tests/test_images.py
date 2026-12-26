@@ -61,7 +61,7 @@ class TestExtractBase64Images:
         assert (images_dir / "img_001.png").exists()
         assert (images_dir / "img_002.jpeg").exists()
 
-    def test_invalid_base64_leaves_original(self, tmp_path, caplog):
+    def test_invalid_base64_is_removed(self, tmp_path, caplog):
         images_dir = tmp_path / "images" / "doc"
         images_dir.mkdir(parents=True)
         bad = "NOT_VALID_BASE64!!!"
@@ -70,12 +70,12 @@ class TestExtractBase64Images:
 
         with caplog.at_level(logging.WARNING, logger="openkb.images"):
             result = extract_base64_images(md, "doc", images_dir)
-        assert result == md  # unchanged
+        assert result == ""
         # No files created
         assert list(images_dir.iterdir()) == []
 
     def test_mixed_valid_invalid_base64(self, tmp_path, caplog):
-        """Valid image extracted; invalid image left in place."""
+        """Valid image extracted; invalid image removed."""
         images_dir = tmp_path / "images" / "doc"
         images_dir.mkdir(parents=True)
         b64 = _make_b64(FAKE_PNG)
@@ -86,7 +86,7 @@ class TestExtractBase64Images:
         with caplog.at_level(logging.WARNING, logger="openkb.images"):
             result = extract_base64_images(md, "doc", images_dir)
         assert "![good](images/doc/img_001.png)" in result
-        assert f"data:image/png;base64,{bad}" in result
+        assert bad not in result
 
 
 # ---------------------------------------------------------------------------
