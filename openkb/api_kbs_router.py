@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
-from openkb.api_errors import error_text, refusal_text, server_error
+from openkb.api_errors import error_text, refusal_text
 from openkb.api_helpers import _is_kb_dir, require_bearer_token
 from openkb.api_models import KbDeleteRequest, KbDeleteResponse
 from openkb.config import registered_kbs, resolve_kb_alias, validate_kb_name
@@ -48,5 +48,7 @@ async def delete_kb_endpoint(
     except FileNotFoundError:
         pass  # a concurrent delete already removed it — idempotent success
     except OSError as exc:  # rmtree failed (permission/disk; a still-open file on Windows)
-        raise server_error("Delete of the knowledge base", exc) from exc
+        raise HTTPException(
+            status_code=500, detail=error_text("Delete of the knowledge base", exc)
+        ) from exc
     return KbDeleteResponse(deleted=True, kb=request.kb, path=str(kb_dir))

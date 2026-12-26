@@ -12,6 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
+from openkb import page_ops
 from openkb.api_errors import refusal_text
 from openkb.api_helpers import _resolve_kb, require_bearer_token
 from openkb.api_models import (
@@ -24,22 +25,15 @@ from openkb.api_models import (
     PageRequest,
     PageResponse,
 )
-from openkb.page_ops import (
-    DELETABLE_SECTIONS,
-    EDITABLE_SECTIONS,
-    delete_wiki_page,
-    edit_wiki_page,
-    page_link_context,
-    validate_page_ref,
-)
+from openkb.page_ops import delete_wiki_page, edit_wiki_page, page_link_context
 
 pages_router = APIRouter()
 
 
 def _page_refused(
-    action: str, exc: ValueError, path: str, allowed: tuple[str, ...] = EDITABLE_SECTIONS
+    action: str, exc: ValueError, path: str, allowed: tuple[str, ...] = page_ops.EDITABLE_SECTIONS
 ) -> HTTPException:
-    detail = refusal_text(action, exc, lambda: validate_page_ref(path, allowed=allowed))
+    detail = refusal_text(action, exc, lambda: page_ops.validate_page_ref(path, allowed=allowed))
     return HTTPException(status_code=400, detail=detail)
 
 
@@ -73,7 +67,7 @@ async def delete_page_endpoint(
             delete_wiki_page, kb_dir, request.path, dry_run=request.dry_run
         )
     except ValueError as exc:  # invalid/traversal-unsafe page ref
-        raise _page_refused("Page delete", exc, request.path, DELETABLE_SECTIONS) from exc
+        raise _page_refused("Page delete", exc, request.path, page_ops.DELETABLE_SECTIONS) from exc
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
     return PageDeleteResponse(**result)
