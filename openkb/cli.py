@@ -284,6 +284,9 @@ SUPPORTED_EXTENSIONS = {
     ".htm",
     ".txt",
     ".csv",
+    ".sh",
+    ".bat",
+    ".cmd",
 }
 
 # Map raw doc types to display types
