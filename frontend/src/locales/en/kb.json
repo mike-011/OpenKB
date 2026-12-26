@@ -24,6 +24,7 @@
     "notProcessedToast": "Nothing to add, not processed: {{names}}",
     "overContextLength": "The document is too long: it needs about {{size}} tokens in one request (a rough estimate), but at most {{limit}} fit into context_length {{context_length}}. Split it, or raise the length on the model server and in config.yaml.",
     "failReason": {
+      "unsupported": "The file type is not supported.",
       "empty": "The file is empty and will not be processed.",
       "no_text": "The file has no text. If it is a scan, run text recognition (OCR) on it first.",
       "unreadable": "The file could not be read. It may be damaged or protected by a password.",
@@ -76,7 +77,7 @@
       "error": "Delete failed: {{error}}",
       "partial": "Deleted local files, but remote index cleanup failed: {{name}}",
       "reasonSuffix": " ({{reason}})",
-      "multiple": "Delete failed: {{message}} (candidates: {{names}})"
+      "gone": "{{name}} was already deleted"
     }
   },
   "pageOps": {
@@ -94,6 +95,8 @@
     "saveSuccess": "Page saved",
     "saveError": "Save failed: {{error}}",
     "ghostsDemoted": "These links didn't resolve and became plain text: {{links}}",
+    "saveChanged": "Not saved: the page has changed since you opened it. Your text is still here. Copy it, cancel, and edit the page again.",
+    "unsaved": "This page has text that is not saved. Leave without saving?",
     "editRecompileNote": "Manual edits may be overwritten the next time this KB is recompiled.",
     "links": {
       "heading": "Page links",
