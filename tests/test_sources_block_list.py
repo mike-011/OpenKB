@@ -17,7 +17,15 @@ INLINE = (
 )
 
 
-@pytest.fixture(params=[BLOCK, INLINE], ids=["several-lines", "one-line"])
+BLANK_LINE = BLOCK.replace("doc1.md\n", "doc1.md\n\n")
+COMMENT_LINE = BLOCK.replace("doc1.md\n", "doc1.md\n# added by hand\n")
+COMMENTS_AROUND = BLOCK.replace("sources:\n", "sources:  # documents\n\n  # first\n")
+
+
+@pytest.fixture(
+    params=[BLOCK, INLINE, BLANK_LINE, COMMENT_LINE, COMMENTS_AROUND],
+    ids=["several-lines", "one-line", "blank-line", "comment-line", "comments-around"],
+)
 def page(request, tmp_path):
     path = tmp_path / "wiki" / "concepts" / "x.md"
     path.parent.mkdir(parents=True)
@@ -75,6 +83,11 @@ def test_related_link_adds_the_source(page):
         (["---", "sources:", "type: x"], None),  # empty value, no list
         (["---", "sources: text"], None),
         (["---", "type: x"], None),
+        (["---", "sources:", "- a", "", "# c", "- b", "", "# next", "type: x"], (1, 6, ["a", "b"])),
+        (["---", "sources:", "  - a", "  -", "  - b"], (1, 5, ["a", "b"])),
+        # An item over two lines is not read: better no list than half of it.
+        (["---", "sources:", "  - a", "    long", "  - b"], None),
+        (["---", "sources:", "", "# nothing", "type: x"], None),
     ],
 )
 def test_find_list(lines, expected):

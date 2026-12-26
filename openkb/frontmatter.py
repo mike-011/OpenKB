@@ -65,20 +65,35 @@ def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | Non
           - a
           - b
 
-    Returns ``None`` when there is no ``key:`` line or its value is not a list.
+    Blank lines and ``#`` comment lines between the items belong to the list
+    (and are gone when it is written back on one line).
+
+    Returns ``None`` when there is no ``key:`` line, its value is not a list, or
+    the list has a line that is not understood: a list that is read only in
+    part would make a caller drop the rest.
     """
     for start, line in enumerate(fm_lines):
         if not line.lstrip().startswith(f"{key}:"):
             continue
-        end = start + 1
-        if line.partition(":")[2].strip():
+        value = line.partition(":")[2].strip()
+        if value and not value.startswith("#"):
             items = parse_list_value(line)
-            return None if items is None else (start, end, items)
-        while end < len(fm_lines) and fm_lines[end].lstrip().startswith("- "):
-            end += 1
-        if end == start + 1:
-            return None
-        return start, end, [_scalar(entry.lstrip()[2:]) for entry in fm_lines[start + 1 : end]]
+            return None if items is None else (start, start + 1, items)
+        indent = len(line) - len(line.lstrip())
+        end = start + 1  # after the last item: what follows it belongs to the next key
+        entries: list[str] = []
+        for i in range(start + 1, len(fm_lines)):
+            entry = fm_lines[i].strip()
+            if not entry or entry.startswith("#"):
+                continue
+            if entry == "-" or entry.startswith("- "):
+                entries.append(entry[1:].strip())
+                end = i + 1
+            elif len(fm_lines[i]) - len(fm_lines[i].lstrip()) > indent:
+                return None  # e.g. the second line of a long item
+            else:
+                break  # the next key
+        return (start, end, [_scalar(e) for e in entries if e]) if entries else None
     return None
 
 
