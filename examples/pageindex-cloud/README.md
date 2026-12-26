@@ -42,6 +42,17 @@ Either way the result is the same wiki artifacts (`wiki/sources/<doc>.json` +
 `wiki/summaries/<doc>.md` + concept/entity pages) and the document shows up as
 type `pageindex` in `openkb list`.
 
+### Updating a document that was indexed in the cloud
+
+When you add a changed version of the file, OpenKB CE uploads it as a new cloud
+document. After the update has succeeded, the cloud document of the old version
+is deleted, also when the new version is short and needs no index. When the add
+fails, the new upload is deleted and the old document stays.
+
+If a cloud document cannot be deleted (no connection, or `PAGEINDEX_API_KEY` is
+no longer set), the add still succeeds. One warning names its id, so that you can
+delete it by hand. Documents you imported by id are never deleted.
+
 ---
 
 ## Importing an already-indexed cloud document

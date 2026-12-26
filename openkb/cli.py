@@ -1025,6 +1025,8 @@ def _add_single_file_locked_impl(
             if result.source_path is not None:
                 meta["source_path"] = _registry_path(result.source_path, kb_dir)
             if index_result is not None:
+                if index_result.in_cloud:
+                    meta["pageindex"] = "cloud"
                 meta["doc_id"] = index_result.doc_id
             _apply_outcome_to_meta(meta, compile_outcome)
             registry.remove_by_doc_name(doc_name)
@@ -1040,6 +1042,17 @@ def _add_single_file_locked_impl(
     def append_ingest_log() -> None:
         append_log(kb_dir / "wiki", "ingest", file_path.name)
 
+    from openkb.indexer import release_cloud_documents, uploaded_documents
+
+    uploaded_before = uploaded_documents(kb_dir)
+
+    def delete_replaced_cloud_document() -> None:
+        release_cloud_documents(kb_dir, uploaded_before)
+
+    def delete_failed_upload() -> None:
+        if index_result is not None and index_result.in_cloud:
+            release_cloud_documents(kb_dir, {index_result.doc_id})
+
     from openkb.add_coordinator import AddMutationPlan, run_add_mutation
 
     plan = AddMutationPlan(
@@ -1051,7 +1064,8 @@ def _add_single_file_locked_impl(
         },
         touched_paths=_snapshot_add_paths(kb_dir, doc_name, final_raw, final_source),
         body=commit_body,
-        post_commit_hooks=[append_ingest_log],
+        post_commit_hooks=[append_ingest_log, delete_replaced_cloud_document],
+        rollback_hooks=[delete_failed_upload],
         hardlink_dirs={
             kb_dir / "wiki" / "concepts",
             kb_dir / "wiki" / "entities",

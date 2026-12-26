@@ -5,6 +5,7 @@ from __future__ import annotations
 import json as json_mod
 import logging
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ class IndexResult:
     doc_id: str
     description: str
     tree: dict
+    in_cloud: bool = False  # uploaded to PageIndex Cloud, not indexed on this machine
 
 
 @dataclass
@@ -335,56 +337,113 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     raise RuntimeError(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
 
 
+# Ids PageIndex gives on this machine: since 0.8, and before (a plain UUID).
+_LOCAL_DOC_ID = re.compile(r"pi-[0-9a-f]{32}|(?!pi-).*")
+
+
+def uploaded_documents(kb_dir: Path) -> set[str]:
+    """Ids of the cloud documents that adds of this knowledge base uploaded.
+
+    Imported documents (``pageindex_cloud``) belong to the user and are left
+    out. Entries written before the ``pageindex`` field existed are told by the
+    form of the id.
+    """
+    from openkb.state import HashRegistry
+
+    return {
+        meta["doc_id"]
+        for meta in HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
+        if meta.get("type") == "long_pdf"
+        and meta.get("doc_id")
+        and (meta.get("pageindex") == "cloud" or not _LOCAL_DOC_ID.fullmatch(meta["doc_id"]))
+    }
+
+
+def release_cloud_documents(kb_dir: Path, doc_ids: set[str]) -> None:
+    """Delete ``doc_ids`` from PageIndex Cloud, except those still registered.
+
+    Never call it with a document that a later rollback could bring back. A
+    failure is no error of the add: it gives one warning per document.
+    """
+    from openkb.state import HashRegistry
+
+    entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
+    for doc_id in sorted(doc_ids - {meta.get("doc_id") for meta in entries}):
+        try:
+            # An empty key is refused by the client: that is the warning below.
+            client = PageIndexCloudClient(os.environ.get("PAGEINDEX_API_KEY", ""))
+            client.delete_document(doc_id)
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 404:
+                continue  # gone already
+            cause = " ".join(str(exc).split())[:200]
+            click.echo(
+                f"  [WARN] The document {doc_id} is no longer used but could not be deleted "
+                f"from PageIndex Cloud: {cause}. Delete it there by hand."
+            )
+
+
 def _index_in_cloud(
-    pdf_path: Path, api_key: str
-) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
-    """Index ``pdf_path`` with PageIndex Cloud; returns ``(doc_id, tree, pages)``.
+    pdf_path: Path, client: PageIndexCloudClient, doc_id: str
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Wait for the uploaded ``pdf_path``; returns ``(tree, pages)``.
 
     ``pages`` is empty when the cloud gave no page text; the caller then reads
-    the pages from the PDF itself. If anything fails after the upload, the
-    cloud document made here is deleted again.
+    the pages from the PDF itself.
     """
-    client = PageIndexCloudClient(api_key)
-    doc_id = client.submit_document(str(pdf_path), wait=True)["doc_id"]
+    client.wait_document(doc_id)
     logger.info("PageIndex Cloud indexed %s as %s", pdf_path.name, doc_id)
+    tree = _fetch_tree(client, doc_id, pdf_path.stem)
     try:
-        tree = _fetch_tree(client, doc_id, pdf_path.stem)
-        try:
-            # get_page_content needs a page range, so pass "1-N".
-            pages = _normalize_page_content(
-                client.get_page_content(doc_id, f"1-{_get_pdf_page_count(pdf_path)}")
-            )
-        except Exception as exc:
-            logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
-            pages = []
-        return doc_id, tree, pages
-    except BaseException:
-        try:
-            client.delete_document(doc_id)
-        except Exception:
-            logger.warning("Could not delete the cloud document %s after an error", doc_id)
-        raise
+        # get_page_content needs a page range, so pass "1-N".
+        pages = _normalize_page_content(
+            client.get_page_content(doc_id, f"1-{_get_pdf_page_count(pdf_path)}")
+        )
+    except Exception as exc:
+        logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
+        pages = []
+    if not pages:
+        logger.warning(
+            "Cloud returned no pages for %s; falling back to local pymupdf", pdf_path.name
+        )
+    return tree, pages
 
 
 def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = None) -> IndexResult:
     """Index a long PDF document using PageIndex and write wiki pages.
 
     ``doc_name`` is the collision-resistant wiki name used for all written
-    artifacts; defaults to the PDF's stem for backward compatibility.
+    artifacts; defaults to the PDF's stem for backward compatibility. If
+    anything fails after an upload to PageIndex Cloud, the upload is deleted.
     """
     source_name = doc_name or pdf_path.stem
     pageindex_api_key = os.environ.get("PAGEINDEX_API_KEY", "")
-
-    all_pages: list[dict[str, Any]] = []
-    if pageindex_api_key:
-        doc_id, tree, all_pages = _index_in_cloud(pdf_path, pageindex_api_key)
-        if not all_pages:
-            logger.warning(
-                "Cloud returned no pages for %s; falling back to local pymupdf", pdf_path.name
-            )
-    else:
+    if not pageindex_api_key:
         doc_id, tree = _index_locally(pdf_path, kb_dir)
+        return _store_index(pdf_path, kb_dir, source_name, doc_id, tree, [])
 
+    client = PageIndexCloudClient(pageindex_api_key)
+    # Not wait=True: when the wait fails, its error does not give the id.
+    doc_id = client.submit_document(str(pdf_path))["doc_id"]
+    try:
+        tree, pages = _index_in_cloud(pdf_path, client, doc_id)
+        result = _store_index(pdf_path, kb_dir, source_name, doc_id, tree, pages)
+    except BaseException:
+        release_cloud_documents(kb_dir, {doc_id})
+        raise
+    result.in_cloud = True
+    return result
+
+
+def _store_index(
+    pdf_path: Path,
+    kb_dir: Path,
+    source_name: str,
+    doc_id: str,
+    tree: dict[str, Any],
+    all_pages: list[dict[str, Any]],
+) -> IndexResult:
+    """Write the wiki pages of an indexed PDF; without pages, read them from it."""
     if not all_pages:
         images_dir = kb_dir / "wiki" / "sources" / "images" / source_name
         all_pages = _normalize_page_content(

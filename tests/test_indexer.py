@@ -379,7 +379,8 @@ class TestIndexLongDocumentInCloud:
         result = self._index(kb_dir, _pdf(tmp_path), client)
 
         assert result.doc_id == "pi-cloud"
-        client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"), wait=True)
+        client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"))
+        client.wait_document.assert_called_once_with("pi-cloud")
         client.get_page_content.assert_called_once_with("pi-cloud", "1-2")
         pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
         assert pages == [{"page": 1, "content": "Cloud page.", "images": []}]
