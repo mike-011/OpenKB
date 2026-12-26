@@ -11,6 +11,11 @@ removed` counters.
    that still fails after the transient-retry budget fails only this
    binding's report row: nothing is downloaded, compiled or removed, and the
    previously recorded state is preserved.
+   An S3 answer that is not a complete listing fails the row the same way:
+   a page without `IsTruncated` (an HTML maintenance page or an empty body
+   from a proxy) or with `IsTruncated` true and no continuation token (a
+   server without ListObjectsV2). Such an answer never counts as an empty or
+   short bucket, so it cannot remove documents.
 2. **Compile what changed.** For every object with a supported extension:
    - *unchanged* — the provider version matches the one recorded by the last
      completed sync **and** the document is still in the registry — is
@@ -41,7 +46,8 @@ removed` counters.
 ## Change detection (version tokens)
 
 Each listing carries a provider change token per object: the S3 `ETag`
-(quotes stripped), the Google Drive `modifiedTime`, the OneDrive `eTag`.
+(quotes stripped; a multipart object's `<hash>-<parts>` form, which AWS and
+Cloudflare R2 both report, is just as stable), the Google Drive `modifiedTime`, the OneDrive `eTag`.
 Sync records them in `<kb>/.openkb/connector-state.json` under the binding's
 `versions` map (identity → token), rewritten only by a completed sync. An
 object whose token is empty/unknown is always downloaded and compiled.
@@ -50,7 +56,7 @@ object whose token is empty/unknown is always downloaded and compiled.
 
 | Provider | Identity | Consequence |
 |---|---|---|
-| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. |
+| S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. The endpoint (Cloudflare R2, MinIO, ...) is not part of the identity, so existing pages keep matching; two same-named buckets on different endpoints in one KB would collide. |
 | Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
 | OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
 
@@ -61,6 +67,12 @@ provider errors — including a `TransientError` from a token or sign-in
 endpoint — fail that provider's row while the other providers still run.
 `--non-interactive` turns any need for browser sign-in into a provider
 failure instead of opening a browser.
+
+A provider error keeps its own fixed text in the report. Any other error
+(a failed compile, a file the server could not read) is logged in full, and
+the report row, the saved status and the REST answer get a fixed reason
+such as `Sync of notes.pdf failed: see server logs` — never a server path
+or a raw library message.
 
 ## Access tokens
 

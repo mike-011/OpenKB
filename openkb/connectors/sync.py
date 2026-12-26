@@ -15,6 +15,7 @@ from pathlib import Path
 
 from openkb.add_failure import (
     REASONS,
+    error_text,
     forget_failure,
     reason_details,
     skip_code,
@@ -120,6 +121,18 @@ def _remove_file(kb_dir: Path, doc_id: str) -> str:
     if result.get("status") == "removed":
         return "removed"
     raise ProviderError(str(result.get("message") or f"remove failed ({result.get('status')})"))
+
+
+def _safe_error(action: str, exc: BaseException) -> str:
+    """The text of a sync error for the report, the state file and the REST API.
+
+    Provider errors carry fixed texts of their own. Any other exception may
+    hold a server path or a raw library message (#703), so it is logged in
+    full and the report gets a fixed reason.
+    """
+    if isinstance(exc, (ProviderError, TransientError)):
+        return str(exc)
+    return error_text(action, exc)
 
 
 def _retry(action: Callable[[], object]) -> object:
@@ -285,7 +298,7 @@ def _sync_one(
             continue
         except Exception as exc:
             failed += 1
-            error = str(exc)
+            error = _safe_error(f"Sync of {obj.name}", exc)
             continue
         if status == "skipped":
             skipped += 1
@@ -321,7 +334,7 @@ def _sync_one(
             outcome = remove(kb_dir, doc_id)
         except Exception as exc:
             failed += 1
-            error = str(exc)
+            error = _safe_error(f"Removal of {identity}", exc)
             versions[identity] = previous[identity]
             continue
         if outcome == "removed":
@@ -375,7 +388,7 @@ def _sync_binding(
             name=binding.name,
             provider=binding.provider,
             ok=False,
-            error=str(exc),
+            error=_safe_error(f"Sync of {binding.name}", exc),
         )
 
 
@@ -463,7 +476,7 @@ def _sync_sign_in_group(
     try:
         token = renew()
     except Exception as exc:
-        return _fail_group(kb_dir, bindings, str(exc))
+        return _fail_group(kb_dir, bindings, _safe_error("Sign-in", exc))
     reports: list[BindingReport] = []
     for binding in bindings:
 
