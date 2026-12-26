@@ -8,6 +8,7 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { toast } from "sonner"
 import { listKbs, type KbSummary } from "@/api/kb"
 import { cn } from "@/lib/utils"
 
@@ -99,6 +100,10 @@ export default function ChatInput({
   const send = () => {
     if (disabled) return
     if (!value.trim() && !cmd) return
+    if (!kbId) {
+      toast.error(t(kbs.length ? "input.chooseKb" : "input.createKb"))
+      return
+    }
     if (onSend(value.trim(), cmd) === false) return
     setValue("")
     setCmd(null)

@@ -217,6 +217,10 @@ event: <name>
 data: <json-object>
 ```
 
+While the server is working and has nothing to report, it sends the comment line
+`: ping` every 15 seconds, so that a proxy does not close the connection. Clients
+skip it, as the SSE standard asks.
+
 SSE event names:
 
 - `start` — stream opened; `data` includes the `endpoint`.
