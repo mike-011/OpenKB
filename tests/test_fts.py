@@ -6,6 +6,8 @@ no LLM involved.
 
 import json
 
+import pytest
+
 from openkb.fts import (
     _bigramize,
     _fts_expr,
@@ -48,7 +50,7 @@ class TestFtsExpr:
     def test_latin_gets_prefix_star(self):
         # Terms are quoted so keyword tokens stay literal words (#200).
         and_expr, _, _ = _fts_expr("transformer")
-        assert and_expr == '"transformer"*'
+        assert and_expr == '"transform"*'
 
     def test_mixed_token_is_adjacency_phrase(self):
         and_expr, _, _ = _fts_expr("ETA公司")
@@ -120,6 +122,27 @@ class TestIndexAndSearch:
         assert hits
         page_hit = next(h for h in hits if h["kind"] == "page")
         assert page_hit["path"] == "sources/long-doc.json" and page_hit["page"] == 7
+
+    @pytest.mark.parametrize(
+        ("query", "text"),
+        [
+            ("дежурного администратора", "Отвечает дежурный администратор."),
+            ("оновленням служби", "Оновлення служб триває годину."),
+            ("aktualizacji serwerów", "Aktualizacja serwera trwa godzinę."),
+            ("Prüfberichte", "Der Prüfbericht liegt bei."),
+        ],
+    )
+    def test_other_endings_are_found_and_shown(self, tmp_path, query, text):
+        kb_dir = _make_kb(tmp_path)
+        page = kb_dir / "wiki" / "summaries" / "a.md"
+        page.write_text("filler " * 100 + text, encoding="utf-8")
+        (hit,) = search(kb_dir, query)
+        assert hit["path"] == "summaries/a.md"
+        assert text.split()[1] in hit["snippet"]
+
+    def test_names_with_digits_and_short_words_are_not_shortened(self):
+        expr, _, _ = _fts_expr("karta99x max_tokens port")
+        assert expr == '"karta99x"* AND "max_tokens"* AND "port"*'
 
     def test_multi_term_and_with_or_fallback(self, tmp_path):
         kb_dir = _make_kb(tmp_path)

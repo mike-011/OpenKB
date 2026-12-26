@@ -190,6 +190,17 @@ def rebuild_index(kb_dir: Path) -> tuple[int, int]:
     return stats
 
 
+def _word_start(word: str) -> str:
+    """Return the part of *word* to search for: long words without the ending.
+
+    Many languages change the end of a word, so "администратора" has to find
+    "администратор". Two letters less gave the best results on 461 Ukrainian
+    questions (#505); preferring the exact form made them worse. Short words and
+    names with digits or underscores are kept whole.
+    """
+    return word[:-2] if len(word) >= 6 and word.isalpha() else word
+
+
 def _fts_expr(query: str) -> tuple[str, str, list[str]]:
     """Build (AND_expr, OR_expr, raw_terms) from a free-text query."""
     clauses_and: list[str] = []
@@ -225,7 +236,7 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
             continue
         if len(parts) == 1:
             # Quoting keeps FTS5 keywords (AND/OR/NOT) as literal words.
-            expr = f'"{parts[0]}"' + ("" if n_cjk else "*")
+            expr = f'"{parts[0]}"' if n_cjk else f'"{_word_start(parts[0])}"*'
         else:
             # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
             # adjacency phrase, no prefix star.
@@ -236,22 +247,17 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
 
 
 def _snippet(raw: str, terms: list[str], width: int = 90) -> str:
-    low = raw.lower()
-    best = -1
-    for t in terms:
-        i = low.find(t.lower())
-        if i >= 0 and (best < 0 or i < best):
-            best = i
+    """Return the text around the longest term that occurs in *raw*."""
     flat = re.sub(r"\s+", " ", raw)
-    if best < 0:
+    low = flat.lower()
+    for term in sorted(terms, key=len, reverse=True):
+        i = low.find(_word_start(term).lower())
+        if i >= 0:
+            break
+    else:
         return flat[: width * 2] + ("…" if len(flat) > width * 2 else "")
-    start = max(0, best - width)
-    end = min(len(flat), best + width)
-    # `best` indexes into raw; recompute on flat text approximately.
-    i = flat.lower().find(terms[0].lower()) if terms else -1
-    if i >= 0:
-        start = max(0, i - width)
-        end = min(len(flat), i + width)
+    start = max(0, i - width)
+    end = min(len(flat), i + width)
     return ("…" if start > 0 else "") + flat[start:end] + ("…" if end < len(flat) else "")
 
 
