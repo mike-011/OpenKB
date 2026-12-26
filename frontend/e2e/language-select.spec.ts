@@ -133,7 +133,7 @@ for (const { code, name } of SUPPORTED) {
     await page.getByRole("button", { name: "Save changes" }).click();
 
     // The PATCH body carries the CODE, and GET /api/v1/config now serves it.
-    expect(state.patches).toHaveLength(1);
+    await expect.poll(() => state.patches).toHaveLength(1);
     expect(state.patches[0]).toMatchObject({ config: { language: code } });
     expect(state.config.language).toBe(code);
 
@@ -159,7 +159,7 @@ test('legacy stored name "English" normalises to code "en" on the next save (AC6
 
   // The next save persists the normalised CODE, not the legacy name.
   await page.getByRole("button", { name: "Save changes" }).click();
-  expect(state.patches).toHaveLength(1);
+  await expect.poll(() => state.patches).toHaveLength(1);
   expect(state.patches[0]).toMatchObject({ config: { language: "en" } });
 });
 
@@ -184,7 +184,7 @@ for (const unknown of ["Japanese", "ja"]) {
     // …until the user picks another language; then the CODE is stored.
     await lang.selectOption("ru");
     await page.getByRole("button", { name: "Save changes" }).click();
-    expect(state.patches[0]).toMatchObject({ config: { language: "ru" } });
+    await expect.poll(() => state.patches[0]).toMatchObject({ config: { language: "ru" } });
   });
 }
 

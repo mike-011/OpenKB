@@ -29,6 +29,7 @@ class TooLong:
 #: ``reason_code`` of an API answer -> English text. The web interface has its
 #: own texts for the same codes (``kb:upload.failReason``).
 REASONS = {
+    "unsupported": "the file type is not supported",
     "empty": "the file is empty",
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "unreadable": "the file could not be read; it may be damaged or protected by a password",

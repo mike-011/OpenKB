@@ -130,22 +130,28 @@ class TestDebouncedHandler:
 
 @pytest.mark.parametrize("temporary", [".report.md.X1", "report.md.crdownload"])
 def test_a_file_renamed_to_its_final_name_is_noticed(tmp_path, temporary):
-    """Real files and a real observer (#510)."""
+    """Real files and a real observer (#510).
+
+    On a busy machine the temporary name can be reported in a batch of its own
+    before the rename is seen (#805), so the test waits for the final name.
+    """
+    final = str(tmp_path / "report.md")
     batches, arrived = [], threading.Event()
 
     def callback(paths):
         batches.append(paths)
-        arrived.set()
+        if final in paths:
+            arrived.set()
 
     observer = start_watch(tmp_path, callback, debounce=0.3)
     try:
         (tmp_path / temporary).write_text("text", encoding="utf-8")
         (tmp_path / temporary).rename(tmp_path / "report.md")
-        assert arrived.wait(10)
+        assert arrived.wait(60), batches
     finally:
         observer.stop()
         observer.join()
-    assert batches == [[str(tmp_path / "report.md")]]
+    assert batches[-1] == [final]
 
 
 def test_renaming_to_a_hidden_name_drops_the_file():

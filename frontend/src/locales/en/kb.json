@@ -8,11 +8,13 @@
   },
   "upload": {
     "added": "{{count}} added",
+    "incomplete": "{{count}} added incompletely",
     "skipped": "{{count}} skipped",
     "failed": "{{count}} failed",
     "errorToast": "Upload failed: {{summary}}",
     "reasonSuffix": " ({{reason}})",
     "partialToast": "Partial success: {{summary}}",
+    "addedPartialToast": "Added, but not completely: {{summary}}. Recompile to add the missing pages.",
     "successToast": "Upload complete: {{summary}}",
     "existsToast": "Documents already exist, nothing added: {{summary}}",
     "incompleteToast": "Upload interrupted: no completion signal received; refresh to check results",
@@ -24,6 +26,7 @@
     "notProcessedToast": "Nothing to add, not processed: {{names}}",
     "overContextLength": "The document is too long: it needs about {{size}} tokens in one request (a rough estimate), but at most {{limit}} fit into context_length {{context_length}}. Split it, or raise the length on the model server and in config.yaml.",
     "failReason": {
+      "unsupported": "The file type is not supported.",
       "empty": "The file is empty and will not be processed.",
       "no_text": "The file has no text. If it is a scan, run text recognition (OCR) on it first.",
       "unreadable": "The file could not be read. It may be damaged or protected by a password.",
@@ -42,8 +45,10 @@
       "pending": "Waiting",
       "processing": "Compiling…",
       "added": "Added",
+      "added_partial": "Added, incomplete",
       "skipped": "Skipped",
-      "failed": "Failed"
+      "failed": "Failed",
+      "unknown": "Unknown result"
     }
   },
   "uploadConflict": {
@@ -55,6 +60,8 @@
   "docs": {
     "heading": "Uploaded documents · {{count}}",
     "empty": "No documents yet · they compile into the KB automatically after upload",
+    "incomplete": "Incomplete",
+    "incompleteHint": "Some wiki pages of this document could not be written. Recompile the knowledge base in its settings.",
     "pages_one": "{{count}} page",
     "pages_other": "{{count}} pages",
     "reader": {
@@ -76,7 +83,7 @@
       "error": "Delete failed: {{error}}",
       "partial": "Deleted local files, but remote index cleanup failed: {{name}}",
       "reasonSuffix": " ({{reason}})",
-      "multiple": "Delete failed: {{message}} (candidates: {{names}})"
+      "gone": "{{name}} was already deleted"
     }
   },
   "pageOps": {
@@ -94,6 +101,8 @@
     "saveSuccess": "Page saved",
     "saveError": "Save failed: {{error}}",
     "ghostsDemoted": "These links didn't resolve and became plain text: {{links}}",
+    "saveChanged": "Not saved: the page has changed since you opened it. Your text is still here. Copy it, cancel, and edit the page again.",
+    "unsaved": "This page has text that is not saved. Leave without saving?",
     "editRecompileNote": "Manual edits may be overwritten the next time this KB is recompiled.",
     "links": {
       "heading": "Page links",

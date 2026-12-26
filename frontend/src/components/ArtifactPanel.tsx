@@ -6,13 +6,7 @@ import { Presentation, Waypoints, FileCode, ExternalLink, Download, X, Loader2 }
 import { toast } from "sonner"
 import { getDeckBlobUrl, getGraphBlobUrl, getOutputBlobUrl } from "@/api/artifacts"
 import type { Artifact } from "@/components/ArtifactCard"
-
-/** Stable identity for a viewable artifact (graph is one-per-kb; deck by name). */
-export function artifactKey(a: Artifact): string {
-  if (a.type === "graph") return `graph:${a.kb}`
-  if (a.type === "file") return `file:${a.kb}/${a.path}`
-  return `${a.type}:${a.kb}/${a.name}`
-}
+import { artifactKey } from "@/lib/artifactKey"
 
 /** Human label for the header + switcher pill. */
 function artifactLabel(a: Artifact, t: TFunction): string {
@@ -72,11 +66,14 @@ function showSandboxed(tab: Window, url: string): void {
 export default function ArtifactPanel({
   artifacts,
   active,
+  revision,
   onSwitch,
   onClose,
 }: {
   artifacts: Artifact[]
   active: Artifact
+  /** Grows when `active` is produced again. */
+  revision: number
   onSwitch: (a: Artifact) => void
   onClose: () => void
 }) {
@@ -84,7 +81,7 @@ export default function ArtifactPanel({
   const reduce = useReducedMotion()
   const [width, setWidth] = useState<number>(loadWidth)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const blobRef = useRef<string | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   const activeKey = artifactKey(active)
@@ -111,11 +108,16 @@ export default function ArtifactPanel({
   }, [])
 
   // (Re)load the active artifact's HTML blob whenever the active identity
-  // changes; revoke the blob it replaces.
-  useEffect(() => {
-    let cancelled = false
+  // changes or it is produced again; revoke the blob it replaces.
+  const loadKey = `${revision}:${activeKey}`
+  const [shownKey, setShownKey] = useState(loadKey)
+  if (loadKey !== shownKey) {
+    setShownKey(loadKey)
     setLoading(true)
     setBlobUrl(null)
+  }
+  useEffect(() => {
+    let cancelled = false
     fetchArtifactHtml(active, t)
       .then((url) => {
         if (cancelled) {
@@ -136,7 +138,7 @@ export default function ArtifactPanel({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey])
+  }, [activeKey, revision])
 
   // Revoke the last blob on unmount.
   useEffect(
@@ -223,7 +225,8 @@ export default function ArtifactPanel({
       role="complementary"
       aria-label={artifactLabel(active, t)}
       tabIndex={-1}
-      className="shrink-0 relative flex flex-col glass border-l border-[hsl(var(--glass-border))] shadow-glass outline-none"
+      // Below 768px there is no room beside the chat: the panel covers it.
+      className="shrink-0 relative max-md:absolute max-md:inset-0 max-md:z-20 max-md:!w-full max-md:bg-background flex flex-col glass border-l border-[hsl(var(--glass-border))] shadow-glass outline-none"
       style={{ width }}
       initial={reduce ? { opacity: 0 } : { opacity: 0, x: 24, scale: 0.98 }}
       animate={reduce ? { opacity: 1 } : { opacity: 1, x: 0, scale: 1 }}
@@ -234,14 +237,14 @@ export default function ArtifactPanel({
       <div
         onPointerDown={startResize}
         title={t("artifacts:panel.resize")}
-        className="absolute left-0 top-0 z-10 h-full w-1.5 -translate-x-1/2 cursor-col-resize hover:bg-accent-brand/30"
+        className="hidden md:block absolute left-0 top-0 z-10 h-full w-1.5 -translate-x-1/2 cursor-col-resize hover:bg-accent-brand/30"
       />
 
-      {/* header — pr-28 reserves the global top-right chrome lane (theme + i18n
+      {/* header — md:pr-28 reserves the global top-right chrome lane (theme + i18n
           pills in App.tsx, absolute right-3 z-40) so the panel's action buttons
           (open / download / close) never sit UNDER it. Same reserve convention
           as KbList's header row and KbDetail's gear row. */}
-      <div className="shrink-0 h-12 flex items-center gap-2 pl-3 pr-28 border-b border-[hsl(var(--glass-border))]">
+      <div className="shrink-0 h-12 flex items-center gap-2 px-3 md:pr-28 border-b border-[hsl(var(--glass-border))]">
         <HeaderIcon className="w-4 h-4 text-accent-brand shrink-0" />
         <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
           {artifactLabel(active, t)}

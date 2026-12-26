@@ -54,7 +54,8 @@ class ChatTraceStep(BaseModel):
     with the raw ``name``/``arguments`` so the frontend applies on restore the
     same read-only whitelist it uses live). Turns recorded before traces
     existed or via the CLI have an empty trace, and the client then falls back
-    to the flat ``assistant_texts`` entry."""
+    to the flat ``assistant_texts`` entry. A turn that was stopped or failed
+    ends with a step of kind ``stopped`` or ``failed``."""
 
     kind: str
     text: str | None = None
@@ -183,6 +184,8 @@ class LintResponse(BaseModel):
 
 class RemoveRequest(BaseModel):
     kb: str = Field(..., min_length=1)
+    # The `hash` from /list names exactly one document. A file name also works,
+    # but falls back to a match by a part of the name.
     identifier: str = Field(..., min_length=1)
     keep_raw: bool = False
     keep_empty: bool = False
@@ -298,6 +301,7 @@ class PageRequest(BaseModel):
 class PageResponse(BaseModel):
     path: str
     content: str
+    version: str  # send it back with an edit, see PageEditRequest
 
 
 class DocumentSourceRequest(BaseModel):
@@ -356,6 +360,9 @@ class PageEditRequest(BaseModel):
     # New page BODY. The OKF frontmatter (type/description/sources) is
     # code-managed and preserved server-side; any frontmatter here is dropped.
     content: str
+    # The `version` of the page the edit started from. If the page has changed
+    # since then, nothing is saved and the answer is 409. Without it: no check.
+    version: str | None = None
 
 
 class PageEditResponse(BaseModel):
