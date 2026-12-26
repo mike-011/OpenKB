@@ -527,7 +527,7 @@ def test_add_endpoint_uploads_and_adds_single_file(monkeypatch, kb_dir):
     assert calls == [(saved_path, kb_dir)]
     assert response.json()["files"][0] == {
         "original_name": "paper.md",
-        "saved_path": str(saved_path),
+        "saved_path": "raw/paper.md",
         "status": "added",
         "message": "paper.md added to knowledge base.",
     }
@@ -568,7 +568,7 @@ def test_add_endpoint_runs_real_add_helper_outside_event_loop(monkeypatch, kb_di
     payload = response.json()
     assert payload["added_count"] == 1
     assert payload["files"][0]["status"] == "added"
-    assert payload["files"][0]["saved_path"] == str(kb_dir / "raw" / "paper.md")
+    assert payload["files"][0]["saved_path"] == "raw/paper.md"
 
 
 def test_add_endpoint_uploads_and_adds_multiple_files(monkeypatch, kb_dir):
@@ -618,7 +618,7 @@ def test_add_endpoint_uploads_and_adds_multiple_files(monkeypatch, kb_dir):
         "files": [
             {
                 "original_name": "paper.md",
-                "saved_path": str(paper_path),
+                "saved_path": "raw/paper.md",
                 "status": "added",
                 "message": "paper.md added to knowledge base.",
             },
@@ -659,7 +659,7 @@ def test_add_endpoint_uses_unique_raw_filename(monkeypatch, kb_dir):
     assert (kb_dir / "raw" / "paper.md").read_text(encoding="utf-8") == "existing"
     assert (kb_dir / "raw" / "paper-1.md").read_bytes() == b"# New"
     assert response.json()["files"][0]["original_name"] == "paper.md"
-    assert response.json()["files"][0]["saved_path"] == str(kb_dir / "raw" / "paper-1.md")
+    assert response.json()["files"][0]["saved_path"] == "raw/paper-1.md"
 
 
 def test_add_endpoint_removes_skipped_upload(monkeypatch, kb_dir):
@@ -694,6 +694,44 @@ def test_add_endpoint_removes_skipped_upload(monkeypatch, kb_dir):
         "message": "Already in knowledge base: paper.md",
     }
     assert response.json()["skipped_count"] == 1
+
+
+def test_add_endpoint_keeps_an_upload_that_watch_added_first(monkeypatch, kb_dir):
+    """(#574) The watcher sees the upload in raw/ and may register it first."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    from openkb import cli as cli_module
+    from openkb.agent.compiler import CompileOutcome
+
+    compiled = []
+
+    async def fake_compile(*args, **kwargs):
+        compiled.append(args)
+        return CompileOutcome(True, [], [])
+
+    real_add = cli_module.add_single_file
+
+    def add_after_watch(path, target_kb, **kwargs):
+        assert real_add(path, target_kb) == "added"
+        return real_add(path, target_kb, **kwargs)
+
+    monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", fake_compile)
+    monkeypatch.setattr("openkb.cli._setup_llm_key", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli_module, "add_single_file", add_after_watch)
+
+    response = client.post(
+        "/api/v1/add",
+        data={"kb": kb, "stream": "false"},
+        files=[("files", ("paper.md", b"# Paper", "text/markdown"))],
+        headers=_auth(),
+    )
+
+    original = kb_dir / "raw" / "paper.md"
+    assert len(compiled) == 1
+    assert original.read_bytes() == b"# Paper"
+    assert response.json()["files"][0]["status"] == "skipped"
+    assert response.json()["files"][0]["saved_path"] == "raw/paper.md"
 
 
 def test_add_endpoint_streams_events(monkeypatch, kb_dir):
@@ -1085,7 +1123,7 @@ def test_lint_endpoint_runs_and_writes_report(monkeypatch, kb_dir):
     assert payload["lint_ghosts_removed"] is None
     reports = list((kb_dir / "wiki" / "reports").glob("lint_*.md"))
     assert len(reports) == 1
-    assert payload["report_path"] == str(reports[0])
+    assert payload["report_path"] == f"wiki/reports/{reports[0].name}"
     assert "No semantic issues." in reports[0].read_text(encoding="utf-8")
 
 

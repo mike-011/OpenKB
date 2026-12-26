@@ -413,6 +413,7 @@ class LlmCredentialBundle:
     timeout: float | None = None
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit: bool = False
+    context_length: int | None = None
 
 
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
@@ -432,6 +433,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # One pure resolver for key + endpoint (#222) — the same decision the CLI
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
+    from openkb.context_length import resolve_context_length
     from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
@@ -441,6 +443,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     timeout: float | None = None
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit = False
+    context_length: int | None = None
     config_path = kb_dir / ".openkb" / "config.yaml"
     if config_path.exists():
         config = load_config(config_path)
@@ -450,6 +453,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         # server runs multiple KBs in one process, so they cannot be isolated.
         extra_headers, timeout, _ = resolve_per_request_overrides(config)
         parallel_tool_calls, parallel_tool_calls_explicit = resolve_parallel_tool_calls(config)
+        context_length = resolve_context_length(config)
 
     return LlmCredentialBundle(
         key,  # api_key field (first dataclass slot)
@@ -458,6 +462,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         timeout=timeout,
         parallel_tool_calls=parallel_tool_calls,
         parallel_tool_calls_explicit=parallel_tool_calls_explicit,
+        context_length=context_length,
     )
 
 
