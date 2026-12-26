@@ -2279,11 +2279,7 @@ class TestCompileConceptsPlan:
                 # this deterministic) fails hard enough to survive the
                 # stream-level retry budget and reach the sweep (non-retryable
                 # class short-circuits the inner retries — one call per attempt).
-                import litellm as _litellm
-
-                raise _litellm.ContextWindowExceededError(
-                    "simulated persistent provider failure", "test", "test"
-                )
+                raise ValueError("simulated unusable output")
             mock_resp = MagicMock()
             mock_resp.choices = [MagicMock()]
             mock_resp.choices[0].message.content = beta_response if idx == 1 else alpha_response
@@ -2325,7 +2321,13 @@ class TestCompileConceptsPlan:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "error_name",
-        ["AuthenticationError", "PermissionDeniedError", "NotFoundError", "BadRequestError"],
+        [
+            "AuthenticationError",
+            "PermissionDeniedError",
+            "NotFoundError",
+            "BadRequestError",
+            "ContextWindowExceededError",
+        ],
     )
     async def test_retry_sweep_skips_a_request_the_provider_rejected(self, tmp_path, error_name):
         """(#389) A 401/403/404/400 is a verdict on the request itself: a
@@ -3633,3 +3635,22 @@ class TestSummaryResponseShapes:
         await self._compile_with_summary_response(tmp_path, json.dumps(["Plain summary text."]))
         summary_text = (tmp_path / "wiki" / "summaries" / "test-doc.md").read_text(encoding="utf-8")
         assert "Plain summary text." in summary_text
+
+
+def test_an_updated_document_gets_a_new_index_line(tmp_path):
+    from openkb.agent.compiler import _update_index
+
+    def documents():
+        text = (tmp_path / "index.md").read_text(encoding="utf-8")
+        return [line for line in text.splitlines() if line.startswith("- [[summaries/")]
+
+    _update_index(tmp_path, "report", [], doc_brief="Draft")
+    _update_index(tmp_path, "other", [], doc_brief="Another")
+    _update_index(tmp_path, "report", [], doc_brief="Final — 40 pages", doc_type="pageindex")
+    expected = [
+        "- [[summaries/other]] (short) — Another",
+        "- [[summaries/report]] (pageindex) — Final — 40 pages",
+    ]
+    assert documents() == expected
+    _update_index(tmp_path, "report", [], doc_type="pageindex")
+    assert documents() == expected

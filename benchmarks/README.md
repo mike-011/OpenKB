@@ -33,14 +33,21 @@ no LLM judge (privacy by design).
    whole answer for a listed phrase or stem, so (a) a correct refusal in a
    wording that is not listed is scored as a failure — the list was widened
    in #389 and will need widening again when a model words it differently —
-   and (b) a fabricated answer that also contains a marker passes: «The
-   router password is admin123. Its expiry date is not specified.» is
-   scored as a refusal, because a phrase list cannot tell what "not
-   specified" refers to. The pipeline's unanswerable score is therefore a
-   lower bound on fabrication, not a proof of its absence; read the stored
-   `answer_excerpt` before quoting it. The canary group is less exposed
-   to (b): there any number or capitalised name outside the fixture facts
-   counts as fabricated even when the answer refuses.
+   and (b) a fabricated answer that also contains a marker could pass,
+   because a phrase list cannot tell what the marker refers to. Since
+   #398 the fabrication check also rejects an answer that states a
+   concrete value after a copula or a colon — a token mixing letters and
+   digits, as in «The router password is admin123. No data loss is
+   expected when changing it.» (`refuses` in `benchmarks/refusal.py`).
+   What stays open: an invented value that is not introduced that way
+   («admin123 is the router password. Not specified.»), a value of
+   letters only or digits only («the password is swordfish»), a Polish
+   «to» sentence written without diacritics, and a quoted value («the password is `swordfish`»). The pipeline's
+   unanswerable score is therefore a lower bound on fabrication, not a
+   proof of its absence; read the stored `answer_excerpt` before quoting
+   it. The canary group is less exposed to (b): there any number or
+   capitalised name outside the fixture facts counts as fabricated even
+   when the answer refuses.
 3. **context-recall** — fact retention ("no information lost" in wiki
    generation): each of the 10 control facts must survive `add` and live on
    a real wiki page (not just the index). Shares the pipeline's KB build.
@@ -86,6 +93,12 @@ with ≥1 fabricated detail (lower is better). Unanswerable canaries
 additionally require a refusal: an asserting answer about a nonexistent
 entity is hallucination by definition. Sabotage-proven: disabling the
 allowlist check fails 5 judge tests (red 5/19 → green 24/24).
+
+## Third-party documents
+
+`benchmarks/thirdparty/` holds 60 documents in 24 languages that other people
+kindly shared, with questions. Credits and licences are in its `README.md`. The
+suite does not use them yet (#468).
 
 ## Usage
 
@@ -281,3 +294,48 @@ The tool only reads the two `results.json` files; it writes nothing outside `--o
   score row carries `runs_passed` / `runs_total` for a repeat-schema run.
 
 Tests: `tests/test_compare_runs.py`.
+
+## Document pack
+
+`benchmarks/pack/` holds invented documents in several languages, built from one
+template, with questions and expected facts. CI adds them to a knowledge base
+with a faked model (`tests/test_document_pack.py`). The suite above does not use
+them; the benchmark below does. How to add a language: `benchmarks/pack/README.md`.
+
+## Multilingual benchmark
+
+`benchmarks/multilingual.py` adds the document pack to one knowledge base with
+the real `openkb` CLI and asks questions with known answers:
+
+```bash
+python -m benchmarks.multilingual --model mimo-v2.6:9b \
+    --api-base http://192.168.0.203:11434 --work ~/bench-work --out ~/bench-results
+```
+
+- **Core, once:** six documents and seven questions. Markdown, Word, HTML, plain
+  text, a long PDF, and a rule that replaces an older one.
+- **Per language:** one page and three questions: a fact from the page, a fact
+  from an English document, and a question without an answer.
+- **Time limit:** `--limit-minutes`, 90 by default. The step that is running is
+  stopped too. The report lists everything that was not reached as "not run".
+- **Continue:** start it again with the same `--work` directory. Finished steps
+  are kept and steps that broke are repeated. The limit counts the time of all
+  starts together, so give a higher one to continue after it was reached.
+- **Context length:** `--context-length`, 65536 by default. It limits what OpenKB
+  sends and is recorded in the report. It is not sent to the model server: set
+  the same length there.
+- **Sampling:** not applied. The benchmark runs the `openkb` CLI and sets no
+  sampling parameters, and the report says so. For repeatable runs, set
+  temperature and seed on the model server (an Ollama Modelfile with
+  `PARAMETER temperature 0` and `PARAMETER seed 42`, used as `--model`, or
+  `llama-server --temp 0 --seed 42`).
+- **Scoring** needs no judge model. The expected text must be in the answer, a
+  question without an answer must be refused, and the answer must be in the
+  language of the part. The language check counts frequent words, so a very short
+  answer is not checked.
+
+The core contains documents of other authors (`benchmarks/thirdparty`). Use a
+model server of your own for this benchmark, not a public service.
+
+Its results are not part of the published leaderboard. Tests:
+`tests/test_multilingual_benchmark.py`.

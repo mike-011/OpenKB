@@ -7,11 +7,13 @@ This guide covers the OpenKB REST API (FastAPI) and the bundled Knowledge Workbe
 ## Knowledge Workbench (Web UI)
 
 
-OpenKB ships a bundled web single-page app — the **Knowledge Workbench** — served directly by the REST server at `/`, so you get a full browser interface with no separate frontend process. The built UI is packaged in the `openkb` wheel, so a normal install already has it:
+OpenKB ships a bundled web single-page app — the **Knowledge Workbench** — served directly by the REST server at `/`, so you get a full browser interface with no separate frontend process. The built UI (`openkb/web/`) is not stored in git, so build it once from a checkout (needs Node.js 22.22+):
 
 ```bash
-# 1. Install with the API extra (the built UI ships inside the package)
-pip install "openkb[web]"
+# 1. Build the UI and install with the API extra
+git clone https://github.com/mike-011/OpenKB.git && cd OpenKB
+(cd frontend && npm install && npm run build)
+pip install ".[web]"
 
 # 2. Start the server — no config needed for local use
 openkb-web --host 127.0.0.1 --port 7566   # serves the API + Workbench at http://127.0.0.1:7566/
@@ -23,7 +25,7 @@ Optional environment variables:
 - `OPENKB_API_TOKEN` — set it to require bearer auth (see [Authentication](#authentication-and-common-behavior)); leave unset for open local use.
 - `OPENKB_ALLOWED_HOSTS` — comma-separated Host-header allow-list (default `localhost,127.0.0.1,::1`; `*` disables the check); see [Host-header validation](#host-header-validation).
 
-> **From a source checkout?** The built bundle (`openkb/web/`) is git-ignored, so an editable install (`pip install -e ".[web]"`) has no UI until you build it once: `cd frontend && npm install && npm run build` (outputs to `openkb/web/`). Or run the Vite dev server with `npm run dev` (it proxies `/api` to a running `openkb-web`). Without the bundle, `openkb-web` serves only the REST API under `/api/v1` and `/` returns a 404.
+> **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 
 Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it manually to point the UI at a remote API base.) The Workbench then provides:
 
@@ -40,6 +42,8 @@ refresh) serves the app shell so client-side routes survive a reload, while a
 missing asset URL (a final path segment with a file extension) returns `404`
 and `/api` paths never resolve to the shell — a broken build or a missing
 endpoint surfaces as an error, not an HTML 200.
+
+In OpenKB CE, **Recompile all** asks first and names the number of documents. A recompile and an upload go on when you close the settings panel or open another page, and their progress is there when you come back. A reload or a closed tab loses the progress and stops the recompile, so the browser asks first.
 
 
 ## REST API
@@ -107,14 +111,20 @@ example, `postman-kb` resolves to `$OPENKB_KB_ROOT/postman-kb`.
 Common status codes across all endpoints:
 
 - `200` — success.
-- `400` — invalid request body, unknown `kb`, a KB that isn't an OpenKB dir
+- `400` — invalid request body, unknown `kb`, a too long file name, a zero byte
+  in a name, a setting that cannot be used (empty model or language, line
+  breaks, a negative `pageindex_threshold`), a KB that isn't an OpenKB dir
   (missing `.openkb/` or `wiki/`), or a `Host` header outside
   `OPENKB_ALLOWED_HOSTS` (see [Host-header validation](#host-header-validation)).
 - `401` — missing or wrong bearer token (only when `OPENKB_API_TOKEN` is set).
 - `403` — state-changing request carrying a foreign `Origin` header (see
   [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
-- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
+- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`;
+  for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
+  run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
+  current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
+  A run that fails changes nothing.
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
@@ -213,6 +223,10 @@ event: <name>
 data: <json-object>
 ```
 
+While the server is working and has nothing to report, it sends the comment line
+`: ping` every 15 seconds, so that a proxy does not close the connection. Clients
+skip it, as the SSE standard asks.
+
 SSE event names:
 
 - `start` — stream opened; `data` includes the `endpoint`.
@@ -299,11 +313,19 @@ Authorization: Bearer test-token
 | `kb`     | Text | `postman-kb`          |
 | `stream` | Text | `true` or `false`     |
 | `files`  | File | one or more documents |
+| `on_conflict` | Text | `keep_both` (default) or `replace` |
 
 Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
-`.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`. `stream: true` emits per-file
+`.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`, `.sh`, `.bat`, `.cmd`. `stream: true` emits per-file
 SSE events (`uploaded`, `file_start`, `file_done`, `final`); `stream: false`
 returns one JSON body. `400` if no files are uploaded.
+
+`on_conflict` says what happens to a changed file that has the name of a
+document. `keep_both` adds it as another document (`paper-1.md`). `replace`
+makes it the new version of that document; if adding it fails, the old version
+stays. `replace` answers `failed` for that file and changes nothing when several
+documents have the name, or when the document comes from a connected source.
+A file sent again after a failed upload uses its original name.
 
 Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
 MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)
@@ -318,7 +340,32 @@ route. The per-file cap is checked once the upload has been received.
 
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`
-(already indexed), `failed_count`.
+(already indexed, or not processed), `failed_count`.
+
+A file with status `failed` says why in `message`, and names the reason in
+`reason_code`: `unreadable`, `model_key`, `model_not_found`,
+`model_rate_limit`, `model_unreachable`, `document_too_long`, `answer_cut_off`,
+`model_error`, `storage`, `partial` or `internal`. The texts are fixed: they
+hold no server path, key or answer of a provider. The details are in the server
+log.
+
+A file with status `skipped` and a `reason_code` was not processed: `empty` (the
+file is empty), `no_text` (probably a scan) or `document_too_long` (it does not fit
+the `context_length` of the knowledge base). For `document_too_long` the file also
+has `reason_details` with three numbers of tokens: `size` (what the document needs in
+one request), `limit` (what fits) and `context_length`. It is not a failure. Without a
+`reason_code`, `skipped` means that the document is already in the knowledge
+base. The status `added` has no `reason_code`.
+
+A file of a type that cannot be added is `skipped` with the reason `unsupported`;
+the other files of the request are added. A request with only such files answers
+`400`.
+
+Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
+skill) are relative to the knowledge base. An error of the server answers with a
+fixed text such as `Query failed: see server logs`, or one of the reasons above;
+a request over `context_length` is answered with the numbers and the option;
+the full error is in the server log only.
 
 #### Query
 
@@ -362,6 +409,12 @@ Non-streaming response (`ChatResponse`, `200`): `session_id` (pass back to
 continue), `answer`, `turn_count` (total turns in the session). Stream events:
 `start` (includes `session_id`), `delta`, `tool_call`, `reset`, `final`, `error`,
 `done`.
+
+A turn is saved also when the client closes the stream or the turn fails (with
+`stream: false` too), with the question and the part of the answer that was there. The last
+step of its `assistant_traces` entry is then `{"kind": "stopped"}` or
+`{"kind": "failed"}`. So the `session_id` of `start` can be used for the next
+message at once.
 
 #### Chat Sessions
 
@@ -411,6 +464,17 @@ missing_entities}]` — `status` is `complete` or `partial`, the registered
 compile state of the document; a `partial` document carries the slugs of the
 concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
+
+#### Document picture
+
+```http
+GET /api/v1/document/image?kb=my-kb&path=sources/images/my-doc/p1_img1.png
+Authorization: Bearer test-token
+```
+
+Returns one picture that OpenKB CE took out of a document. `path` is relative to
+`wiki/`. Only PNG, JPEG, GIF, WebP and BMP files below `wiki/sources/images/` are
+given out: any other path or file type is `400`, a missing picture is `404`.
 
 #### Status
 
@@ -524,6 +588,23 @@ Response (`RecompileResponse`, `200`): `status` (`done`), `total`, `recompiled`,
 Start/stop/inspect a filesystem watcher that auto-compiles files dropped into
 `raw/` (same as `openkb watch`), plus an SSE feed of watcher events.
 
+A start also looks through `raw/` and adds the files that are new, for example
+files copied while watching was off. A file whose content was already added is
+left alone, also under another name. A changed file updates its document.
+`my paper.md` and its renamed copy `my-paper.md` are one document: a change of
+either updates it, and a removal deletes both and lists them. If `my-paper.md` is
+another file, it stays as it is: the copy gets a longer name, and the message of
+the add names both. A removal also deletes other files in `raw/` with the same
+content and lists them. Of a link in `raw/` it deletes the link, never the file
+the link points to. A file
+kept with `remove --keep-raw` is no longer in the list of documents, so the next
+start adds it again.
+
+While watching runs, a file is added when it is new or its content changed. A
+file whose content was already added gives no event, so a document that ended as
+partial is not compiled again by itself: run `openkb recompile` or add the file
+again. A failed file is tried again when it is copied again or at the next start.
+
 ```http
 POST /api/v1/watch/start
 POST /api/v1/watch/stop
@@ -543,7 +624,12 @@ must be `> 0`). `watch/stop` and `watch/status` take only `kb`.
 All three return `WatchStatusResponse`: `kb`, `active` (bool), `started_at`
 (epoch or `null`), `raw_dir`, `debounce`, `counters` (`{added, updated, failed,
 ...}`), `recent_events` (`[{ts, event, data}]`). `watch/stop` returns `404` if
-no watcher is active for that KB.
+no watcher is active for that KB. A document that is still being added when
+watching stops is finished in the background; `active` is already `false`.
+`watch/start` works at once: new files are added after that document.
+The key and the address of the model are read again for every file. If the
+knowledge base folder is deleted, `active` becomes `false`; after a new one with
+the same name is created, call `watch/start` again.
 
 `GET /api/v1/watch/events` is always SSE. Query params: `kb` (required),
 `max_events` (int, `>=1`, stop after N events), `timeout_seconds` (float, `>=0`,

@@ -20,19 +20,19 @@ The merge result is checked once more after the merge: every squash commit on `d
 
 There is exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server.
 
-And the main rule: **only the repository owner merges**. Green checks are not permission, only a precondition. An agent or an outside contributor prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
+And the main rule: **who merges depends on the class of the change** ([golden principles](docs/golden-principles.md#autonomy-classes)). Tests, documentation, CI infrastructure and UI fixes against the design contract may be merged by their author once the conditions of that class are met. Everything else waits for the repository owner: there, green checks are not permission, only a precondition. An outside contributor always prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
 
 # Change discipline
 
 Every change starts with a ticket. No ticket, no change. This is not bureaucracy but a way of not losing the reason something was done: the issue body carries the problem, the scope, the acceptance criteria and — always — how to verify it.
 
-Tickets live on the project board — [OpenKB CE by sysadmins](https://github.com/users/mike-011/projects/6/views/1). That board is where the state of the work is visible at a glance: a ticket moves from **Backlog** to **Ready**, then **In progress**, **In review** and **Done**, and steps aside into **On hold** when it is deliberately parked. If you want to know what is happening in the project right now, read the board, not the chat.
+Tickets are GitHub issues, and the maintainers track them on the project board — [OpenKB CE by sysadmins](https://github.com/users/mike-011/projects/6/views/1). That board is where the state of the work is visible at a glance: a ticket moves from **Backlog** to **Ready**, then **In progress**, **In review** and **Done**, and steps aside into **On hold** when it is deliberately parked. If you have access to the board, read it, not the chat, to know what is happening right now. It is private planning tooling: outside contributors cannot see it, and for them the [issues](https://github.com/mike-011/OpenKB/issues) and pull requests are the public view ([golden principles](docs/golden-principles.md#public-repo-private-planning-board)).
 
 The body records the current state and every decision settled in the comments. It gets rewritten as work progresses, so that a person opening the issue a month later sees the whole picture — instead of digging through a list of comments. Discussion, questions and intermediate findings live in the comments: they are chronological and nobody edits them after the fact.
 
 Every change brings evidence. Not "done" but "done, here is the proof": which tests were added and how they failed before the fix, what the linter said, which commit had green CI. When tests are impossible, say so explicitly and explain why.
 
-Commits are conventional, one meaning per commit: the subject reads `type(scope)?: description` and the message body carries `Refs #N` (the ticket stays open) or `Fixes #N` (it closes). The allowed types and where the reference must land are defined once, in [golden principles](docs/golden-principles.md#commit-types). Both rules are checked mechanically in CI on every pull request (`scripts/commit_lint.py`): a non-conventional subject cannot land anywhere, and a missing ticket reference cannot land anywhere except the dependency pull requests — the one exception from [Dependency updates](#dependency-updates), where the pull request itself is the record. The same script runs again on every push to `dev` and `main`, against the commit that actually landed: the squash message is editable in the merge dialog, so keep the `Refs #N` / `Fixes #N` lines in it.
+Commits are conventional, one meaning per commit: the subject reads `type(scope)?: description` and the message body carries `Refs #N` (the ticket stays open) or `Fixes #N` (it closes). The allowed types and where the reference must land are defined once, in [golden principles](docs/golden-principles.md#commit-types). Both rules are checked mechanically in CI on every pull request (`scripts/commit_lint.py`): a non-conventional subject cannot land anywhere, and a missing ticket reference cannot land anywhere except the dependency pull requests — the one exception from [Dependency updates](#dependency-updates), where the pull request itself is the record. The same script runs again on every push to `dev` and `main`, against the commit that actually landed: the squash message is editable in the merge dialog, so keep the `Refs #N` / `Fixes #N` lines in it. A pull request into `main` (a release) carries the squashed dependency commits of `dev`; there, as on push, a commit authored by `dependabot[bot]` needs no ticket reference, while every other commit still does.
 This applies to every file, README and docs included: a README edit is a change like any other — ticket first, then a branch and a pull request through the usual review. There is no edit small enough to skip the flow; two ticketless README commits with free-form subjects are exactly why the rule is now enforced (see #164).
 
 The pull request names its ticket as well: either as a `(#N)` suffix of the title — `fix(bench): report the scope honestly (#219)` — or as `Refs #N` / `Fixes #N` in the description. The title follows the same `type(scope)?: description` shape as a commit subject, a `!` before the colon marks a breaking change, and `refs` / `fixes` are accepted in any letter case. Two gates check all of this and share one rule set: `scripts/commit_lint.py` runs first and defines the rules, `tests/test_message_lint.py` imports them — it restates none — and adds the pull request's ticket and the language check from [Language and pace](#language-and-pace). A `(#N)` at the end of a commit subject is not a ticket reference: after a squash it is the pull request number, so a commit carries its ticket in the body.
@@ -49,11 +49,13 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 # Working locally
 
-**Supported Python: 3.10–3.13** (matching the `pyproject.toml` classifiers).
+**Supported Python: 3.11–3.13** (matching the `pyproject.toml` classifiers and `requires-python = ">=3.11,<3.14"`).
 
 Everything installs with one command: `uv sync --extra dev --extra api --python 3.12`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 
 Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
+
+Mutation testing runs weekly on `dev` (`.github/workflows/mutation.yml`) and only reports: a surviving mutant is a line that no test would miss. Locally: `uv sync --extra dev --extra api --extra mutation`, then `mutmut run "openkb.locks*"` for one module and `mutmut browse` for the results. A full run takes over an hour.
 
 The browser end-to-end tests live in `frontend` and run through Playwright. They are the slowest, so locally they are run on purpose, and the full set is left to CI.
 
@@ -64,6 +66,14 @@ The frontend pins every npm dependency to an exact version in `frontend/package.
 Upstream stopped moving in July 2026, so dependency fixes no longer arrive on their own. Dependabot fills that gap. Everything it opens targets `dev`, never `main`: work lands on `dev`, and only a release pull request promotes it.
 
 The configuration is `.github/dependabot.yml` and it is commented line by line — each block says why it looks the way it does. If you change a group there, change this section too, otherwise the two drift apart.
+
+Dependabot reads that file from `main`, the default branch: a change to it has no effect until it is there, so it goes into `main` and, as with a hotfix, into `dev` as the same change.
+
+Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
+
+- `boto3` and `botocore` have their own group and arrive together.
+- `litellm` is excluded from the Python group and arrives alone. It stays at 1.100.5 until `pageindex` stops calling `litellm.get_api_key` (#460); its red pull request is the reminder.
+- `pageindex`, `openai-agents`, and `fastapi` with `starlette` are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
 
 Three kinds of pull request arrive, and they are handled differently.
 
@@ -100,6 +110,12 @@ A published release cannot be edited afterwards — release immutability is enab
 And about the release itself: its notes are not a dump of every commit, but a short coherent description of what changed for the user. The full list is already in the history and in the pull requests.
 
 A hotfix is the single exception to "nothing reaches `main` except through `dev`". When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag — and must be brought back into `dev` as the same change. Otherwise the branches drift apart and the next release drags the already-fixed bug back in.
+
+# Project name
+
+The project is **OpenKB CE by sysadmins**. In documentation, tickets, pull requests and commit messages write **OpenKB CE** (or `OpenKB_CE` where a space does not fit), never plain "OpenKB": plain "OpenKB" is the upstream project of VectifyAI, and mixing the two is exactly the confusion this rule prevents. Plain "OpenKB" stays correct only where the text really means upstream.
+
+The names in the code do not change: the command `openkb`, the Python package `openkb`, the `OPENKB_*` environment variables, the `.openkb/` folder and the repository name `mike-011/OpenKB` stay as they are. Do not rename them to follow this rule. Older text that still says "OpenKB" is corrected when it is touched anyway, not in a sweep of its own. The rule was set in #636.
 
 # Language and pace
 

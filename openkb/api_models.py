@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 
 
 class QueryRequest(BaseModel):
@@ -22,7 +22,10 @@ class QueryResponse(BaseModel):
 class ChatRequest(BaseModel):
     kb: str = Field(..., min_length=1)
     message: str = Field(..., min_length=1)
-    session_id: str | None = None
+    # Same rule as the load/delete requests (#240): an id that cannot name a
+    # session file is a 422 here, not an unhandled ValueError (500) later.
+    # ``None`` (or omitted) still starts a new session.
+    session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     stream: bool = True
 
 
@@ -51,7 +54,8 @@ class ChatTraceStep(BaseModel):
     with the raw ``name``/``arguments`` so the frontend applies on restore the
     same read-only whitelist it uses live). Turns recorded before traces
     existed or via the CLI have an empty trace, and the client then falls back
-    to the flat ``assistant_texts`` entry."""
+    to the flat ``assistant_texts`` entry. A turn that was stopped or failed
+    ends with a step of kind ``stopped`` or ``failed``."""
 
     kind: str
     text: str | None = None
@@ -112,6 +116,11 @@ class AddFileItem(BaseModel):
     saved_path: str | None = None
     status: str
     message: str
+    # Why the file was not added, a key of ``add_failure.REASONS``. Not set for a
+    # file that was added or is already in the knowledge base.
+    reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
+    # For ``document_too_long``: size, limit and context_length, in tokens.
+    reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
 class AddResponse(BaseModel):
@@ -175,6 +184,8 @@ class LintResponse(BaseModel):
 
 class RemoveRequest(BaseModel):
     kb: str = Field(..., min_length=1)
+    # The `hash` from /list names exactly one document. A file name also works,
+    # but falls back to a match by a part of the name.
     identifier: str = Field(..., min_length=1)
     keep_raw: bool = False
     keep_empty: bool = False
@@ -243,6 +254,7 @@ class DeckRequest(BaseModel):
     name: str = Field(..., min_length=1)
     intent: str = Field(..., min_length=1)
     stream: bool = True
+    overwrite: bool = False
 
 
 class DeckResponse(BaseModel):
@@ -260,6 +272,7 @@ class SkillRequest(BaseModel):
     name: str = Field(..., min_length=1)
     intent: str = Field(..., min_length=1)
     stream: bool = True
+    overwrite: bool = False
 
 
 class SkillResponse(BaseModel):
@@ -290,6 +303,7 @@ class PageRequest(BaseModel):
 class PageResponse(BaseModel):
     path: str
     content: str
+    version: str  # send it back with an edit, see PageEditRequest
 
 
 class DocumentSourceRequest(BaseModel):
@@ -348,6 +362,9 @@ class PageEditRequest(BaseModel):
     # New page BODY. The OKF frontmatter (type/description/sources) is
     # code-managed and preserved server-side; any frontmatter here is dropped.
     content: str
+    # The `version` of the page the edit started from. If the page has changed
+    # since then, nothing is saved and the answer is 409. Without it: no check.
+    version: str | None = None
 
 
 class PageEditResponse(BaseModel):
@@ -427,11 +444,30 @@ class _KbConfigWritable(BaseModel):
 
     model: str | None = None
     language: str | None = None
-    pageindex_threshold: int | None = None
+    pageindex_threshold: int | None = Field(default=None, ge=0)
     # Entity-type vocabulary for extraction. A list REPLACES the layer below; an
     # explicit null reverts to inherited. Values are cleaned/deduped and "other"
     # is always ensured at read time (config.resolve_entity_types).
     entity_types: list[str] | None = None
+
+    @field_validator("model", "language")
+    @classmethod
+    def _same_rules_as_the_command_line(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Both go into prompts or log lines. ``null`` reverts to inherited."""
+        if value is None:
+            return None
+        import click
+
+        from openkb.cli import _coerce_language, _coerce_model
+
+        coerce = _coerce_model if info.field_name == "model" else _coerce_language
+        try:
+            cleaned = coerce(value)
+        except click.BadParameter as exc:
+            raise ValueError(exc.message) from exc
+        if cleaned is None or cleaned.splitlines() != [cleaned]:
+            raise ValueError(f"{info.field_name} must be one line of text")
+        return cleaned
 
 
 # Single source of truth for the writable config keys (derived from the model

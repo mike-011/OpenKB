@@ -26,6 +26,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
@@ -45,15 +46,20 @@ jobs:
       # pull requests — the one documented exception (CONTRIBUTING.md
       # "Dependency updates": the pull request itself is the record); the
       # subject rule applies to them like to everyone else. Only the
-      # computed enum reaches the shell, never the actor login.
+      # computed enum reaches the shell, never the actor login. A release
+      # pull request (into main) carries squashed dependency commits that
+      # have no ticket and another pull-request author, so there they are
+      # exempted per commit, as on push (#395).
       - name: Commit lint (PR title + commits)
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
+          TICKETLESS_AUTHOR: ${{ github.base_ref == 'main' && 'dependabot[bot]' || '' }}
         run: |
           python3 scripts/commit_lint.py \
             --tickets "$TICKETS" \
+            --ticketless-author "$TICKETLESS_AUTHOR" \
             --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
 
       # The same gate on what actually landed (#165): the squash message is
@@ -114,7 +120,39 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
+          TICKETLESS_AUTHOR: ${{ github.base_ref == 'main' && 'dependabot[bot]' || '' }}
           COMMIT_RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
+
+  # Supported-Python matrix (#397): the declared range must actually work at
+  # both ends. `check` runs 3.12 only, so a break on the lowest (3.11) or
+  # highest (3.13) supported version went unnoticed. This job installs the
+  # locked dev+api set on each end, imports the package and runs the suite.
+  python-versions:
+    name: python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.10.2"
+          enable-cache: true
+
+      - name: Install (locked)
+        run: uv sync --locked --extra dev --extra api --python ${{ matrix.python-version }}
+
+      - name: Import check
+        run: uv run --no-sync python -c "import sys, openkb, litellm; print(sys.version)"
+
+      - name: Pytest
+        run: uv run --no-sync pytest
 
   # Contract tests against the REAL pinned dependency surface (tests/contract,
   # #227). The `check` job's dev+api install has no connector SDKs, so the
@@ -125,6 +163,7 @@ jobs:
   # cannot quietly revert to mock-only coverage.
   contract-extras:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
@@ -148,20 +187,27 @@ jobs:
   # publish.yml after a release tag is pushed. Mirrors the release build step.
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Build Workbench web bundle
         working-directory: frontend
         run: |
           npm ci
           npm run build
+
+      # The lint was red for weeks without anyone seeing it (#651). The build
+      # step above has installed the packages.
+      - name: Lint the frontend
+        working-directory: frontend
+        run: npm run lint
 
       # Supply-chain gate (#190): frontend dependencies are pinned exactly
       # and package-lock.json is committed, so any production advisory means
@@ -179,6 +225,7 @@ jobs:
   # wheels, missing deps and missing extras (#46 class).
   container-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
@@ -203,7 +250,7 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/.github/scripts:/smoke:ro" python:3.11-slim sh -c '
             set -e
             WHL=$(ls /dist/openkb-*.whl)
-            pip install -q httpx "openkb[web,api,s3,gdrive,onedrive] @ file://${WHL}"
+            pip install -q httpx==0.29.0 "openkb[web,api,s3,gdrive,onedrive] @ file://${WHL}"
             openkb --help > /dev/null
             python /smoke/boot_smoke.py
           '
@@ -213,14 +260,21 @@ jobs:
   # Studio shell (load, SPA fallback, API wiring). No LLM calls.
   web-e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
+
+      # The runner's default python3 can be newer than requires-python allows,
+      # and the wheel is installed into it (#397).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
@@ -236,12 +290,11 @@ jobs:
         run: |
           (cd frontend && npm ci && npm run build)
           uv build --wheel
-          python3 -m pip install -q uvicorn httpx "openkb[web,api] @ file://$(ls $PWD/dist/openkb-*.whl)"
+          python3 -m pip install -q uvicorn==0.58.0 httpx==0.29.0 "openkb[web,api] @ file://$(ls $PWD/dist/openkb-*.whl)"
 
       - name: Install Playwright chromium
         working-directory: frontend
         run: |
-          npm ci
           npx playwright install --with-deps chromium
 
       - name: Run UI e2e

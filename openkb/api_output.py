@@ -23,6 +23,14 @@ output_router = APIRouter()
 
 _VIEWABLE_SUFFIXES = (".html", ".htm")
 
+# Artifact HTML is model output. ``sandbox`` without ``allow-same-origin`` gives
+# the document an opaque origin, so its scripts cannot reach the app's storage
+# even when the response is opened directly (#236).
+ARTIFACT_HEADERS = {
+    "Content-Security-Policy": "sandbox allow-scripts",
+    "X-Content-Type-Options": "nosniff",
+}
+
 
 @output_router.get("/api/v1/output")
 async def output_file_endpoint(
@@ -42,4 +50,4 @@ async def output_file_endpoint(
         raise HTTPException(status_code=400, detail="Only viewable HTML artifacts are served.")
     if not full.is_file():
         raise HTTPException(status_code=404, detail=f"Artifact not found: {path}")
-    return FileResponse(full, media_type="text/html")
+    return FileResponse(full, media_type="text/html", headers=ARTIFACT_HEADERS)

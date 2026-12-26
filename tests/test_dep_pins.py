@@ -26,7 +26,7 @@ import pytest
 
 import openkb
 
-try:  # Python 3.11+ stdlib; the suite still supports 3.10 (requires-python).
+try:  # Python 3.11+ stdlib; kept as a guard for older interpreters.
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - only hit on a 3.10 run
     tomllib = None  # type: ignore[assignment]

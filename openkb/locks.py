@@ -30,7 +30,7 @@ def flock(fh: IO, *, exclusive: bool, timeout: float | None = None) -> None:
 
     - **POSIX** — ``fcntl.flock``; the call blocks indefinitely until acquired.
     - **Windows** — shared locks use the Win32 ``LockFileEx`` API (``pywin32``,
-      which portalocker pulls in automatically on Windows), so concurrent
+      which the ``portalocker[win32]`` dependency pulls in), so concurrent
       readers are honoured; exclusive locks use ``msvcrt.locking``, which
       retries for ~10s and then raises rather than blocking indefinitely.
 
@@ -43,7 +43,7 @@ def flock(fh: IO, *, exclusive: bool, timeout: float | None = None) -> None:
     if timeout is None:
         portalocker.lock(fh, flags)
         return
-    # portalocker 3.2's lock() has no timeout argument. Poll the non-blocking
+    # portalocker.lock() has no timeout argument. Poll the non-blocking
     # flag until the deadline, then raise the same LockException a contended
     # non-blocking acquire raises.
     deadline = time.monotonic() + timeout
@@ -146,11 +146,19 @@ def _drain_pending_journals(openkb_dir: Path) -> None:
     on first OS-lock acquisition (the reentrant branch above returns early),
     never on a read lock, so queries pay nothing.
     """
-    from openkb.mutation import recover_pending_journals
+    from openkb.mutation import recover_pending_journals, remove_stale_staging
+    from openkb.removed_text import remove_abandoned_uploads, remove_orphaned_pageindex_files
 
     log = logging.getLogger(__name__)
+    interrupted = any((openkb_dir / "journal").glob("*.json"))
     for message in recover_pending_journals(openkb_dir.parent):
         log.warning(message)
+    for name in remove_stale_staging(openkb_dir.parent):
+        log.warning("Removed leftover staging folder %s.", name)
+    for name in remove_orphaned_pageindex_files(openkb_dir.parent, interrupted=interrupted):
+        log.warning("Removed leftover PageIndex file %s.", name)
+    for name in remove_abandoned_uploads(openkb_dir.parent):
+        log.warning("Removed abandoned upload %s.", name)
 
 
 @contextlib.contextmanager

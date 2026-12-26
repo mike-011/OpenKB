@@ -131,11 +131,9 @@ def is_worth_regenerating(exc: BaseException) -> bool:
     unparseable output, a truncated page - which :func:`is_retryable`
     classifies as permanent (an *identical* retry is doomed), so that
     classifier cannot gate it. Only a request the provider rejected is
-    skipped (#389). A context-window overflow is a ``BadRequestError``
-    subclass but keeps its sweep: the long-standing recovery test pins it.
+    skipped (#389), including a context-window overflow (a
+    ``BadRequestError`` subclass): the same prompt overflows again (#196).
     """
-    if isinstance(exc, CONTEXT_WINDOW_EXCEEDED_ERRORS):
-        return True
     return not isinstance(exc, REQUEST_REJECTED_ERRORS)
 
 

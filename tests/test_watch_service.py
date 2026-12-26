@@ -180,8 +180,9 @@ def test_end_to_end_debounce_processes_real_file(kb_dir, monkeypatch):
     seen = []
     monkeypatch.setattr(
         "openkb.watch_service._add_for_api",
-        lambda path, kb, bundle=None: seen.append(path.name)
-        or AddFileResult(path.name, str(path), "added", "ok"),
+        lambda path, kb, bundle=None: (
+            seen.append(path.name) or AddFileResult(path.name, str(path), "added", "ok")
+        ),
     )
     reg = WatchRegistry()
     reg.start("test-kb", kb_dir, debounce=0.1)

@@ -7,7 +7,7 @@ name = "openkb"
 dynamic = ["version"]
 description = "OpenKB: Open LLM Knowledge Base, powered by PageIndex"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11,<3.14"
 license = {text = "Apache-2.0"}
 authors = [
     {name = "Kylin", email = "quanqi@pageindex.ai"},
@@ -18,7 +18,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -39,29 +38,32 @@ dependencies = [
     # 0.1.8b1 (pre-release) fixes microsoft/markitdown#2360: charset guessing
     # only sampled the first 4KB, misdetecting ASCII for CSV/text files whose
     # non-ASCII bytes appear later (sample bumped to 64KB upstream).
-    "markitdown[docx,pptx,xlsx,xls]==0.1.8b1",
-    "trafilatura==2.0.0",
-    "click==8.4.0",
+    "markitdown[docx,pptx,xlsx,xls]==0.1.10",
+    "trafilatura==2.4.0",
+    "click==8.5.1",
     "watchdog==6.0.0",
-    "litellm==1.98.0",
+    "litellm==1.100.5",
     "openai-agents==0.17.3",
     # openai 2.45.0 added a required `cache_write_tokens` field to
     # InputTokensDetails that openai-agents 0.17.3 does not set, crashing
     # usage parsing on every response (issue #187). Pin below 2.45 until
     # openai-agents catches up.
     "openai==2.44.0",
-    "pyyaml==6.0.3",
-    "python-dotenv==1.2.2",
-    "json-repair==0.59.10",
-    "prompt_toolkit==3.0.52",
+    "pyyaml==6.0.5",
+    "python-dotenv==1.2.4",
+    "json-repair==0.64.10",
+    "prompt_toolkit==3.0.53",
     "rich==15.0.0",
-    "portalocker==3.2.0",
+    "portalocker[win32]==4.5.0",
+    # Imported directly (#191); versions are the ones uv.lock already resolved.
+    "pydantic==2.14.4",
+    "pymupdf==1.27.2.3",
 ]
 
 [project.urls]
-Repository = "https://github.com/VectifyAI/OpenKB"
-Homepage = "https://github.com/VectifyAI/OpenKB"
-Issues = "https://github.com/VectifyAI/OpenKB/issues"
+Repository = "https://github.com/mike-011/OpenKB"
+Homepage = "https://github.com/mike-011/OpenKB"
+Issues = "https://github.com/mike-011/OpenKB/issues"
 
 [project.scripts]
 openkb = "openkb.cli:cli"
@@ -71,20 +73,28 @@ openkb-api = "openkb.api:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["contract: exercises the real pinned dependencies, offline"]
+markers = [
+    "contract: exercises the real pinned dependencies, offline",
+    "live: talks to a real external service; deselected by default, run with -m live",
+]
+# Live tests need real credentials and network access, so the default run
+# (CI included) leaves them out; the live workflow selects them with -m live.
+addopts = "-m 'not live'"
 
 [project.optional-dependencies]
 dev = [
-    "pytest==9.0.3",
-    "pytest-asyncio==1.3.0",
-    "httpx==0.28.1",
-    "ruff==0.9.7",
-    "mypy==1.15.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "httpx==0.29.0",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
     "types-PyYAML==6.0.12.20260518",
 ]
+# Weekly mutation testing (.github/workflows/mutation.yml); not part of `dev`.
+mutation = ["mutmut==3.10.0"]
 # The Knowledge Workbench Web UI is served by this FastAPI server. `web` is the
-# canonical extra; `api` is a backwards-compatible alias so an existing
-# `pip install "openkb[api]"` keeps working.
+# canonical extra; `api` is a backwards-compatible alias so anything that
+# already asks for the `openkb[api]` extra keeps working.
 #
 # Every entry is pinned exactly. The pip-based CI jobs (`container-smoke`,
 # `web-e2e`) install the built wheel with these extras and bypass uv.lock, so an
@@ -93,34 +103,33 @@ dev = [
 # `opentelemetry._logs.get_logger()` positionally on every ASGI request;
 # opentelemetry-api 1.46.0 made those parameters keyword-only, so every request
 # raised TypeError inside site-packages). Vetting: docs/dependency-pins.md.
-#   fastapi==0.139.0        — the version uv.lock already resolves for `api`; its
-#                             `__call__` has no native-telemetry hook, so the otel
-#                             signature mismatch cannot recur on this line.
-#   starlette==1.0.0        — the version fastapi 0.139.0 is locked against; 1.10.0
-#                             deprecates `httpx` in TestClient and wants `httpx2`,
-#                             which the container boot smoke does not install.
-#   uvicorn==0.47.0,        — lock versions, unchanged; pinned so the boot jobs
-#   python-multipart==0.0.29  test what `check` tests.
-#   opentelemetry-api==1.45.2 — last release whose `get_logger()` still accepts the
-#                             positional call fastapi's telemetry makes; also what
-#                             google-api-core pulls into the all-extras install.
-#                             Pinning it keeps a future fastapi bump from
-#                             reintroducing the CI crash.
+#   fastapi==0.139.0        — its `__call__` has no native-telemetry hook, so the
+#                             crash above cannot happen on this line.
+#   starlette==1.11.2       — fastapi 0.139.0 asks only for >=0.46.0. TestClient
+#                             prefers `httpx2`; with `httpx`, which the container
+#                             boot smoke installs, it works and prints a warning.
+#   uvicorn==0.58.0,        — lock versions; pinned so the boot jobs test what
+#   python-multipart==0.0.37  `check` tests.
+#   opentelemetry-api==1.46.2 — google-api-core pulls it into the all-extras
+#                             install. 1.45.2 is no longer needed: 1.46.2 accepts
+#                             the positional `get_logger()` call again. Pinned so
+#                             that a later fastapi does not meet an unchecked
+#                             release such as 1.46.0.
 web = [
     "fastapi==0.139.0",
-    "starlette==1.0.0",
-    "uvicorn==0.47.0",
-    "python-multipart==0.0.29",
-    "opentelemetry-api==1.45.2",
+    "starlette==1.11.2",
+    "uvicorn==0.58.0",
+    "python-multipart==0.0.37",
+    "opentelemetry-api==1.46.2",
 ]
 api = ["openkb[web]"]
 # Cloud SDKs stay out of the core install. Tests mock the client and do not
 # import boto3, so CI's `uv sync --locked --extra dev --extra api` is unchanged.
-s3 = ["boto3==1.43.124"]
+s3 = ["boto3==1.43.124", "botocore==1.43.127"]
 # Tests mock the Drive client and do not import it, so CI stays on dev+api.
-gdrive = ["google-api-python-client==2.201.0", "google-auth==2.62.1"]
+gdrive = ["google-api-python-client==2.204.1", "google-auth==2.63.7"]
 # Tests mock Graph and do not import msal, so CI stays on dev+api.
-onedrive = ["msal==1.39.0"]
+onedrive = ["msal==1.40.0"]
 
 [tool.hatch.version]
 source = "vcs"
@@ -149,8 +158,26 @@ packages = ["openkb"]
 "skills/openkb-deck-editorial" = "openkb/_skills/openkb-deck-editorial"
 "skills/openkb-html-critic" = "openkb/_skills/openkb-html-critic"
 
+# Which mutants the tests fail to kill. also_copy: repo files the suite reads.
+# Deselected tests scan the source tree, which mutated files break or slow down.
+[tool.mutmut]
+source_paths = ["openkb/"]
+also_copy = [
+    ".claude-plugin/", ".env.example", ".github/", ".gitignore", "AGENTS.md", "CHANGELOG.md",
+    "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md", "assets/",
+    "benchmarks/", "config.yaml.example", "docs/", "examples/", "frontend/", "scripts/", "skills/",
+]
+pytest_add_cli_args = [
+    "--ignore=tests/test_docs_english.py",
+    "--ignore=tests/test_example_configs.py",
+    "--ignore=tests/test_file_size.py",
+    "--ignore=tests/test_lan_pool.py",
+    "--deselect=tests/test_cross_platform_locks.py::test_openkb_modules_do_not_hard_import_fcntl",
+    "--deselect=tests/test_declared_imports.py::test_every_imported_package_is_declared",
+]
+
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
@@ -182,7 +209,7 @@ select = ["E", "F", "I"]
 "tests/test_remove.py" = ["E501"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 files = ["openkb"]
 # Lenient to start (codebase not previously type-checked); ratchet up over time.
 ignore_missing_imports = true

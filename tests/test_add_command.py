@@ -467,6 +467,19 @@ class TestAddCommand:
         assert not sub_dir.exists()
         assert "Empty dirs cleaned: 2" in result.output
 
+    @pytest.mark.parametrize("name", ["missing.md", "notes.xyz"])
+    def test_add_a_path_that_cannot_be_added_exits_nonzero(self, tmp_path, name):
+        """#208: scripts must see that the file they named was not added."""
+        kb_dir = tmp_path / "kb"
+        (kb_dir / ".openkb").mkdir(parents=True)
+        (kb_dir / ".openkb" / "config.yaml").write_text("model: openai/x\n")
+        if name.endswith(".xyz"):
+            (tmp_path / name).write_text("x")
+        with patch("openkb.cli.add_single_file") as add_single:
+            result = CliRunner().invoke(cli, ["--kb-dir", str(kb_dir), "add", str(tmp_path / name)])
+        assert result.exit_code == 1, result.output
+        add_single.assert_not_called()
+
     def test_add_unsupported_extension(self, tmp_path):
         kb_dir = self._setup_kb(tmp_path)
         doc = tmp_path / "file.xyz"

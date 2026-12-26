@@ -6,6 +6,9 @@ allowed only when its line carries a ``lan-pool-exempt`` marker comment naming
 it as intentional, so the next reader does not re-file it as a leak. Failure
 messages carry remediation (rule + why + how to fix) so the guidance lands
 directly in agent context.
+
+Values the owner has already ruled fictional are listed in the same doc under
+"Known-fictional values — do not re-flag"; that list grants no new exemptions.
 """
 
 from __future__ import annotations

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { useLocation, useNavigate } from "react-router"
 import { useTranslation, Trans } from "react-i18next"
+import { format, isValid } from "date-fns"
 import { ArrowRight, Clock } from "lucide-react"
 import ChatInput, { type SlashCommand } from "@/components/ChatInput"
 import { listKbs, type KbSummary } from "@/api/kb"
@@ -17,9 +18,10 @@ interface RecentSession extends ChatSessionItem {
   kbIndex: number
 }
 
+/** The server writes UTC; show it in the time of the reader. */
 function formatWhen(iso: string): string {
-  if (!iso) return ""
-  return iso.replace("T", " ").replace("Z", "").slice(0, 16)
+  const when = new Date(iso)
+  return isValid(when) ? format(when, "yyyy-MM-dd HH:mm") : iso
 }
 
 export default function Home() {

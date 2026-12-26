@@ -6,13 +6,7 @@ import { Presentation, Waypoints, FileCode, ExternalLink, Download, X, Loader2 }
 import { toast } from "sonner"
 import { getDeckBlobUrl, getGraphBlobUrl, getOutputBlobUrl } from "@/api/artifacts"
 import type { Artifact } from "@/components/ArtifactCard"
-
-/** Stable identity for a viewable artifact (graph is one-per-kb; deck by name). */
-export function artifactKey(a: Artifact): string {
-  if (a.type === "graph") return `graph:${a.kb}`
-  if (a.type === "file") return `file:${a.kb}/${a.path}`
-  return `${a.type}:${a.kb}/${a.name}`
-}
+import { artifactKey } from "@/lib/artifactKey"
 
 /** Human label for the header + switcher pill. */
 function artifactLabel(a: Artifact, t: TFunction): string {
@@ -48,6 +42,21 @@ function loadWidth(): number {
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /**
+ * Show artifact HTML in a tab we opened, without giving it the app's origin.
+ * The HTML is model output, and a blob: URL inherits the origin that made it:
+ * navigating the tab there would let its scripts read the API token from
+ * localStorage (#236). A sandboxed frame without `allow-same-origin` gets an
+ * opaque origin, exactly like the docked preview.
+ */
+function showSandboxed(tab: Window, url: string): void {
+  const frame = tab.document.createElement("iframe")
+  frame.setAttribute("sandbox", "allow-scripts")
+  frame.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0"
+  frame.src = url
+  tab.document.body.replaceChildren(frame)
+}
+
+/**
  * Claude-style docked artifact panel: a non-modal, resizable right column that
  * renders the active artifact's self-contained HTML in a sandboxed iframe. The
  * panel enter/exit springs (via AnimatePresence in the parent); switching the
@@ -57,11 +66,14 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 export default function ArtifactPanel({
   artifacts,
   active,
+  revision,
   onSwitch,
   onClose,
 }: {
   artifacts: Artifact[]
   active: Artifact
+  /** Grows when `active` is produced again. */
+  revision: number
   onSwitch: (a: Artifact) => void
   onClose: () => void
 }) {
@@ -69,7 +81,7 @@ export default function ArtifactPanel({
   const reduce = useReducedMotion()
   const [width, setWidth] = useState<number>(loadWidth)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const blobRef = useRef<string | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   const activeKey = artifactKey(active)
@@ -96,11 +108,16 @@ export default function ArtifactPanel({
   }, [])
 
   // (Re)load the active artifact's HTML blob whenever the active identity
-  // changes; revoke the blob it replaces.
-  useEffect(() => {
-    let cancelled = false
+  // changes or it is produced again; revoke the blob it replaces.
+  const loadKey = `${revision}:${activeKey}`
+  const [shownKey, setShownKey] = useState(loadKey)
+  if (loadKey !== shownKey) {
+    setShownKey(loadKey)
     setLoading(true)
     setBlobUrl(null)
+  }
+  useEffect(() => {
+    let cancelled = false
     fetchArtifactHtml(active, t)
       .then((url) => {
         if (cancelled) {
@@ -121,7 +138,7 @@ export default function ArtifactPanel({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey])
+  }, [activeKey, revision])
 
   // Revoke the last blob on unmount.
   useEffect(
@@ -164,14 +181,14 @@ export default function ArtifactPanel({
   useEffect(() => () => resizeCleanup.current?.(), [])
 
   // Open the active artifact full-screen in a new tab. Open the tab SYNCHRONOUSLY
-  // (inside the click gesture) to dodge popup blockers, then set its location once
-  // the authenticated blob resolves.
+  // (inside the click gesture) to dodge popup blockers, then frame the artifact
+  // once the authenticated blob resolves.
   const openInNewTab = () => {
     const w = window.open("", "_blank")
     fetchArtifactHtml(active, t)
       .then((url) => {
-        if (w) w.location.href = url
-        // The tab owns the URL now; revoke generously once it has loaded.
+        if (w) showSandboxed(w, url)
+        // The frame owns the URL now; revoke generously once it has loaded.
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
       })
       .catch((e) => {

@@ -755,8 +755,8 @@ def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeyp
         "doc_description": "d",
         "structure": [{"title": "n", "nodes": []}],  # no start/end_index anywhere
     }
-    col.get_page_content.side_effect = (
-        lambda doc_id, rng: [{"page": 1, "content": "x"}] if rng == "1-1000" else []
+    col.get_page_content.side_effect = lambda doc_id, rng: (
+        [{"page": 1, "content": "x"}] if rng == "1-1000" else []
     )
     client = MagicMock()
     client.collection.return_value = col

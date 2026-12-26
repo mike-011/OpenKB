@@ -10,6 +10,42 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 ## [Unreleased]
 
 ### Added
+
+- `openkb source add s3 --endpoint-url` binds S3-compatible storage — Cloudflare R2, MinIO,
+  Hetzner and others — besides Amazon S3; the region defaults to `auto` with an endpoint
+  (R2), and the same field is in `POST /api/v1/connectors` and the Workbench form (#526).
+- `openkb source add s3` and `POST /api/v1/connectors` warn when the endpoint uses plain
+  `http://` to a host that is not local (#745). The Workbench shows the answer of the server
+  to a saved cloud source, with this warning, until it is closed (#793).
+
+### Fixed
+
+- S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
+  (an HTML page, an empty body, a truncated page without a continuation token) as an empty
+  or short bucket; the binding fails and no synced document is removed (#526).
+- An S3 endpoint URL with credentials in it is refused before it is parsed, so no part of
+  a secret key appears in the error on the command line or in the REST answer (#526).
+- The `error` of a sync report — command line, saved status and REST answer — no longer
+  carries raw exception text or a server path; the full error goes to the log (#526, #703).
+- An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
+  cloud metadata address) is refused on the command line and over REST (#526).
+- Two S3 bindings with the same bucket name at different endpoints and overlapping prefixes
+  no longer replace and delete each other's documents: the second one is refused, and two
+  that are saved already are not synced until one of them is removed (#742).
+- `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and `endpoint_url` in the AWS config file no
+  longer send an Amazon S3 binding to another server, where an empty bucket of the same name
+  removed its documents. To read another server, bind it with `--endpoint-url` (#743).
+- The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
+  `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
+  (#749).
+- S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
+  is refused when the binding is added; a file name of 122 or more Cyrillic letters no
+  longer fails; a server that does not answer is given up after minutes, not a quarter of an
+  hour; a redirect gets a clear error; the 512 MiB limit per file holds for S3 too; an entry
+  of `config.yaml` that cannot be used is reported instead of left out (#746).
+- S3 source: a listing that contradicts itself no longer removes documents; an error shows
+  the code of the remote answer only when it is a plain word; every failed sync is saved in
+  the status; an unknown host name and a dead port have different errors (#750).
 - `api_base` in a knowledge base's `config.yaml` puts it behind one
   OpenAI-compatible LLM gateway (#423).
 

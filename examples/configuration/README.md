@@ -7,8 +7,11 @@ Everything that controls how OpenKB talks to your LLM lives in two places:
 
 ## Install
 
+This fork is not published to PyPI (the `openkb` name there is the upstream
+project), so install it from this repository:
+
 ```bash
-pip install openkb
+pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
 OpenKB pins a **pre-release** of its PageIndex dependency
@@ -16,8 +19,8 @@ OpenKB pins a **pre-release** of its PageIndex dependency
 can't resolve `pageindex`, allow pre-releases:
 
 ```bash
-uv tool install openkb --prerelease=allow   # uv
-pip install --pre openkb                     # pip
+uv tool install "openkb @ git+https://github.com/mike-011/OpenKB.git" --prerelease=allow   # uv
+pip install --pre "openkb @ git+https://github.com/mike-011/OpenKB.git"                     # pip
 ```
 
 If `openkb` isn't found *after* a successful install, the console-script directory
@@ -68,7 +71,7 @@ The file `init` writes is small; everything else is optional. This is the shippe
 
 ```yaml
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
-language: en                     # Wiki output language
+language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
 # Optional: one OpenAI-compatible LLM gateway in front of every model of this
@@ -81,6 +84,15 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # large PDFs. Omit to let each stage apply its own default.
 # concurrency: 5
 
+# Optional: the context length of your model, in tokens. Write here the number
+# that you set on your model server, or a smaller one. This is a limit inside
+# OpenKB CE only: it is never sent to the server and changes nothing there.
+# Longer documents, questions and chats are refused with a message that names
+# this option. At least 8192, no upper limit. Omit it for no limit; most cloud
+# models do not need it. See "Context length of a local model" in
+# examples/configuration/README.md.
+# context_length: 65536
+
 # Optional: whether the LLM agents (query, chat, lint, skill) may call tools
 # in parallel. Leave it UNSET (commented out) to keep OpenKB's per-agent
 # defaults. Setting it applies the SAME value to every agent:
@@ -90,6 +102,14 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #           for Amazon Bedrock Claude, which rejects the request when
 #           parallel_tool_calls is sent at all (any value). See #175.
 # parallel_tool_calls: null
+
+# Optional: sampling parameters sent with the request body of `openkb query`,
+# `openkb chat` and the non-streaming REST /query. Not applied to compilation,
+# lint, skills, REST /chat or streaming REST requests. Use names your provider
+# accepts.
+# generation:
+#   temperature: 0.2
+#   top_p: 0.9
 
 # Optional: override the entity-type vocabulary used for entity pages.
 # Omit this key to use the default 7 types
@@ -110,13 +130,37 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #     Editor-Version: vscode/1.95.0
 #     Copilot-Integration-Id: vscode-chat
 
+# Optional: Ollama-specific tuning for local models (issue #205).
+# Only applies when model is an ollama/... or ollama_chat/... model.
+# ollama:
+#   timeout: 300              # per-request timeout (s) for Ollama models.
+#                             # Default 300. Raise for slow local hardware
+#                             # (e.g. 12B models on a single GPU may take
+#                             # 60-130s per tool-calling turn).
+#                             # Falls back to litellm.timeout, then to 300.
+#   tool_call_retries: 3      # max retries when a model hallucinates a tool
+#                             # name (e.g. calls 'get_topics' instead of
+#                             # 'read_file'). Default 3. Increase for very
+#                             # small models that need more correction.
+#
 # Optional: enable detailed per-file debug logging without passing `-v` on
 # every command. Each processed file gets its own log at
 # logs/<file-name>.<ext>.log (created next to raw/, sources/, wiki/) with the
 # full LLM request/response dump and tracebacks; the console keeps showing
 # only the normal status lines and WARNING+ messages. Handy for unattended
 # batch `add` runs where you only want to dig into the log after a failure.
+# Credential values (API keys, Authorization headers) are redacted and the
+# file is created 0600, so a kept failure log never persists secrets.
 # debug: true
+
+# Optional: raw/ inbox hygiene for `openkb add` (issue #192). When true, a
+# file under raw/ is deleted after a FULLY successful add ("added") — never
+# on a skip/duplicate, a partial compile or a failure; never outside raw/;
+# and never the registered raw artifact the registry's raw_path points at.
+# Empty directories are pruned under raw/ only (hidden ones are spared).
+# Must be a real YAML bool — the string 'false' is rejected as invalid and
+# treated as false (nothing is deleted).
+# auto_delete_added_files: true
 ```
 
 | Key | Default | What it does |
@@ -130,6 +174,9 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | `entity_types` | 7 defaults | Custom vocabulary for entity pages. `other` is always kept. |
 | `debug` | `false` | Enable per-file debug logging to `logs/<file>.log` (see below) without needing `-v` on every command. |
 | `litellm:` | – | A pass-through block for LiteLLM. See below. |
+| `generation` | unset | A mapping of sampling parameters sent in the request body by `openkb query`, `openkb chat` and the non-streaming REST `/query`. Compilation, lint, skills, REST `/chat` and streaming REST requests ignore it. |
+| `ollama:` | – | `timeout` and `tool_call_retries` for `ollama/` and `ollama_chat/` models. |
+| `auto_delete_added_files` | `false` | **Destructive.** `openkb add` deletes a file under `raw/` after it was added completely; never after a skip, a partial compile or a failure, and never outside `raw/`. Must be a real YAML boolean. |
 
 ### Debug logging
 
@@ -157,6 +204,60 @@ They differ in scope and destination:
   finishes. The file is created owner-only (`0600`), and credential values
   (API keys, `Authorization` headers) are redacted to `***` before anything
   is written — a kept failure log never persists secrets (#242).
+
+### Context length of a local model
+
+A model server cuts a request that is longer than its context, often without an
+error. The wiki then gets pages made from a piece of the document. To prevent
+this, set the length on the server and write the same number into
+`context_length`. OpenKB CE never sends the number to the server and does not
+set it there.
+
+1. Set the length on the model server:
+
+   | Server | Where to set it | Where to check it |
+   |---|---|---|
+   | Ollama | The context length slider in the settings of the app, or `OLLAMA_CONTEXT_LENGTH=65536 ollama serve` | Column `CONTEXT` of `ollama ps` while the model is loaded |
+   | llama.cpp | `llama-server -c 65536 ...` | `n_ctx` of a slot at `/slots`; with several slots (`-np`) a slot can have less than `-c` |
+   | LM Studio | *Context Length* in the load settings of the model, or `lms load <model> --context-length 65536` | The load settings of the loaded model |
+
+   Ollama uses only 4096 tokens by default on a graphics card with less than
+   24 GiB. That is too little for OpenKB CE.
+
+2. Write the same number into `.openkb/config.yaml`:
+
+   ```yaml
+   context_length: 65536
+   ```
+
+What the number does:
+
+- **A document that does not fit is refused when it is added**, before any
+  request to the model. The message names the size, the limit and the option. The
+  file is counted as `skipped`, and nothing of it is stored. After a folder, the
+  refused files are listed under the summary. The web page shows the reason under
+  the name of the file.
+- **What counts.** The context holds the document, the instructions around it and
+  the answer. OpenKB CE keeps 4096 tokens free for the answer and the steps after
+  the first one. The number of tokens is a rough estimate, because the tokenizer
+  of the model is usually not available, so 10% more is kept free. With 65536 a
+  document may have about 55,000 tokens, with 32768 about 26,000, with 8192 only
+  about 3,700, all with the instructions (`wiki/AGENTS.md` is a part of them).
+- **A long PDF** (`pageindex_threshold`) is not sent as a whole. PageIndex reads it
+  in pieces: groups of pages of up to about 20,000 tokens, and chapters of up to 11
+  pages. The PDF is refused when its largest piece does not fit, so long PDFs need
+  a context of about 27,000 tokens or more. PageIndex may leave a longer chapter in
+  one piece. This is seen only while it works; the PDF is then refused after the
+  indexing and nothing of it is stored. With PageIndex Cloud the pieces do not
+  count, because your model does not read them.
+- **Documents that are already in the knowledge base** stay as they are when you set
+  or lower the number. `openkb recompile` reports an error for one that no longer
+  fits and keeps its pages.
+- **Questions and chats** that become too long are refused with the advice to ask a
+  narrower question or to start a new chat.
+
+To add a refused document, split it, or raise the length on the server and in
+`config.yaml`.
 
 ### The `litellm:` block
 

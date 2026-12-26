@@ -5,18 +5,25 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
 from openkb.api import create_app
 
 
-def _client(monkeypatch, token: str | None = "secret") -> TestClient:
+def _client(
+    monkeypatch, token: str | None = "secret", *, raise_server_exceptions: bool = True
+) -> TestClient:
     if token is None:
         monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
-    return TestClient(create_app(), base_url="http://localhost")
+    return TestClient(
+        create_app(),
+        base_url="http://localhost",
+        raise_server_exceptions=raise_server_exceptions,
+    )
 
 
 def _auth(token: str = "secret") -> dict[str, str]:
@@ -522,7 +529,7 @@ def test_add_endpoint_uploads_and_adds_single_file(monkeypatch, kb_dir):
     assert calls == [(saved_path, kb_dir)]
     assert response.json()["files"][0] == {
         "original_name": "paper.md",
-        "saved_path": str(saved_path),
+        "saved_path": "raw/paper.md",
         "status": "added",
         "message": "paper.md added to knowledge base.",
     }
@@ -563,7 +570,7 @@ def test_add_endpoint_runs_real_add_helper_outside_event_loop(monkeypatch, kb_di
     payload = response.json()
     assert payload["added_count"] == 1
     assert payload["files"][0]["status"] == "added"
-    assert payload["files"][0]["saved_path"] == str(kb_dir / "raw" / "paper.md")
+    assert payload["files"][0]["saved_path"] == "raw/paper.md"
 
 
 def test_add_endpoint_uploads_and_adds_multiple_files(monkeypatch, kb_dir):
@@ -613,7 +620,7 @@ def test_add_endpoint_uploads_and_adds_multiple_files(monkeypatch, kb_dir):
         "files": [
             {
                 "original_name": "paper.md",
-                "saved_path": str(paper_path),
+                "saved_path": "raw/paper.md",
                 "status": "added",
                 "message": "paper.md added to knowledge base.",
             },
@@ -654,7 +661,7 @@ def test_add_endpoint_uses_unique_raw_filename(monkeypatch, kb_dir):
     assert (kb_dir / "raw" / "paper.md").read_text(encoding="utf-8") == "existing"
     assert (kb_dir / "raw" / "paper-1.md").read_bytes() == b"# New"
     assert response.json()["files"][0]["original_name"] == "paper.md"
-    assert response.json()["files"][0]["saved_path"] == str(kb_dir / "raw" / "paper-1.md")
+    assert response.json()["files"][0]["saved_path"] == "raw/paper-1.md"
 
 
 def test_add_endpoint_removes_skipped_upload(monkeypatch, kb_dir):
@@ -689,6 +696,44 @@ def test_add_endpoint_removes_skipped_upload(monkeypatch, kb_dir):
         "message": "Already in knowledge base: paper.md",
     }
     assert response.json()["skipped_count"] == 1
+
+
+def test_add_endpoint_keeps_an_upload_that_watch_added_first(monkeypatch, kb_dir):
+    """(#574) The watcher sees the upload in raw/ and may register it first."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    from openkb import cli as cli_module
+    from openkb.agent.compiler import CompileOutcome
+
+    compiled = []
+
+    async def fake_compile(*args, **kwargs):
+        compiled.append(args)
+        return CompileOutcome(True, [], [])
+
+    real_add = cli_module.add_single_file
+
+    def add_after_watch(path, target_kb, **kwargs):
+        assert real_add(path, target_kb) == "added"
+        return real_add(path, target_kb, **kwargs)
+
+    monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", fake_compile)
+    monkeypatch.setattr("openkb.cli._setup_llm_key", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli_module, "add_single_file", add_after_watch)
+
+    response = client.post(
+        "/api/v1/add",
+        data={"kb": kb, "stream": "false"},
+        files=[("files", ("paper.md", b"# Paper", "text/markdown"))],
+        headers=_auth(),
+    )
+
+    original = kb_dir / "raw" / "paper.md"
+    assert len(compiled) == 1
+    assert original.read_bytes() == b"# Paper"
+    assert response.json()["files"][0]["status"] == "skipped"
+    assert response.json()["files"][0]["saved_path"] == "raw/paper.md"
 
 
 def test_add_endpoint_streams_events(monkeypatch, kb_dir):
@@ -830,6 +875,47 @@ def test_sessions_load_rejects_path_traversal_id(monkeypatch, kb_dir):
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    "session_id",
+    ["../../etc/passwd", "/abs/path", "a b", "a%2fb", "x" * 65, ""],
+)
+def test_chat_rejects_invalid_session_id(monkeypatch, kb_dir, stream, session_id):
+    """Regression (#239): POST /api/v1/chat must answer 422 for a session_id
+    that cannot name a session file, like sessions/load and sessions/delete,
+    instead of letting the ValueError from _session_file escape (500)."""
+    client = _client(monkeypatch, raise_server_exceptions=False)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    def no_agent(*args, **kwargs):
+        raise AssertionError("an invalid session_id must not reach the agent")
+
+    monkeypatch.setattr("openkb.api_helpers.build_chat_session_agent", no_agent)
+
+    response = client.post(
+        "/api/v1/chat",
+        json={"kb": kb, "message": "Hi", "session_id": session_id, "stream": stream},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 422
+
+
+def test_chat_null_session_id_starts_new_session(monkeypatch, kb_dir):
+    """A null session_id still means "new session" after the #239 validation."""
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+
+    response = client.post(
+        "/api/v1/chat",
+        json={"kb": kb, "message": "Hi", "session_id": None, "stream": True},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert _events_from_sse(response.text)[0]["event"] == "start"
 
 
 def test_list_endpoint_returns_empty_inventory(monkeypatch, kb_dir):
@@ -1038,7 +1124,7 @@ def test_lint_endpoint_runs_and_writes_report(monkeypatch, kb_dir):
     assert payload["lint_ghosts_removed"] is None
     reports = list((kb_dir / "wiki" / "reports").glob("lint_*.md"))
     assert len(reports) == 1
-    assert payload["report_path"] == str(reports[0])
+    assert payload["report_path"] == f"wiki/reports/{reports[0].name}"
     assert "No semantic issues." in reports[0].read_text(encoding="utf-8")
 
 
@@ -2066,7 +2152,8 @@ def test_page_endpoint_returns_content(monkeypatch, kb_dir):
     response = client.post("/api/v1/page", json={"kb": kb, "path": "concepts/a"}, headers=_auth())
 
     assert response.status_code == 200
-    assert response.json() == {"path": "concepts/a", "content": "# A\n\nHello."}
+    body = response.json()
+    assert (body["path"], body["content"]) == ("concepts/a", "# A\n\nHello.")
 
 
 def test_page_endpoint_404_on_missing_page(monkeypatch, kb_dir):
@@ -3331,6 +3418,28 @@ def test_edit_page_preserves_frontmatter_and_demotes_dead_links(monkeypatch, kb_
     assert "Edited, links [[concepts/bar]]" in saved  # good link kept
     assert "[[concepts/ghost]]" not in saved  # dead link demoted to text
     assert "Original body." not in saved  # body replaced
+
+
+def test_edit_page_refuses_when_the_page_has_changed(monkeypatch, kb_dir):
+    """(#579) A save must not overwrite a version the user has never seen."""
+    page = kb_dir / "wiki" / "concepts" / "foo.md"
+    page.write_text("---\ntype: Concept\n---\nold\n", encoding="utf-8")
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    ref = {"kb": kb, "path": "concepts/foo"}
+    version = client.post("/api/v1/page", json=ref, headers=_auth()).json()["version"]
+    edit = {**ref, "content": "mine\n", "version": version}
+
+    page.write_text("---\ntype: Concept\n---\nnewer\n", encoding="utf-8")
+    r = client.put("/api/v1/page", json=edit, headers=_auth())
+    assert r.status_code == 409
+    assert "newer" in page.read_text(encoding="utf-8")
+
+    # Only the frontmatter is different: it is kept, so the edit is safe.
+    page.write_text("---\ntype: Concept\nsources: [a, b]\n---\nold\n", encoding="utf-8")
+    r = client.put("/api/v1/page", json=edit, headers=_auth())
+    assert r.status_code == 200, r.text
+    assert page.read_text(encoding="utf-8") == "---\ntype: Concept\nsources: [a, b]\n---\nmine\n"
 
 
 def test_edit_page_not_found_returns_404(monkeypatch, kb_dir):
