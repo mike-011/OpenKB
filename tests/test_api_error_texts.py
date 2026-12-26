@@ -118,25 +118,23 @@ def test_upload_that_cannot_be_saved(monkeypatch, client, kb_dir):
     _clean(response.text, kb_dir)
 
 
-@pytest.mark.parametrize("stream", [True, False])
 @pytest.mark.parametrize(
-    ("url", "body", "target", "fake"),
+    ("url", "stream", "target"),
     [
-        ("query", {"question": "q"}, "openkb.api.run_query", _failing_async),
-        ("query", {"question": "q"}, "openkb.api_helpers.iter_agent_response_events", None),
-        ("chat", {"message": "m"}, "openkb.api_helpers.iter_chat_turn_events", None),
+        ("query", False, "openkb.api.run_query"),
+        ("query", True, "openkb.api_helpers.iter_agent_response_events"),
+        ("chat", True, "openkb.api_helpers.iter_chat_turn_events"),
+        ("chat", False, "openkb.api.iter_chat_turn_events"),
     ],
 )
-def test_query_and_chat_errors(monkeypatch, client, kb_dir, url, body, target, fake, stream):
-    if (fake is None) != stream and url == "query":
-        pytest.skip("the other branch of the endpoint")
+def test_query_and_chat_errors(monkeypatch, client, kb_dir, url, stream, target):
     exc = RuntimeError(f"{RAW} at {kb_dir}")
     monkeypatch.setattr("openkb.api_helpers.build_query_agent", lambda *a, **k: object())
     monkeypatch.setattr("openkb.api_helpers.build_chat_session_agent", lambda *a, **k: object())
     monkeypatch.setattr("openkb.api.build_chat_session_agent", lambda *a, **k: object())
-    monkeypatch.setattr(target, (fake or _failing_stream)(exc))
-    if url == "chat" and not stream:
-        monkeypatch.setattr("openkb.api.iter_chat_turn_events", _failing_stream(exc))
+    fake = _failing_async if target == "openkb.api.run_query" else _failing_stream
+    monkeypatch.setattr(target, fake(exc))
+    body = {"question": "q"} if url == "query" else {"message": "m"}
 
     response = client.post(f"/api/v1/{url}", json={"kb": "kb", "stream": stream, **body})
 
