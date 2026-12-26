@@ -319,7 +319,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 
 ### Settings
 
-OpenKB settings are initialized by `openkb init` and stored in `.openkb/config.yaml`:
+OpenKB settings are stored in `.openkb/config.yaml`. `openkb init` writes only the values you choose; for the rest the global defaults in `~/.config/openkb/global.yaml` apply, then the built-in ones shown here:
 
 ```yaml
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
