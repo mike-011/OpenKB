@@ -2042,44 +2042,32 @@ def _cleanup_pageindex(
     doc_name: str,
     doc_id: str | None,
 ) -> tuple[bool, str]:
-    """Drop a long-doc entry from PageIndex's local SQLite + remove its
-    managed files. Returns ``(did_cleanup, message)``.
+    """Remove what an older OpenKB kept for a long document.
+
+    Up to PageIndex 0.3 a copy of the PDF and its images stayed under
+    ``.openkb/files/<collection>/`` next to ``pageindex.db``. Since #627
+    nothing is kept there: the wiki holds the result. The files of this
+    document are deleted; the database itself is no longer read or written.
+    Returns ``(did_cleanup, message)``.
 
     No-op (returns ``(False, "no PageIndex state")``) when no
-    ``pageindex.db`` exists — short-doc-only KBs never created any.
-
-    Falls back to matching by ``doc_name`` via ``list_documents()`` when
-    the registry entry pre-dates PR #51's ``doc_id`` field. Ambiguous
-    multi-match cases are skipped with a warning rather than guessed.
+    ``pageindex.db`` exists: the knowledge base never had such files.
     """
     if not (openkb_dir / "pageindex.db").exists():
         return False, "no PageIndex state"
+    if not doc_id:
+        return False, "no PageIndex doc to delete"
 
-    from openkb.config import resolve_credential_bundle
-    from openkb.indexer import PageIndexClient, _build_index_config
+    from glob import escape
 
-    _setup_llm_key(kb_dir)
-    config = resolve_effective_config(kb_dir)[0]
-    model = config.get("model", DEFAULT_CONFIG.get("model", "gpt-5.4"))
-    client = PageIndexClient(
-        model=model,
-        storage_path=str(openkb_dir),
-        index_config=_build_index_config(config, resolve_credential_bundle(kb_dir)),
-    )
-    col = client.collection()
-
-    if doc_id is None:
-        candidates = [d for d in col.list_documents() if d.get("doc_name") == doc_name]
-        if not candidates:
-            return False, "no PageIndex doc to delete"
-        if len(candidates) > 1:
-            return False, (
-                f"{len(candidates)} PageIndex docs match doc_name='{doc_name}'; "
-                "skipping (re-add to refresh)"
-            )
-        doc_id = candidates[0]["doc_id"]
-
-    col.delete_document(doc_id)
+    leftovers = list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*"))
+    for path in leftovers:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    if not leftovers:
+        return False, "no PageIndex doc to delete"
     return True, f"deleted PageIndex doc ({doc_id[:12]}…)"
 
 
@@ -2259,10 +2247,10 @@ def _build_remove_plan(
 
     actions.append(RemoveAction("REGISTRY", f"remove hash entry  ({file_hash[:12]}…)"))
 
-    # Long PDFs leave state in PageIndex's local store (`.openkb/pageindex.db`
-    # row + `.openkb/files/<collection>/<doc_id>.pdf` + extracted images).
-    # Only flag this when both the registry says long_pdf and PageIndex
-    # state exists on disk — short-doc-only KBs never created any.
+    # Up to PageIndex 0.3 a long PDF left state in `.openkb`: a row in
+    # `pageindex.db`, `files/<collection>/<doc_id>.pdf` and extracted images.
+    # Only flag this when both the registry says long_pdf and that old state
+    # exists on disk. Since #627 nothing is kept there.
     pageindex_doc_id = meta.get("doc_id")
     cleanup_pageindex = doc_type == "long_pdf" and (openkb_dir / "pageindex.db").exists()
     if cleanup_pageindex:

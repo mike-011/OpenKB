@@ -72,8 +72,7 @@ Dependabot reads that file from `main`, the default branch: a change to it has n
 Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
 
 - `boto3` and `botocore` have their own group and arrive together.
-- `litellm` is excluded from the Python group and arrives alone. It stays at 1.100.5 until `pageindex` stops calling `litellm.get_api_key` (#460); its red pull request is the reminder.
-- `pageindex`, `openai-agents`, and `fastapi` with `starlette` are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
+- `pageindex`, `openai`, `openai-agents` and `litellm` depend on each other's versions, as do `fastapi` and `starlette`. When Dependabot cannot move one of them alone, they are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
 
 Three kinds of pull request arrive, and they are handled differently.
 

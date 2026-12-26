@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from click.testing import CliRunner
 
@@ -1068,109 +1068,59 @@ def _seed_long_pdf_kb(kb_dir: Path, doc_id: str | None = "pi-doc-xyz") -> None:
     (kb_dir / ".openkb" / "pageindex.db").write_bytes(b"SQLite format 3\x00")
 
 
-def test_cli_remove_calls_pageindex_delete_with_stored_doc_id(kb_dir):
-    """When the registry entry has a `doc_id`, remove must call
-    `Collection.delete_document(doc_id)` directly — no list_documents
-    lookup needed.
+def _seed_old_pageindex_files(kb_dir: Path, doc_id: str) -> list[Path]:
+    """What OpenKB kept per long document up to PageIndex 0.3."""
+    files = kb_dir / ".openkb" / "files" / "default"
+    (files / doc_id / "images").mkdir(parents=True)
+    (files / doc_id / "images" / "p1.png").write_bytes(b"png")
+    (files / f"{doc_id}.pdf").write_bytes(b"%PDF-copy")
+    return [files / doc_id, files / f"{doc_id}.pdf"]
+
+
+def test_cli_remove_deletes_the_files_an_older_version_kept(kb_dir):
+    """A long document added before #627 left a copy of the PDF and its images
+    under ``.openkb/files``. Remove deletes them by the stored ``doc_id``;
+    the files of other documents and the old database stay as they are.
     """
     _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
+    mine = _seed_old_pageindex_files(kb_dir, "pi-doc-xyz")
+    other = _seed_old_pageindex_files(kb_dir, "other-doc")
+    database = (kb_dir / ".openkb" / "pageindex.db").read_bytes()
 
-    fake_col = MagicMock()
-    fake_client = MagicMock()
-    fake_client.collection.return_value = fake_col
-
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=fake_client) as mock_cls,
-        patch("openkb.cli._setup_llm_key"),
-    ):
-        result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
+    result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
 
     assert result.exit_code == 0, result.output
-    mock_cls.assert_called_once()
-    # Storage path must point at the KB's .openkb directory.
-    _, kwargs = mock_cls.call_args
-    assert kwargs.get("storage_path") == str(kb_dir / ".openkb")
-    fake_col.delete_document.assert_called_once_with("pi-doc-xyz")
-    fake_col.list_documents.assert_not_called()  # No fallback needed
     assert "PageIndex" in result.output
+    assert not any(path.exists() for path in mine)
+    assert all(path.exists() for path in other)
+    assert (kb_dir / ".openkb" / "pageindex.db").read_bytes() == database
+    assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {}
 
 
-def test_cli_remove_pageindex_fallback_lookup_by_doc_name(kb_dir):
-    """Legacy registry entries (added before PR #51) have no `doc_id`.
-    The remove path must fall back to matching by doc_name via
-    list_documents() so existing KBs aren't permanently leaking.
-    """
+def test_cli_remove_of_an_entry_without_doc_id_deletes_no_old_files(kb_dir):
+    """Very old entries have no ``doc_id``: nothing says which files are
+    theirs, so none are deleted. The document itself is removed."""
     _seed_long_pdf_kb(kb_dir, doc_id=None)
+    other = _seed_old_pageindex_files(kb_dir, "other-doc")
 
-    fake_col = MagicMock()
-    fake_col.list_documents.return_value = [
-        {"doc_id": "pi-found-id", "doc_name": "paper", "doc_type": "pdf"},
-        {"doc_id": "pi-other-id", "doc_name": "other", "doc_type": "pdf"},
-    ]
-    fake_client = MagicMock()
-    fake_client.collection.return_value = fake_col
-
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-        patch("openkb.cli._setup_llm_key"),
-    ):
-        result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
+    result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
 
     assert result.exit_code == 0, result.output
-    fake_col.list_documents.assert_called_once()
-    fake_col.delete_document.assert_called_once_with("pi-found-id")
+    assert all(path.exists() for path in other)
+    assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {}
 
 
-def test_cli_remove_pageindex_fallback_skips_on_ambiguous_match(kb_dir):
-    """Two PageIndex docs share doc_name='paper' (different ingests). The
-    fallback must refuse to guess; the rest of the remove flow still
-    completes and the WARN is surfaced.
-    """
-    _seed_long_pdf_kb(kb_dir, doc_id=None)
+def test_cli_remove_of_a_long_document_without_old_state(kb_dir):
+    """A knowledge base made since #627 has no ``pageindex.db`` and no
+    ``.openkb/files``: remove has nothing to clean up there."""
+    _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
+    (kb_dir / ".openkb" / "pageindex.db").unlink()
 
-    fake_col = MagicMock()
-    fake_col.list_documents.return_value = [
-        {"doc_id": "pi-a", "doc_name": "paper"},
-        {"doc_id": "pi-b", "doc_name": "paper"},
-    ]
-    fake_client = MagicMock()
-    fake_client.collection.return_value = fake_col
-
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-        patch("openkb.cli._setup_llm_key"),
-    ):
-        result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
+    result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
 
     assert result.exit_code == 0, result.output
-    fake_col.delete_document.assert_not_called()
-    assert "skipping" in result.output
-    # The wiki-side cleanup still ran.
-    assert not (kb_dir / "wiki" / "summaries" / "paper.md").exists()
-
-
-def test_cli_remove_skips_pageindex_when_no_state_file(kb_dir):
-    """Short-doc-only KBs never created `.openkb/pageindex.db`. The
-    remove flow must not import or instantiate PageIndexClient in that
-    case — opening it would unnecessarily require an LLM key.
-    """
-    _seed_two_doc_kb(kb_dir)
-    assert not (kb_dir / ".openkb" / "pageindex.db").exists()
-
-    with patch("openkb.indexer.PageIndexClient") as mock_cls:
-        result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
-
-    assert result.exit_code == 0, result.output
-    mock_cls.assert_not_called()
-    assert "PageIndex" not in result.output
-
-
-# ---------------------------------------------------------------------------
-# Consistency-fix regression: PageIndex failure must NOT clear the registry,
-# so the user can retry. The previous order removed the registry entry first
-# and then attempted PageIndex cleanup — leaving an orphan SQLite row that
-# silently re-bound on the next `openkb add` via PageIndex's SHA-256 dedup.
-# ---------------------------------------------------------------------------
+    assert "PAGEINDEX" not in result.output
+    assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {}
 
 
 def test_cli_remove_pageindex_failure_preserves_registry_for_retry(kb_dir):
@@ -1181,13 +1131,7 @@ def test_cli_remove_pageindex_failure_preserves_registry_for_retry(kb_dir):
     """
     _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
 
-    fake_client = MagicMock()
-    fake_client.collection.side_effect = RuntimeError("LLM key missing")
-
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-        patch("openkb.cli._setup_llm_key"),
-    ):
+    with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("files are busy")):
         result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
 
     # Command exits cleanly with a WARN — not an error code — because the
@@ -1213,32 +1157,21 @@ def test_cli_remove_retry_after_pageindex_failure_completes(kb_dir):
     """
     _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
 
-    # First attempt: PageIndex raises.
-    failing_client = MagicMock()
-    failing_client.collection.side_effect = RuntimeError("transient")
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=failing_client),
-        patch("openkb.cli._setup_llm_key"),
-    ):
+    mine = _seed_old_pageindex_files(kb_dir, "pi-doc-xyz")
+
+    # First attempt: the cleanup raises.
+    with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("transient")):
         first = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
     assert first.exit_code == 0
     assert "[WARN]" in first.output
     # Registry entry survived for retry.
     assert "h_paper" in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
 
-    # Second attempt: PageIndex succeeds. Same doc_id must drive the
-    # delete since it's still in the registry.
-    working_col = MagicMock()
-    working_client = MagicMock()
-    working_client.collection.return_value = working_col
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=working_client),
-        patch("openkb.cli._setup_llm_key"),
-    ):
-        second = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
+    # Second attempt: the same doc_id, still in the registry, drives the delete.
+    second = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
 
     assert second.exit_code == 0, second.output
-    working_col.delete_document.assert_called_once_with("pi-doc-xyz")
+    assert not any(path.exists() for path in mine)
 
     # Registry now empty; wiki cleanup remains complete.
     assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {}
@@ -1325,13 +1258,16 @@ def test_remove_cloud_doc_never_touches_pageindex(tmp_path):
     runner = CliRunner()
     with (
         patch("openkb.cli._find_kb_dir", return_value=tmp_path),
-        patch("openkb.indexer.PageIndexClient") as mock_client,
+        patch("openkb.indexer.PageIndexCloudClient") as mock_client,
+        patch("openkb.cli._cleanup_pageindex") as mock_cleanup,
     ):
         result = runner.invoke(cli, ["remove", "cloud-doc", "--yes"])
 
     assert result.exit_code == 0, result.output
-    # The cloud client must never be constructed.
+    # The cloud client must never be constructed, the user's cloud document
+    # stays, and there is no local PageIndex state to clean up.
     mock_client.assert_not_called()
+    mock_cleanup.assert_not_called()
     # Local artifacts are gone and the registry entry is removed.
     assert not (tmp_path / "wiki" / "summaries" / "cloud-doc.md").exists()
     assert not (tmp_path / "wiki" / "sources" / "cloud-doc.json").exists()
@@ -1416,13 +1352,7 @@ def test_run_remove_for_api_pageindex_failure_is_partial(kb_dir):
     retry (status=partial), mirroring the CLI behavior."""
     _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
 
-    failing_client = MagicMock()
-    failing_client.collection.side_effect = RuntimeError("LLM key missing")
-
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=failing_client),
-        patch("openkb.cli._setup_llm_key"),
-    ):
+    with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("files are busy")):
         from openkb.cli import run_remove_for_api
 
         result = run_remove_for_api(kb_dir, "paper.pdf", keep_raw=True)

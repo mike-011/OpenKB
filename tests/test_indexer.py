@@ -2,100 +2,19 @@
 
 from __future__ import annotations
 
-import logging
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pageindex import PageIndexAPIError
 
 from openkb.indexer import (
     IndexResult,
-    _build_index_config,
-    _close_pageindex_client,
+    _index_backend,
+    _local_client,
     _normalize_page_content,
     index_long_document,
 )
-
-
-class _FakeIndexConfigWithConcurrency:
-    """Stand-in for a PageIndex ``IndexConfig`` that declares ``max_concurrency``
-    and ``llm_params``.
-
-    Used instead of relying on whatever ``pageindex`` happens to be installed in
-    this environment, so the forwarding tests are deterministic regardless of
-    the currently-pinned PageIndex version (see ``test_forwards_...`` below).
-    """
-
-    model_fields = {
-        "if_add_node_text": None,
-        "if_add_node_summary": None,
-        "if_add_doc_description": None,
-        "max_concurrency": None,
-        "llm_params": None,
-    }
-
-    def __init__(self, **kwargs):
-        self.__dict__.update(kwargs)
-
-
-class _FakeIndexConfigWithoutConcurrency:
-    """Stand-in for a PageIndex ``IndexConfig`` predating ``max_concurrency``."""
-
-    model_fields = {
-        "if_add_node_text": None,
-        "if_add_node_summary": None,
-        "if_add_doc_description": None,
-    }
-
-    def __init__(self, **kwargs):
-        self.__dict__.update(kwargs)
-
-
-class TestBuildIndexConfig:
-    def test_sets_base_flags(self):
-        cfg = _build_index_config({})
-        assert cfg.if_add_node_text is True
-        assert cfg.if_add_node_summary is True
-        assert cfg.if_add_doc_description is True
-
-    def test_forwards_concurrency_when_supported(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({"concurrency": 8})
-        assert cfg.max_concurrency == 8
-
-    def test_does_not_forward_when_unsupported(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithoutConcurrency)
-        cfg = _build_index_config({"concurrency": 8})
-        assert not hasattr(cfg, "max_concurrency")
-
-    def test_none_value_is_left_to_pageindex_default(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({"concurrency": None})
-        assert getattr(cfg, "max_concurrency", None) is None
-
-    def test_invalid_value_is_left_to_pageindex_default(self, monkeypatch):
-        # resolve_concurrency() rejects bools/non-positive values — same as an
-        # unset key, just via the shared config-level validation.
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({"concurrency": 0})
-        assert getattr(cfg, "max_concurrency", None) is None
-
-    def test_warns_when_configured_but_unsupported(self, monkeypatch, caplog):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithoutConcurrency)
-        with caplog.at_level(logging.WARNING, logger="openkb.indexer"):
-            _build_index_config({"concurrency": 8})
-        assert "concurrency" in caplog.text
-
-    def test_no_warning_when_unset(self, monkeypatch, caplog):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithoutConcurrency)
-        with caplog.at_level(logging.WARNING, logger="openkb.indexer"):
-            _build_index_config({})
-        assert caplog.text == ""
-
-    def test_no_warning_when_supported(self, monkeypatch, caplog):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        with caplog.at_level(logging.WARNING, logger="openkb.indexer"):
-            _build_index_config({"concurrency": 8})
-        assert caplog.text == ""
 
 
 class _FakeBundle:
@@ -106,89 +25,59 @@ class _FakeBundle:
         self.timeout = timeout
 
 
-class TestBuildIndexConfigLlmParams:
-    """``bundle``'s api_key/base_url/extra_headers/timeout must reach PageIndex's
-    own LLM calls via ``IndexConfig(llm_params=...)`` (#219) — without this they
-    silently fall back to LiteLLM's default provider-key/env-var lookup (or, for
-    header-only gateway auth, have no credentials at all)."""
+class TestIndexBackend:
+    """The KB's own connection settings reach PageIndex's calls (#201, #219)."""
 
-    def test_forwards_api_key_and_base_url_when_supported(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        bundle = _FakeBundle(api_key="sk-test", base_url="https://gateway.example/v1")
-        cfg = _build_index_config({}, bundle)
-        assert cfg.llm_params == {"api_key": "sk-test", "base_url": "https://gateway.example/v1"}
+    def test_key_and_base_url_use_the_names_of_litellm(self):
+        backend = _index_backend(_FakeBundle(api_key="sk-kb", base_url="https://gw/v1"))
+        assert backend == {"api_key": "sk-kb", "api_base": "https://gw/v1"}
 
-    def test_no_bundle_means_no_llm_params(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({}, None)
-        assert not hasattr(cfg, "llm_params")
+    def test_no_bundle_or_an_empty_one_gives_nothing(self):
+        assert _index_backend(None) is None
+        assert _index_backend(_FakeBundle()) is None
 
-    def test_empty_bundle_means_no_llm_params(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({}, _FakeBundle())
-        assert not hasattr(cfg, "llm_params")
-
-    def test_partial_bundle_forwards_only_set_fields(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({}, _FakeBundle(api_key="sk-test"))
-        assert cfg.llm_params == {"api_key": "sk-test"}
-
-    def test_does_not_forward_when_unsupported(self, monkeypatch, caplog):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithoutConcurrency)
-        bundle = _FakeBundle(api_key="sk-test")
-        with caplog.at_level(logging.WARNING, logger="openkb.indexer"):
-            cfg = _build_index_config({}, bundle)
-        assert not hasattr(cfg, "llm_params")
-        assert "llm_params" in caplog.text
-
-    def test_forwards_extra_headers_and_timeout_when_supported(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        bundle = _FakeBundle(extra_headers={"Authorization": "Bearer proxy-token"}, timeout=30.0)
-        cfg = _build_index_config({}, bundle)
-        assert cfg.llm_params == {
-            "extra_headers": {"Authorization": "Bearer proxy-token"},
-            "timeout": 30.0,
+    def test_only_set_fields_are_passed(self):
+        assert _index_backend(_FakeBundle(base_url="https://gw/v1")) == {
+            "api_base": "https://gw/v1"
         }
 
-    def test_empty_extra_headers_is_not_forwarded(self, monkeypatch):
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({}, _FakeBundle(extra_headers={}))
-        assert not hasattr(cfg, "llm_params")
+    def test_headers_and_timeout_are_passed(self):
+        backend = _index_backend(
+            _FakeBundle(extra_headers={"Authorization": "Bearer t"}, timeout=30)
+        )
+        assert backend == {"extra_headers": {"Authorization": "Bearer t"}, "timeout": 30}
 
-    def test_zero_timeout_is_forwarded(self, monkeypatch):
-        # timeout=0 is falsy but a deliberately-set value — must not be filtered
-        # out the same way an unset (None) timeout is.
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        cfg = _build_index_config({}, _FakeBundle(timeout=0))
-        assert cfg.llm_params == {"timeout": 0}
-
-    def test_header_only_gateway_auth_is_forwarded_without_api_key(self, monkeypatch):
-        # Regression: proxy/gateway setups that authenticate purely via a
-        # header (no LLM_API_KEY) must still reach PageIndex's LLM calls.
-        monkeypatch.setattr("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency)
-        bundle = _FakeBundle(extra_headers={"Authorization": "Bearer proxy-token"})
-        cfg = _build_index_config({}, bundle)
-        assert cfg.llm_params == {"extra_headers": {"Authorization": "Bearer proxy-token"}}
+    def test_zero_timeout_is_passed(self):
+        assert _index_backend(_FakeBundle(timeout=0)) == {"timeout": 0}
 
 
-class TestClosePageindexClient:
-    """Best-effort close of PageIndex's local SQLite connection(s) — see #249."""
+class TestLocalClient:
+    def _kwargs(self, config, bundle=None, mode="flash"):
+        with patch("openkb.indexer.PageIndexLocalClient") as cls:
+            _local_client(config, bundle, "/store", mode)
+        return cls.call_args.kwargs
 
-    def test_closes_local_backend_storage(self):
-        client = MagicMock()
-        _close_pageindex_client(client)
-        client._backend._storage.close.assert_called_once()
+    def test_model_and_store_folder(self):
+        assert self._kwargs({"model": "openai/m"}) == {
+            "model": "openai/m",
+            "storage_path": "/store",
+        }
 
-    def test_cloud_client_without_backend_storage_is_a_noop(self):
-        client = MagicMock(spec=[])  # no attributes at all, unlike a bare MagicMock
-        _close_pageindex_client(client)  # must not raise
+    def test_backend_is_passed_when_there_is_one(self):
+        kwargs = self._kwargs({"model": "m"}, _FakeBundle(api_key="sk-kb"))
+        assert kwargs["index_backend"] == {"api_key": "sk-kb"}
 
-    def test_close_exception_is_swallowed(self, caplog):
-        client = MagicMock()
-        client._backend._storage.close.side_effect = RuntimeError("boom")
-        with caplog.at_level(logging.DEBUG, logger="openkb.indexer"):
-            _close_pageindex_client(client)  # must not raise
-        assert "Failed to close" in caplog.text
+    def test_concurrency_goes_to_the_fast_mode(self):
+        assert self._kwargs({"model": "m", "concurrency": 4})["summary_concurrency"] == 4
+
+    def test_concurrency_is_left_out_in_the_classic_mode(self):
+        # PageIndex refuses the setting there (see the contract test).
+        assert "summary_concurrency" not in self._kwargs(
+            {"model": "m", "concurrency": 4}, mode="standard"
+        )
+
+    def test_an_invalid_concurrency_is_left_out(self):
+        assert "summary_concurrency" not in self._kwargs({"model": "m", "concurrency": "many"})
 
 
 class TestNormalizePageContent:
@@ -226,453 +115,340 @@ class TestNormalizePageContent:
         assert _normalize_page_content([None, {}, {"content": ""}]) == []
 
 
-class TestIndexLongDocument:
+def _fake_client(doc_id: str, sample_tree: dict, name: str = "sample.pdf"):
+    """A stand-in for a PageIndex client that has indexed one document."""
+    client = MagicMock()
+    client.submit_document.return_value = {"doc_id": doc_id}
+    client.get_document.return_value = {
+        "id": doc_id,
+        "name": name,
+        "description": sample_tree["doc_description"],
+        "status": "completed",
+    }
+    client.get_tree.return_value = {"doc_id": doc_id, "result": sample_tree["structure"]}
+    client.get_page_content.return_value = []
+    return client
+
+
+def _fake_pages():
+    return [
+        {"page": 1, "content": "Page one text.", "images": []},
+        {"page": 2, "content": "Page two text.", "images": []},
+    ]
+
+
+def _pdf(tmp_path):
+    pdf_path = tmp_path / "sample.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 fake")
+    return pdf_path
+
+
+class TestIndexLongDocumentLocally:
     @pytest.fixture(autouse=True)
-    def _local_path_by_default(self, monkeypatch):
-        # These tests exercise the LOCAL indexing path; unset PAGEINDEX_API_KEY
-        # so they are deterministic regardless of a developer's configured key
-        # (otherwise the cloud branch reads the page count from the fake PDF and
-        # raises). Cloud-path tests in this class re-enable it via setenv.
+    def _no_cloud_key(self, monkeypatch):
         monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
+        # The fake PDF cannot be opened; these tests take the order for a PDF
+        # with a table of contents. TestLocalModes covers the choice itself.
+        monkeypatch.setattr("openkb.indexer._local_modes", lambda path: ("flash", "standard"))
 
-    def _make_fake_collection(self, doc_id: str, sample_tree: dict):
-        """Build a mock Collection that returns the sample_tree fixture data."""
-        col = MagicMock()
-        col.add.return_value = doc_id
-
-        # get_document(doc_id, include_text=True) returns full document
-        col.get_document.return_value = {
-            "doc_id": doc_id,
-            "doc_name": sample_tree["doc_name"],
-            "doc_description": sample_tree["doc_description"],
-            "doc_type": "pdf",
-            "structure": sample_tree["structure"],
-        }
-
-        # get_page_content returns empty list by default (overridden per test as needed)
-        col.get_page_content.return_value = []
-        return col
-
-    def _fake_pages(self):
-        return [
-            {"page": 1, "content": "Page one text.", "images": []},
-            {"page": 2, "content": "Page two text.", "images": []},
-        ]
+    def _index(self, kb_dir, pdf_path, client_cls, pages=None, **kwargs):
+        with (
+            patch("openkb.indexer.PageIndexLocalClient", client_cls),
+            patch(
+                "openkb.images.convert_pdf_to_pages",
+                return_value=_fake_pages() if pages is None else pages,
+            ),
+        ):
+            return index_long_document(pdf_path, kb_dir, **kwargs)
 
     def test_returns_index_result(self, kb_dir, sample_tree, tmp_path):
-        doc_id = "abc-123"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
+        client = _fake_client("pi-abc", sample_tree)
 
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
-
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-            patch("openkb.images.convert_pdf_to_pages", return_value=self._fake_pages()),
-        ):
-            result = index_long_document(pdf_path, kb_dir)
+        result = self._index(kb_dir, _pdf(tmp_path), MagicMock(return_value=client))
 
         assert isinstance(result, IndexResult)
-        assert result.doc_id == doc_id
+        assert result.doc_id == "pi-abc"
         assert result.description == sample_tree["doc_description"]
-        assert result.tree is not None
+        assert result.tree["structure"] == sample_tree["structure"]
+        client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"), mode="flash")
+        client.get_tree.assert_called_once_with("pi-abc", node_summary=True)
 
-    def test_closes_pageindex_client_on_success(self, kb_dir, sample_tree, tmp_path):
-        """See #249: the local SQLite connection must be closed once indexing
-        succeeds so a later mutation step doesn't leave it open unnecessarily."""
-        doc_id = "abc-123"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
+    def test_pages_and_summary_are_written(self, kb_dir, sample_tree, tmp_path):
+        import json
 
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
-
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-            patch("openkb.images.convert_pdf_to_pages", return_value=self._fake_pages()),
-        ):
-            index_long_document(pdf_path, kb_dir)
-
-        fake_client._backend._storage.close.assert_called_once()
-
-    def test_closes_pageindex_client_on_failure(self, kb_dir, sample_tree, tmp_path):
-        """See #249: closing must also happen when indexing fails, so a
-        subsequent mutation rollback can unlink/rename pageindex.db on Windows
-        instead of hitting WinError 32 while this process still holds it open."""
-        doc_id = "abc-123"
-        col = self._make_fake_collection(doc_id, sample_tree)
-        col.get_document.side_effect = RuntimeError("get_document blew up")
-
-        fake_client = MagicMock()
-        fake_client.collection.return_value = col
-
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with patch("openkb.indexer.PageIndexClient", return_value=fake_client):
-            with pytest.raises(RuntimeError, match="get_document blew up"):
-                index_long_document(pdf_path, kb_dir)
-
-        fake_client._backend._storage.close.assert_called_once()
-
-    def test_deletes_pageindex_doc_when_a_post_add_step_fails(self, kb_dir, sample_tree, tmp_path):
-        """The PageIndex blob is durably written by col.add(), but .openkb/files is
-        no longer in the add mutation's eager snapshot — track_new only registers
-        the blob on a successful return. So if any step after col.add() raises
-        (here: get_document), index_long_document must delete the doc it just
-        added; otherwise the blob leaks as an orphan that pageindex.db — rolled
-        back by the snapshot — no longer references, and no reaper reclaims."""
-        doc_id = "abc-123"
-        col = self._make_fake_collection(doc_id, sample_tree)
-        col.get_document.side_effect = RuntimeError("get_document blew up")
-
-        fake_client = MagicMock()
-        fake_client.collection.return_value = col
-
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with patch("openkb.indexer.PageIndexClient", return_value=fake_client):
-            with pytest.raises(RuntimeError, match="get_document blew up"):
-                index_long_document(pdf_path, kb_dir)
-
-        col.delete_document.assert_called_once_with(doc_id)
-
-    def test_source_page_written_as_json(self, kb_dir, sample_tree, tmp_path):
-        """Long doc source should be written as JSON, not markdown."""
-        import json as json_mod
-
-        doc_id = "abc-123"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
-
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
-        # Mock get_page_content to return page data
-        fake_col.get_page_content.return_value = [
-            {"page": 1, "content": "Page one text."},
-            {"page": 2, "content": "Page two text."},
-        ]
-
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-            patch("openkb.images.convert_pdf_to_pages", return_value=self._fake_pages()),
-        ):
-            index_long_document(pdf_path, kb_dir)
-
-        json_file = kb_dir / "wiki" / "sources" / "sample.json"
-        assert json_file.exists()
-        assert not (kb_dir / "wiki" / "sources" / "sample.md").exists()
-        data = json_mod.loads(json_file.read_text())
-        assert len(data) == 2
-        assert data[0]["page"] == 1
-        assert data[0]["content"] == "Page one text."
-
-    def test_summary_page_written(self, kb_dir, sample_tree, tmp_path):
-        doc_id = "abc-123"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
-
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
-
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-            patch("openkb.images.convert_pdf_to_pages", return_value=self._fake_pages()),
-        ):
-            index_long_document(pdf_path, kb_dir)
-
-        summary_file = kb_dir / "wiki" / "summaries" / "sample.md"
-        assert summary_file.exists()
-        content = summary_file.read_text(encoding="utf-8")
-        assert "doc_type: pageindex" in content
-        assert "Summary:" in content
-
-    def test_localclient_called_with_index_config(self, kb_dir, sample_tree, tmp_path):
-        """LocalClient must be created with the correct IndexConfig flags."""
-        doc_id = "xyz-456"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
-
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
-
-        pdf_path = tmp_path / "report.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client) as mock_cls,
-            patch("openkb.images.convert_pdf_to_pages", return_value=self._fake_pages()),
-        ):
-            index_long_document(pdf_path, kb_dir)
-
-        # Verify PageIndexClient was instantiated with correct IndexConfig
-        mock_cls.assert_called_once()
-        _, kwargs = mock_cls.call_args
-        ic = kwargs.get("index_config")
-        assert ic is not None, "index_config must be passed to PageIndexClient"
-        assert ic.if_add_node_text is True
-        assert ic.if_add_node_summary is True
-        assert ic.if_add_doc_description is True
-
-    def test_credential_bundle_flows_into_index_config(self, kb_dir, sample_tree, tmp_path):
-        """See #219: a KB's resolved LLM_API_KEY/base_url must reach PageIndex's
-        own indexing calls via IndexConfig(llm_params=...), the same way it
-        reaches compiler.py's own LLM calls — not just the isolated
-        _build_index_config unit tests exercised directly with a fake bundle."""
-        doc_id = "cred-123"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
-
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
-        fake_bundle = _FakeBundle(api_key="sk-test", base_url="https://gateway.example/v1")
-
-        pdf_path = tmp_path / "report.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-
-        with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client) as mock_cls,
-            patch("openkb.indexer.resolve_credential_bundle", return_value=fake_bundle),
-            patch("openkb.images.convert_pdf_to_pages", return_value=self._fake_pages()),
-        ):
-            index_long_document(pdf_path, kb_dir)
-
-        _, kwargs = mock_cls.call_args
-        ic = kwargs.get("index_config")
-        assert ic.llm_params == {"api_key": "sk-test", "base_url": "https://gateway.example/v1"}
-
-    def test_concurrency_flows_from_kb_config(self, kb_dir, sample_tree, tmp_path):
-        """The KB's real config.yaml, loaded by index_long_document itself, must
-        reach the IndexConfig passed to PageIndexClient — not just the isolated
-        _build_index_config unit tested directly with a hand-built dict."""
-        (kb_dir / ".openkb" / "config.yaml").write_text(
-            "model: gpt-4o-mini\nconcurrency: 7\n", encoding="utf-8"
+        self._index(
+            kb_dir, _pdf(tmp_path), MagicMock(return_value=_fake_client("pi-abc", sample_tree))
         )
 
-        doc_id = "conc-789"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
+        pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
+        assert [p["content"] for p in pages] == ["Page one text.", "Page two text."]
+        summary = (kb_dir / "wiki" / "summaries" / "sample.md").read_text()
+        assert "Introduction" in summary
 
-        pdf_path = tmp_path / "report.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
+    def test_explicit_doc_name_names_the_pages(self, kb_dir, sample_tree, tmp_path):
+        client_cls = MagicMock(return_value=_fake_client("pi-abc", sample_tree))
 
-        with (
-            patch("openkb.indexer.IndexConfig", _FakeIndexConfigWithConcurrency),
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client) as mock_cls,
-            patch("openkb.images.convert_pdf_to_pages", return_value=self._fake_pages()),
-        ):
-            index_long_document(pdf_path, kb_dir)
+        self._index(kb_dir, _pdf(tmp_path), client_cls, doc_name="sample-1a2b")
 
-        _, kwargs = mock_cls.call_args
-        assert kwargs["index_config"].max_concurrency == 7
+        assert (kb_dir / "wiki" / "sources" / "sample-1a2b.json").exists()
+        assert (kb_dir / "wiki" / "summaries" / "sample-1a2b.md").exists()
 
-    def test_cloud_page_content_is_normalized(self, kb_dir, sample_tree, tmp_path, monkeypatch):
-        doc_id = "cloud-123"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
-        fake_col.get_page_content.return_value = [
-            {"page_number": "1", "markdown": "Cloud page one."},
-            "Cloud page two.",
+    def test_nothing_of_pageindex_stays_in_the_knowledge_base(self, kb_dir, sample_tree, tmp_path):
+        stores = []
+
+        def make_client(**kwargs):
+            store = kwargs["storage_path"]
+            assert (kb_dir / ".openkb" / "staging") in Path(store).parents
+            stores.append(Path(store))
+            (stores[-1] / "manifest.json").write_text("{}")
+            return _fake_client("pi-abc", sample_tree)
+
+        self._index(kb_dir, _pdf(tmp_path), make_client)
+
+        assert len(stores) == 1
+        assert not stores[0].exists()
+        assert list((kb_dir / ".openkb" / "staging").iterdir()) == []
+        assert not (kb_dir / ".openkb" / "pageindex.db").exists()
+
+    def test_the_database_of_an_older_version_is_left_alone(self, kb_dir, sample_tree, tmp_path):
+        """A knowledge base made with PageIndex 0.3 has ``pageindex.db`` and
+        ``files``. A new long document is added without reading or changing them."""
+        old_db = kb_dir / ".openkb" / "pageindex.db"
+        old_db.write_bytes(b"SQLite format 3\x00old")
+        old_copy = kb_dir / ".openkb" / "files" / "default" / "old-doc.pdf"
+        old_copy.parent.mkdir(parents=True)
+        old_copy.write_bytes(b"%PDF-old")
+
+        result = self._index(
+            kb_dir, _pdf(tmp_path), MagicMock(return_value=_fake_client("pi-new", sample_tree))
+        )
+
+        assert result.doc_id == "pi-new"
+        assert old_db.read_bytes() == b"SQLite format 3\x00old"
+        assert old_copy.read_bytes() == b"%PDF-old"
+        assert sorted(p.name for p in (kb_dir / ".openkb" / "files" / "default").iterdir()) == [
+            "old-doc.pdf"
         ]
 
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
+    def test_the_store_is_removed_on_an_error_too(self, kb_dir, sample_tree, tmp_path):
+        client = _fake_client("pi-abc", sample_tree)
+        client.get_tree.side_effect = RuntimeError("boom")
 
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-        monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
+        with pytest.raises(RuntimeError, match="boom"):
+            self._index(kb_dir, _pdf(tmp_path), MagicMock(return_value=client))
 
-        with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-            patch("openkb.indexer._get_pdf_page_count", return_value=2),
-            patch("openkb.indexer._convert_pdf_to_pages") as local_pages,
+        assert list((kb_dir / ".openkb" / "staging").iterdir()) == []
+
+    def test_the_classic_mode_is_tried_when_the_fast_mode_refuses(
+        self, kb_dir, sample_tree, tmp_path
+    ):
+        fast = _fake_client("pi-fast", sample_tree)
+        fast.submit_document.side_effect = PageIndexAPIError("Flash found no layout structure")
+        classic = _fake_client("pi-classic", sample_tree)
+        client_cls = MagicMock(side_effect=[fast, classic])
+        (kb_dir / ".openkb" / "config.yaml").write_text("model: m\nconcurrency: 3\n")
+
+        result = self._index(kb_dir, _pdf(tmp_path), client_cls)
+
+        assert result.doc_id == "pi-classic"
+        classic.submit_document.assert_called_once_with(
+            str(tmp_path / "sample.pdf"), mode="standard"
+        )
+        assert client_cls.call_args_list[0].kwargs["summary_concurrency"] == 3
+        assert "summary_concurrency" not in client_cls.call_args_list[1].kwargs
+
+    def test_both_modes_failing_is_an_error_that_names_the_cause(
+        self, kb_dir, sample_tree, tmp_path
+    ):
+        client = _fake_client("pi-abc", sample_tree)
+        client.submit_document.side_effect = PageIndexAPIError("the model said no")
+
+        with pytest.raises(RuntimeError, match="Failed to index sample.pdf.*the model said no"):
+            self._index(kb_dir, _pdf(tmp_path), MagicMock(return_value=client))
+
+        assert client.submit_document.call_count == 2
+        assert not (kb_dir / "wiki" / "summaries" / "sample.md").exists()
+
+    def test_an_empty_structure_is_an_error(self, kb_dir, sample_tree, tmp_path):
+        client = _fake_client("pi-abc", sample_tree)
+        client.get_tree.return_value = {"doc_id": "pi-abc", "result": []}
+
+        with pytest.raises(RuntimeError, match="no structure"):
+            self._index(kb_dir, _pdf(tmp_path), MagicMock(return_value=client))
+
+    def test_no_page_text_is_an_error(self, kb_dir, sample_tree, tmp_path):
+        client_cls = MagicMock(return_value=_fake_client("pi-abc", sample_tree))
+
+        with pytest.raises(RuntimeError, match="No page content"):
+            self._index(kb_dir, _pdf(tmp_path), client_cls, pages=[])
+
+    def test_the_settings_of_the_knowledge_base_reach_the_client(
+        self, kb_dir, sample_tree, tmp_path
+    ):
+        (kb_dir / ".openkb" / "config.yaml").write_text("model: openai/kb-model\n")
+        client_cls = MagicMock(return_value=_fake_client("pi-abc", sample_tree))
+
+        with patch(
+            "openkb.indexer.resolve_credential_bundle",
+            return_value=_FakeBundle(api_key="sk-kb", base_url="https://gw/v1"),
         ):
-            index_long_document(pdf_path, kb_dir)
+            self._index(kb_dir, _pdf(tmp_path), client_cls)
 
-        local_pages.assert_not_called()
-        json_file = kb_dir / "wiki" / "sources" / "sample.json"
-        assert '"content": "Cloud page one."' in json_file.read_text(encoding="utf-8")
-        assert '"content": "Cloud page two."' in json_file.read_text(encoding="utf-8")
+        kwargs = client_cls.call_args.kwargs
+        assert kwargs["model"] == "openai/kb-model"
+        assert kwargs["index_backend"] == {"api_key": "sk-kb", "api_base": "https://gw/v1"}
 
-    def test_invalid_cloud_page_content_falls_back_to_local(
+
+class TestLocalModes:
+    """Which mode is tried first (numbers in #590)."""
+
+    def _pdf(self, tmp_path, toc_entries):
+        import pymupdf
+
+        pdf = pymupdf.open()
+        for number in range(1, 6):
+            pdf.new_page().insert_text((72, 72), f"Page {number}")
+        pdf.set_toc([[1, f"Chapter {n}", n] for n in range(1, toc_entries + 1)])
+        path = tmp_path / "doc.pdf"
+        pdf.save(path)
+        return path
+
+    def test_a_pdf_with_a_table_of_contents_starts_with_the_fast_mode(self, tmp_path):
+        from openkb.indexer import _local_modes
+
+        assert _local_modes(self._pdf(tmp_path, 3)) == ("flash", "standard")
+
+    @pytest.mark.parametrize("entries", [0, 2])
+    def test_a_pdf_without_one_starts_with_the_classic_mode(self, tmp_path, entries):
+        from openkb.indexer import _local_modes
+
+        assert _local_modes(self._pdf(tmp_path, entries)) == ("standard", "flash")
+
+    def test_an_unreadable_pdf_starts_with_the_classic_mode(self, tmp_path):
+        from openkb.indexer import _local_modes
+
+        broken = tmp_path / "broken.pdf"
+        broken.write_bytes(b"%PDF-1.4 fake")
+        assert _local_modes(broken) == ("standard", "flash")
+
+    def test_the_fast_mode_is_the_fallback_when_the_classic_mode_fails(
         self, kb_dir, sample_tree, tmp_path, monkeypatch
     ):
-        doc_id = "cloud-456"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
-        fake_col.get_page_content.return_value = {"bad": "shape"}
-
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
-
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-        monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
+        monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
+        classic = _fake_client("pi-classic", sample_tree)
+        classic.submit_document.side_effect = PageIndexAPIError("Processing failed")
+        fast = _fake_client("pi-fast", sample_tree)
+        client_cls = MagicMock(side_effect=[classic, fast])
 
         with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-            patch("openkb.indexer._get_pdf_page_count", return_value=2),
-            patch(
-                "openkb.indexer._convert_pdf_to_pages", return_value=self._fake_pages()
-            ) as local_pages,
+            patch("openkb.indexer.PageIndexLocalClient", client_cls),
+            patch("openkb.images.convert_pdf_to_pages", return_value=_fake_pages()),
         ):
-            index_long_document(pdf_path, kb_dir)
+            result = index_long_document(_pdf(tmp_path), kb_dir)
 
-        local_pages.assert_called_once()
-        json_file = kb_dir / "wiki" / "sources" / "sample.json"
-        assert "Page one text." in json_file.read_text(encoding="utf-8")
+        assert result.doc_id == "pi-fast"
+        classic.submit_document.assert_called_once_with(
+            str(tmp_path / "sample.pdf"), mode="standard"
+        )
+        fast.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"), mode="flash")
 
-    def test_empty_cloud_and_local_pages_fail(self, kb_dir, sample_tree, tmp_path, monkeypatch):
-        doc_id = "empty-123"
-        fake_col = self._make_fake_collection(doc_id, sample_tree)
 
-        fake_client = MagicMock()
-        fake_client.collection.return_value = fake_col
+class TestIndexLongDocumentInCloud:
+    @pytest.fixture(autouse=True)
+    def _cloud_key(self, monkeypatch):
+        monkeypatch.setenv("PAGEINDEX_API_KEY", "pi-key")
+        monkeypatch.setattr("openkb.indexer._get_pdf_page_count", lambda path: 2)
 
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
-        monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
-
+    def _index(self, kb_dir, pdf_path, client, local_pages=()):
         with (
-            patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-            patch("openkb.indexer._get_pdf_page_count", return_value=2),
-            patch("openkb.indexer._convert_pdf_to_pages", return_value=[]),
+            patch("openkb.indexer.PageIndexCloudClient", return_value=client) as cls,
+            patch("openkb.indexer.PageIndexLocalClient") as local_cls,
+            patch("openkb.images.convert_pdf_to_pages", return_value=list(local_pages)),
         ):
-            try:
-                index_long_document(pdf_path, kb_dir)
-            except RuntimeError as exc:
-                assert "No page content extracted" in str(exc)
-            else:
-                raise AssertionError("expected RuntimeError")
+            result = index_long_document(pdf_path, kb_dir)
+        cls.assert_called_once_with("pi-key")
+        local_cls.assert_not_called()
+        return result
 
-    def test_dedup_hit_doc_is_not_deleted_on_post_add_failure(self, kb_dir, sample_tree, tmp_path):
-        """PageIndex content-hash dedup: ``col.add()`` returns the EXISTING
-        doc_id for byte-identical content and creates no new blob (#209). When
-        a later step then fails, the error-path cleanup must NOT delete that
-        earlier document — only a doc this call actually created may be
-        deleted."""
-        doc_id = "abc-123"
-        col = self._make_fake_collection(doc_id, sample_tree)
-        col.list_documents.return_value = [{"doc_id": doc_id, "doc_name": "sample"}]
-        col.get_document.side_effect = RuntimeError("get_document blew up")
+    def test_cloud_pages_are_used(self, kb_dir, sample_tree, tmp_path):
+        import json
 
-        fake_client = MagicMock()
-        fake_client.collection.return_value = col
-        pdf_path = tmp_path / "sample.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4 fake")
+        client = _fake_client("pi-cloud", sample_tree)
+        client.get_page_content.return_value = [{"page": 1, "text": "Cloud page."}]
 
-        with patch("openkb.indexer.PageIndexClient", return_value=fake_client):
-            with pytest.raises(RuntimeError, match="get_document blew up"):
-                index_long_document(pdf_path, kb_dir)
+        result = self._index(kb_dir, _pdf(tmp_path), client)
 
-        col.delete_document.assert_not_called()
+        assert result.doc_id == "pi-cloud"
+        client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"), wait=True)
+        client.get_page_content.assert_called_once_with("pi-cloud", "1-2")
+        pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
+        assert pages == [{"page": 1, "content": "Cloud page.", "images": []}]
+        client.delete_document.assert_not_called()
 
+    def test_pages_come_from_the_pdf_when_the_cloud_gives_none(self, kb_dir, sample_tree, tmp_path):
+        import json
 
-def test_index_long_document_uses_explicit_doc_name(kb_dir, monkeypatch):
-    monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
+        client = _fake_client("pi-cloud", sample_tree)
+        client.get_page_content.side_effect = PageIndexAPIError("not ready")
 
-    fake_col = MagicMock()
-    fake_col.add.return_value = "doc-123"
-    fake_col.get_document.return_value = {
-        "doc_name": "original.pdf",
-        "doc_description": "desc",
-        "structure": [],
-    }
-    fake_client = MagicMock()
-    fake_client.collection.return_value = fake_col
+        self._index(kb_dir, _pdf(tmp_path), client, local_pages=_fake_pages())
 
-    pdf = kb_dir / "raw" / "original.pdf"
-    pdf.write_bytes(b"%PDF-1.4 fake")
+        pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
+        assert [p["content"] for p in pages] == ["Page one text.", "Page two text."]
 
-    with (
-        patch("openkb.indexer.PageIndexClient", return_value=fake_client),
-        patch("openkb.indexer._get_pdf_page_count", return_value=30),
-        patch(
-            "openkb.indexer._convert_pdf_to_pages", return_value=[{"page": 1, "text": "p1"}]
-        ) as mock_convert,
+    def test_the_cloud_document_is_deleted_when_reading_it_fails(
+        self, kb_dir, sample_tree, tmp_path
     ):
-        result = index_long_document(pdf, kb_dir, doc_name="original-abc12345")
+        client = _fake_client("pi-cloud", sample_tree)
+        client.get_tree.side_effect = PageIndexAPIError("gone")
 
-    assert result.doc_id == "doc-123"
-    assert (kb_dir / "wiki" / "sources" / "original-abc12345.json").exists()
-    assert (kb_dir / "wiki" / "summaries" / "original-abc12345.md").exists()
-    # nothing written under the raw stem
-    assert not (kb_dir / "wiki" / "sources" / "original.json").exists()
-    assert not (kb_dir / "wiki" / "summaries" / "original.md").exists()
-    # the page extractor receives the explicit doc_name and its images dir
-    expected_images = kb_dir / "wiki" / "sources" / "images" / "original-abc12345"
-    mock_convert.assert_called_once_with(pdf, "original-abc12345", expected_images)
-    # summary frontmatter points full_text at the doc_name artifact
-    summary_text = (kb_dir / "wiki" / "summaries" / "original-abc12345.md").read_text(
-        encoding="utf-8"
-    )
-    assert "original-abc12345" in summary_text
+        with pytest.raises(PageIndexAPIError):
+            self._index(kb_dir, _pdf(tmp_path), client)
+
+        client.delete_document.assert_called_once_with("pi-cloud")
 
 
 class TestImportCloudDocument:
-    def _fake_client(self, doc_id, sample_tree, pages):
-        col = MagicMock()
-        col.get_document.return_value = {
-            "doc_id": doc_id,
-            "doc_name": "Cloud Paper.pdf",
-            "doc_description": sample_tree["doc_description"],
-            "structure": sample_tree["structure"],
-        }
-        col.get_page_content.return_value = pages
-        client = MagicMock()
-        client.collection.return_value = col
-        return client, col
-
     def test_writes_artifacts_and_returns_result(self, kb_dir, sample_tree, monkeypatch):
         from openkb.indexer import CloudImportResult, import_cloud_document
 
         monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
-        pages = [{"page": 1, "content": "Cloud page one."}]
-        client, col = self._fake_client("cloud-1", sample_tree, pages)
+        client = _fake_client("cloud-1", sample_tree, name="Cloud Paper.pdf")
+        client.get_page_content.return_value = [{"page": 1, "text": "Cloud page one."}]
 
-        with patch("openkb.indexer.PageIndexClient", return_value=client):
+        with patch("openkb.indexer.PageIndexCloudClient", return_value=client) as cls:
             result = import_cloud_document("cloud-1", kb_dir, "pageindex-cloud:cloud-1")
 
+        cls.assert_called_once_with("test-key")
         assert isinstance(result, CloudImportResult)
         assert result.doc_id == "cloud-1"
         assert result.name == "Cloud Paper.pdf"
         assert result.doc_name == "Cloud-Paper"
         assert (kb_dir / "wiki" / "sources" / "Cloud-Paper.json").exists()
         assert (kb_dir / "wiki" / "summaries" / "Cloud-Paper.md").exists()
-        # col.add must never be called — the doc already exists in the cloud
-        col.add.assert_not_called()
+        # The document already exists in the cloud: nothing is uploaded.
+        client.submit_document.assert_not_called()
 
     def test_requires_api_key(self, kb_dir, monkeypatch):
         from openkb.indexer import import_cloud_document
 
         monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
-        try:
-            import_cloud_document("cloud-x", kb_dir, "pageindex-cloud:cloud-x")
-        except RuntimeError as exc:
-            assert "PAGEINDEX_API_KEY" in str(exc)
-        else:
-            raise AssertionError("expected RuntimeError when API key is missing")
+        with pytest.raises(RuntimeError, match="PAGEINDEX_API_KEY"):
+            import_cloud_document("cloud-1", kb_dir, "pageindex-cloud:cloud-1")
 
     def test_empty_pages_raise(self, kb_dir, sample_tree, monkeypatch):
         from openkb.indexer import import_cloud_document
 
         monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
-        client, col = self._fake_client("cloud-2", sample_tree, [])
+        client = _fake_client("cloud-1", sample_tree, name="Cloud Paper.pdf")
 
-        with patch("openkb.indexer.PageIndexClient", return_value=client):
-            try:
-                import_cloud_document("cloud-2", kb_dir, "pageindex-cloud:cloud-2")
-            except RuntimeError as exc:
-                assert "No page content" in str(exc)
-            else:
-                raise AssertionError("expected RuntimeError on empty pages")
+        with (
+            patch("openkb.indexer.PageIndexCloudClient", return_value=client),
+            pytest.raises(RuntimeError, match="No page content"),
+        ):
+            import_cloud_document("cloud-1", kb_dir, "pageindex-cloud:cloud-1")
+
+        assert not (kb_dir / "wiki" / "sources" / "Cloud-Paper.json").exists()
 
 
 def test_write_long_doc_artifacts_writes_json_and_summary(kb_dir, sample_tree):
@@ -748,27 +524,20 @@ def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeyp
     from openkb.indexer import import_cloud_document
 
     monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
-    col = MagicMock()
-    col.get_document.return_value = {
-        "doc_id": "c",
-        "doc_name": "NoIdx.pdf",
-        "doc_description": "d",
-        "structure": [{"title": "n", "nodes": []}],  # no start/end_index anywhere
-    }
-    col.get_page_content.side_effect = lambda doc_id, rng: (
-        [{"page": 1, "content": "x"}] if rng == "1-1000" else []
-    )
     client = MagicMock()
-    client.collection.return_value = col
+    client.get_document.return_value = {"id": "c", "name": "NoIdx.pdf", "description": "d"}
+    # no start/end_index anywhere
+    client.get_tree.return_value = {"result": [{"title": "n", "nodes": []}]}
+    client.get_page_content.side_effect = lambda doc_id, rng: (
+        [{"page": 1, "text": "x"}] if rng == "1-1000" else []
+    )
 
-    with patch("openkb.indexer.PageIndexClient", return_value=client):
+    with patch("openkb.indexer.PageIndexCloudClient", return_value=client):
         result = import_cloud_document("c", kb_dir, "pageindex-cloud:c")
 
     assert result.doc_id == "c"
-    ranges = [c.args[1] for c in col.get_page_content.call_args_list]
-    assert "1-100000" not in ranges
-    for r in ranges:
-        a, b = (int(x) for x in r.split("-"))
+    for call in client.get_page_content.call_args_list:
+        a, b = (int(x) for x in call.args[1].split("-"))
         assert b - a + 1 <= 1000
 
 
