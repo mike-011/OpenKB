@@ -92,14 +92,3 @@ def open_url(request: urllib.request.Request, *, timeout: float) -> Any:
     ):
         opener.add_handler(handler)
     return opener.open(request, timeout=timeout)
-
-
-def trafilatura_options() -> dict[str, Any]:
-    """Arguments for ``trafilatura.fetch_url``, which refuses private addresses itself."""
-    if not private_urls_allowed():
-        return {}
-    from trafilatura.settings import use_config
-
-    config = use_config()
-    config.set("DEFAULT", "SSRF_PROTECTION", "off")
-    return {"config": config}

@@ -29,20 +29,30 @@ def serve():
     """Start a server; ``serve(host, location=...)`` returns (base URL, requests)."""
     servers = []
 
-    def start(host="127.0.0.1", *, location=None, body=PDF, content_type="application/pdf"):
+    def start(
+        host="127.0.0.1",
+        *,
+        location=None,
+        body=PDF,
+        content_type="application/pdf",
+        then_location=None,
+        announced=None,
+    ):
+        """``then_location`` redirects every request after the first one."""
         requests: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
-                if location:
+                target = location or (then_location if len(requests) > 1 else None)
+                if target:
                     self.send_response(302)
-                    self.send_header("Location", location)
+                    self.send_header("Location", target)
                     self.end_headers()
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(announced or len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -120,7 +130,7 @@ def test_switch_allows_a_private_address(tmp_path, monkeypatch, serve, value):
     assert saved is not None and saved.read_bytes() == PDF
 
 
-def test_switch_covers_the_second_download_of_a_web_page(tmp_path, monkeypatch, serve):
+def test_switch_allows_a_web_page(tmp_path, monkeypatch, serve):
     monkeypatch.setenv("OPENKB_ALLOW_PRIVATE_URLS", "1")
     text = "A page of the local network, long enough to be kept. " * 20
     page = f"<html><head><title>Intranet</title></head><body><p>{text}</p></body></html>"
@@ -129,7 +139,7 @@ def test_switch_covers_the_second_download_of_a_web_page(tmp_path, monkeypatch, 
     saved = fetch_url_to_raw(f"{base}/page", tmp_path)
 
     assert saved is not None and "local network" in saved.read_text(encoding="utf-8")
-    assert requests == ["/page", "/page"]
+    assert requests == ["/page"]
 
 
 def test_proxy_is_not_asked_for_a_private_address(tmp_path, capsys, monkeypatch, serve):
@@ -169,3 +179,44 @@ def test_which_addresses_are_public(address, public):
     from openkb.url_guard import _is_public
 
     assert _is_public(address) is public
+
+
+def test_web_page_is_not_downloaded_a_second_time(tmp_path, monkeypatch, serve):
+    """A second download could be redirected inwards, and with ``http_proxy``
+    trafilatura does not check addresses. The first answer is used instead."""
+    monkeypatch.setattr("openkb.url_guard._is_public", lambda address: address == "127.0.0.2")
+    monkeypatch.setattr("trafilatura.downloads._ssrf_active", lambda config: False)
+    internal, internal_requests = serve(body=b"<html><p>secret</p></html>")
+    text = "The public page, long enough to be kept as it is. " * 20
+    page = f"<html><head><title>Public</title></head><body><p>{text}</p></body></html>"
+    public, requests = serve(
+        "127.0.0.2",
+        body=page.encode(),
+        content_type="text/html",
+        then_location=f"{internal}/secret",
+    )
+
+    saved = fetch_url_to_raw(f"{public}/page", tmp_path)
+
+    assert requests == ["/page"] and internal_requests == []
+    assert saved is not None and "public page" in saved.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("sent", [b"<html>", b"<html>" + b"x" * 2000])
+def test_a_broken_off_web_page_is_not_saved(tmp_path, capsys, monkeypatch, serve, sent):
+    monkeypatch.setenv("OPENKB_ALLOW_PRIVATE_URLS", "1")
+    base, _ = serve(body=sent, content_type="text/html", announced=5000)
+
+    assert fetch_url_to_raw(f"{base}/page", tmp_path) is None
+    assert _saved(tmp_path) == []
+    assert "Download failed" in capsys.readouterr().err
+
+
+def test_a_too_large_web_page_is_not_saved(tmp_path, capsys, monkeypatch, serve):
+    monkeypatch.setenv("OPENKB_ALLOW_PRIVATE_URLS", "1")
+    monkeypatch.setattr("openkb.url_ingest._HTML_MAX_BYTES", 1000)
+    base, _ = serve(body=b"<html>" + b"x" * 2000, content_type="text/html")
+
+    assert fetch_url_to_raw(f"{base}/page", tmp_path) is None
+    assert _saved(tmp_path) == []
+    assert "too large" in capsys.readouterr().err

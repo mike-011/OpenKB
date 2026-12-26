@@ -77,14 +77,13 @@ def test_ascii_link_is_not_changed(url, tmp_path):
     assert request.call_args.args[0] == url
 
 
-def test_web_page_is_extracted_from_the_same_address(tmp_path):
-    """trafilatura downloads the page a second time, with its own address checks."""
+def test_web_page_is_downloaded_once_from_the_ascii_address(tmp_path):
     response = _response(b"<html></html>", "text/html")
     with (
         patch("urllib.request.urlopen", return_value=response) as urlopen,
-        patch("trafilatura.fetch_url", return_value=None) as fetch,
+        patch("trafilatura.fetch_url") as fetch,
     ):
         fetch_url_to_raw("https://приклад.укр/сторінка", tmp_path)
-    sent = urlopen.call_args.args[0].full_url
-    assert sent.isascii()
-    fetch.assert_called_once_with(sent)
+    assert urlopen.call_args.args[0].full_url.isascii()
+    urlopen.assert_called_once()
+    fetch.assert_not_called()
