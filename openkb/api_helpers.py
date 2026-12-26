@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import os
 import time
@@ -33,7 +32,7 @@ from openkb.api_models import (
     RemoveRequest,
     SkillRequest,
 )
-from openkb.api_security import SpaStaticFiles, configured_cors_origins
+from openkb.api_security import SpaStaticFiles, configured_cors_origins, token_matches
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -44,6 +43,7 @@ from openkb.cli import (
 )
 from openkb.config import (
     DEFAULT_CONFIG,
+    _is_kb_dir,
     register_kb_alias,
     resolve_effective_config,
     resolve_kb_alias,
@@ -106,9 +106,7 @@ def require_bearer_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer token required.",
         )
-    # Bytes: compare_digest refuses non-ASCII text. Headers are decoded as latin-1.
-    sent = credentials.credentials.encode("latin-1")
-    if not hmac.compare_digest(sent, expected.encode("utf-8", "surrogateescape")):
+    if not token_matches(credentials.credentials, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid bearer token.",
@@ -129,14 +127,6 @@ def _resolve_kb(value: str) -> Path:
             detail=f"Not a knowledge base: {value}",
         )
     return kb_dir
-
-
-def _is_kb_dir(kb_dir: Path) -> bool:
-    """A directory counts as a KB when it has both ``.openkb`` and ``wiki``."""
-    try:
-        return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
-    except OSError:  # no permission to look inside
-        return False
 
 
 def _init_kb_for_api(

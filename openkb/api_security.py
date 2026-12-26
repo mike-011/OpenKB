@@ -30,6 +30,7 @@ Static mount and upload limits (#247), wired in by ``api_helpers``/``create_app`
 from __future__ import annotations
 
 import errno
+import hmac
 import logging
 import os
 from typing import Any
@@ -60,6 +61,15 @@ def allowed_hosts() -> list[str]:
     if not raw:
         return list(DEFAULT_ALLOWED_HOSTS)
     return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def token_matches(sent: str, expected: str) -> bool:
+    """Compare a header value with the configured token in constant time.
+
+    As bytes, because ``compare_digest`` refuses text with non-ASCII letters.
+    Header values arrive decoded as latin-1.
+    """
+    return hmac.compare_digest(sent.encode("latin-1"), expected.encode("utf-8", "surrogateescape"))
 
 
 def configure_trusted_hosts(app: FastAPI) -> None:

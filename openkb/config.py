@@ -550,10 +550,8 @@ def kb_root_dir() -> Path:
 def _is_kb_dir(kb_dir: Path) -> bool:
     """Whether ``kb_dir`` is a KB directory (has both ``.openkb`` and ``wiki``).
 
-    Mirrors ``openkb.api_helpers._is_kb_dir``; duplicated here (rather than
-    imported) so this low-level config module — used by the CLI — does not pull
-    in the FastAPI web stack, and to avoid an import cycle (``api_helpers``
-    imports this module). Used to recognize ``kb_root_dir()`` children so a
+    Also used by the REST API; it lives here so the CLI does not pull in the
+    FastAPI web stack. Used to recognize ``kb_root_dir()`` children so a
     root-level KB is never shadowed by a same-named off-root registry entry.
     """
     try:
