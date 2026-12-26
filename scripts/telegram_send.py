@@ -6,13 +6,14 @@ for every alert the bot sends.
 
 Stdlib only. The request URL carries the bot token -- it is never printed;
 neither is the message text (retry lines name the attempt and the error
-kind only).
+kind only), and neither is a chat id from Telegram's answer (``error_text``).
 """
 
 from __future__ import annotations
 
 import http.client
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -49,6 +50,27 @@ def _parse_retry_after(raw: str) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
         return float(value)
     return None
+
+
+def error_text(raw: str) -> str:
+    """What the public log may show of Telegram's error answer (#776).
+
+    Only ``error_code`` and ``description``: ``parameters`` can hold the new chat
+    id of a group that was upgraded, and GitHub masks only the stored, old id.
+    Long numbers are masked too, also in an answer that is not JSON.
+    """
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return re.sub(r"\d{6,}", "<number>", raw)[:300]
+    if not isinstance(body, Mapping):
+        return "unexpected answer"
+    text = f"{body.get('error_code', '')} {body.get('description', '')}".strip()
+    text = re.sub(r"\d{6,}", "<number>", text)[:300]
+    params = body.get("parameters")
+    if isinstance(params, Mapping) and "migrate_to_chat_id" in params:
+        text += " -- the group has a new id: update the repository secret TELEGRAM_CHAT_ID"
+    return text or "no description"
 
 
 def retry_delay(error_code: int, error_body: str) -> float | None:
@@ -118,7 +140,7 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
             raw = exc.read().decode("utf-8", errors="replace")
             delay = retry_delay(exc.code, raw)
             if delay is None or attempt == SEND_ATTEMPTS:
-                raise SystemExit(f"sendMessage failed: HTTP {exc.code} {raw[:300]}") from None
+                raise SystemExit(f"sendMessage failed: HTTP {exc.code} {error_text(raw)}") from None
             retry(attempt, f"HTTP {exc.code}", delay)
         except urllib.error.URLError as exc:
             if attempt == SEND_ATTEMPTS:
@@ -130,7 +152,7 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
                 raise SystemExit(f"sendMessage failed: {kind} (delivery unconfirmed)") from None
             retry(attempt, kind, SEND_BACKOFF_SECONDS)
         else:
-            if not body.get("ok"):
-                raise SystemExit(f"sendMessage rejected: {str(body)[:300]}")
+            if not isinstance(body, Mapping) or not body.get("ok"):
+                raise SystemExit(f"sendMessage rejected: {error_text(json.dumps(body))}")
             return body
     raise SystemExit("sendMessage failed")  # unreachable: exits above
