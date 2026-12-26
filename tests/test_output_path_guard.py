@@ -49,6 +49,7 @@ def test_skill_that_writes_outside_the_knowledge_base_is_refused(tmp_path: Path)
 
 def test_skill_validate_does_not_leave_the_root(tmp_path: Path):
     (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text("")
     for folder in ("skills/one", "x"):
         (tmp_path / "output" / folder).mkdir(parents=True)
 
