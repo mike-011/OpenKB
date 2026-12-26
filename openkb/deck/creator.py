@@ -117,6 +117,7 @@ async def run_deck_create(
                 kb_dir=kb_dir,
                 model=model,
                 max_turns=CRITIC_MAX_TURNS,
+                output_file=kb_dir / target_path,
                 bundle=bundle,
             )
         except SkillNotFoundError:

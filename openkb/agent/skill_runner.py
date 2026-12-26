@@ -3,9 +3,10 @@
 A skill (Anthropic-style ``SKILL.md`` with YAML frontmatter and a body of
 agent instructions) is loaded by ``run_skill``, which builds an Agent
 whose ``instructions`` are that body. The agent gets the standard wiki
-read-tool set plus a constrained ``write_file`` tool scoped to
-``wiki/explorations/**`` and ``output/**``, and ``read_output_or_skill_file``
-for inspecting prior artifacts.
+read-tool set plus a constrained ``write_file`` tool, and
+``read_output_or_skill_file`` for inspecting prior artifacts. A run that has
+an output file may write only this file (#754); any other run may write under
+``wiki/explorations/**`` and ``output/**``.
 
 This decouples generators from hard-coded prompts. ``openkb deck new`` /
 ``openkb skill new`` / any future ``openkb <type> new`` command becomes a
@@ -26,6 +27,7 @@ top-level ``od:`` key):
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -72,6 +74,7 @@ async def run_skill(
     max_turns: int = MAX_TURNS,
     seed: Optional[str] = None,
     slug: Optional[str] = None,
+    output_file: Path | None = None,
     extra_skill_roots: tuple[str | Path, ...] = (),
     bundle: LlmCredentialBundle | None = None,
 ) -> SkillRunResult:
@@ -100,6 +103,9 @@ async def run_skill(
         slug: Required when the skill declares
             ``od.output_path_template`` (it substitutes ``{slug}``).
             Otherwise ignored.
+        output_file: The one file a skill without
+            ``od.output_path_template`` may write (the critic: the file it
+            checks).
         extra_skill_roots: Additional directories to scan beyond the
             built-in ``<kb>/skills``, ``~/.openkb/skills``,
             ``~/.claude/skills``.
@@ -142,6 +148,10 @@ async def run_skill(
             f"write_file call): {rel}\n\n{intent}"
         )
 
+    # The run reads the user's documents, and a document can carry instructions
+    # for the model. So a run with an output file gets no other place to write.
+    only_file = output_path or (output_file.resolve() if output_file else None)
+
     wiki_root = str(kb_dir / "wiki")
     kb_root = str(kb_dir)
     base = build_query_agent(wiki_root, model, language=language, bundle=bundle)
@@ -154,8 +164,13 @@ async def run_skill(
           * ``wiki/explorations/**`` — chat-derived notes.
           * ``output/**``            — generator artifacts (skills, decks, etc.).
 
-        Any other path is rejected. Parent directories are created.
+        Any other path is rejected. When this run has an output file, only
+        that file may be written. Parent directories are created.
         """
+        # Compared after links and ``..`` are followed; letter case counts.
+        if only_file is not None and (kb_dir / path).resolve() != only_file:
+            allowed = os.path.relpath(only_file, kb_dir.resolve())
+            return f"Access denied: this run may write only {allowed}."
         return write_kb_file(path, content, kb_root)
 
     @function_tool
