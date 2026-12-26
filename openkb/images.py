@@ -62,11 +62,12 @@ _REFERENCE_USE_RE = re.compile(
     _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
-# File suffixes of picture types that are not named like their suffix.
+# The picture types that are saved, and the file suffix of each. The type comes
+# from the document, so it is never used as a suffix by itself.
 _TYPE_SUFFIXES = {
+    **{name: name for name in ("png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tiff")},
+    **{name: name for name in ("emf", "wmf")},
     "svg+xml": "svg",
-    "x-icon": "ico",
-    "vnd.microsoft.icon": "ico",
     "x-emf": "emf",
     "x-wmf": "wmf",
 }
@@ -303,7 +304,8 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
 
     - Decode base64 bytes → save to ``images_dir/img_NNN.ext``
     - Point the link or definition to ``images/{doc_name}/img_NNN.ext``
-    - On decode failure: log a warning and remove the picture from the text.
+    - On decode failure, or a type not in ``_TYPE_SUFFIXES``: log a warning and
+      remove the picture from the text.
     """
     counter = 0
     removed: set[str] = set()
@@ -323,10 +325,12 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
             if uri is None:
                 return match[0]
             mime, data = uri["type"].lower(), uri["data"]
-        image_bytes = _decode_picture(data)
+        suffix = _TYPE_SUFFIXES.get(mime)
+        image_bytes = None if suffix is None else _decode_picture(data)
         if image_bytes is None:
             logger.warning(
-                "Failed to decode base64 image (%r, type %r); removed from the text.",
+                "%s (%r, type %r); removed from the text.",
+                "Unknown picture type" if suffix is None else "Failed to decode base64 image",
                 alt if label is None else label,
                 mime,
             )
@@ -335,7 +339,7 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
             return ""
 
         counter += 1
-        filename = f"img_{counter:03d}.{_TYPE_SUFFIXES.get(mime, mime)}"
+        filename = f"img_{counter:03d}.{suffix}"
         images_dir.mkdir(parents=True, exist_ok=True)
         (images_dir / filename).write_bytes(image_bytes)
 

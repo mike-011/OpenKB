@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import logging
 import time
 
 import pytest
@@ -19,3 +21,23 @@ def test_picture_search_is_quick_on_long_broken_input(tmp_path, piece):
     assert copy_relative_images(text, tmp_path, "doc", images) == text
     assert extract_base64_images(text + definition, "doc", images) == text + "\n\n"
     assert time.perf_counter() - start < 10
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(90))
+B64 = base64.b64encode(PNG).decode()
+
+
+def test_picture_type_from_the_document_does_not_become_a_suffix(tmp_path, caplog):
+    images = tmp_path / "images"
+    types = ["x.y", "exe", "html", "a" * 300]
+    markdown = " ".join(f"![a](data:image/{kind};base64,{B64})" for kind in types)
+    markdown += f' <img src="data:image/php;base64,{B64}">![ok](data:image/PNG;base64,{B64})'
+    with caplog.at_level(logging.WARNING, logger="openkb.images"):
+        result = extract_base64_images(markdown, "doc", images)
+    assert result.strip() == "![ok](images/doc/img_001.png)"
+    assert [p.name for p in images.iterdir()] == ["img_001.png"]
+    assert "exe" in caplog.text
+    # A type with a slash is not read as a picture at all, so nothing is written.
+    slash = f"![a](data:image/x/../../q;base64,{B64})"
+    assert extract_base64_images(slash, "doc", images) == slash
+    assert [p.name for p in images.iterdir()] == ["img_001.png"]
