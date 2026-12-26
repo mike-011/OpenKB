@@ -74,6 +74,27 @@ def _raise_translated(exc: Exception) -> None:
     raise exc
 
 
+def _check_listing_page(page: object) -> None:
+    """Refuse a listing page that is not a complete ListObjectsV2 answer.
+
+    Sync deletes every synced document that the listing does not show, so an
+    answer that only looks like an empty or short listing must fail instead:
+    a body that is no listing at all (an HTML maintenance page, an empty body)
+    has no ``IsTruncated``, and a server without ListObjectsV2 can say
+    ``IsTruncated=true`` without the token for the next page.
+    """
+    if not isinstance(page, dict) or "IsTruncated" not in page:
+        raise ProviderError(
+            "S3 listing failed: the endpoint did not return an S3 object listing. "
+            "Nothing was removed."
+        )
+    if page.get("IsTruncated") and not page.get("NextContinuationToken"):
+        raise ProviderError(
+            "S3 listing failed: the endpoint returned a partial listing without a "
+            "continuation token (ListObjectsV2 is not supported). Nothing was removed."
+        )
+
+
 class S3Backend:
     """List and download one bucket prefix with caller-supplied keys."""
 
@@ -110,6 +131,7 @@ class S3Backend:
         try:
             paginator = client.get_paginator("list_objects_v2")
             for page in paginator.paginate(**kwargs):
+                _check_listing_page(page)
                 for item in page.get("Contents") or []:
                     key = item.get("Key")
                     if not isinstance(key, str) or not key or key.endswith("/"):

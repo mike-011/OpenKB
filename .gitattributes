@@ -1,0 +1,2 @@
+# Real bytes in old encodings: never convert line endings (#472).
+tests/fixtures/scripts/* -text

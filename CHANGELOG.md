@@ -15,6 +15,18 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   Hetzner and others — besides Amazon S3; the region defaults to `auto` with an endpoint
   (R2), and the same field is in `POST /api/v1/connectors` and the Workbench form (#526).
 
+### Fixed
+
+- S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
+  (an HTML page, an empty body, a truncated page without a continuation token) as an empty
+  or short bucket; the binding fails and no synced document is removed (#526).
+- An S3 endpoint URL with credentials in it is refused before it is parsed, so no part of
+  a secret key appears in the error on the command line or in the REST answer (#526).
+- The `error` of a sync report — command line, saved status and REST answer — no longer
+  carries raw exception text or a server path; the full error goes to the log (#526, #703).
+- An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
+  cloud metadata address) is refused on the command line and over REST (#526).
+
 ## [0.6.0-rc1] — 2026-12-23
 
 Release candidate, tagged on `dev`. ~30 commits since `0.5.1`: the reviewed

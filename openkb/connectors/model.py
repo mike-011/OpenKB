@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -64,6 +65,13 @@ def validate_binding_name(name: str) -> str:
     return cleaned
 
 
+def _is_link_local(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_link_local
+    except ValueError:
+        return False
+
+
 def parse_s3_endpoint(endpoint_url: str) -> str:
     """Validate an S3-compatible endpoint. Returns it normalized, or ``""`` for AWS.
 
@@ -76,22 +84,31 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
     hint = " Expected http(s)://host[:port], for example https://<account_id>.r2.cloudflarestorage.com."
     if any(ch.isspace() for ch in text):
         raise ValueError("S3 endpoint URL must not contain spaces." + hint)
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-    except ValueError as exc:
-        raise ValueError(f"S3 endpoint URL is malformed ({exc})." + hint) from exc
-    scheme = parts.scheme.lower()
-    if scheme not in {"http", "https"}:
-        raise ValueError("S3 endpoint URL must start with http:// or https://." + hint)
-    if parts.username is not None or parts.password is not None:
+    # Credentials are refused before anything parses the URL: the text of a
+    # parser error could quote part of a secret key (``https://id:a/b@host``).
+    if "@" in text:
         raise ValueError(
             "S3 endpoint URL must not contain credentials. Keys go into "
             "OPENKB_S3_ACCESS_KEY_ID and OPENKB_S3_SECRET_ACCESS_KEY."
         )
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        # The parser's own message quotes the input; it is not repeated.
+        raise ValueError(
+            "S3 endpoint URL is malformed (check the host and the port)." + hint
+        ) from None
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError("S3 endpoint URL must start with http:// or https://." + hint)
     host = parts.hostname or ""
     if not host:
         raise ValueError("S3 endpoint URL has no host." + hint)
+    if _is_link_local(host):
+        # 169.254.169.254 and its kind answer cloud metadata, never S3; over
+        # REST such an endpoint would let a client probe the server's network.
+        raise ValueError("S3 endpoint URL must not be a link-local address." + hint)
     if parts.path not in {"", "/"}:
         raise ValueError(
             "S3 endpoint URL must not contain a path. Pass the bucket with --bucket." + hint

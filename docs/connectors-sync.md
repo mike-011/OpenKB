@@ -11,6 +11,11 @@ removed` counters.
    that still fails after the transient-retry budget fails only this
    binding's report row: nothing is downloaded, compiled or removed, and the
    previously recorded state is preserved.
+   An S3 answer that is not a complete listing fails the row the same way:
+   a page without `IsTruncated` (an HTML maintenance page or an empty body
+   from a proxy) or with `IsTruncated` true and no continuation token (a
+   server without ListObjectsV2). Such an answer never counts as an empty or
+   short bucket, so it cannot remove documents.
 2. **Compile what changed.** For every object with a supported extension:
    - *unchanged* — the provider version matches the one recorded by the last
      completed sync **and** the document is still in the registry — is
@@ -19,9 +24,17 @@ removed` counters.
      the regular `add` pipeline: `added` for a new document, `updated` when
      the registry already had that identity, `skipped` when `add` dedups
      (identical content already in the KB);
+   - an object that is empty, or has no text (a scan), is counted `skipped`
+     and listed as not processed. It gets no registry entry. It is listed at
+     every sync, but downloaded again only when its version changes;
    - a failed or *partial* compile is counted `failed` and is retried on the
-     next sync — its version is deliberately not pinned;
+     next sync — it is recorded without a version, so a remote deletion before
+     that still removes its document;
    - objects with unsupported extensions are counted `skipped`.
+   - a document that does not fit `context_length` is counted `skipped` and
+     listed as not processed, with its size and the limit. Its version is not
+     pinned, so the next sync tries it again; an older version that is
+     already in the knowledge base stays.
 3. **Propagate deletions.** An identity that the last completed sync
    recorded and the listing no longer shows is removed through the regular
    remove pipeline (summary and source files, concept/entity page pruning,
@@ -55,6 +68,12 @@ endpoint — fail that provider's row while the other providers still run.
 `--non-interactive` turns any need for browser sign-in into a provider
 failure instead of opening a browser.
 
+A provider error keeps its own fixed text in the report. Any other error
+(a failed compile, a file the server could not read) is logged in full, and
+the report row, the saved status and the REST answer get a fixed reason
+such as `Sync of notes.pdf failed: see server logs` — never a server path
+or a raw library message.
+
 ## Access tokens
 
 An access token is not assumed to last a whole run. On HTTP 401 the backend
@@ -76,10 +95,14 @@ version map, the next sync re-checks those objects instead of skipping them.
 |---|---|
 | `added` | New documents compiled. |
 | `updated` | Existing identities recompiled after a change. |
-| `skipped` | Not recompiled: unchanged remote version, `add` dedup, or unsupported extension. |
+| `skipped` | Not recompiled: unchanged remote version, `add` dedup, unsupported extension, nothing to compile (empty, no text), or over `context_length`. |
 | `failed` | Download/compile/remove failures; retried next sync. |
 | `removed` | Documents deleted because the remote object is gone. |
 
 The counters are exposed by `openkb source sync`, `GET /api/v1/connectors`
-and `POST /api/v1/connectors/sync`. Covered by `tests/test_connectors.py`,
-`tests/test_gdrive.py` and `tests/test_onedrive.py`.
+and `POST /api/v1/connectors/sync`. The files that were not processed are
+printed by `openkb source sync` and returned by `POST /api/v1/connectors/sync`
+as `not_processed`: `{name, reason_code, message}`, where `reason_code` is
+`empty`, `no_text` or `document_too_long` (then with the numbers in
+`reason_details`). Covered by `tests/test_connectors.py`,
+`tests/test_gdrive.py`, `tests/test_onedrive.py` and `tests/test_empty_files.py`.
