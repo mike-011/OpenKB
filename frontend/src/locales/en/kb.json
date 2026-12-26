@@ -25,6 +25,7 @@
     "failReason": {
       "empty": "The file is empty and will not be processed.",
       "no_text": "The file has no text. If it is a scan, run text recognition (OCR) on it first.",
+      "password": "The file is protected by a password. Remove the password and add it again.",
       "unreadable": "The file could not be read. It may be damaged or protected by a password.",
       "model_key": "The model provider refused the API key. Check the key in the settings.",
       "model_not_found": "The model was not found. Check the model name in the settings.",

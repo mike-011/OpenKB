@@ -18,6 +18,7 @@ class TestGetPdfPageCount:
         """Mock pymupdf to return a doc with 5 pages."""
         fake_doc = MagicMock()
         fake_doc.page_count = 5
+        fake_doc.needs_pass = False
         fake_doc.__enter__ = MagicMock(return_value=fake_doc)
         fake_doc.__exit__ = MagicMock(return_value=False)
         with patch("openkb.converter.pymupdf.open", return_value=fake_doc):
@@ -92,6 +93,7 @@ class TestConvertDocumentPdfShort:
         ):
             fake_doc = MagicMock()
             fake_doc.page_count = 5  # below default threshold of 20
+            fake_doc.needs_pass = False
             fake_doc.__enter__ = MagicMock(return_value=fake_doc)
             fake_doc.__exit__ = MagicMock(return_value=False)
             mock_mu.return_value = fake_doc
@@ -121,6 +123,7 @@ class TestConvertDocumentPdfLong:
         ):
             fake_doc = MagicMock()
             fake_doc.page_count = 200  # above threshold
+            fake_doc.needs_pass = False
             page = MagicMock()
             page.get_text.return_value = "Long content"
             fake_doc.__iter__ = MagicMock(return_value=iter([page]))
