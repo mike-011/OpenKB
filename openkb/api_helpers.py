@@ -39,11 +39,11 @@ from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
     raw_candidates,
-    releases_uploads,
-    releases_uploads_after_stream,
     replace_document,
     reserve_replacement,
     settle_upload,
+    uploads_released,
+    uploads_released_after_stream,
 )
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
@@ -332,7 +332,7 @@ async def _write_add_uploads(
     return reserved
 
 
-@releases_uploads
+@uploads_released
 async def _run_add_uploads(
     kb: str,
     kb_dir: Path,
@@ -347,7 +347,7 @@ async def _run_add_uploads(
 
 
 @detached_stream
-@releases_uploads_after_stream
+@uploads_released_after_stream
 async def _stream_add_uploads(
     kb: str,
     kb_dir: Path,

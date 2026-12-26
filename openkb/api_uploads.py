@@ -79,7 +79,7 @@ def _release_uploads(saved_uploads: list[tuple[Path, str]]) -> None:
 
 
 # The two below wrap ``(kb, kb_dir, saved_uploads, ...)`` of ``openkb.api_helpers``.
-def releases_uploads(run: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+def uploads_released(run: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     @wraps(run)
     async def released(*args: P.args, **kwargs: P.kwargs) -> R:
         try:
@@ -90,7 +90,7 @@ def releases_uploads(run: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]
     return released
 
 
-def releases_uploads_after_stream(
+def uploads_released_after_stream(
     source: Callable[P, AsyncIterator[str]],
 ) -> Callable[P, AsyncIterator[str]]:
     @wraps(source)
