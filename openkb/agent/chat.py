@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, ParamSpec, TypeVar
 
+import portalocker
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
 from prompt_toolkit.document import Document
@@ -812,10 +813,14 @@ async def _handle_slash(
         if not session.user_turns:
             _fmt(style, ("class:error", "Nothing to save yet.\n"))
             return None
-        from openkb.locks import kb_ingest_lock
+        from openkb.locks import kb_lock
 
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            path = _save_transcript(kb_dir, session, arg or None)
+        try:
+            with kb_lock(kb_dir / ".openkb", exclusive=True, timeout=_SAVE_WAIT_SECONDS):
+                path = _save_transcript(kb_dir, session, arg or None)
+        except _KB_BUSY_ERRORS:
+            _fmt(style, ("class:error", _KB_BUSY_MESSAGE))
+            return None
         _fmt(style, ("class:slash.ok", f"Saved to {path}\n"))
         return None
 
@@ -1029,6 +1034,34 @@ async def iter_chat_turn_events(
         }
 
 
+# A question must not wait for a running add (#606). Only the line in log.md
+# needs the lock, so it gets a short wait and is written later if the knowledge
+# base is busy: with the next question, or when the chat ends.
+_LOG_WAIT_SECONDS = 0.3
+_EXIT_LOG_WAIT_SECONDS = 3.0
+_SAVE_WAIT_SECONDS = 5.0
+_KB_BUSY_ERRORS = (TimeoutError, portalocker.LockException)
+_KB_BUSY_MESSAGE = (
+    "The knowledge base is busy (a document is being added or removed). "
+    "Nothing was saved; try /save again in a moment.\n"
+)
+
+
+def _log_questions(kb_dir: Path, pending: list[str], *, timeout: float) -> None:
+    """Write the waiting questions to ``log.md``; keep them if the KB is busy."""
+    if not pending:
+        return
+    from openkb.locks import kb_lock
+
+    try:
+        with kb_lock(kb_dir / ".openkb", exclusive=True, timeout=timeout):
+            while pending:
+                append_log(kb_dir / "wiki", "query", pending[0])
+                pending.pop(0)
+    except _KB_BUSY_ERRORS:
+        pass
+
+
 async def run_chat(
     kb_dir: Path,
     session: ChatSession,
@@ -1036,6 +1069,20 @@ async def run_chat(
     no_color: bool = False,
 ) -> None:
     """Run the chat REPL against ``session`` until the user exits."""
+    pending_log: list[str] = []
+    try:
+        await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
+    finally:
+        _log_questions(kb_dir, pending_log, timeout=_EXIT_LOG_WAIT_SECONDS)
+
+
+async def _chat_loop(
+    kb_dir: Path,
+    session: ChatSession,
+    pending_log: list[str],
+    *,
+    no_color: bool = False,
+) -> None:
     from openkb.config import resolve_effective_config
 
     use_color = _use_color(force_off=no_color)
@@ -1099,10 +1146,8 @@ async def run_chat(
                 )
             continue
 
-        from openkb.locks import kb_ingest_lock
-
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            append_log(kb_dir / "wiki", "query", user_input)
+        pending_log.append(user_input)
+        _log_questions(kb_dir, pending_log, timeout=_LOG_WAIT_SECONDS)
         try:
             await _run_turn(agent, session, user_input, style, use_color=use_color)
         except KeyboardInterrupt:
