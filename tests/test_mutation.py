@@ -553,6 +553,98 @@ def test_hardlinked_dir_rollback_prunes_new_nested_blob_dirs(tmp_path):
     assert not (files / "col" / "newdoc").exists()  # empty new dir pruned
 
 
+# --- #840: nothing is deleted before the old content is copied ---------------
+
+
+def _fails_on_call(monkeypatch, name: str, number: int) -> None:
+    """Make call ``number`` of ``shutil.<name>`` hit a full disk, once."""
+    import shutil
+
+    real = getattr(shutil, name)
+    calls = 0
+
+    def copy(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == number:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(shutil, name, copy)
+
+
+def test_hardlinked_dir_rollback_with_failed_copy_loses_no_page(tmp_path, monkeypatch):
+    """The live pages stay until all old ones are copied (#840)."""
+    from openkb.locks import atomic_write_text
+
+    concepts = tmp_path / "wiki" / "concepts"
+    concepts.mkdir(parents=True)
+    for name in ("a.md", "b.md"):
+        (concepts / name).write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(tmp_path, [concepts], operation="add", hardlink_dirs={concepts})
+    for name in ("a.md", "b.md", "new.md"):
+        atomic_write_text(concepts / name, "after")
+    _fails_on_call(monkeypatch, "copy2", 2)
+
+    with pytest.raises(OSError, match="No space left"):
+        snapshot.rollback()
+
+    pages = {p.name: p.read_text(encoding="utf-8") for p in concepts.iterdir()}
+    assert pages == {"a.md": "after", "b.md": "after", "new.md": "after"}
+
+    snapshot.rollback()  # the disk has room again
+
+    pages = {p.name: p.read_text(encoding="utf-8") for p in concepts.iterdir()}
+    assert pages == {"a.md": "before", "b.md": "before"}
+    assert [p.name for p in concepts.parent.iterdir()] == ["concepts"]
+
+
+def _file_replaced_by_folder(kb_dir: Path):
+    """A snapshot of ``wiki/page.md``, and a folder that stands there now."""
+    page = kb_dir / "wiki" / "page.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(kb_dir, [page], operation="add")
+    page.unlink()
+    page.mkdir()
+    (page / "inner.md").write_text("after", encoding="utf-8")
+    return snapshot, page
+
+
+def test_failed_file_restore_keeps_the_folder_in_its_place(tmp_path, monkeypatch):
+    """The folder goes only when the old file is copied (#840)."""
+    snapshot, page = _file_replaced_by_folder(tmp_path)
+    _fails_on_call(monkeypatch, "copyfileobj", 1)
+
+    with pytest.raises(OSError, match="No space left"):
+        snapshot.rollback()
+
+    assert (page / "inner.md").read_text(encoding="utf-8") == "after"
+
+    snapshot.rollback()  # the disk has room again
+
+    assert page.read_text(encoding="utf-8") == "before"
+    assert [p.name for p in page.parent.iterdir()] == ["page.md"]
+
+
+def test_failed_rename_of_a_restored_file_puts_the_folder_back(tmp_path, monkeypatch):
+    snapshot, page = _file_replaced_by_folder(tmp_path)
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if Path(dst) == page and Path(src).is_file():
+            raise PermissionError(errno.EACCES, "Permission denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    with pytest.raises(PermissionError):
+        snapshot.rollback()
+
+    assert (page / "inner.md").read_text(encoding="utf-8") == "after"
+    assert [p.name for p in page.parent.iterdir()] == ["page.md"]
+
+
 # --- track_new: cheap blob-store rollback without whole-tree snapshot -------
 
 

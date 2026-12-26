@@ -208,6 +208,10 @@ class MutationSnapshot:
             key=lambda item: len(item[0].parts),
             reverse=True,
         ):
+            is_real_dir = target.is_dir() and not target.is_symlink()
+            if is_real_dir and backup is not None and backup.is_file():
+                _restore_file_over_dir(backup, target)
+                continue
             # A hardlinked dir backup supports an O(touched) inode-diff restore
             # (leave untouched shared-inode files, only touch changed ones) —
             # do NOT rmtree it first, which would discard those shared inodes.
@@ -271,6 +275,9 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
     Degrades gracefully to a full copy if the backup isn't actually hardlinked
     (e.g. the EXDEV/EACCES fallback fired at snapshot time): every file then has
     a different inode, so every file is treated as modified and recopied.
+
+    The old files are copied to a folder next to ``target`` first. If a copy
+    fails (a full disk), ``target`` is left as it was (#840).
     """
 
     def _file_key(path: Path) -> tuple[int, int]:
@@ -279,22 +286,30 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
 
     backup_files = {p.relative_to(backup): p for p in backup.rglob("*") if p.is_file()}
 
-    # Pass 1: remove new + modified live regular files; leave untouched ones
-    # (they share the backup inode) in place.
-    if target.exists():
-        for live in list(target.rglob("*")):
-            if not live.is_file():
-                continue
-            counterpart = backup_files.get(live.relative_to(target))
-            if counterpart is None or _file_key(live) != _file_key(counterpart):
-                live.unlink()
+    fresh = target.with_name(f".{target.name}.restore-new-{uuid.uuid4().hex[:8]}")
+    try:
+        # Pass 1: copy the modified + deleted files; ``target`` is not touched.
+        changed: list[Path] = []
+        for rel, src in backup_files.items():
+            dest = target / rel
+            if not dest.exists() or _file_key(dest) != _file_key(src):
+                copy = fresh / rel
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, copy)
+                _fsync_file(copy)
+                changed.append(rel)
 
-    # Pass 2: restore modified + deleted files from backup.
-    for rel, src in backup_files.items():
-        dest = target / rel
-        if not dest.exists() or _file_key(dest) != _file_key(src):
+        # Pass 2: every copy is complete. Remove the new files, then rename the
+        # old ones into place; files with a shared inode stay as they are.
+        for live in list(target.rglob("*")):
+            if live.is_file() and live.relative_to(target) not in backup_files:
+                live.unlink()
+        for rel in changed:
+            dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest)
+            os.replace(fresh / rel, dest)
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)
 
     # Pass 3: prune directories the mutation created that are now empty.
     if target.exists():
@@ -303,6 +318,29 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
         ):
             if not (backup / d.relative_to(target)).exists() and not any(d.iterdir()):
                 d.rmdir()
+
+
+def _restore_file_over_dir(backup: Path, target: Path) -> None:
+    """Put the file ``backup`` where the folder ``target`` stands now (#840).
+
+    The copy is built next to ``target`` first, and the folder is deleted only
+    when the file is in its place. If a step fails, the folder is still there.
+    """
+    tag = uuid.uuid4().hex[:8]
+    fresh = target.with_name(f".{target.name}.restore-new-{tag}")
+    old = target.with_name(f".{target.name}.restore-old-{tag}")
+    try:
+        _copy_file_atomic(backup, fresh)
+        os.replace(target, old)
+        try:
+            os.replace(fresh, target)
+        except BaseException:
+            os.replace(old, target)
+            raise
+    finally:
+        fresh.unlink(missing_ok=True)
+    _fsync_directory(target.parent)  # both renames are on disk before "old" goes
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def snapshot_paths(
