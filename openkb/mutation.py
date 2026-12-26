@@ -464,7 +464,8 @@ def remove_stale_staging(kb_dir: Path) -> list[str]:
     Call it with the exclusive lock held and after
     :func:`recover_pending_journals`. Then nothing can still be in use:
 
-    - ``add-*`` is created and removed by an add while it holds the lock;
+    - ``add-*`` is created and removed by an add while it holds the lock, and
+      so is ``pageindex-*``, the folder a newer PageIndex indexes into (#790);
     - ``rollback-<id>`` belongs to the journal ``<id>``. It stays as long as
       any file of that name is in the journal folder, whatever its ending.
     """
@@ -475,7 +476,7 @@ def remove_stale_staging(kb_dir: Path) -> list[str]:
     journals = {p.stem for p in journal_dir.iterdir()} if journal_dir.is_dir() else set()
     removed: list[str] = []
     for path in sorted(staging.iterdir()):
-        stale = path.name.startswith("add-") or (
+        stale = path.name.startswith(("add-", "pageindex-")) or (
             path.name.startswith("rollback-") and path.name[len("rollback-") :] not in journals
         )
         if stale and path.is_dir() and not path.is_symlink():

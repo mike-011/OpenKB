@@ -44,6 +44,8 @@ from openkb.api_uploads import (
     reserve_replacement,
     reserve_unsupported,
     settle_upload,
+    uploads_released,
+    uploads_released_after_stream,
 )
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
@@ -326,13 +328,14 @@ async def _write_add_uploads(
     try:
         for (saved_path, _original), upload in zip(reserved, files):
             request_bytes += await _write_upload(saved_path, upload, request_bytes)
-    except Exception:
+    except BaseException:
         for saved_path, _ in reserved:
             discard_upload(saved_path, kb_dir)
         raise
     return reserved
 
 
+@uploads_released
 async def _run_add_uploads(
     kb: str,
     kb_dir: Path,
@@ -347,6 +350,7 @@ async def _run_add_uploads(
 
 
 @detached_stream
+@uploads_released_after_stream
 async def _stream_add_uploads(
     kb: str,
     kb_dir: Path,
