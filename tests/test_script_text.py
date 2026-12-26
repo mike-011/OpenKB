@@ -17,7 +17,7 @@ ENCODINGS = ["utf-8", "utf-8-sig", "utf-16", "cp1251", "koi8_u"]
 
 
 def test_scripts_are_supported_documents():
-    assert set(SCRIPT_LANGUAGES) == {".sh", ".bat", ".cmd"}
+    assert set(SCRIPT_LANGUAGES) == {".sh", ".bat", ".cmd", ".ps1", ".py"}
     assert set(SCRIPT_LANGUAGES) <= SUPPORTED_EXTENSIONS
 
 
@@ -90,7 +90,7 @@ def test_batch_comments_in_all_spellings(tmp_path):
         b":: Copy the files\r\n:copy\r\nremove.exe old\r\nrem\r\n"
     )
     page = script_to_markdown(path)
-    assert "- Line 2: Stop the service and wait\n- Line 5: Copy the files\n\n" in page
+    assert "- Line 2: Stop the service and wait\n- Line 5, `copy`: Copy the files\n\n" in page
     assert page.count("- Line") == 2
     assert "```bat\n@echo off\nREM Stop the service\n" in page
     assert "\r" not in page
@@ -111,7 +111,7 @@ def test_backticks_in_the_code_do_not_end_the_block(tmp_path):
 
 @pytest.mark.parametrize("suffix", sorted(SCRIPT_LANGUAGES))
 def test_a_script_becomes_a_source_page(tmp_path, kb_dir, suffix):
-    comment = "# " if suffix == ".sh" else "rem "
+    comment = "rem " if suffix in (".bat", ".cmd") else "# "
     path = tmp_path / f"stop{suffix}"
     path.write_bytes(f"{comment}{UKRAINIAN}\nexit\n".encode("koi8_u"))
     result = convert_document(path, kb_dir)

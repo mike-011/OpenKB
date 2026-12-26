@@ -83,6 +83,8 @@ from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, k
 from openkb.log import append_log
 from openkb.mutation import publish_staged_tree
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
+from openkb.script_pages import index_long_script
+from openkb.script_text import SCRIPT_LANGUAGES
 
 # Suppress warnings after all imports — markitdown overrides filters at import time
 import warnings
@@ -287,11 +289,14 @@ SUPPORTED_EXTENSIONS = {
     ".sh",
     ".bat",
     ".cmd",
+    ".ps1",
+    ".py",
 }
 
 # Map raw doc types to display types
 _TYPE_DISPLAY_MAP = {
     "long_pdf": "pageindex",
+    "long_script": "pageindex",
     "pageindex_cloud": "pageindex",
 }
 
@@ -308,7 +313,7 @@ AddStatus = Literal["added", "added_partial", "skipped", "failed"]
 # JSON source), as opposed to short docs (markdown source). Both the local
 # long-PDF type and cloud imports belong here — they share the long-doc
 # summary/source layout and recompile path.
-_LONG_DOC_TYPES = {"long_pdf", "pageindex_cloud"}
+_LONG_DOC_TYPES = {"long_pdf", "long_script", "pageindex_cloud"}
 
 
 def _is_long_doc(meta: dict) -> bool:
@@ -919,6 +924,8 @@ def _add_single_file_locked_impl(
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
 
+    is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
+
     def commit_body(snapshot) -> None:
         nonlocal index_result, compile_outcome
         publish_staged_tree(staging_dir, kb_dir)
@@ -930,7 +937,8 @@ def _add_single_file_locked_impl(
         if result.is_long_doc:
             if result.raw_path is None:
                 raise RuntimeError(f"Converted long document has no raw artifact: {file_path.name}")
-            click.echo("  Long document detected — indexing with PageIndex...")
+            how = "splitting it at its functions" if is_script else "indexing with PageIndex"
+            click.echo(f"  Long document detected — {how}...")
             # PageIndex content-dedups: if the same content is already indexed
             # (e.g. hashes.json and pageindex.db diverged after a remove whose
             # PageIndex cleanup failed), col.add() returns the EXISTING doc_id
@@ -940,9 +948,12 @@ def _add_single_file_locked_impl(
             files_root = kb_dir / ".openkb" / "files"
             blobs_before = set(files_root.glob("*/*")) if files_root.exists() else set()
             try:
-                from openkb.indexer import index_long_document
+                if is_script:
+                    index_result = index_long_script(result.raw_path, kb_dir, doc_name)
+                else:
+                    from openkb.indexer import index_long_document
 
-                index_result = index_long_document(result.raw_path, kb_dir, doc_name=doc_name)
+                    index_result = index_long_document(result.raw_path, kb_dir, doc_name=doc_name)
             except Exception as exc:
                 click.echo(f"  [ERROR] Indexing failed: {exc}")
                 logger.debug("Indexing traceback:", exc_info=True)
@@ -1001,7 +1012,9 @@ def _add_single_file_locked_impl(
         # visible to list/remove/recompile and a targeted retry converges it.
         if result.file_hash:
             registry = HashRegistry(openkb_dir / "hashes.json")
-            doc_type = "long_pdf" if result.is_long_doc else file_path.suffix.lstrip(".")
+            doc_type = file_path.suffix.lstrip(".")
+            if result.is_long_doc:
+                doc_type = "long_script" if is_script else "long_pdf"
             meta = {
                 "name": file_path.name,
                 "doc_name": doc_name,
