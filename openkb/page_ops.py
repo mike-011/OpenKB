@@ -27,6 +27,7 @@ from openkb.lint import (
     strip_ghost_wikilinks,
 )
 from openkb.locks import atomic_write_text, kb_ingest_lock
+from openkb.removed_text import sync_search_index
 
 # Compiled page types the user may EDIT (a recompile can still regenerate them):
 # concept/entity synthesis PLUS per-document summaries. index/log/reports are
@@ -155,6 +156,7 @@ def delete_wiki_page(kb_dir: Path, path: str, *, dry_run: bool = False) -> dict:
         # leaves pre-existing dangling links elsewhere untouched (like remove).
         restrict = [wiki / f"{ref}.md" for ref in backlinks] + [wiki / "index.md"]
         files_changed, ghosts_stripped = fix_broken_links(wiki, restrict_to=restrict)
+        sync_search_index(kb_dir)
 
     return {
         "status": "deleted",
@@ -223,6 +225,7 @@ def edit_wiki_page(kb_dir: Path, path: str, content: str) -> dict:
         # frontmatter and silently dropped. The existing block is re-attached.
         cleaned_body, ghosts = strip_ghost_wikilinks(content, list_existing_wiki_targets(wiki))
         atomic_write_text(page, fm_block + cleaned_body)
+        sync_search_index(kb_dir)
 
     return {
         "status": "saved",

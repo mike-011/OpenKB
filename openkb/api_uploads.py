@@ -6,14 +6,20 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from functools import wraps
 from itertools import count
 from pathlib import Path
+from typing import ParamSpec, TypeVar, cast
 
 from openkb.cli import AddFileResult, _add_for_api, _is_registered_raw_artifact
 from openkb.converter import _registry_path
 from openkb.locks import kb_ingest_lock
+from openkb.removed_text import own_upload_folder, release_upload_folder
 from openkb.state import HashRegistry
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 _REPLACEMENT_PREFIX = "upload-"
 # "s3://bucket/key", "pageindex-cloud:id"; two letters or more, so not "C:/".
@@ -43,7 +49,8 @@ def reserve_replacement(kb_dir: Path, filename: str) -> Path | None:
     if not any(meta.get("name") == filename for meta in entries):
         return None
     folder = kb_dir / ".openkb" / "staging" / f"{_REPLACEMENT_PREFIX}{uuid.uuid4().hex}"
-    folder.mkdir(parents=True)
+    own_upload_folder(folder)  # first: a folder without an owner is removed
+    folder.mkdir()
     path = folder / filename
     path.touch()
     return path
@@ -58,10 +65,43 @@ def discard_upload(saved_path: Path, kb_dir: Path) -> None:
     """Delete an upload that will not be added."""
     if _is_replacement(saved_path):
         shutil.rmtree(saved_path.parent, ignore_errors=True)
+        release_upload_folder(saved_path.parent)
     elif not _is_registered_raw_artifact(saved_path, kb_dir):
         # Registered: the same file was uploaded twice at the same time, and the
         # other upload has already added it under this name.
         saved_path.unlink(missing_ok=True)
+
+
+def _release_uploads(saved_uploads: list[tuple[Path, str]]) -> None:
+    """The request is over: what it did not add is not in use any more (#794)."""
+    for saved_path, _ in saved_uploads:
+        release_upload_folder(saved_path.parent)
+
+
+# The two below wrap ``(kb, kb_dir, saved_uploads, ...)`` of ``openkb.api_helpers``.
+def uploads_released(run: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    @wraps(run)
+    async def released(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return await run(*args, **kwargs)
+        finally:
+            _release_uploads(cast("list[tuple[Path, str]]", args[2]))
+
+    return released
+
+
+def uploads_released_after_stream(
+    source: Callable[P, AsyncIterator[str]],
+) -> Callable[P, AsyncIterator[str]]:
+    @wraps(source)
+    async def released(*args: P.args, **kwargs: P.kwargs) -> AsyncIterator[str]:
+        try:
+            async for event in source(*args, **kwargs):
+                yield event
+        finally:
+            _release_uploads(cast("list[tuple[Path, str]]", args[2]))
+
+    return released
 
 
 def settle_upload(saved_path: Path, original_name: str, kb_dir: Path) -> Path:
