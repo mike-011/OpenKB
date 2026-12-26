@@ -14,6 +14,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - `openkb source add s3 --endpoint-url` binds S3-compatible storage — Cloudflare R2, MinIO,
   Hetzner and others — besides Amazon S3; the region defaults to `auto` with an endpoint
   (R2), and the same field is in `POST /api/v1/connectors` and the Workbench form (#526).
+- `openkb source add s3` and `POST /api/v1/connectors` warn when the endpoint uses plain
+  `http://` to a host that is not local (#745). The Workbench shows the answer of the server
+  to a saved cloud source, with this warning, until it is closed (#793).
 
 ### Fixed
 
@@ -35,6 +38,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
   `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
   (#749).
+- S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
+  is refused when the binding is added; a file name of 122 or more Cyrillic letters no
+  longer fails; a server that does not answer is given up after minutes, not a quarter of an
+  hour; a redirect gets a clear error; the 512 MiB limit per file holds for S3 too; an entry
+  of `config.yaml` that cannot be used is reported instead of left out (#746).
+- S3 source: a listing that contradicts itself no longer removes documents; an error shows
+  the code of the remote answer only when it is a plain word; every failed sync is saved in
+  the status; an unknown host name and a dead port have different errors (#750).
 
 ## [0.6.0-rc1] — 2026-12-23
 

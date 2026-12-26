@@ -72,8 +72,8 @@ parentheses against `frontend/e2e/`:
 - **recompile** (`POST /api/v1/recompile`) — "Recompile all" is only counted.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
-- **connector bind / remove** (`POST /api/v1/connectors`,
-  `/connectors/remove`) — the connect form and the Remove button are never used.
+- **connector remove** (`POST /api/v1/connectors/remove`) — the Remove button is
+  never used. Saving a source is in `frontend/e2e/connector-save-message.spec.ts` (#793).
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
