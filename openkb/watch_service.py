@@ -49,6 +49,10 @@ class WatcherState:
     started_at: float
     observer: Observer | None = None
     worker_thread: threading.Thread | None = None
+    # Worker of the watcher this one replaced, while it still adds a document.
+    previous_worker: threading.Thread | None = None
+    # Set by stop(): the observer is gone, the worker only finishes its queue.
+    stopping: bool = False
     queue: queue.Queue = field(default_factory=queue.Queue)
     running: threading.Event = field(default_factory=threading.Event)
     events: deque = field(default_factory=lambda: deque(maxlen=_MAX_EVENTS))
@@ -84,11 +88,17 @@ def _public_event(ev: dict[str, Any]) -> dict[str, Any]:
 def _run_worker(state: WatcherState) -> None:
     """Consume debounced file batches and ingest each file.
 
+    Waits first for the worker of a replaced watcher, so two documents of one
+    KB are never added at the same time.
+
     Exits when ``stop`` puts the ``None`` sentinel. Any per-file exception is
     recorded as an ``error`` event; the worker never propagates so one bad
     file can't kill the watcher.
     """
     try:
+        if state.previous_worker is not None:
+            state.previous_worker.join()
+            state.previous_worker = None
         while True:
             try:
                 paths = state.queue.get()
@@ -102,6 +112,9 @@ def _run_worker(state: WatcherState) -> None:
         # Ensure `running` reflects reality even on unexpected exit, so
         # status() reports inactive and start() can spawn a fresh worker.
         state.running.clear()
+        # Recorded here, not in stop(): a worker that outlives the wait in
+        # stop() must also end the event streams that follow it.
+        _record_event(state, "watcher_stopped", {"kb": state.kb})
 
 
 def _process_file(state: WatcherState, raw_path: str) -> None:
@@ -173,19 +186,24 @@ class WatchRegistry:
         """Start a watcher for *kb*, or return the existing one (idempotent).
 
         If a prior watcher state exists but its worker thread is no longer
-        alive (the daemon died), it is purged and a fresh watcher starts.
-        A still-running worker for *kb* is returned as-is.
+        alive (the daemon died), a fresh watcher replaces it.
+        A still-running worker for *kb* is returned as-is, unless ``stop`` was
+        called for it: its observer is gone, so a fresh watcher replaces it.
+        The new worker begins when the old one has finished its documents.
         """
+        previous_worker = None
         with self._lock:
             existing = self._watchers.get(kb)
             if existing is not None:
                 worker_alive = (
                     existing.worker_thread is not None and existing.worker_thread.is_alive()
                 )
-                if existing.running.is_set() and worker_alive:
+                if existing.running.is_set() and worker_alive and not existing.stopping:
                     return existing
-                # Stale state from a dead worker: purge before starting fresh.
-                self._watchers.pop(kb, None)
+                if worker_alive:
+                    previous_worker = existing.worker_thread
+                # Stopped or dead watcher: replaced below, once the new
+                # observer runs. If that fails, the next start() still finds it.
             raw_dir = kb_dir / "raw"
             raw_dir.mkdir(parents=True, exist_ok=True)
             # Resolve the KB's credentials once at watcher start so background
@@ -200,6 +218,7 @@ class WatchRegistry:
                 bundle=bundle,
                 started_at=time.time(),
                 events=deque(maxlen=self._max_events),
+                previous_worker=previous_worker,
             )
 
             def on_new_files(paths: list[str]) -> None:
@@ -237,7 +256,7 @@ class WatchRegistry:
                 counters = dict(state.counters)
             return {
                 "kb": state.kb,
-                "active": state.running.is_set(),
+                "active": state.running.is_set() and not state.stopping,
                 "started_at": state.started_at,
                 "raw_dir": str(state.raw_dir),
                 "debounce": state.debounce,
@@ -252,16 +271,16 @@ class WatchRegistry:
     def stop(self, kb: str) -> bool:
         """Stop and remove *kb*'s watcher. Return False if none was active.
 
-        Joins the worker *before* clearing ``running`` and popping the state,
-        so ``status()`` reports ``active: True`` (draining) while the old
-        worker finishes. If the worker does not exit within the join timeout,
-        the state is left in place with a ``watcher_draining`` event so
-        ``start()`` knows not to spawn a second worker.
+        ``status()`` reports ``active: False`` from here on. If the worker does
+        not exit within the join timeout, the state is left in place with a
+        ``watcher_draining`` event, so ``start()`` knows which worker the next
+        one has to wait for.
         """
         with self._lock:
             state = self._watchers.get(kb)
-        if state is None:
-            return False
+            if state is None:
+                return False
+            state.stopping = True
         # Signal the worker and observer to stop, then wait for them.
         try:
             if state.observer is not None:
@@ -274,15 +293,13 @@ class WatchRegistry:
             state.worker_thread.join(timeout=5.0)
 
         # If the worker is still alive after the join timeout, it is likely
-        # mid-compile. Do not pop the state or clear running — leave a
-        # draining marker so start() refuses to spawn a duplicate.
+        # mid-compile. Do not pop the state or clear running: start() needs
+        # the worker to make the next one wait for it.
         if state.worker_thread is not None and state.worker_thread.is_alive():
             _record_event(state, "watcher_draining", {"kb": kb})
             return True
 
-        # Worker has exited: safe to finalize.
-        state.running.clear()
-        _record_event(state, "watcher_stopped", {"kb": kb})
+        # Worker has exited (it cleared running itself): safe to finalize.
         with self._lock:
             # Only pop if it is still the same state (not replaced by start()).
             if self._watchers.get(kb) is state:

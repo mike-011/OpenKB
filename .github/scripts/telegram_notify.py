@@ -78,14 +78,11 @@ from __future__ import annotations
 
 import argparse
 import html
-import http.client
 import json
 import os
 import re
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -95,10 +92,10 @@ from pathlib import Path
 # tree is always there at the same revision as this file.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
+from github_api import LookupFailed, get_json  # noqa: E402
 from telegram_send import send_message  # noqa: E402
 
 TELEGRAM_API = "https://api.telegram.org"
-GITHUB_API = "https://api.github.com"
 
 # Trailer honoured in the head commit message for an extra context line, e.g.
 #   CI-Context: PROD : https://example.com
@@ -111,9 +108,6 @@ CONTEXT_TRAILER = "ci-context"
 # remain. Nothing else is stripped: no other prefix/substring, never a fixed
 # character count.
 PR_SUFFIX_RE = re.compile(r" \(#\d+\)$")
-
-# Media type for the PR-association lookup /repos/{repo}/commits/{sha}/pulls.
-PULLS_ACCEPT = "application/vnd.github+json"
 
 REDACTED = "<ENV URL masked: real infra identifiers never appear in logs>"
 
@@ -504,21 +498,12 @@ def send(payload: dict, token: str) -> dict:
 
 def fetch_run(repo: str, run_id: str, token: str) -> dict:
     """Fetch run details (title, url, conclusion) from the GitHub API."""
-    request = urllib.request.Request(
-        f"{GITHUB_API}/repos/{repo}/actions/runs/{run_id}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except (urllib.error.HTTPError, urllib.error.URLError) as exc:
-        kind = exc.__class__.__name__
-        print(f"::warning::could not fetch run details ({kind}); using event payload")
+        _status, run = get_json(f"/repos/{repo}/actions/runs/{run_id}", token)
+    except LookupFailed as exc:
+        print(f"::warning::could not fetch run details ({exc}); using event payload")
         return {}
+    return run if isinstance(run, dict) else {}
 
 
 def collect_commit_shas(run: Mapping, env: Mapping[str, str]) -> list[str]:
@@ -553,23 +538,14 @@ def collect_commit_shas(run: Mapping, env: Mapping[str, str]) -> list[str]:
 def github_json(path: str, token: str) -> object:
     """GET a GitHub API path; return the parsed JSON or ``[]`` on any failure.
 
-    A failed lookup must never crash or suppress a notification: warn with the
-    error KIND only (auth travels in the header, never the URL) and let the
-    caller degrade.
+    A failed lookup must never crash or suppress a notification: it is retried
+    (``github_api.request_json``, #775), then warn with the error KIND only
+    (auth travels in the header, never the URL) and let the caller degrade.
     """
-    request = urllib.request.Request(
-        f"{GITHUB_API}{path}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": PULLS_ACCEPT,
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except (urllib.error.HTTPError, urllib.error.URLError, ValueError) as exc:
-        print(f"::warning::GitHub lookup failed ({exc.__class__.__name__}); continuing without it")
+        return get_json(path, token)[1]
+    except LookupFailed as exc:
+        print(f"::warning::GitHub lookup failed ({exc}); continuing without it")
         return []
 
 
@@ -580,21 +556,10 @@ def github_status_json(path: str, token: str) -> tuple[int, object]:
     there" (404) from "could not ask" (any other code; 0 = no answer at
     all). Never raises; the token travels in the header only.
     """
-    request = urllib.request.Request(
-        f"{GITHUB_API}{path}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": PULLS_ACCEPT,
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return int(response.status), json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), None
-    except (OSError, ValueError, http.client.HTTPException):
-        return 0, None
+        return get_json(path, token)
+    except LookupFailed as exc:
+        return exc.status, None
 
 
 def fetch_branch_protected(repo: str, branch: str, token: str) -> bool:
