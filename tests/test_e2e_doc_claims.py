@@ -10,8 +10,9 @@ rules (failure messages carry remediation, pattern: tests/test_file_size.py):
    documented instead of hidden.
 3. Every test count the doc states matches `frontend/e2e/functional.spec.ts`.
 
-The upload entry additionally carries a two-way drift guard: it is in "Not
-covered" exactly while no spec drives `setInputFiles`.
+The upload entry additionally carries a two-way drift guard: the moment a spec
+drives `setInputFiles`, the "Not covered" claim goes stale and the doc must be
+updated in the same change.
 """
 
 from __future__ import annotations
@@ -82,12 +83,12 @@ def test_not_covered_section_names_every_undriven_flow():
 def test_upload_gap_claim_matches_the_specs():
     specs = sorted(_E2E_DIR.glob("*.spec.ts"))
     assert specs, f"no Playwright specs found under {_E2E_DIR} — the check is vacuous"
-    driving = [p.name for p in specs if "setInputFiles" in p.read_text(encoding="utf-8")]
-    claimed_gap = "**upload**" in (_not_covered_section(_doc_text()) or "")
-    assert claimed_gap != bool(driving), (
-        f"Specs that drive an upload (setInputFiles): {driving}. The '## Not covered' "
-        "section of docs/e2e-functional.md must list **upload** exactly when there "
-        "are none. Update the doc in the same change."
+    driven = any("setInputFiles" in p.read_text(encoding="utf-8") for p in specs)
+    named_as_gap = "**upload**" in (_not_covered_section(_doc_text()) or "")
+    assert driven != named_as_gap, (
+        "docs/e2e-functional.md must name **upload** under '## Not covered' exactly "
+        "when no spec drives an upload (setInputFiles). Change the doc and the "
+        "specs together."
     )
 
 
