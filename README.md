@@ -231,7 +231,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | <code>openkb&nbsp;add&nbsp;[file_or_dir_or_URL]</code>       | Add files, directories, or URLs and compile to wiki (URL content type is auto-detected); omit the argument to process `raw/` recursively with a summary |
 | `openkb list`                                                | List indexed documents and concepts                                                     |
 | `openkb status`                                              | Show knowledge base stats                                                               |
-| `openkb watch`                                               | Watch `raw/` and auto-compile new files                                                 |
+| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start also the files in `raw/` that were never added |
 | `openkb lint`                                                | Run structural and knowledge health checks                                              |
 
 <details>
@@ -240,7 +240,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 
 | Command                                                            | Description                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
+| <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, files in `raw/`, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
 | <code>openkb&nbsp;recompile&nbsp;[&lt;doc&gt;]&nbsp;[--all]</code> | Re-run the compile pipeline on already-indexed docs without re-indexing. Regenerates summaries and rewrites concept pages; manual edits are overwritten (`--dry-run` to preview, `--refresh-schema` to also update `wiki/AGENTS.md`) |
 | <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to tag it)                                                                                                                                          |
 
@@ -284,7 +284,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/help`: list available commands
 - `/status`: show knowledge base status
 - `/list`: list all documents
-- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately)
+- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/` are left out, and a summary is printed at the end
 - `/skill new <skill-name> "<intent>"`: compile a skill from this chat (see below)
 - `/deck new <name> "<intent>"`: generate an HTML slide deck from the wiki
 - `/critique <path>`: run the HTML critic over an existing deck
@@ -327,6 +327,8 @@ language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 auto_delete_added_files: false   # Raw/ inbox hygiene: delete consumed files under raw/ after a fully successful add (real YAML bool only)
 ```
+
+**Local models:** set `context_length` (for example `65536`) to the length your model server was started with. A document that does not fit is refused when you add it, with a message that says why, instead of being cut by the server. OpenKB CE does not pass the number to the server, so keep the two in step yourself: [how to set it on Ollama, llama.cpp and LM Studio](examples/configuration/README.md#context-length-of-a-local-model).
 
 The full settings reference — `entity_types`, OAuth providers (`chatgpt/*`, `github_copilot/*`), and LiteLLM tuning (timeouts for slow local runtimes like Ollama / LM Studio, `drop_params`, GitHub Copilot headers, install notes) — is in **[`examples/configuration/`](examples/configuration/)**.
 
