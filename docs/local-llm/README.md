@@ -57,3 +57,7 @@ rerun for four languages plus context recall (see benchmarks/README.md).
 
 Rows are added as runs are made; each run is its own ticket, and the report is
 also posted as a comment on that ticket.
+
+## Other measurements
+
+- [Indexing of long PDFs](indexing/README.md): cost and resulting tree per PageIndex version and mode (not part of the model suite).
