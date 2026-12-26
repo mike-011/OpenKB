@@ -7,6 +7,7 @@ exception is only used to pick one of the fixed texts below.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextvars import ContextVar
 
@@ -31,6 +32,12 @@ REASONS = {
 }
 
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
+
+
+def error_text(action: str, exc: BaseException) -> str:
+    """Log ``exc`` in full and return the fixed text for an API client (#689)."""
+    logging.getLogger(__name__).error("%s failed", action, exc_info=exc)
+    return f"{action} failed: {REASONS[_classify(exc, reading=False)]}"
 
 
 def forget_failure() -> None:

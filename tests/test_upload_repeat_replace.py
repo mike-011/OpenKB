@@ -81,7 +81,7 @@ def test_a_repeated_upload_after_a_failure_keeps_its_name(upload, model, kb_dir)
     response = upload(("paper.md", "# One"))
 
     assert _statuses(response) == ["added"]
-    assert response.json()["files"][0]["saved_path"] == str(kb_dir / "raw" / "paper.md")
+    assert response.json()["files"][0]["saved_path"] == "raw/paper.md"
     assert _raw(kb_dir) == {"paper.md": "# One"}
     assert _names(kb_dir) == ["paper.md"]
 
@@ -126,7 +126,7 @@ def test_replace_updates_the_document(upload, kb_dir):
     response = upload(("paper.md", "# Two"), on_conflict="replace")
 
     assert _statuses(response) == ["added"]
-    assert response.json()["files"][0]["saved_path"] == str(kb_dir / "raw" / "paper.md")
+    assert response.json()["files"][0]["saved_path"] == "raw/paper.md"
     assert _raw(kb_dir) == {"paper.md": "# Two"}
     assert _names(kb_dir) == ["paper.md"]
     assert _source(kb_dir, "paper") == "# Two"

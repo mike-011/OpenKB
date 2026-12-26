@@ -342,6 +342,11 @@ file is empty) or `no_text` (probably a scan). It is not a failure. Without a
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
 
+Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
+skill) are relative to the knowledge base. An error of the server answers with a
+fixed text such as `Query failed: see server logs`, or one of the reasons above;
+the full error is in the server log only.
+
 #### Query
 
 ```http
