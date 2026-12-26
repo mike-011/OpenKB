@@ -36,14 +36,21 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 ```
 
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
-  .txt .csv` (plus URLs).
+  .txt .csv .sh .bat .cmd` (plus URLs).
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
   [`pageindex-cloud/`](../pageindex-cloud/).
+- **Files without text** are skipped, and this is not a failure: an empty file, or
+  a PDF that is only pictures of pages (a scan). After a folder add, the empty
+  files are listed under the summary. Run text recognition (OCR) on a scan first.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
+- **Too long for the model:** with `context_length` set, a document that does not
+  fit is skipped before any model call. The message names its size and the limit;
+  after a folder, all such files are listed under the summary. See
+  [`configuration/`](../configuration/README.md#context-length-of-a-local-model).
 - **Exit code:** `0` when every file was added or skipped; `1` when any file
   failed or was left partial (`Failed:` in the batch summary) — and when a URL
   could not be fetched.

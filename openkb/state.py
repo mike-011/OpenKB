@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from openkb.locks import atomic_write_json
 
@@ -51,6 +51,40 @@ class HashRegistry:
             ):
                 return metadata
         return None
+
+    @staticmethod
+    def original_in_raw(metadata: dict) -> str | None:
+        """Path of the user's file in raw/ when the add made a second, renamed copy.
+
+        ``raw/my paper.md`` is kept next to ``raw/my-paper.md`` (``raw_path``).
+        None when the document has only one file there.
+        """
+        path, raw_path = metadata.get("path"), metadata.get("raw_path")
+        if not path or not raw_path or path == raw_path:
+            return None
+        in_raw = PurePosixPath(path).is_relative_to(PurePosixPath(raw_path).parent)
+        return path if in_raw else None
+
+    def kept_original(self, path: str) -> dict:
+        """Metadata to carry over when the copy ``path`` of a pair was edited (#686).
+
+        The user's file still has an older version. ``original_hash`` says which
+        one, so that it is not taken for a new document.
+        """
+        for file_hash, metadata in self._data.items():
+            if metadata.get("raw_path") == path and self.original_in_raw(metadata):
+                return {
+                    "path": metadata["path"],
+                    "original_hash": metadata.get("original_hash", file_hash),
+                }
+        return {}
+
+    def is_old_original(self, path: str, file_hash: str) -> bool:
+        """True when ``path`` still has the older version noted by :meth:`kept_original`."""
+        return any(
+            metadata.get("path") == path and metadata.get("original_hash") == file_hash
+            for metadata in self._data.values()
+        )
 
     def find_legacy_by_stem(self, stem: str) -> tuple[str, dict] | None:
         """Find a pre-path-index entry matching ``stem``.
