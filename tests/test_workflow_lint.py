@@ -50,6 +50,12 @@ _CONTEXT_VALUE_RE = re.compile(r"\A\$\{\{.*\}\}\Z")
 # change that adds `secrets.X` to a workflow must add X here as well.
 _DECLARED_SECRETS = {
     "OPENKB_COMMON_PAT",  # board automation PAT (board-watch, task notify)
+    # Read-only R2 token and bucket location for the live S3 test (live-s3-r2).
+    # The endpoint and bucket are not secret, but they were stored as secrets.
+    "OPENKB_CLOUDFLARE_S3_ACCESS_KEY_ID",
+    "OPENKB_CLOUDFLARE_S3_SECRET_ACCESS_KEY",
+    "OPENKB_CLOUDFLARE_R2_ENDPOINT",
+    "OPENKB_CLOUDFLARE_R2_BUCKET",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
     "TELEGRAM_DEV_URL",  # dev/prod notification webhook endpoints
