@@ -3338,12 +3338,6 @@ def status(ctx):
 # The tracker of OpenKB CE (#671). The origin, VectifyAI/OpenKB, gets no reports from here.
 _FEEDBACK_REPO = "mike-011/OpenKB"
 _FEEDBACK_TYPES = ("bug", "feature", "question", "other")
-_FEEDBACK_LABEL_MAP = {
-    "bug": "bug",
-    "feature": "enhancement",
-    "question": "question",
-    "other": "",
-}
 
 
 def _openkb_version() -> str:
@@ -3379,7 +3373,11 @@ def _build_feedback_url(
     feedback_type: str,
     diagnostics: dict[str, str],
 ) -> str:
-    """Build a GitHub issue URL with title / body / labels prefilled."""
+    """Build a GitHub issue URL with title and body prefilled.
+
+    No ``labels``: GitHub answers 404 to a link that sets them when the person
+    may not label issues, and reports come from outsiders.
+    """
     from urllib.parse import urlencode
 
     first_line = message.splitlines()[0] if message else ""
@@ -3402,10 +3400,6 @@ def _build_feedback_url(
 
     # Blank issues are off in the tracker, so the link names the issue template.
     params = {"template": "task.md", "title": title, "body": body}
-    label = _FEEDBACK_LABEL_MAP.get(feedback_type, "")
-    if label:
-        params["labels"] = label
-
     return f"https://github.com/{_FEEDBACK_REPO}/issues/new?{urlencode(params)}"
 
 
@@ -3416,7 +3410,7 @@ def _build_feedback_url(
     "feedback_type",
     type=click.Choice(_FEEDBACK_TYPES),
     default=None,
-    help="Feedback type — sets the GitHub issue label.",
+    help="Feedback type, written in front of the issue title.",
 )
 @click.pass_context
 def feedback(ctx, message, feedback_type):
@@ -3427,10 +3421,10 @@ def feedback(ctx, message, feedback_type):
       \b
       openkb feedback                              # interactive
       openkb feedback "openkb add hangs on .docx"  # one-line bug report
-      openkb feedback --type feature "..."         # tags the issue 'enhancement'
+      openkb feedback --type feature "..."         # title starts with [feature]
 
     The command does not send anything to the OpenKB CE maintainers directly —
-    it opens GitHub in your browser with title, body, and label prefilled.
+    it opens GitHub in your browser with title and body prefilled.
     You log in with your own GitHub account and submit the issue.
 
     OpenKB CE started from VectifyAI/OpenKB. Thank you to its authors!
