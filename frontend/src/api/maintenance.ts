@@ -7,6 +7,8 @@ export interface AddFileItem {
   saved_path: string | null
   status: string
   message: string
+  /** Why the file failed; texts in `kb:upload.failReason`. */
+  reason_code?: string | null
 }
 
 /** What to do with a file named like a document: make it the new version of

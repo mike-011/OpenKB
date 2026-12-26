@@ -48,6 +48,7 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
+from openkb.add_failure import failure_code, failure_message, forget_failure, note_failure
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
@@ -873,6 +874,7 @@ def _add_single_file_locked_impl(
     from openkb.state import HashRegistry
 
     openkb_dir = kb_dir / ".openkb"
+    forget_failure()
     # The REST API passes a per-KB credential bundle so it never pollutes
     # process-wide state; only the CLI path needs the legacy global setup.
     if bundle is None:
@@ -891,6 +893,7 @@ def _add_single_file_locked_impl(
             result = convert_document(file_path, kb_dir, staging_dir=staging_dir, identity=identity)
     except Exception as exc:
         click.echo(f"  [ERROR] Conversion failed: {exc}")
+        note_failure(exc, reading=True)
         logger.debug("Conversion traceback:", exc_info=True)
         _cleanup_staging_dirs([staging_dir])
         return "failed"
@@ -903,7 +906,15 @@ def _add_single_file_locked_impl(
             # Targeted retry (#224): this content is already ingested, only
             # its compile is partial — converge it instead of a blind skip.
             _cleanup_staging_dirs([staging_dir])
-            return _retry_partial_doc(kb_dir, file_hash, stored, config, model)
+            try:
+                outcome = _retry_partial_doc(kb_dir, file_hash, stored, config, model)
+            except Exception as exc:
+                logger.debug("Retry traceback:", exc_info=True)
+                note_failure(exc)
+                return "failed"
+            if outcome == "failed":
+                note_failure("partial")
+            return outcome
         click.echo(f"  [SKIP] Already in knowledge base: {file_path.name}")
         _cleanup_staging_dirs([staging_dir])
         return "skipped"
@@ -1071,6 +1082,7 @@ class AddFileResult:
     saved_path: str | None
     status: str
     message: str
+    reason_code: str | None = None  # why it failed, a key of add_failure.REASONS
 
 
 def _add_for_api(
@@ -1089,7 +1101,7 @@ def _add_for_api(
     if status_str == "skipped":
         message = f"Already in knowledge base: {file_path.name}"
     elif status_str == "failed":
-        message = f"Failed to add: {file_path.name} (see server logs)"
+        message = failure_message(file_path.name)
     elif status_str == "added_partial":
         message = (
             f"Added with some concept/entity updates missing: {file_path.name} "
@@ -1102,6 +1114,7 @@ def _add_for_api(
         saved_path=str(file_path) if status_str in ("added", "added_partial") else None,
         status=status_str,
         message=message,
+        reason_code=failure_code() if status_str == "failed" else None,
     )
 
 

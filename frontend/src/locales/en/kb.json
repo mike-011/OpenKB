@@ -21,6 +21,20 @@
     "dropzone": "Drop files here, or click to choose",
     "dropzoneHint": "PDF / Word / Markdown / text and more; multi-select supported",
     "progressHeading": "Upload progress · {{count}}",
+    "failReason": {
+      "no_text": "The file has no text. If it is a scan, run text recognition (OCR) on it first.",
+      "unreadable": "The file could not be read. It may be damaged or protected by a password.",
+      "model_key": "The model provider refused the API key. Check the key in the settings.",
+      "model_not_found": "The model was not found. Check the model name in the settings.",
+      "model_rate_limit": "The model provider is over its request limit. Try again later.",
+      "model_unreachable": "The model provider did not answer. Try again later.",
+      "document_too_long": "The text is too long for the model. Choose a model with a larger context.",
+      "answer_cut_off": "The model's answer was cut off at its length limit.",
+      "model_error": "The model provider returned an error. See the server log.",
+      "storage": "The server could not read or write its files. See the server log.",
+      "partial": "An earlier upload is incomplete and cannot continue. Delete the document and add it again.",
+      "internal": "Internal error. See the server log."
+    },
     "fileStatus": {
       "pending": "Waiting",
       "processing": "Compiling…",

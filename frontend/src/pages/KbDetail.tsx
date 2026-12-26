@@ -15,6 +15,7 @@ import ReplaceUploadDialog from '@/components/ReplaceUploadDialog'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
+import { uploadReason } from '@/lib/uploadReason'
 import { cn } from '@/lib/utils'
 
 /** True when `line` looks like a line of a YAML frontmatter block: a blank line,
@@ -70,6 +71,7 @@ interface UploadFileState {
   name: string
   status: UploadStatus
   message?: string
+  reason_code?: string | null
 }
 
 /** One selected wiki page, derived from its `<type>/<name>` path. */
@@ -268,7 +270,7 @@ export default function KbDetail() {
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
-                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message }
+                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code }
                     : f,
                 ),
               )
@@ -305,7 +307,8 @@ export default function KbDetail() {
           if (res.added_count === 0 && res.failed_count > 0) {
             // Every file failed — surface the first failure's message so the
             // user learns WHY (e.g. compile error / missing LLM API key).
-            const reason = res.files.find((f) => f.status === 'failed')?.message
+            const failed = res.files.find((f) => f.status === 'failed')
+            const reason = failed && uploadReason(t, failed)
             toast.error(t('kb:upload.errorToast', { summary: line }) + (reason ? t('kb:upload.reasonSuffix', { reason }) : ''))
           } else if (res.failed_count > 0) {
             // Some added, some failed — not a clean success.
@@ -1184,7 +1187,12 @@ function DocumentsPane({
                   className="rounded-xl border border-[hsl(var(--glass-border))] glass-2 px-3 py-2 flex items-center gap-2.5"
                 >
                   <UploadStatusIcon status={f.status} />
-                  <span className="text-[13px] text-foreground truncate">{f.name}</span>
+                  <div className="min-w-0">
+                    <div className="text-[13px] text-foreground truncate">{f.name}</div>
+                    {f.status === 'failed' && f.message && (
+                      <div className="text-[12px] text-red-600 dark:text-red-400 break-words">{uploadReason(t, f)}</div>
+                    )}
+                  </div>
                   <span className="ml-auto text-[11.5px] text-muted-foreground shrink-0">
                     {t(`kb:upload.fileStatus.${f.status}`)}
                   </span>

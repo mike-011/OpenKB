@@ -50,6 +50,8 @@ test drives yet are named under "Not covered". Source:
   the answer, Cancel sends nothing, a new name is sent without a question.
   `mockApi` parses `request.postDataJSON()` unconditionally and cannot read a
   multipart body, so the spec mocks `POST /api/v1/add` itself.
+  `frontend/e2e/upload-fail-reason.spec.ts` (#665): a file that was not added
+  shows why next to its name, in English and in Russian.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 

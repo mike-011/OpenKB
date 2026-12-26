@@ -115,6 +115,8 @@ class AddFileItem(BaseModel):
     saved_path: str | None = None
     status: str
     message: str
+    # Only for a failed file: why, a key of ``add_failure.REASONS``.
+    reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
 
 
 class AddResponse(BaseModel):
