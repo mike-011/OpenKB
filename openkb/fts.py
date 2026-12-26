@@ -20,6 +20,8 @@ Design notes:
 - Case endings: pages that have a Russian or Ukrainian word in another form
   come after the pages that match the query as before. The forms are put into
   the query, so the index does not change.
+- Long queries: of more than ``_MAX_WORDS`` words only the rarest are searched,
+  and every hit says how many were left out (``words_left_out``).
 - Query terms are split on punctuation and quoted into FTS5 phrases, so
   AND/OR/NOT stay literal words and pasted punctuation can never break the
   MATCH expression ("gpt-4" matches as the phrase "gpt 4").
@@ -71,6 +73,11 @@ _LAST_VOWEL_RE = re.compile(r"([оеі])(?=[^аеиоуыэюяєії]$)")
 # Increase it when the text that goes into the index changes: an index with
 # another number is thrown away and built again on the next search.
 _INDEX_VERSION = 1
+
+# A longer query is cut down to its rarest words, measured in #722.
+_MAX_WORDS = 40
+# So many different words of it are looked up to find the rarest ones.
+_MAX_WORDS_LOOKED_UP = 3000
 
 _INDEX_DIRS = ("summaries", "concepts", "entities", "sources", "explorations")
 _KIND = {
@@ -138,7 +145,8 @@ def _find_spelling(word: str, raw: str) -> str | None:
 
 def _as_written(term: str, raw: str) -> str:
     """Return how *raw* spells the normalized *term*, for the snippet."""
-    if not _CYRILLIC_RE.search(term):
+    # No real word has 100 letters, and the patterns below get slow with them.
+    if not _CYRILLIC_RE.search(term) or len(term) > 100:
         return term
     found = _find_spelling(term, raw) or _find_spelling(_without_ending(term), raw)
     if not found and (forms := "|".join(_other_forms(term))):
@@ -388,15 +396,40 @@ def _match(con: sqlite3.Connection, expr: str, limit: int) -> list[tuple]:
     ).fetchall()
 
 
+def _shorten(con: sqlite3.Connection, query: str) -> tuple[str, int]:
+    """Keep the rarest words of a very long query, so that its time has a limit.
+
+    Returns the query to search for and the number of different words left out.
+    """
+    words = [word for word in _PUNCT_RE.split(_normalize(query).lower()) if word]
+    if len(words) <= _MAX_WORDS:
+        return query, 0
+    words = list(dict.fromkeys(words))
+    pages = {}
+    for word in words[:_MAX_WORDS_LOOKED_UP]:
+        expr = _fts_expr(word)[0]
+        pages[word] = con.execute("SELECT count(*) FROM fts WHERE fts MATCH ?", (expr,)).fetchone()[
+            0
+        ]
+    # A word that is on no page cannot find one: it goes last.
+    kept = sorted(pages, key=lambda word: pages[word] or float("inf"))[:_MAX_WORDS]
+    return " ".join(kept), len(words) - len(kept)
+
+
 def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
-    """BM25-ranked keyword search. Returns [{kind, path, page, snippet, score}]."""
+    """BM25-ranked keyword search.
+
+    Returns [{kind, path, page, snippet, score, words_left_out}]. The last one is
+    the number of words of a very long query that were not searched for, else 0.
+    """
     db_path = ensure_index(kb_dir)
-    and_expr, or_expr, terms = _fts_expr(query)
-    if not and_expr:
-        return []
-    forms_expr = _fts_expr(query, other_forms=True)[0]
     con = sqlite3.connect(str(db_path))
     try:
+        query, words_left_out = _shorten(con, query)
+        and_expr, or_expr, terms = _fts_expr(query)
+        if not and_expr:
+            return []
+        forms_expr = _fts_expr(query, other_forms=True)[0]
         rows = _match(con, and_expr, limit)
         # Then pages that have all the words in any form, then pages with some of them.
         for expr in (forms_expr, or_expr):
@@ -412,6 +445,7 @@ def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
             "page": pg,
             "snippet": _snippet(raw or "", [_as_written(t, raw or "") for t in terms]),
             "score": round(score, 3),
+            "words_left_out": words_left_out,
         }
         for _, k, p, pg, raw, score in rows[:limit]
     ]
@@ -428,6 +462,12 @@ def format_hits(hits: list[dict]) -> str:
     for i, h in enumerate(hits, 1):
         loc = h["path"] + (f" (page {h['page']})" if h["page"] is not None else "")
         lines.append(f"[{i}] {h['kind']} | {loc}\n    {h['snippet']}")
+    if left_out := hits[0]["words_left_out"]:
+        lines.append(
+            f"\nThe query was too long: only its {_MAX_WORDS} rarest words were searched,"
+            f" {left_out} other words were left out. Search again with fewer words if"
+            " something is missing."
+        )
     lines.append(
         "\nNext: read_file() the .md hits; for 'page' hits call "
         "get_page_content(doc_name, pages) with doc_name = path minus "

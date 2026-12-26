@@ -50,6 +50,11 @@ flash-tier cloud models. The agent's tool set is now
 - A search for several words fills the list up to its limit: first the pages
   that have all the words, then the pages that have all of them in any case form,
   then the pages that have some of them.
+- A query of more than 40 words is cut down to the 40 words that are on the
+  fewest pages; a word with a hyphen counts as several there. Every hit then has
+  the number of the other words in `words_left_out` (else it is 0), and the text
+  for the agent and for `openkb fts search` says it too. Only the first 3000
+  different words are looked at.
 - Chinese characters are found next to Latin letters and Japanese kana.
   Thai and Hindi words are not found reliably yet.
 
@@ -101,6 +106,42 @@ same 461 labelled questions, the same three numbers, before and after:
 
 The numbers for short words above stay the same, because one word has no partial
 match.
+
+## Measured: very long queries (#722)
+
+The time of one search over the 41 documents, before and after the limit:
+
+| Query | Before | After |
+| --- | --- | --- |
+| 100 words | 0.35 s | 0.10 s |
+| 1000 words | 7.1 s | 0.14 s |
+| 3000 words | 27 s | 0.13 s |
+| 3000 words joined with hyphens | 17 s | 0.09 s |
+| 200,000 words (1.4 MB) | not run | 0.26 s |
+
+Which words to keep was measured with three sets of long queries:
+
+- **A**: all questions about one document in one text, 28 queries of 67 to 210
+  words; the number is right document first.
+- **B**: half of the words of the right page, 130 queries of 81 to 245 words.
+- **C**: a labelled question inside 90 words of a general letter, 461 queries.
+
+For B and C the numbers are right document first, right page first, right page in
+the first five.
+
+| Words kept | A | B | C |
+| --- | --- | --- | --- |
+| All, no limit | 28 | 130 / 130 / 130 | 101 / 38 / 94 |
+| First 40 | 27 | 129 / 129 / 130 | 114 / 54 / 113 |
+| Longest 40 | 25 | 130 / 130 / 130 | 116 / 38 / 100 |
+| Rarest 24 | 27 | 130 / 130 / 130 | 159 / 53 / 119 |
+| Rarest 32 | 27 | 130 / 130 / 130 | 164 / 59 / 136 |
+| **Rarest 40, in the code** | 28 | 130 / 130 / 130 | 175 / 65 / 138 |
+| Rarest 48 | 28 | 130 / 130 / 130 | 157 / 66 / 130 |
+| Rarest 64 | 28 | 130 / 130 / 130 | 144 / 58 / 122 |
+
+The longest labelled question has 21 words, so the limit does not touch the
+tables above. The letter for C was written for this measurement.
 
 ## CLI
 
