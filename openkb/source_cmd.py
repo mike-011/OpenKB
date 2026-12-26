@@ -153,6 +153,8 @@ def sync_cmd(ctx, name, non_interactive) -> None:
             f"{report.name}: added {report.added}, skipped {report.skipped}, "
             f"updated {report.updated}, failed {report.failed}, removed {report.removed}"
         )
+        for item in report.not_processed:
+            click.echo(f"  {item.message}")
         if report.error:
             click.echo(f"  {report.error}", err=True)
     ctx.exit(outcome.exit_code)

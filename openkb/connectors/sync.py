@@ -12,6 +12,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from openkb.add_failure import (
+    REASONS,
+    forget_failure,
+    reason_details,
+    skip_code,
+    skip_message,
+)
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
 from openkb.connectors.model import GDriveBinding, OneDriveBinding, S3Binding
@@ -35,6 +42,16 @@ SignInFn = Callable[[], object]
 
 
 @dataclass
+class NotProcessed:
+    """One object that is empty, has no text (#680) or is too long (#708)."""
+
+    name: str
+    reason_code: str
+    message: str
+    reason_details: dict[str, int] | None = None
+
+
+@dataclass
 class BindingReport:
     name: str
     provider: str
@@ -46,6 +63,7 @@ class BindingReport:
     removed: int = 0
     error: str | None = None
     stale: bool = False
+    not_processed: list[NotProcessed] = field(default_factory=list)
 
 
 @dataclass
@@ -118,6 +136,15 @@ def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
     return {str(key): str(value) for key, value in versions.items()}
 
 
+def _previous_reasons(kb_dir: Path, binding: Binding) -> dict[str, str]:
+    """The identity → reason map of objects the last sync did not process (#680)."""
+    entry = read_state(kb_dir).get(binding.name)
+    reasons = entry.get("not_processed") if isinstance(entry, dict) else None
+    if not isinstance(reasons, dict):
+        return {}
+    return {str(key): str(value) for key, value in reasons.items() if value in REASONS}
+
+
 def _doc_id_for(registry: HashRegistry, identity: str) -> str | None:
     """The remove identifier (doc_name, else filename) compiled from ``identity``."""
     for meta in registry.all_entries().values():
@@ -140,6 +167,7 @@ def _record(
     error: str | None,
     synced: bool,
     versions: dict[str, str] | None,
+    not_processed: dict[str, str] | None = None,
 ) -> str | None:
     """Persist one binding's status row; a busy KB never aborts the sync.
 
@@ -158,6 +186,9 @@ def _record(
     if synced:
         entry["last_sync_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entry["versions"] = versions if versions is not None else _previous_versions(kb_dir, binding)
+    reasons = not_processed if versions is not None else _previous_reasons(kb_dir, binding)
+    if reasons:
+        entry["not_processed"] = reasons
     secrets = resolved_secrets(kb_dir)
     try:
         try:
@@ -180,6 +211,9 @@ def _sync_one(
     added = skipped = updated = failed = removed = 0
     error: str | None = None
     previous = _previous_versions(kb_dir, binding)
+    previous_reasons = _previous_reasons(kb_dir, binding)
+    reasons: dict[str, str] = {}
+    not_processed: list[NotProcessed] = []
     try:
         objects = _retry(backend.list_objects)
     except (TransientError, ProviderError) as exc:
@@ -214,6 +248,13 @@ def _sync_one(
         if suffix not in allowed:
             skipped += 1
             continue
+        reason = previous_reasons.get(obj.identity)
+        if reason and obj.version and previous.get(obj.identity) == obj.version:
+            skipped += 1
+            versions[obj.identity] = obj.version
+            reasons[obj.identity] = reason
+            not_processed.append(NotProcessed(obj.name, reason, skip_message(obj.name, reason)))
+            continue
         prior = registry.get_by_path(obj.identity)
         if obj.version and prior is not None and previous.get(obj.identity) == obj.version:
             skipped += 1
@@ -230,6 +271,7 @@ def _sync_one(
                     backend.download(obj, dest)
 
                 _retry(download)
+                forget_failure()
                 status = add(dest, kb_dir, identity=obj.identity)
         except TransientError as exc:
             failed += 1
@@ -241,6 +283,10 @@ def _sync_one(
             continue
         if status == "skipped":
             skipped += 1
+            if reason := skip_code():
+                reasons[obj.identity] = reason
+                text = skip_message(obj.name, reason)
+                not_processed.append(NotProcessed(obj.name, reason, text, reason_details()))
         elif status == "failed":
             failed += 1
             error = f"Failed to compile {obj.name}."
@@ -251,8 +297,10 @@ def _sync_one(
             added += 1
         # Only full success pins the version: a failed or partial compile
         # must be downloaded and compiled again on the next sync.
+        # So must a document over ``context_length``: the limit can be raised.
         if status in ("added", "skipped"):
-            versions[obj.identity] = obj.version
+            too_long = status == "skipped" and skip_code() == "document_too_long"
+            versions[obj.identity] = "" if too_long else obj.version
     # Remote deletions propagate: anything the last completed sync compiled
     # and the listing no longer shows is removed from the wiki. Only a full
     # listing reaches this point, and a failed removal stays in the map and
@@ -288,6 +336,7 @@ def _sync_one(
         error=error,
         synced=True,
         versions=versions,
+        not_processed=reasons,
     )
     if note is not None and error is None:
         error = note
@@ -301,6 +350,7 @@ def _sync_one(
         failed=failed,
         removed=removed,
         error=error,
+        not_processed=not_processed,
     )
 
 
