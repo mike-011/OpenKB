@@ -160,6 +160,17 @@ def test_proxy_on_a_private_address_still_serves_public_links(tmp_path, monkeypa
     assert requests == ["http://8.8.8.8/paper.pdf"]
 
 
+def test_downloader_names_openkb_ce(tmp_path):
+    from unittest.mock import patch
+
+    with patch("openkb.url_ingest.open_url", side_effect=OSError("stop")) as opened:
+        fetch_url_to_raw("https://noname099.xyz/a", tmp_path)
+
+    agent = opened.call_args.args[0].get_header("User-agent")
+    assert agent.startswith("OpenKB-CE/")
+    assert agent.endswith(" (+https://github.com/mike-011/OpenKB)")
+
+
 @pytest.mark.parametrize(
     ("address", "public"),
     [

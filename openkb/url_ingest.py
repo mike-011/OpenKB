@@ -30,9 +30,10 @@ from urllib.parse import quote, unquote, urlparse
 
 import click
 
+from openkb import __version__
 from openkb.url_guard import open_url
 
-_USER_AGENT = "openkb/url-fetcher (+https://github.com/VectifyAI/OpenKB)"
+_USER_AGENT = f"OpenKB-CE/{__version__} (+https://github.com/mike-011/OpenKB)"
 _TIMEOUT_SECONDS = 30
 _CHUNK_BYTES = 64 * 1024
 _SNIFF_BYTES = 512
