@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 
 logger = logging.getLogger("openkb.config")
 
@@ -20,11 +21,25 @@ DEFAULT_ENTITY_TYPES: tuple[str, ...] = (
 )
 
 
+def _clean(raw: str) -> str:
+    """Lower-case ``raw`` and keep letters of every alphabet, digits, spaces,
+    ``_``, ``-`` and the apostrophe (a part of Ukrainian words)."""
+    text = re.sub("[\u2019\u02bc]", "'", unicodedata.normalize("NFC", raw).lower())
+    # Vowel signs of Indic scripts are marks (M), not letters.
+    kept = (c for c in text if c.isalnum() or c in " _-'" or unicodedata.category(c)[0] == "M")
+    return "".join(kept).strip(" '")
+
+
+def entity_type_title(type_: str) -> str:
+    """``type_`` as written in the page header: every word capitalized."""
+    return re.sub(r"(?<=')\w", lambda m: m[0].lower(), type_.title())
+
+
 def resolve_entity_types(config: dict, *, warn: bool = True) -> list[str]:
     """Resolve the effective entity-type list from a loaded config dict.
 
     If ``config["entity_types"]`` is a non-empty list, each string item is
-    cleaned (lowercased, trimmed, restricted to ``[a-z0-9 _-]`` so a stray
+    cleaned (lowercased, trimmed, restricted by :func:`_clean` so a stray
     brace/punctuation can't leak into a prompt template or frontmatter value);
     non-string items (YAML nulls, numbers) are skipped. The cleaned list is
     de-duped (order preserving) and ``"other"`` is always appended when missing
@@ -52,7 +67,7 @@ def resolve_entity_types(config: dict, *, warn: bool = True) -> list[str]:
     for x in raw:
         if not isinstance(x, str):
             continue  # skip YAML nulls/numbers (str(None) would become "none")
-        s = re.sub(r"[^a-z0-9 _-]+", "", x.strip().lower()).strip()
+        s = _clean(x)
         if s and s not in cleaned:
             cleaned.append(s)
     if not cleaned:

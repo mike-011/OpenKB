@@ -18,6 +18,7 @@
   },
   "entityTypes": {
     "placeholder": "Add a type, press Enter",
+    "dropped": "Some characters were left out. A type may hold letters, digits, spaces, _ - and '",
     "removeAria": "Remove type {{type}}",
     "always": "always included"
   },
