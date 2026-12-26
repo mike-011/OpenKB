@@ -199,6 +199,22 @@ def list_existing_wiki_targets(wiki_dir: Path) -> set[str]:
     return targets
 
 
+def _pages_by_short_name(wiki: Path) -> dict[str, list[str]]:
+    """Map each normalized file name to the pages that have it.
+
+    ``{"attention": ["concepts/attention"]}``: what a short link such as
+    ``[[attention]]`` can mean. Generated files in the wiki root (AGENTS.md,
+    SCHEMA.md, log.md) are left out, they are not pages to link to.
+    """
+    names: dict[str, list[str]] = {}
+    for md in wiki.rglob("*.md"):
+        rel = md.relative_to(wiki)
+        if len(rel.parts) == 1 and md.name in _EXCLUDED_FILES:
+            continue
+        names.setdefault(_normalize_target(md.stem), []).append(rel.with_suffix("").as_posix())
+    return names
+
+
 def fix_broken_links(
     wiki: Path,
     *,
@@ -211,6 +227,10 @@ def fix_broken_links(
     against the set of valid targets currently on disk. Targets that match
     fuzzily (case, ``_`` vs ``-``, NFKC) are rewritten to canonical form;
     targets that have no match are demoted to plain text.
+
+    A short link (``[[attention]]``) is rewritten to the full path when one
+    page has this name, and kept when several do. A link that
+    :func:`find_broken_links` accepts is never demoted.
 
     Args:
         wiki: Path to the wiki root directory.
@@ -229,14 +249,24 @@ def fix_broken_links(
         Tuple of ``(files_changed, ghosts_stripped)``.
     """
     pages = _all_wiki_pages(wiki)
-    # The same fuzzy normalization _all_wiki_pages stores both the full
-    # relative path (e.g. ``concepts/attention``) and the bare stem
-    # (``attention``). Use the full-path keys so that links like
-    # ``[[concepts/foo]]`` resolve against ``concepts/`` files only.
+    # ``pages`` holds both the full relative path (``concepts/attention``) and
+    # the bare stem (``attention``). Only full paths are canonical targets;
+    # bare stems are resolved through ``short_names`` below.
     known_targets: set[str] = {key for key in pages if "/" in key or key == "index"}
+    short_names = _pages_by_short_name(wiki)
     # Build the normalized index once and reuse across every file —
     # otherwise strip_ghost_wikilinks would rebuild it per file (O(F·M)).
-    norm_index = build_norm_index(known_targets)
+    norm_index = {name: found[0] for name, found in short_names.items() if len(found) == 1}
+    norm_index.update(build_norm_index(known_targets))
+    # For a file in the wiki root the bare stem is already the full path.
+    known_targets.update(md.stem for md in wiki.glob("*.md"))
+
+    def _keep_as_is(target: str) -> bool:
+        """True for a link that works, or could, but has no single full path."""
+        if _normalize_target(target) in norm_index:
+            return False
+        bare = target.strip("/")
+        return bare in pages or _normalize_target(bare) in short_names
 
     if restrict_to is None:
         candidates: list[Path] = [
@@ -263,6 +293,7 @@ def fix_broken_links(
     ghosts_stripped = 0
     for md in candidates:
         text = _read_md(md)
+        known_targets.update(t for t in _extract_wikilinks(text) if _keep_as_is(t))
         cleaned, ghosts = strip_ghost_wikilinks(
             text,
             known_targets,
