@@ -114,6 +114,7 @@ from openkb.config import (
     validate_kb_name,
 )
 from openkb.log import append_log
+from openkb.own_thread import in_own_thread
 from openkb.watch_service import WatchRegistry
 
 logger = logging.getLogger(__name__)
@@ -130,12 +131,8 @@ def create_app() -> FastAPI:
 
     registry = WatchRegistry()
 
-    # Per-KB asyncio locks for async mutation endpoints (lint/recompile).
-    # kb_ingest_lock tracks reentrancy in threading.local, but the event loop
-    # runs all requests on one thread, so concurrent same-KB mutations are
-    # mis-counted as re-entrant and bypass mutual exclusion. An asyncio.Lock
-    # serializes same-KB mutations *before* they enter the threading lock,
-    # eliminating the hazard without touching locks.py.
+    # The changes of one KB queue here, not each in a thread. Never take kb_ingest_lock
+    # on the event loop: it stops all requests, and it counts reentrancy per thread.
     kb_mutation_locks: dict[str, asyncio.Lock] = {}
 
     def _kb_mutation_lock(kb: str) -> asyncio.Lock:
@@ -176,7 +173,7 @@ def create_app() -> FastAPI:
     app.include_router(connectors_router)
 
     @app.get("/api/v1/kbs", response_model=KbListResponse)
-    async def list_kbs_endpoint(
+    def list_kbs_endpoint(
         _: None = Depends(require_bearer_token),
     ) -> KbListResponse:
         return KbListResponse(**_list_knowledge_bases())
@@ -198,7 +195,7 @@ def create_app() -> FastAPI:
         return version_info()
 
     @app.get("/api/v1/kb/config", response_model=KbConfigResponse)
-    async def kb_config_get_endpoint(
+    def kb_config_get_endpoint(
         kb: str = Query(...),
         _: None = Depends(require_bearer_token),
     ) -> KbConfigResponse:
@@ -213,8 +210,8 @@ def create_app() -> FastAPI:
         # the per-KB mutation lock so two concurrent patches cannot drop fields.
         kb_dir = _resolve_kb(request.kb)
         async with _kb_mutation_lock(request.kb):
-            apply_kb_config_patch(kb_dir, request)
-        return read_kb_config(kb_dir)
+            await run_in_threadpool(apply_kb_config_patch, kb_dir, request)
+        return await run_in_threadpool(read_kb_config, kb_dir)
 
     @app.post("/api/v1/init", response_model=InitResponse)
     async def init_endpoint(
@@ -265,11 +262,12 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No files uploaded.",
             )
-        # Reserve paths under the lock so concurrent same-name uploads cannot
-        # overwrite each other, then stream the bodies outside it so a large or
-        # slow upload does not block other same-KB mutations.
+        # Reserve paths under the lock so that uploads with one name cannot overwrite
+        # each other; stream the (maybe slow) bodies outside it.
         async with _kb_mutation_lock(kb):
-            reserved = _reserve_add_uploads(resolved_kb_dir, files, on_conflict)
+            reserved = await run_in_threadpool(
+                _reserve_add_uploads, resolved_kb_dir, files, on_conflict
+            )
         saved_uploads = await _write_add_uploads(reserved, files, resolved_kb_dir)
         if _parse_stream_form(stream):
             return StreamingResponse(
@@ -306,9 +304,8 @@ def create_app() -> FastAPI:
                 bundle=bundle,
             )
             append_log(kb_dir / "wiki", "query", request.question)
-            saved_path = (
-                _save_query_answer(kb_dir, request.question, answer) if request.save else None
-            )
+            save = (_save_query_answer, kb_dir, request.question, answer)
+            saved_path = await run_in_threadpool(*save) if request.save else None
         except Exception as exc:
             raise server_error("Query", exc) from exc
         return QueryResponse(
@@ -352,7 +349,7 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/api/v1/chat/sessions", response_model=ChatSessionListResponse)
-    async def chat_sessions_endpoint(
+    def chat_sessions_endpoint(
         request: KbRequest,
         _: None = Depends(require_bearer_token),
     ) -> ChatSessionListResponse:
@@ -364,7 +361,7 @@ def create_app() -> FastAPI:
         return ChatSessionListResponse(kb=request.kb, sessions=sessions)
 
     @app.post("/api/v1/chat/sessions/load", response_model=ChatSessionLoadResponse)
-    async def chat_session_load_endpoint(
+    def chat_session_load_endpoint(
         request: ChatSessionLoadRequest,
         _: None = Depends(require_bearer_token),
     ) -> ChatSessionLoadResponse:
@@ -388,7 +385,7 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/api/v1/chat/sessions/delete", response_model=ChatSessionDeleteResponse)
-    async def chat_session_delete_endpoint(
+    def chat_session_delete_endpoint(
         request: ChatSessionDeleteRequest,
         _: None = Depends(require_bearer_token),
     ) -> ChatSessionDeleteResponse:
@@ -405,7 +402,7 @@ def create_app() -> FastAPI:
         return ChatSessionDeleteResponse(deleted=True)
 
     @app.post("/api/v1/list", response_model=ListResponse)
-    async def list_endpoint(
+    def list_endpoint(
         request: KbRequest,
         _: None = Depends(require_bearer_token),
     ) -> ListResponse:
@@ -416,7 +413,7 @@ def create_app() -> FastAPI:
             raise server_error("List", exc) from exc
 
     @app.post("/api/v1/status", response_model=StatusResponse)
-    async def status_endpoint(
+    def status_endpoint(
         request: KbRequest,
         _: None = Depends(require_bearer_token),
     ) -> StatusResponse:
@@ -499,7 +496,8 @@ def create_app() -> FastAPI:
         error_message: str | None = None
         result: dict = {}
         async with _kb_mutation_lock(request.kb):
-            async for event in iter_recompile(
+            async for event in in_own_thread(
+                iter_recompile,
                 kb_dir,
                 request.doc_name,
                 all_docs=request.all_docs,
@@ -532,7 +530,7 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/api/v1/watch/start", response_model=WatchStatusResponse)
-    async def watch_start_endpoint(
+    def watch_start_endpoint(
         request: WatchStartRequest,
         _: None = Depends(require_bearer_token),
     ) -> WatchStatusResponse:
@@ -544,7 +542,7 @@ def create_app() -> FastAPI:
         return WatchStatusResponse(**registry.status(request.kb))
 
     @app.post("/api/v1/watch/stop", response_model=WatchStatusResponse)
-    async def watch_stop_endpoint(
+    def watch_stop_endpoint(
         request: KbRequest,
         _: None = Depends(require_bearer_token),
     ) -> WatchStatusResponse:
@@ -559,7 +557,7 @@ def create_app() -> FastAPI:
         return WatchStatusResponse(**registry.status(request.kb))
 
     @app.post("/api/v1/watch/status", response_model=WatchStatusResponse)
-    async def watch_status_endpoint(
+    def watch_status_endpoint(
         request: KbRequest,
         _: None = Depends(require_bearer_token),
     ) -> WatchStatusResponse:
@@ -610,7 +608,7 @@ def create_app() -> FastAPI:
         return DeckResponse(name=result["name"], status=result["status"], path=result["path"])
 
     @app.get("/api/v1/deck", response_model=DeckListResponse)
-    async def deck_list_endpoint(
+    def deck_list_endpoint(
         kb: str = Query(...),
         _: None = Depends(require_bearer_token),
     ) -> DeckListResponse:
@@ -678,7 +676,7 @@ def create_app() -> FastAPI:
         return SkillResponse(name=result["name"], status=result["status"], path=result["path"])
 
     @app.get("/api/v1/skill", response_model=SkillListResponse)
-    async def skill_list_endpoint(
+    def skill_list_endpoint(
         kb: str = Query(...),
         _: None = Depends(require_bearer_token),
     ) -> SkillListResponse:
@@ -696,7 +694,7 @@ def create_app() -> FastAPI:
         return SkillListResponse(skills=[{"name": n} for n in skills])
 
     @app.get("/api/v1/skill/{name}/archive")
-    async def skill_archive_endpoint(
+    def skill_archive_endpoint(
         name: str,
         kb: str = Query(...),
         _: None = Depends(require_bearer_token),

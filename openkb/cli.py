@@ -4401,10 +4401,13 @@ async def run_lint_report(
     lint_files_changed: int | None = None
     lint_ghosts_removed: int | None = None
     if fix:
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            files_changed, ghosts = fix_broken_links(kb_dir / "wiki")
-        lint_files_changed = files_changed
-        lint_ghosts_removed = ghosts
+
+        def fix_links() -> tuple[int, int]:
+            with kb_ingest_lock(kb_dir / ".openkb"):
+                return fix_broken_links(kb_dir / "wiki")
+
+        # In a thread: the wait for the lock must not stop the API server (#570).
+        lint_files_changed, lint_ghosts_removed = await asyncio.to_thread(fix_links)
 
     openkb_dir = kb_dir / ".openkb"
     hashes_file = openkb_dir / "hashes.json"
@@ -4435,7 +4438,7 @@ async def run_lint_report(
 
     if echo:
         click.echo("Running structural lint...")
-    structural_report = run_structural_lint(kb_dir)
+    structural_report = await asyncio.to_thread(run_structural_lint, kb_dir)
     if echo:
         click.echo(structural_report)
         click.echo("Running knowledge lint...")

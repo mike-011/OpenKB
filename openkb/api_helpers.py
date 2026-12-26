@@ -60,6 +60,7 @@ from openkb.config import (
     validate_kb_name,
 )
 from openkb.log import append_log
+from openkb.own_thread import in_own_thread
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -396,7 +397,7 @@ async def _add_saved_file(
     if item.status == "skipped":
         # A running watch may have added this very file first (#574): then it is
         # the original of the document, not a spare copy.
-        if _is_registered_raw_artifact(saved_path, kb_dir):
+        if await run_in_threadpool(_is_registered_raw_artifact, saved_path, kb_dir):
             item.saved_path = str(saved_path)
         else:
             saved_path.unlink(missing_ok=True)
@@ -451,12 +452,10 @@ async def _stream_query(
                 # drops at the last moment must not lose the write. Only the
                 # client-facing SSE frame is skipped when disconnected.
                 final_answer = data["answer"]
-                saved_path = (
-                    _save_query_answer(kb_dir, request.question, final_answer)
-                    if request.save
-                    else None
-                )
                 append_log(kb_dir / "wiki", "query", request.question)
+                save = (_save_query_answer, kb_dir, request.question, final_answer)
+                # In a thread, which finishes even if the client leaves meanwhile.
+                saved_path = await run_in_threadpool(*save) if request.save else None
                 if await fastapi_request.is_disconnected():
                     break
                 yield _sse(
@@ -566,12 +565,12 @@ async def _stream_recompile(
     they happen, without waiting on an HTTP error.
     """
     yield _sse("start", {"endpoint": "recompile"})
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB recompiles are serialized before kb_ingest_lock (which uses
-    # threading.local and miscounts reentrancy on the event-loop thread).
+    # Hold the per-KB asyncio.Lock for the entire stream: the recompiles of
+    # one KB wait here, not each in a thread of its own.
     async with mutation_lock:
         try:
-            async for event in iter_recompile(
+            async for event in in_own_thread(
+                iter_recompile,
                 kb_dir,
                 request.doc_name,
                 all_docs=request.all_docs,
@@ -708,7 +707,7 @@ async def _stream_watch_events(
     bounded clients and tests can drain without hanging). With both unset the
     stream is capped by a default timeout when none is given.
     """
-    state = registry.get(kb)
+    state = await run_in_threadpool(registry.get, kb)  # a start may hold its lock
     yield _sse("start", {"endpoint": "watch", "kb": kb, "active": state is not None})
     if state is None:
         yield _sse("error", {"message": f"No active watcher for KB: {kb}"})
