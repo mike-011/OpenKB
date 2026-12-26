@@ -1,0 +1,192 @@
+Wendhaven
+
+20 Pellhaven Way · Almaty 96014
+Т. +7 789 555 9024 · Электронная почта info@wendhaven-trust-bank.example · www.wendhaven-trust-bank.example
+
+Wendhaven Trust Bank · 20 Pellhaven Way · Almaty 96014
+Steppe Wind Erectors LLP
+Внимание Gulnara Petrov
+755 Merrwater Avenue
+Astana 35193
+
+  Statement #                              Issued                                  Statement Period                   IBAN
+
+ 2019/001                            2. февраля 2019                  1. января 2019 – 31. января  KZ84 8888 2617 4149 8522
+                                                           2019
+
+ACCOUNT STATEMENT
+
+Account Details
+
+Customer                     Steppe Wind Erectors LLP
+Product                     Commercial Account
+IBAN                     KZ84 8888 2617 4149 8522
+БИК/SWIFT              ZPITKZMK
+Currency                KZT
+
+Balance Summary
+
+                                                   Opening balance                    31. декабря 2018        9 603 020,38
+
+                                                              Total credits                     10 items              27 975 021,85
+
+                                                              Total debits                      21 items              22 260 315,29
+
+                                                                                              15 317 726,94
+                                                       Closing balance                     31. января 2019
+
+                                                                                                                                 Currency: KZT
+
+ Post     Particulars                                                             Reference           Money out     Money in        Balance
+ Date
+
+ 01 янв  Scheduled payment · Ellvale Estates                                 19001533714         1 670 000,00                 7 933 020,38
+         Office rent февраля 2019 Bay 2
+       IBAN KZ57 0666 5376 2791 9885 БИК/SWIFT PJKUKZYG
+
+ 03 янв  Direct debit · Norrthorne Telecom                                   19003854152          351 945,42                 7 581 074,96
+         Contract 22760669 bill января 2019
+       IBAN KZ30 4174 0740 6239 6060 БИК/SWIFT WMYQKZZG
+
+ 04 янв  Incoming transfer · Osscrest Supplies                                19004389579                       6 073 942,68  13 655 017,64
+        INV-2018-05263
+       IBAN KZ53 6939 5702 3724 4185 БИК/SWIFT KHJWKZTH
+
+ 07 янв  Payment sent · Thalmoor Industries                                  19007389840          451 490,15                13 203 527,49
+          Inv. RE19-6965
+       IBAN KZ00 5678 1552 2520 8940 БИК/SWIFT HZNPKZMS
+
+ 08 янв  Incoming transfer · Osscrest Supplies                                19008159419                       1 265 050,55  14 468 578,04
+          Inv. 201948439 + INV-2019-08451
+       IBAN KZ53 6939 5702 3724 4185 БИК/SWIFT KHJWKZTH
+
+ 08 янв  Payment sent · Morrmoor Industries                                 19008620684         1 425 530,01                13 043 048,03
+         Invoice 19/5828 customer no. 91751
+       IBAN KZ96 1230 1461 3529 9875 БИК/SWIFT NGGSKZEI
+
+ 09 янв  Direct debit · Yarrcombe Power & Water                              19009955920          123 373,41                12 919 674,62
+        Energy bill января 2019 acct 841013557
+       IBAN KZ12 2127 6383 7052 6177 БИК/SWIFT ZRECKZL0
+
+        Balance carried forward                                                                                          12 919 674,62
+
+                                                                                                                                                                 стр. 1 из 3
+Wendhaven Trust Bank                                                                Statement # 2019/001 · 2. февраля 2019
+
+ Post     Particulars                                                             Reference           Money out     Money in        Balance
+ Date
+
+        Balance brought forward                                                                                         12 919 674,62
+
+ 10 янв  Payment sent · Yarrhaven Supplies                                   19010553819         1 158 941,28                11 760 733,34
+       INV 19/4006
+       IBAN KZ57 1596 6371 9280 0105 БИК/SWIFT LCMNKZCC
+
+ 10 янв  Payment sent · Ashdale Supplies                                     19010967904         1 342 744,32                10 417 989,02
+         Invoice 201987660 customer no. 75655
+       IBAN KZ65 8217 8306 6092 7901 БИК/SWIFT FEGFKZQL
+
+ 14 янв  Payment sent · Morrmoor Industries                                 19014267420         1 621 502,64                 8 796 486,38
+       INV 656793
+       IBAN KZ96 1230 1461 3529 9875 БИК/SWIFT NGGSKZEI
+
+ 15 янв  Incoming transfer · Larkthorne Industries                             19015708867                        258 942,93   9 055 429,31
+        INV-2019-04218
+       IBAN KZ90 8881 5672 8439 0060 БИК/SWIFT LYHXKZDY
+
+ 18 янв  Payment sent · Thalmoor Industries                                  19018690290         1 173 592,36                 7 881 836,95
+         Invoice 18/7699
+       IBAN KZ00 5678 1552 2520 8940 БИК/SWIFT HZNPKZMS
+
+ 18 янв  Payment sent · Ashdale Supplies                                     19018584790          477 100,92                 7 404 736,03
+        INV-2019-01039
+       IBAN KZ65 8217 8306 6092 7901 БИК/SWIFT FEGFKZQL
+
+ 21 янв  Incoming transfer · Larkthorne Industries                             19021996059                       1 881 123,27   9 285 859,30
+          Inv. INV-2019-08958 / cust. 58371
+       IBAN KZ90 8881 5672 8439 0060 БИК/SWIFT LYHXKZDY
+
+ 21 янв  Incoming transfer · Brammoor Trading                               19021857046                       1 189 384,94  10 475 244,24
+         Instalment INV-2018-08978
+       IBAN KZ61 2013 5890 6757 7211 БИК/SWIFT FMWWKZE0
+
+ 23 янв  Incoming transfer · Brammoor Trading                               19023476416                       4 851 153,06  15 326 397,30
+       INV 201913008
+       IBAN KZ61 2013 5890 6757 7211 БИК/SWIFT FMWWKZE0
+
+ 23 янв  Incoming transfer · Brammoor Trading                               19023289188                       8 198 646,09  23 525 043,39
+         Invoice 201866341 customer no. 46611
+       IBAN KZ61 2013 5890 6757 7211 БИК/SWIFT FMWWKZE0
+
+ 24 янв  Incoming transfer · Dunnthorne Supplies                             19024210952                        360 844,52  23 885 887,91
+       Payment of invoice 201904041
+       IBAN KZ25 3573 9715 8826 0689 БИК/SWIFT GODDKZCU
+
+ 24 янв  Payment sent · Ashdale Supplies                                     19024773212          492 905,54                23 392 982,37
+       INV RE19-2855
+       IBAN KZ65 8217 8306 6092 7901 БИК/SWIFT FEGFKZQL
+
+ 25 янв  Incoming transfer · Brammoor Trading                               19025625059                       2 370 929,46  25 763 911,83
+        201860312 acct 43939
+       IBAN KZ61 2013 5890 6757 7211 БИК/SWIFT FMWWKZE0
+
+ 28 янв  Incoming transfer · Dunnthorne Supplies                             19028905082                       1 525 004,35  27 288 916,18
+         Invoice INV-2019-07334
+       IBAN KZ25 3573 9715 8826 0689 БИК/SWIFT GODDKZCU
+
+ 29 янв  Card purchase · Brinbrook Hardware, Almaty                         19029232683           59 554,32                27 229 361,86
+         card ****8153 28 янв 10:14
+
+ 31 янв  Payment sent · Yarrhaven Supplies                                   19031794633         3 882 429,86                23 346 932,00
+         Invoice INV-2018-03421 customer no. 38548
+       IBAN KZ57 1596 6371 9280 0105 БИК/SWIFT LCMNKZCC
+
+ 31 янв  Payment sent · Zhanna Kuanyshev                                   19031441551          774 996,68                22 571 935,32
+         Payroll января 2019
+       IBAN KZ29 5530 8734 5110 5747 БИК/SWIFT OHOXKZS3
+
+ 31 янв  Payment sent · Nurlan Abenov                                      19031127033          889 635,09                21 682 300,23
+        Net pay января 2019 emp. 3065
+       IBAN KZ04 2900 0811 1742 9826 БИК/SWIFT LFDBKZX0
+
+ 31 янв  Payment sent · Ruslan Tursynov                                     19031789917         1 750 743,98                19 931 556,25
+        Net pay января 2019 emp. 6572
+       IBAN KZ39 8098 7408 4774 3574 БИК/SWIFT NOJDKZLZ
+
+ 31 янв  Payment sent · Dmitry Bekmukhambetov                             19031160600         1 778 785,50                18 152 770,75
+        Net pay января 2019 emp. 618
+       IBAN KZ00 0927 6608 1109 0376 БИК/SWIFT VKXUKZVA
+
+        Balance carried forward                                                                                          18 152 770,75
+
+                                                                                                                                                                 стр. 2 из 3
+Wendhaven Trust Bank                                                                Statement # 2019/001 · 2. февраля 2019
+
+ Post     Particulars                                                             Reference           Money out     Money in        Balance
+ Date
+
+        Balance brought forward                                                                                         18 152 770,75
+
+ 31 янв  Payment sent · Botagoz Petrov                                       19031390160         1 657 627,00                16 495 143,75
+         Payroll января 2019
+       IBAN KZ17 6253 3867 3870 8914 БИК/SWIFT SDEGKZYR
+
+ 31 янв  Payment sent · Ruslan Sadykov                                      19031927120         1 160 778,81                15 334 364,94
+         Salary января 2019
+       IBAN KZ18 9140 8007 9890 0983 БИК/SWIFT VHCOKZWI
+
+ 31 янв  Account fees · Wendhaven Trust Bank                                19031710240           13 630,00                15 320 734,94
+        Account package января 2019
+
+ 31 янв  Account fees · Wendhaven Trust Bank                                19031570135            3 008,00                15 317 726,94
+        32 postings × 94,00
+
+         Total for period                                                                      22 260 315,29  27 975 021,85
+
+                             — End of statement —
+
+Report errors or unauthorised transactions to us without delay.
+Eligible deposits are protected up to 51 000 000,00 per depositor by the Quenmoor Deposit Guarantee Fund.
+Need help? +7 789 555 9024 · www.wendhaven-trust-bank.example
+
+                                                                                                                                                                 стр. 3 из 3
