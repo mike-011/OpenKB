@@ -85,8 +85,8 @@ parentheses against `frontend/e2e/`:
   base" arms the prompt; "Delete permanently" only gets `toHaveCount(1)`.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
-- **connector bind / remove** (`POST /api/v1/connectors`,
-  `/connectors/remove`) — the connect form and the Remove button are never used.
+- **connector remove** (`POST /api/v1/connectors/remove`) — the Remove button is
+  never used. Saving a source is in `frontend/e2e/connector-save-message.spec.ts` (#793).
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
@@ -94,7 +94,7 @@ parentheses against `frontend/e2e/`:
   `frontend/e2e/pictures.spec.ts` opens the reader to check its pictures.
 - **watch stop** (`POST /api/v1/watch/stop`) — the Stop button is only counted.
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
-  `POST /api/v1/query`, `GET /api/v1/graph`) — `/deck` and `/visualize` are
+  `POST /api/v1/query`, `POST /api/v1/graph`) — `/deck` and `/visualize` are
   sent only to check that the open panel is loaded again (#586); `/skill` never.
 
 Harness gaps to close before these can be added: `mockApi` has no route for

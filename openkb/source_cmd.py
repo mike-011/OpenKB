@@ -48,8 +48,20 @@ def _announce(url: str) -> None:
 @source.command("add")
 @click.argument("provider", type=click.Choice(["s3", "gdrive", "onedrive"]))
 @click.option("--name", required=True, help="Local name for this binding.")
-@click.option("--region", default="", help="AWS region, for example us-east-1.")
+@click.option(
+    "--region",
+    default="",
+    help="S3 region, for example us-east-1. With --endpoint-url it defaults to 'auto' (R2).",
+)
 @click.option("--bucket", default="", help="S3 bucket name.")
+@click.option(
+    "--endpoint-url",
+    default="",
+    help=(
+        "S3-compatible endpoint, for example https://<account_id>.r2.cloudflarestorage.com "
+        "for Cloudflare R2. Empty means Amazon S3."
+    ),
+)
 @click.option("--prefix", default="", help="Key prefix. Empty means the bucket root.")
 @click.option("--folder", default="", help="Google Drive folder URL or folder id.")
 @click.option("--path", "drive_path", default="", help="OneDrive path from the drive root.")
@@ -61,7 +73,7 @@ def _announce(url: str) -> None:
 )
 @click.pass_context
 def add_cmd(
-    ctx, provider, name, region, bucket, prefix, folder, drive_path, non_interactive
+    ctx, provider, name, region, bucket, endpoint_url, prefix, folder, drive_path, non_interactive
 ) -> None:
     """Save a binding. Credentials must already be available."""
     kb_dir = _kb_dir(ctx)
@@ -72,7 +84,13 @@ def add_cmd(
                     "S3 credentials are missing. Set OPENKB_S3_ACCESS_KEY_ID and "
                     "OPENKB_S3_SECRET_ACCESS_KEY in the environment or <kb>/.env."
                 )
-            binding = parse_s3_binding(name=name, region=region, bucket=bucket, prefix=prefix)
+            binding = parse_s3_binding(
+                name=name,
+                region=region,
+                bucket=bucket,
+                prefix=prefix,
+                endpoint_url=endpoint_url,
+            )
             message = upsert_binding(kb_dir, binding)
         elif provider == "gdrive":
             message = prepare_gdrive_binding(

@@ -37,9 +37,10 @@ const FORMS: Record<string, { needKb: string; hint?: string; fields: FieldSpec[]
     needKb: "connector.needKb",
     fields: [
       { key: "name", label: "connector.name" },
-      { key: "region", label: "connector.region" },
+      { key: "region", label: "connector.region", hint: "connector.regionHint" },
       { key: "bucket", label: "connector.bucket" },
       { key: "prefix", label: "connector.prefix", hint: "connector.prefixHint" },
+      { key: "endpoint_url", label: "connector.endpointUrl", hint: "connector.endpointUrlHint" },
     ],
   },
   gdrive: {
@@ -75,6 +76,8 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
   const [bindings, setBindings] = useState<BindingView[]>([])
   const [adding, setAdding] = useState(false)
   const [pending, setPending] = useState<"save" | "sync" | "remove" | null>(null)
+  // The answer to a save. It can carry a warning, so it stays until closed (#793).
+  const [saved, setSaved] = useState<{ kb: string; message: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
   const [notProcessed, setNotProcessed] = useState<NotProcessed[]>([])
@@ -103,10 +106,11 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     setPending("save")
     setError(null)
     try {
-      await apiFetch("/api/v1/connectors", {
+      const { message } = await apiFetch<{ message: string }>("/api/v1/connectors", {
         method: "POST",
         body: { kb, provider: connector.id, ...values },
       })
+      setSaved({ kb, message })
       setValues({})
       setAdding(false)
       await reload()
@@ -199,6 +203,19 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
             </li>
           ))}
         </ul>
+      )}
+      {saved && saved.kb === kb && (
+        <div role="status" className="mt-2 rounded-lg bg-muted px-2.5 py-2 text-[12px]">
+          <div className="font-medium text-foreground">{t("connector.serverAnswer")}</div>
+          <p className="whitespace-pre-line break-words text-muted-foreground">{saved.message}</p>
+          <button
+            type="button"
+            className="mt-1 font-medium text-accent-brand"
+            onClick={() => setSaved(null)}
+          >
+            {t("actions.close")}
+          </button>
+        </div>
       )}
       {notProcessed.length > 0 && (
         <ul className="mt-2 space-y-1 text-[12px] text-muted-foreground">
