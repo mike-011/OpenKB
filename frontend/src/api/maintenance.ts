@@ -1,4 +1,4 @@
-import { apiFetch, apiRequest, apiStream } from "./client"
+import { apiFetch, apiRequest, apiStream, errorOf } from "./client"
 import i18n from "@/lib/i18n"
 import type { ReasonDetails } from "@/lib/uploadReason"
 
@@ -97,14 +97,8 @@ export async function streamUpload(
   files.forEach((f) => form.append("files", f))
   const res = await apiRequest("/api/v1/add", { method: "POST", body: form, signal })
   if (!res.ok || !res.body) {
-    let detail = `${res.status} ${res.statusText}`
-    try {
-      const j = await res.json()
-      detail = typeof j.detail === "string" ? j.detail : detail
-    } catch {
-      // keep default message
-    }
-    throw new Error(i18n.t("common:errors.uploadFailed", { detail }))
+    const { message } = await errorOf(res)
+    throw new Error(i18n.t("common:errors.uploadFailed", { detail: message }))
   }
 
   const reader = res.body.getReader()

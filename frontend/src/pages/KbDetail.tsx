@@ -11,6 +11,7 @@ import { ApiError } from '@/api/client'
 import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
+import Pager from '@/components/Pager'
 import ConnectorCards from '@/components/ConnectorCards'
 import ReplaceUploadDialog from '@/components/ReplaceUploadDialog'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
@@ -21,6 +22,7 @@ import { useUnsavedText } from '@/hooks/useUnsavedText'
 import { cn } from '@/lib/utils'
 import { fileStatusText } from '@/lib/uploadReason'
 import { stripFrontmatter } from '@/lib/frontmatter'
+import { pageOf } from '@/lib/pages'
 
 /** Per-file lifecycle during a streaming upload. `pending` → `processing`
  *  (backend `file_start`) → terminal `added`/`added_partial`/`skipped`/`failed` (`file_done`,
@@ -211,6 +213,8 @@ export default function KbDetail() {
       const r = await getKbInventory(id)
       setInv(r)
       setInvError(null)
+      // The side bar shows the number of documents.
+      window.dispatchEvent(new CustomEvent('openkb:reload-kbs'))
     } catch (e) {
       setInvError(errMsg(e))
     }
@@ -1079,6 +1083,8 @@ function DocumentsPane({
   // on close via Radix) so the per-hash cache and memoized body survive
   // open/close and re-opening is instant without re-parsing Markdown.
   const [openDoc, setOpenDoc] = useState<WikiDocument | null>(null)
+  const [listPage, setListPage] = useState(0)
+  const shown = pageOf(documents, listPage)
   const [docSource, setDocSource] = useState<DocumentSource | null>(null)
   const [docLoading, setDocLoading] = useState(false)
   const [docError, setDocError] = useState<string | null>(null)
@@ -1249,7 +1255,7 @@ function DocumentsPane({
               {t('kb:docs.empty')}
             </div>
           )}
-          {documents.map((d, i) => (
+          {shown.slice.map((d, i) => (
             <div
               key={d.hash || d.name || i}
               className={cn(
@@ -1325,6 +1331,8 @@ function DocumentsPane({
             </div>
           ))}
         </div>
+
+        <Pager page={shown.page} count={shown.count} onPage={setListPage} className="mt-3" />
 
         {/* S3 binds on this page. Drive and OneDrive stay vote links until they ship. */}
         <h2 className="mt-8 text-[13.5px] font-semibold text-foreground">{t('kb:remote.heading')}</h2>

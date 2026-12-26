@@ -99,11 +99,10 @@
   }
 }
 
-/* System dark is the default signal (shadcn's .dark class is applied by the
-   ThemeProvider). data-theme on <html> is the explicit override, winning both
-   directions over the media query. */
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
+/* The browser draws its own parts (scroll bars, the list of a <select>) for the
+   theme in use. The ThemeProvider sets .dark, also for "System". */
+:root { color-scheme: light; }
+:root.dark { color-scheme: dark; }
 
 @layer components {
   .glass {

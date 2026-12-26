@@ -112,6 +112,30 @@ export async function checkConnection(apiBase: string, token: string): Promise<C
   }
 }
 
+/** The error of a refused request, with the server's reason as its message. */
+export async function errorOf(res: Response): Promise<ApiError> {
+  const body = (await res.json().catch(() => null)) as { detail?: unknown } | null
+  const detail = body?.detail
+  let message = `${res.status} ${res.statusText}`
+  let structured: unknown
+  if (typeof detail === "string") {
+    message = detail
+  } else if (Array.isArray(detail) && detail.every((d) => typeof d?.msg === "string")) {
+    // 422: one entry for every wrong field.
+    message = detail.map((d) => d.msg).join("; ")
+  } else if (typeof (detail as { message?: unknown } | undefined)?.message === "string") {
+    // Structured detail (e.g. 409 multiple-match `{ message, candidates }`):
+    // surface the human message, and keep the object for the callers.
+    message = (detail as { message: string }).message
+    structured = detail
+  } else if (body) {
+    message = JSON.stringify(detail ?? body)
+  }
+  const error = new ApiError(res.status, message)
+  error.detail = structured
+  return error
+}
+
 interface FetchOpts {
   method?: string
   body?: unknown
@@ -126,29 +150,7 @@ export async function apiFetch<T>(path: string, opts: FetchOpts = {}): Promise<T
   })
 
   if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`
-    let structured: unknown
-    try {
-      const j = await res.json()
-      const d = j.detail
-      if (typeof d === "string") {
-        // Plain-string detail (e.g. 404 "Document not found.") — unchanged path.
-        detail = d
-      } else if (d && typeof d === "object" && typeof (d as { message?: unknown }).message === "string") {
-        // Structured detail (e.g. 409 multiple-match `{ message, candidates }`):
-        // surface the human message, and keep the object so callers can read the
-        // structured fields instead of seeing a raw JSON blob.
-        detail = (d as { message: string }).message
-        structured = d
-      } else {
-        detail = JSON.stringify(d ?? j)
-      }
-    } catch {
-      // keep default message
-    }
-    const err = new ApiError(res.status, detail)
-    err.detail = structured
-    throw err
+    throw await errorOf(res)
   }
 
   const ct = res.headers.get("content-type") || ""
@@ -201,6 +203,9 @@ export interface SseEvent {
  * out of this generator so the consumer's `for await` throws. The consumer can
  * then distinguish a user-abort (`e.name === "AbortError"` / `signal.aborted`)
  * from a real error and settle silently — see `ChatSession.runTurn`.
+ *
+ * Every stream of the server ends with `final`, `error` or `done`; one that ends
+ * without them throws too.
  */
 export async function* apiStream(
   path: string,
@@ -213,16 +218,12 @@ export async function* apiStream(
     body: JSON.stringify(body),
     signal,
   })
-  if (!res.ok || !res.body) {
-    // Keep the server's reason, as apiFetch does: callers act on it (#421).
-    const body = (await res.json().catch(() => null)) as { detail?: unknown } | null
-    const detail = typeof body?.detail === "string" ? body.detail : `${res.status} ${res.statusText}`
-    throw new ApiError(res.status, detail)
-  }
+  if (!res.ok || !res.body) throw await errorOf(res)
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ""
+  let ended = false
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
@@ -234,10 +235,11 @@ export async function* apiStream(
       const eventLine = lines.find((l) => l.startsWith("event: "))
       const dataLine = lines.find((l) => l.startsWith("data: "))
       if (!eventLine || !dataLine) continue
-      yield {
-        event: eventLine.slice("event: ".length),
-        data: JSON.parse(dataLine.slice("data: ".length)),
-      }
+      const event = eventLine.slice("event: ".length)
+      if (event === "final" || event === "error" || event === "done") ended = true
+      yield { event, data: JSON.parse(dataLine.slice("data: ".length)) }
     }
   }
+  // The server stopped or a proxy closed the connection: not a complete result.
+  if (!ended) throw new Error(i18n.t("common:errors.streamBroken"))
 }

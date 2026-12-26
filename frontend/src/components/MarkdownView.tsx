@@ -29,7 +29,7 @@ const ESCAPED = /\\([!-/:-@[-`{-~])/g
  *  parentheses. */
 const PICTURE = /!\[(?:\\.|[^[\]\\]|\[[^[\]]*\])*\]\([^()]*(?:\([^()]*\)[^()]*)*\)/.source
 /** `[text](url)`. The text may hold pictures. */
-const LINK_TEXT = `(?:${PICTURE}|(?!!\\[)[^\\]])+`
+const LINK_TEXT = `(?:${PICTURE}|[^[\\]])+`
 
 /** Knowledge base the pictures are read from. */
 const PictureKb = createContext<string | undefined>(undefined)
@@ -152,7 +152,9 @@ function mathSpan(tex: string, displayMode: boolean, key: number) {
  * (so `**x**` is not parsed as `*`-italic-`*`), and `\(` must precede the
  * escape (so it stays a formula). The repeated parts are disjoint character
  * classes or a single non-greedy run — no nested quantifiers — so there is no
- * catastrophic backtracking. The inner text of bold/italic/strike and a link's
+ * catastrophic backtracking. A wikilink, a link and a `\(` formula stop at the
+ * next one that opens, or a line made only of openings would be searched to its
+ * end from every one of them (#772). The inner text of bold/italic/strike and a link's
  * LABEL are re-run through inline() so nested markup resolves; the recursed
  * slice is always strictly shorter, which bounds the recursion (the wikilink
  * target is NOT recursed). `$`, `__` and single `*`/`_` obey a minimal
@@ -161,13 +163,19 @@ function mathSpan(tex: string, displayMode: boolean, key: number) {
  */
 function inline(text: string, onWikiLink?: (target: string) => void, page?: string): React.ReactNode[] {
   const parts: React.ReactNode[] = []
+  // One text for neighbours: thousands of escapes must not be as many nodes.
+  const literal = (s: string) => {
+    const end = parts.length - 1
+    if (typeof parts[end] === 'string') parts[end] += s
+    else parts.push(s)
+  }
   // Bold is non-greedy (`.+?`) so it tolerates an inner opposite-emphasis
   // (`**a *b* c**`).
-  const rest = /\\\([\s\S]+?\\\)|\\[!-/:-@[-`{-~]|\$\$(?:(?!\$\$).)+\$\$|(?<![\w$])\$(?![\s$])(?:\\.|[^$\\])*?(?<!\s)\$(?![\w$])|\*\*.+?\*\*|(?<!\w)__(?![\s_]).*?(?<![\s\\])__(?!\w)|~~[^~]+~~|`[^`]+`|\*(?:\\.|[^*\\])+\*|_(?:\\.|[^_\\])+_/.source
-  const re = new RegExp(`\\[\\[[^\\]]+\\]\\]|${PICTURE}|\\[${LINK_TEXT}\\]\\([^)]+\\)|${rest}`, 'g')
+  const rest = /\\\((?:(?!\\\()[\s\S])+?\\\)|\\[!-/:-@[-`{-~]|\$\$(?:(?!\$\$).)+\$\$|(?<![\w$])\$(?![\s$])(?:\\.|[^$\\])*?(?<!\s)\$(?![\w$])|\*\*.+?\*\*|(?<!\w)__(?![\s_]).*?(?<![\s\\])__(?!\w)|~~[^~]+~~|`[^`]+`|\*(?:\\.|[^*\\])+\*|_(?:\\.|[^_\\])+_/.source
+  const re = new RegExp(`\\[\\[(?:(?!\\[\\[)[^\\]])+\\]\\]|${PICTURE}|\\[${LINK_TEXT}\\]\\((?:(?!\\]\\()[^)])+\\)|${rest}`, 'g')
   let last = 0, m: RegExpExecArray | null, k = 0
   while ((m = re.exec(text))) {
-    if (m.index > last) parts.push(text.slice(last, m.index))
+    if (m.index > last) literal(text.slice(last, m.index))
     const tok = m[0]
     if (tok.startsWith('[[')) {
       // Obsidian/wiki alias form: [[target|alias]]. Split on the FIRST `|` —
@@ -179,10 +187,10 @@ function inline(text: string, onWikiLink?: (target: string) => void, page?: stri
       const target = (pipe === -1 ? inner : inner.slice(0, pipe)).trim()
       const display = (pipe === -1 ? '' : inner.slice(pipe + 1)).trim() || target
       parts.push(wikiButton(target, display, k++, onWikiLink))
-    } else if (tok.startsWith('\\(')) {
+    } else if (tok.startsWith('\\(') && tok.length > 2) {
       parts.push(mathSpan(tok.slice(2, -2), false, k++))
     } else if (tok.startsWith('\\')) {
-      parts.push(tok.slice(1))
+      literal(tok.slice(1))
     } else if (tok.startsWith('$$')) {
       parts.push(mathSpan(tok.slice(2, -2), true, k++))
     } else if (tok.startsWith('$')) {
@@ -262,7 +270,7 @@ function inline(text: string, onWikiLink?: (target: string) => void, page?: stri
       if (!openable || !closable) {
         // Not a real emphasis run: emit the opening delimiter literally and
         // resume scanning right after it (inner text may still hold tokens).
-        parts.push(tok[0])
+        literal(tok[0])
         last = m.index + 1
         re.lastIndex = m.index + 1
         continue
@@ -271,7 +279,7 @@ function inline(text: string, onWikiLink?: (target: string) => void, page?: stri
     }
     last = m.index + tok.length
   }
-  if (last < text.length) parts.push(text.slice(last))
+  if (last < text.length) literal(text.slice(last))
   return parts
 }
 

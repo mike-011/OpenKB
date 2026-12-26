@@ -2,9 +2,9 @@ import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FileText } from "lucide-react"
 import type { KbInventory } from "@/api/wiki"
+import Pager from "@/components/Pager"
+import { pageOf } from "@/lib/pages"
 import { cn } from "@/lib/utils"
-
-const PAGE_SIZE = 50
 
 export type TypeKey = "concepts" | "entities" | "summaries" | "reports"
 
@@ -36,9 +36,7 @@ export default function PageList({
 
   const names = useMemo<string[]>(() => (inv ? (inv[type] ?? []) : []), [inv, type])
 
-  const pageCount = Math.max(1, Math.ceil(names.length / PAGE_SIZE))
-  const clampedPage = Math.min(page, pageCount - 1)
-  const slice = names.slice(clampedPage * PAGE_SIZE, (clampedPage + 1) * PAGE_SIZE)
+  const { slice, page: clampedPage, count: pageCount } = pageOf(names, page)
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
@@ -69,27 +67,12 @@ export default function PageList({
         )}
       </div>
 
-      {pageCount > 1 && (
-        <div className="shrink-0 flex items-center justify-between px-3 py-1.5 border-t border-[hsl(var(--glass-border))] text-[11px] text-muted-foreground">
-          <button
-            disabled={clampedPage === 0}
-            onClick={() => setPage(clampedPage - 1)}
-            className="disabled:opacity-40 hover:text-foreground"
-          >
-            {t("pageList.prev")}
-          </button>
-          <span className="tabular-nums">
-            {clampedPage + 1} / {pageCount}
-          </span>
-          <button
-            disabled={clampedPage >= pageCount - 1}
-            onClick={() => setPage(clampedPage + 1)}
-            className="disabled:opacity-40 hover:text-foreground"
-          >
-            {t("pageList.next")}
-          </button>
-        </div>
-      )}
+      <Pager
+        page={clampedPage}
+        count={pageCount}
+        onPage={setPage}
+        className="shrink-0 px-3 py-1.5 border-t border-[hsl(var(--glass-border))]"
+      />
     </div>
   )
 }
