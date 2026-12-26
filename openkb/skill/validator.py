@@ -22,6 +22,7 @@ is well-formed.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -41,14 +42,17 @@ DESCRIPTION_MAX_CHARS = 1024
 SKILL_MD_MAX_BYTES = 50 * 1024
 REFERENCE_MAX_BYTES = 100 * 1024
 NAME_MAX_LEN = 64
-WIKILINK_RE = re.compile(r"\[\[references/([a-z0-9._/-]+)\]\]", re.IGNORECASE)
+# The name may be followed by an anchor and an alias: [[references/a#part|text]].
+WIKILINK_RE = re.compile(r"\[\[references/([^\]|#\n]+)(?:[|#][^\]\n]*)?\]\]", re.IGNORECASE)
 # Foreign wikilinks point at the producer's wiki, which is not shipped
 # with the skill. On the consumer's machine they are dead links *and*
 # wasted context tokens — see "Linking rules" in skill_create.md.
 FOREIGN_WIKILINK_RE = re.compile(
-    r"\[\[(concepts|summaries|sources)/[^\]]+\]\]",
+    r"\[\[(concepts|summaries|sources|entities|explorations)/[^\]]+\]\]",
     re.IGNORECASE,
 )
+# "Bash", "Bash(*)", "Bash(:*)" or "*" in ``allowed-tools``: any command.
+ANY_COMMAND_RE = re.compile(r"(?:^|[\s,])(\*|Bash(?:\([\s:*]*\))?)(?=$|[\s,])", re.IGNORECASE)
 ALLOWED_FRONTMATTER_KEYS = {
     "name",
     "description",
@@ -128,6 +132,17 @@ def validate_skill(skill_dir: Path, *, strict: bool = False) -> ValidationResult
             f"{sorted(ALLOWED_FRONTMATTER_KEYS)}."
         )
 
+    tools = meta.get("allowed-tools")
+    any_command = ANY_COMMAND_RE.search(
+        ", ".join(map(str, tools)) if isinstance(tools, list) else str(tools or "")
+    )
+    if any_command:
+        result.warnings.append(
+            f"Frontmatter 'allowed-tools:' contains '{any_command.group(1)}': the skill may run "
+            f"any command without a question. Its text comes from your documents — name the "
+            f"commands it needs, e.g. 'Bash(git log:*)'."
+        )
+
     # name field
     name = meta.get("name")
     if not name:
@@ -169,13 +184,15 @@ def validate_skill(skill_dir: Path, *, strict: bool = False) -> ValidationResult
             )
 
     # Foreign wikilinks. The skill ships *without* the producer's wiki, so
-    # any [[concepts/...]] / [[summaries/...]] / [[sources/...]] left in
+    # any [[concepts/...]] / [[entities/...]] / [[sources/...]] etc. left in
     # the description, body, or references is a dead link on the
     # consumer's machine plus wasted context tokens. The compile prompt's
     # "Linking rules" section makes this explicit; this is the structural
     # enforcement. Scan each location separately so the error message
     # tells the author where to look.
     body = _extract_body(text)
+    if not body.strip():
+        result.errors.append("SKILL.md has no text after the frontmatter: the skill is empty.")
     if isinstance(desc, str):
         desc_foreign = FOREIGN_WIKILINK_RE.findall(desc)
         if desc_foreign:
@@ -208,7 +225,7 @@ def validate_skill(skill_dir: Path, *, strict: bool = False) -> ValidationResult
 
     # references/ wikilink resolution
     wikilinks = WIKILINK_RE.findall(text)
-    for link in wikilinks:
+    for link in dict.fromkeys(link.strip() for link in wikilinks):
         # The link may already include the .md suffix; append it otherwise.
         # Test the literal ".md" rather than Path.suffix — a dotted stem like
         # "api.v2" has a truthy suffix (".v2"), so Path.suffix would skip the
@@ -223,7 +240,7 @@ def validate_skill(skill_dir: Path, *, strict: bool = False) -> ValidationResult
                 f"outside the references/ directory."
             )
             continue
-        if not target.exists():
+        if not os.path.exists(target):  # no error for a name that is too long
             result.errors.append(
                 f"SKILL.md references [[references/{link}]] but "
                 f"{target.relative_to(skill_dir)} doesn't exist."

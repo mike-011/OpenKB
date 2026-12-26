@@ -285,8 +285,8 @@ def write_diff(prev: Path, curr: Path, diff_path: Path) -> None:
     if prev_desc == curr_desc:
         lines.append("_unchanged_\n")
     else:
-        lines.append(f"- before: {prev_desc or '(none)'}")
-        lines.append(f"- after:  {curr_desc or '(none)'}\n")
+        lines.append(f"- before: {' '.join(prev_desc.split()) or '(none)'}")
+        lines.append(f"- after:  {' '.join(curr_desc.split()) or '(none)'}\n")
 
     lines.append("## files\n")
     if not added and not removed:
