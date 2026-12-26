@@ -114,6 +114,12 @@ class _DeckParser(HTMLParser):
                 self.slide_kinds.append((a.get(self.kind_attr) or "").strip())
 
 
+def count_slides(html: str) -> int:
+    parser = _DeckParser()
+    parser.feed(html)
+    return len(parser.slide_kinds)
+
+
 def validate_deck(
     deck_dir: Path,
     grammar: Optional[DeckGrammar] = None,

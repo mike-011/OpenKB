@@ -325,6 +325,8 @@ def server(monkeypatch):
                         for s, t, p in chapters
                     ]
                 )
+            elif "designing an evaluation set" in prompt:
+                answer = '{"should_trigger": ["a"], "should_not": ["b"]}'
             else:
                 answer = '{"answer": "yes", "start_begin": "yes", "toc_detected": "no"}'
             message = {"role": "assistant", "content": answer}

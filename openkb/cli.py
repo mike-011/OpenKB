@@ -418,6 +418,8 @@ def _validate_skill_name(name: str) -> str | None:
         return "Skill name must not have a trailing dash."
     if "--" in name:
         return "Skill name must not contain consecutive dashes."
+    if name.endswith("-workspace"):
+        return "Skill name must not end in '-workspace': that folder holds the saved versions."
     return None
 
 
@@ -454,15 +456,6 @@ def _preflight_skill_new(kb_dir: Path, name: str) -> str | None:
         )
 
     return None
-
-
-def _clear_existing_skill_dir(kb_dir: Path, name: str) -> None:
-    """Delete an existing ``<kb>/output/skills/<name>/`` directory."""
-    from openkb.skill import skill_dir
-
-    target = skill_dir(kb_dir, name)
-    if target.exists():
-        shutil.rmtree(target)
 
 
 def _staging_dir_for(kb_dir: Path, file_path: Path) -> Path:
@@ -3785,31 +3778,21 @@ def skill_new(ctx, name, intent, yes_flag):
     config = resolve_effective_config(kb_dir)[0]
     model = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
 
-    # Overwrite handling (CLI-specific). Done AFTER key/config so a
-    # missing key doesn't wipe the user's existing skill output.
-    #
-    # When overwriting, we don't destroy the old skill — we copy it
-    # into <kb>/output/skills/<name>-workspace/iteration-N/ first, so
-    # the user can roll back via `openkb skill rollback`. See
-    # ``openkb/skill/workspace.py``.
+    # Overwrite handling (CLI-specific): only the question is asked here. The
+    # generator replaces the old skill when the run succeeded, and saves it in
+    # <kb>/output/skills/<name>-workspace/iteration-N/, so the user can roll
+    # back via `openkb skill rollback`. See ``openkb/skill/workspace.py``.
     from openkb.skill import skill_dir
-    from openkb.skill.workspace import save_iteration, write_diff
 
-    target = skill_dir(kb_dir, name)
-    saved_iteration: Path | None = None
-    if target.exists():
-        if yes_flag:
-            saved_iteration = save_iteration(kb_dir, name)
-            _clear_existing_skill_dir(kb_dir, name)
-        elif sys.stdin.isatty():
+    if skill_dir(kb_dir, name).exists() and not yes_flag:
+        if sys.stdin.isatty():
             if not click.confirm(
                 f"output/skills/{name}/ already exists. Overwrite?",
                 default=False,
             ):
                 click.echo("Aborted.")
                 ctx.exit(1)
-            saved_iteration = save_iteration(kb_dir, name)
-            _clear_existing_skill_dir(kb_dir, name)
+            yes_flag = True
         else:
             click.echo(
                 f"[ERROR] output/skills/{name}/ exists. Pass -y to overwrite "
@@ -3829,20 +3812,13 @@ def skill_new(ctx, name, intent, yes_flag):
         intent=intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=yes_flag,
     )
     try:
         asyncio.run(gen.run())
     except RuntimeError as exc:
         click.echo(f"[ERROR] {exc}", err=True)
         ctx.exit(1)
-
-    # Drop a structural diff inside the saved iteration so the user
-    # can see what changed since the previous compile.
-    if saved_iteration is not None:
-        try:
-            write_diff(saved_iteration, target, saved_iteration / "diff.md")
-        except Exception as exc:  # diff is best-effort; never block success
-            logging.getLogger(__name__).debug("diff generation failed: %s", exc, exc_info=True)
 
     # Surface validation issues. Don't block — files are on disk and
     # the user can fix or rollback.
@@ -3859,8 +3835,8 @@ def skill_new(ctx, name, intent, yes_flag):
         )
 
     click.echo(f"\nSaved: output/skills/{name}/")
-    if saved_iteration is not None:
-        rel = saved_iteration.relative_to(kb_dir)
+    if gen.previous_version is not None:
+        rel = gen.previous_version.relative_to(kb_dir)
         click.echo(f"Previous version: {rel}/  (run `openkb skill rollback {name}` to restore)")
     click.echo("Manifest: .claude-plugin/marketplace.json updated")
     click.echo("\nInstall locally:")
@@ -3940,7 +3916,11 @@ def skill_history(ctx, name):
 def skill_rollback(ctx, name, to_n, yes_flag):
     """Restore a previous iteration as the current skill."""
     from openkb.skill.marketplace import regenerate_marketplace
-    from openkb.skill.workspace import list_iterations, restore_iteration
+    from openkb.skill.workspace import (
+        OutputConflictError,
+        list_iterations,
+        restore_iteration,
+    )
 
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -3991,7 +3971,7 @@ def skill_rollback(ctx, name, to_n, yes_flag):
 
     try:
         restore_iteration(kb_dir, name, n=to_n)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, OutputConflictError) as exc:
         click.echo(f"[ERROR] {exc}", err=True)
         ctx.exit(1)
 
@@ -4099,6 +4079,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
         click.echo("No knowledge base found. Run `openkb init` first.", err=True)
         ctx.exit(1)
 
+    err = _validate_skill_name(name)
+    if err:
+        click.echo(f"[ERROR] {err}", err=True)
+        ctx.exit(1)
+
     skill_dir = _skill_dir(kb_dir, name)
     if not skill_dir.is_dir():
         click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
@@ -4114,7 +4099,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     eval_set: list[EvalPrompt] | None = None
     if eval_set_path:
-        eval_set = load_eval_set(Path(eval_set_path))
+        try:
+            eval_set = load_eval_set(Path(eval_set_path))
+        except RuntimeError as exc:
+            click.echo(f"[ERROR] {exc}", err=True)
+            ctx.exit(1)
         click.echo(f"Loaded eval set from {eval_set_path} ({len(eval_set)} prompts).")
     else:
         click.echo(f"Generating eval set for '{name}' (count={count} per side)...")
@@ -4158,6 +4147,15 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
             tail = f" — {gap.reason}" if gap.reason else ""
             click.echo(f"  - {gap.prompt.question}{tail}")
 
+    if result.trigger_ambiguous:
+        click.echo(
+            f"\n[WARN] The trigger grader gave no clear answer on "
+            f"{len(result.trigger_ambiguous)} prompt(s) — excluded from "
+            f"the trigger score. Try a more capable model:"
+        )
+        for prompt in result.trigger_ambiguous:
+            click.echo(f"  - {prompt.question}")
+
     if result.coverage_ambiguous:
         click.echo(
             f"\n[WARN] Coverage grader returned unparseable output on "
@@ -4181,6 +4179,7 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     if (
         not result.misses
+        and not result.trigger_ambiguous
         and not result.coverage_misses
         and not result.coverage_ambiguous
         and not result.trigger_errors
@@ -4277,27 +4276,19 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
     config = resolve_effective_config(kb_dir)[0]
     model = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
 
-    # Overwrite handling — inline because openkb.skill.workspace.save_iteration
-    # is hard-wired to skill paths (uses skill_dir / skill_workspace_dir from
-    # openkb.skill). Mirror its iteration-N copy-then-rmtree behavior here
-    # using deck_workspace_dir so users keep rollback safety without coupling
-    # deck CLI to skill internals.
+    # Overwrite handling: only the question. The generator replaces the old
+    # deck when the run succeeded, and saves it in the workspace.
     from openkb.deck import deck_dir as _deck_dir
 
-    target = _deck_dir(kb_dir, name)
-    if target.exists():
-        if yes_flag:
-            _save_deck_iteration(kb_dir, name)
-            shutil.rmtree(target)
-        elif sys.stdin.isatty():
+    if _deck_dir(kb_dir, name).exists() and not yes_flag:
+        if sys.stdin.isatty():
             if not click.confirm(
                 f"output/decks/{name}/ already exists. Overwrite?",
                 default=False,
             ):
                 click.echo("Aborted.")
                 ctx.exit(1)
-            _save_deck_iteration(kb_dir, name)
-            shutil.rmtree(target)
+            yes_flag = True
         else:
             click.echo(
                 f"[ERROR] output/decks/{name}/ exists. Pass -y to overwrite "
@@ -4320,6 +4311,7 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
         model=model,
         critique=critique_flag,
         skill_name=skill_name,
+        overwrite=yes_flag,
     )
     try:
         asyncio.run(gen.run())
@@ -4342,38 +4334,8 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
             ctx.exit(1)
 
     click.echo(f"Deck written to {gen.output_dir / 'index.html'}")
-
-
-def _save_deck_iteration(kb_dir: Path, deck_name: str) -> Path | None:
-    """Copy ``<kb>/output/decks/<name>/`` to the next iteration slot.
-
-    Mirrors ``openkb.skill.workspace.save_iteration`` but uses
-    ``deck_workspace_dir`` so deck rollback history stays separate from
-    skill history. Returns the saved iteration path, or ``None`` if there's
-    no current deck to save.
-    """
-    import re
-    from openkb.deck import deck_dir as _deck_dir, deck_workspace_dir as _deck_workspace_dir
-
-    src = _deck_dir(kb_dir, deck_name)
-    if not src.is_dir():
-        return None
-
-    ws = _deck_workspace_dir(kb_dir, deck_name)
-    ws.mkdir(parents=True, exist_ok=True)
-
-    iter_re = re.compile(r"^iteration-(\d+)$")
-    existing_ns: list[int] = []
-    for child in ws.iterdir():
-        if child.is_dir():
-            m = iter_re.match(child.name)
-            if m:
-                existing_ns.append(int(m.group(1)))
-    next_n = (max(existing_ns) if existing_ns else 0) + 1
-
-    dest = ws / f"iteration-{next_n}"
-    shutil.copytree(src, dest)
-    return dest
+    if gen.previous_version is not None:
+        click.echo(f"Previous version: {gen.previous_version}")
 
 
 # ---------------------------------------------------------------------------
