@@ -437,6 +437,24 @@ class TestQuerySaveGhostStrip:
         assert "[[concepts/multi-head-attention]]" not in saved
         assert "multi head attention" in saved
 
+    def test_save_keeps_earlier_answers(self, kb_dir):
+        """(#569) Each question gets its own file with a valid header."""
+        import yaml
+
+        questions = ["Что такое вики?", "Где лежат файлы?", 'say "hi" now', "Say hi now"]
+        with (
+            patch("openkb.cli._stream_to_tty", return_value=False),
+            patch("openkb.agent.query.run_query", return_value="an answer"),
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            for question in questions:
+                args = ["--kb-dir", str(kb_dir), "query", question, "--save"]
+                assert CliRunner().invoke(cli, args).exit_code == 0
+
+        saved = list((kb_dir / "wiki" / "explorations").glob("[!.]*.md"))
+        headers = [yaml.safe_load(p.read_text(encoding="utf-8").split("---")[1]) for p in saved]
+        assert sorted(h["query"] for h in headers) == sorted(questions)
+
 
 class TestQueryUsesGlobalModel:
     """`openkb query` must resolve its model via
