@@ -17,6 +17,9 @@ Design notes:
 - Spelling: the index and the query go through the same ``_normalize``, so one
   word written in two ways (е/ё, the kinds of apostrophe) is one term. The page
   text for the snippet is stored as it was written.
+- Case endings: pages that have a Russian or Ukrainian word in another form
+  come after the pages that match the query as before. The forms are put into
+  the query, so the index does not change.
 - Query terms are split on punctuation and quoted into FTS5 phrases, so
   AND/OR/NOT stay literal words and pasted punctuation can never break the
   MATCH expression ("gpt-4" matches as the phrase "gpt 4").
@@ -54,6 +57,16 @@ _APOSTROPHE_RE = re.compile(
 _SOFT_HYPHEN = "\u00ad"
 _STRESS_MARKS = "\u0300\u0301"
 _STRESS_RE = re.compile(rf"(?<={_CYRILLIC_RE.pattern})[{_STRESS_MARKS}]")
+
+# Case endings of Russian and Ukrainian words, the longest first.
+_ENDINGS = (
+    *("ами", "ями", "ові", "еві", "єві"),
+    *("ой", "ей", "ою", "ею", "єю", "ом", "ем", "єм", "ам", "ям", "ах", "ях"),
+    *("ов", "ев", "ів", "їв", "ью"),
+    *("а", "я", "у", "ю", "е", "є", "и", "ы", "і", "ї", "о", "ь", "й"),
+)
+# The last vowel of a stem that ends in a consonant: Ukrainian "дім", "дому".
+_LAST_VOWEL_RE = re.compile(r"([оеі])(?=[^аеиоуыэюяєії]$)")
 
 # Increase it when the text that goes into the index changes: an index with
 # another number is thrown away and built again on the next search.
@@ -102,16 +115,36 @@ def _without_ending(word: str) -> str:
     return word[:-2] if len(word) >= 6 and word.isalpha() else word
 
 
+def _other_forms(word: str) -> list[str]:
+    """Return the forms that a Russian or Ukrainian word may have in other cases."""
+    if not all(_CYRILLIC_RE.match(c) for c in word):
+        return []
+    word = word.lower()
+    # Three letters have to stay, less is not enough to tell words apart.
+    stem = next((word[: -len(e)] for e in _ENDINGS if word[3:].endswith(e)), word)
+    stems = [stem]
+    if vowel := _LAST_VOWEL_RE.search(stem):
+        others = "і" if vowel[1] in "ое" else "ое"
+        stems += [_LAST_VOWEL_RE.sub(other, stem) for other in others]
+    return [s + ending for s in stems for ending in ("", *_ENDINGS)]
+
+
+def _find_spelling(word: str, raw: str) -> str | None:
+    """Return how *raw* spells a normalized Cyrillic *word*, None if it is not there."""
+    letters = ("[её]" if c in "еЕ" else re.escape(c) for c in word)
+    found = re.search(f"[{_APOSTROPHES}{_STRESS_MARKS}]?".join(letters), raw, re.IGNORECASE)
+    return found.group(0) if found else None
+
+
 def _as_written(term: str, raw: str) -> str:
     """Return how *raw* spells the normalized *term*, for the snippet."""
     if not _CYRILLIC_RE.search(term):
         return term
-    for word in (term, _without_ending(term)):
-        letters = ("[её]" if c in "еЕ" else re.escape(c) for c in word)
-        found = re.search(f"[{_APOSTROPHES}{_STRESS_MARKS}]?".join(letters), raw, re.IGNORECASE)
-        if found:
-            return found.group(0)
-    return term
+    found = _find_spelling(term, raw) or _find_spelling(_without_ending(term), raw)
+    if not found and (forms := "|".join(_other_forms(term))):
+        form = re.search(rf"\b(?:{forms})\b", _normalize(raw), re.IGNORECASE)
+        found = _find_spelling(form.group(0), raw) if form else None
+    return found or term
 
 
 def _drop_old_index(con: sqlite3.Connection) -> None:
@@ -277,8 +310,11 @@ def _word_start(word: str) -> str:
     return word[:-2] if len(word) >= 6 and word.isalpha() else word
 
 
-def _fts_expr(query: str) -> tuple[str, str, list[str]]:
-    """Build (AND_expr, OR_expr, raw_terms) from a free-text query."""
+def _fts_expr(query: str, *, other_forms: bool = False) -> tuple[str, str, list[str]]:
+    """Build (AND_expr, OR_expr, raw_terms) from a free-text query.
+
+    With *other_forms* a Russian or Ukrainian word also matches its other forms.
+    """
     clauses_and: list[str] = []
     clauses_or: list[str] = []
     raw_terms: list[str] = []
@@ -313,6 +349,9 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
         if len(parts) == 1:
             # Quoting keeps FTS5 keywords (AND/OR/NOT) as literal words.
             expr = f'"{parts[0]}"' if n_cjk else f'"{_word_start(parts[0])}"*'
+            if other_forms and (forms := _other_forms(parts[0])):
+                # Whole words only: "ключа" finds "ключ", but not "ключица".
+                expr = f"({expr} OR " + " OR ".join(f'"{form}"' for form in forms) + ")"
         else:
             # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
             # adjacency phrase, no prefix star.
@@ -340,25 +379,31 @@ def _snippet(raw: str, terms: list[str], width: int = 90) -> str:
     return ("…" if start > 0 else "") + flat[start:end] + ("…" if end < len(flat) else "")
 
 
+def _match(con: sqlite3.Connection, expr: str, limit: int) -> list[tuple]:
+    """Return the best rows for one MATCH expression."""
+    return con.execute(
+        "SELECT rowid, kind, path, page, raw, bm25(fts) FROM fts"
+        " WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?",
+        (expr, limit),
+    ).fetchall()
+
+
 def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
     """BM25-ranked keyword search. Returns [{kind, path, page, snippet, score}]."""
     db_path = ensure_index(kb_dir)
     and_expr, or_expr, terms = _fts_expr(query)
     if not and_expr:
         return []
+    forms_expr = _fts_expr(query, other_forms=True)[0]
     con = sqlite3.connect(str(db_path))
     try:
-        rows = con.execute(
-            "SELECT kind, path, page, raw, bm25(fts) FROM fts"
-            " WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?",
-            (and_expr, limit),
-        ).fetchall()
-        if not rows and or_expr and or_expr != and_expr:
-            rows = con.execute(
-                "SELECT kind, path, page, raw, bm25(fts) FROM fts"
-                " WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?",
-                (or_expr, limit),
-            ).fetchall()
+        rows = _match(con, and_expr, limit)
+        # Pages that have the words only in other forms come after these.
+        exprs = [forms_expr] if rows else [forms_expr, or_expr]
+        for expr in exprs:
+            if len(rows) < limit and expr != and_expr:
+                found = {row[0] for row in rows}
+                rows += [row for row in _match(con, expr, limit) if row[0] not in found]
     finally:
         con.close()
     return [
@@ -369,7 +414,7 @@ def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
             "snippet": _snippet(raw or "", [_as_written(t, raw or "") for t in terms]),
             "score": round(score, 3),
         }
-        for k, p, pg, raw, score in rows
+        for _, k, p, pg, raw, score in rows[:limit]
     ]
 
 

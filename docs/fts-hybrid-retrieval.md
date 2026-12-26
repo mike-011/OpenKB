@@ -38,8 +38,52 @@ flash-tier cloud models. The agent's tool set is now
   documents, before and after: the right document is first for 344 and 347
   questions, the right page is first for 178 and 179, the right page is among
   the first five for 280 and 284.
+- A Russian or Ukrainian word also finds its other case forms, short words
+  too: `kliucha` finds `kliuch`. The search takes the ending off, puts every
+  ending of a small list in its place and looks for these forms as whole words,
+  so `kliucha` does not find `kliuchytsia`. The Ukrainian change of the last
+  vowel is covered (`dim`, `domu`). These pages come after the pages that match
+  without this rule. If no page has all the words in any form, pages with some
+  of them are shown, as before. The index does not change for this rule.
+  Not found: words that lose a vowel (`den`, `dnia`), words with fewer than
+  three letters before the ending (`diia`, `dii`), and other forms of a short
+  word after a hyphen. A different word that looks like a form can be found too.
 - Chinese characters are found next to Latin letters and Japanese kana.
   Thai and Hindi words are not found reliably yet.
+
+## Measured: short words in another case (#702)
+
+Two sets. **Labelled**: 461 Ukrainian questions over 41 documents (UNLP 2026),
+the full question as the query; the numbers are right document first, right page
+first, right page in the first five. **Short words**: 107 searches for one word
+of up to five letters (52 Russian, 55 Ukrainian); the wiki holds the word only
+in another form, next to 12 to 14 other words of the set and about 20 words with
+the same beginning. "Exact first" counts the searches where a page with the exact
+form comes before a page that has another form twice.
+
+| Way | Labelled | Short: found in five | Short: first | Exact first |
+| --- | --- | --- | --- | --- |
+| Before | 400 / 211 / 320 | 16 | 5 | 91 |
+| One letter off words of five letters | 400 / 211 / 318 | 60 | 23 | 47 |
+| One letter off, whole word, same rank | 396 / 207 / 317 | 28 | 16 | 79 |
+| One letter off, whole word, ranked below | 400 / 211 / 320 | 28 | 16 | 91 |
+| List of endings, same rank | 311 / 173 / 281 | 85 | 76 | 22 |
+| List of endings, ranked below, no partial matches after them | 400 / 211 / 318 | 85 | 66 | 91 |
+| List of endings, ranked below | 400 / 211 / 320 | 85 | 66 | 91 |
+| The same with the Ukrainian vowel change | 400 / 211 / 320 | 99 | 78 | 91 |
+| **In the code: the same, endings taken off the whole word** | 400 / 212 / 320 | 99 | 78 | 91 |
+
+The last row differs from the one above for long words only. There the endings
+were taken off the word after its last two letters were cut. The new rule adds
+about 1 to 5 ms to a search of the 41 documents.
+
+Long forms of short words (`kliuchamy` for a page with `kliuch`), 22 searches:
+the right page is first for 7 before and for 19 after.
+
+The labelled questions cut down to keywords, before and after (the same three
+numbers): words of five letters or more 400 / 212 / 306 and 400 / 212 / 308; the
+three longest words 366 / 165 / 236 and 366 / 165 / 237; the two longest words
+319 / 120 / 188 and 318 / 120 / 189.
 
 ## CLI
 
