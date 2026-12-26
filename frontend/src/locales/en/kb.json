@@ -77,6 +77,8 @@
     "saveSuccess": "Page saved",
     "saveError": "Save failed: {{error}}",
     "ghostsDemoted": "These links didn't resolve and became plain text: {{links}}",
+    "saveChanged": "Not saved: the page has changed since you opened it. Your text is still here. Copy it, cancel, and edit the page again.",
+    "unsaved": "This page has text that is not saved. Leave without saving?",
     "editRecompileNote": "Manual edits may be overwritten the next time this KB is recompiled.",
     "links": {
       "heading": "Page links",

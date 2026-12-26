@@ -293,6 +293,7 @@ class PageRequest(BaseModel):
 class PageResponse(BaseModel):
     path: str
     content: str
+    version: str  # send it back with an edit, see PageEditRequest
 
 
 class DocumentSourceRequest(BaseModel):
@@ -351,6 +352,9 @@ class PageEditRequest(BaseModel):
     # New page BODY. The OKF frontmatter (type/description/sources) is
     # code-managed and preserved server-side; any frontmatter here is dropped.
     content: str
+    # The `version` of the page the edit started from. If the page has changed
+    # since then, nothing is saved and the answer is 409. Without it: no check.
+    version: str | None = None
 
 
 class PageEditResponse(BaseModel):
