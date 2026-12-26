@@ -8,6 +8,9 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -367,6 +370,23 @@ def cloud_api_key(kb_dir: Path) -> str:
     return resolve_env_value("PAGEINDEX_API_KEY", kb_dir, precedence=PROCESS_FIRST) or ""
 
 
+_failed_deletes: ContextVar[list[str] | None] = ContextVar("failed_cloud_deletes", default=None)
+
+
+@contextmanager
+def failed_cloud_deletes() -> Iterator[list[str]]:
+    """Collect the ids :func:`release_cloud_documents` cannot delete inside the block.
+
+    For the web interface, where nobody reads the output of the server.
+    """
+    failed: list[str] = []
+    token = _failed_deletes.set(failed)
+    try:
+        yield failed
+    finally:
+        _failed_deletes.reset(token)
+
+
 def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | None = None) -> None:
     """Delete ``doc_ids`` from PageIndex Cloud, except those still registered.
 
@@ -385,6 +405,8 @@ def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | N
         except Exception as exc:
             if getattr(exc, "status_code", None) == 404:
                 continue  # gone already
+            if (failed := _failed_deletes.get()) is not None:
+                failed.append(doc_id)
             cause = " ".join(str(exc).split())[:200].rstrip(".")
             click.echo(
                 f"  [WARN] The document {doc_id} is no longer used but could not be deleted "

@@ -3595,7 +3595,7 @@ def test_delete_kb_maps_oserror_to_clean_500(monkeypatch, tmp_path):
     kb = _make_kb(tmp_path / "mykb")
     register_kb_alias("boom-kb", kb)
 
-    def boom(_):
+    def boom(*_):
         raise OSError("disk on fire")
 
     monkeypatch.setattr("openkb.api_kbs_router.delete_kb", boom)
@@ -3616,7 +3616,7 @@ def test_delete_kb_filenotfound_is_idempotent(monkeypatch, tmp_path):
     kb = _make_kb(tmp_path / "mykb")
     register_kb_alias("gone-kb", kb)
 
-    def already_gone(_):
+    def already_gone(*_):
         raise FileNotFoundError()
 
     monkeypatch.setattr("openkb.api_kbs_router.delete_kb", already_gone)

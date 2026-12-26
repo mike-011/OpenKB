@@ -40,8 +40,9 @@ async def delete_kb_endpoint(
     registered = any(p == kb_dir for _, p in registered_kbs())
     if not _is_kb_dir(kb_dir) and not registered:
         raise HTTPException(status_code=404, detail=f"No knowledge base named {request.kb!r}.")
+    cloud_failed: list[str] = []  # filled by delete_kb
     try:
-        kept = await run_for_kb(delete_kb, kb_dir)
+        kept = await run_for_kb(delete_kb, kb_dir, cloud_failed)
     except ValueError as exc:  # resolved to an existing path that is not a KB
         detail = error_text("Delete of the knowledge base", exc)
         raise HTTPException(status_code=400, detail=detail) from exc
@@ -51,4 +52,6 @@ async def delete_kb_endpoint(
         raise HTTPException(
             status_code=500, detail=error_text("Delete of the knowledge base", exc)
         ) from exc
-    return KbDeleteResponse(deleted=True, kb=request.kb, path=str(kb_dir), kept=kept)
+    return KbDeleteResponse(
+        deleted=True, kb=request.kb, path=str(kb_dir), kept=kept, cloud_failed=cloud_failed
+    )

@@ -1300,6 +1300,7 @@ class AddFileResult:
     message: str
     reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
     reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
+    cloud_failed: list[str] = field(default_factory=list)  # ids not deleted in the cloud
 
 
 def _add_for_api(
@@ -1314,7 +1315,10 @@ def _add_for_api(
     the freshly uploaded raw copy to avoid orphaning it, unless a running watch
     has registered that file as the document's original.
     """
-    status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
+    from openkb.indexer import failed_cloud_deletes
+
+    with failed_cloud_deletes() as cloud_failed:
+        status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
     not_processed = skip_code() if status_str == "skipped" else None
     if not_processed:
         message = skip_message(file_path.name, not_processed)
@@ -1338,6 +1342,7 @@ def _add_for_api(
         message=message,
         reason_code=failure_code() if status_str == "failed" else not_processed,
         reason_details=reason_details() if status_str in ("failed", "skipped") else None,
+        cloud_failed=cloud_failed,
     )
 
 
@@ -2518,8 +2523,12 @@ def run_remove_for_api(
                 "entities_deleted": plan.entity_deletes,
             }
 
-        result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
+        from openkb.indexer import failed_cloud_deletes
+
+        with failed_cloud_deletes() as cloud_failed:
+            result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
         return {
+            "cloud_failed": cloud_failed,
             "status": result.status,
             "name": result.name,
             "doc_name": result.doc_name,
@@ -2711,7 +2720,7 @@ def delete_kb_cmd(name, yes):
     the global config. Your other files in the folder stay. There is no undo.
     """
     from openkb.config import _is_kb_dir, registered_kbs, resolve_kb_alias
-    from openkb.kb_admin import delete_kb
+    from openkb.kb_admin import cloud_uploads, delete_kb
 
     try:
         kb_dir = resolve_kb_alias(name)
@@ -2725,7 +2734,10 @@ def delete_kb_cmd(name, yes):
         click.echo(f"No knowledge base named '{name}' found.")
         return
     click.echo(f"About to PERMANENTLY delete knowledge base '{name}':")
-    for doc_id in sorted(_cloud_documents_to_delete(kb_dir)):
+    uploaded, problem = cloud_uploads(kb_dir)
+    if problem:
+        click.echo(f"[WARN] Could not read which documents are in PageIndex Cloud: {problem}")
+    for doc_id in sorted(uploaded):
         click.echo(f"  {doc_id} in your PageIndex Cloud account")
     click.echo(f"  {kb_dir}")
     click.echo("This removes its raw documents, wiki, skills, decks and settings.")
