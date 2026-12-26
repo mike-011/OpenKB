@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from openkb.api import create_app
+from openkb.cli import AddFileResult
 from openkb.locks import kb_ingest_lock
 from openkb.own_thread import in_own_thread
 from openkb.watch_service import WatchRegistry
@@ -215,9 +216,37 @@ def test_slow_reads_and_watch_calls(kb, gate, monkeypatch, method, path, body, s
     _assert_others_are_served(gate, method, f"/api/v1/{path}", json=body)
 
 
+@pytest.mark.parametrize("path", ["query", "chat", "lint", "recompile", "deck", "skill", "add"])
+def test_search_for_a_local_model_server(kb, gate, monkeypatch, path):
+    """The first request asks some local ports, and a silent one costs half a second."""
+    from openkb import api
+
+    async def generated(*args, **kwargs):
+        data = {"answer": "answer"}
+        yield {"event": "final", "name": "n", "status": "done", "path": "p", "data": data}
+
+    slow = gate.before(api.resolve_credential_bundle)
+    monkeypatch.setattr(api, "resolve_credential_bundle", slow)
+    monkeypatch.setattr(api, "_iter_deck", generated)
+    monkeypatch.setattr(api, "_iter_skill", generated)
+    monkeypatch.setattr(api, "iter_chat_turn_events", generated)
+
+    body = {"kb": "kb", "stream": False}
+    if path == "add":
+        done = AddFileResult("n.md", None, "added", "ok")
+        monkeypatch.setattr("openkb.api_helpers._add_for_api", lambda *args, **kwargs: done)
+        request = {"data": {"kb": "kb", "stream": "false"}, "files": {"files": ("n.md", b"text")}}
+    else:
+        body |= {"query": {"question": "q"}, "chat": {"message": "m"}}.get(path, {})
+        body |= {"recompile": {"all_docs": True}}.get(path, {})
+        body |= {"name": "n", "intent": "i"} if path in ("deck", "skill") else {}
+        request = {"json": body if path != "lint" else {"kb": "kb"}}
+
+    _assert_others_are_served(gate, "POST", f"/api/v1/{path}", **request)
+
+
 def test_reserving_the_names_of_an_upload(kb, gate, monkeypatch):
     from openkb import api
-    from openkb.cli import AddFileResult
 
     monkeypatch.setattr(api, "_reserve_add_uploads", gate.before(api._reserve_add_uploads))
     done = AddFileResult("n.md", None, "added", "ok")

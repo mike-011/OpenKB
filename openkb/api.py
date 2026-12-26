@@ -256,7 +256,7 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         resolved_kb_dir = _resolve_kb(kb)
-        bundle = resolve_credential_bundle(resolved_kb_dir)
+        bundle = await run_in_threadpool(resolve_credential_bundle, resolved_kb_dir)
         if not files:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -283,7 +283,7 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
-        bundle = resolve_credential_bundle(kb_dir)
+        bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         config = resolve_effective_config(kb_dir)[0]
         model = config.get("model", DEFAULT_CONFIG["model"])
         run_config = build_run_config_from_bundle(model, bundle)
@@ -320,7 +320,7 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
-        bundle = resolve_credential_bundle(kb_dir)
+        bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         session = _load_or_create_session(kb_dir, request.session_id)
         run_config = build_run_config_from_bundle(session.model, bundle)
         config = resolve_effective_config(kb_dir)[0]
@@ -429,7 +429,7 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> LintResponse:
         kb_dir = _resolve_kb(request.kb)
-        bundle = resolve_credential_bundle(kb_dir)
+        bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         try:
             # Only fix=True mutations need serialization; read-only lint
             # (fix=False) is a report and may run concurrently.
@@ -481,7 +481,7 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
-        bundle = resolve_credential_bundle(kb_dir)
+        bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
             return StreamingResponse(
@@ -585,7 +585,7 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
-        bundle = resolve_credential_bundle(kb_dir)
+        bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
             return StreamingResponse(
@@ -653,7 +653,7 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
-        bundle = resolve_credential_bundle(kb_dir)
+        bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
             return StreamingResponse(
