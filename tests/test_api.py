@@ -2248,7 +2248,7 @@ def test_deck_download_endpoint_serves_html(monkeypatch, kb_dir):
     response = client.get("/api/v1/deck/my-deck", params={"kb": kb}, headers=_auth())
 
     assert response.status_code == 200
-    assert response.text == "<html>hi</html>"
+    assert response.text.endswith("<html>hi</html>")  # after the policy (#804)
 
 
 def test_deck_download_endpoint_404_unknown_name(monkeypatch, kb_dir):

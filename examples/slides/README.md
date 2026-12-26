@@ -75,8 +75,8 @@ instructions for the model. So:
   `@import`, frames and so on. The check covers HTML, CSS and SVG, and reports a
   deck that does. Links for the reader to click are fine.
 - Every new deck carries a content security policy that makes the browser refuse
-  network requests, also those of a script. It does not stop a script that sends
-  the reader to another page.
+  network requests, also those of a script. When OpenKB CE shows a deck, a script
+  also cannot send the reader to another page. A deck opened from the disk can.
 
 ---
 

@@ -83,9 +83,17 @@ variable:
   A missing or wrong token is rejected with `401`.
 
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
-`/api/v1/graph/html`) is answered with
-`Content-Security-Policy: sandbox allow-scripts`, so its scripts cannot reach
-the API when the page is opened directly in a browser.
+`/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
+its scripts cannot reach the API, and no network, so it uses only what is inside
+the file. The same policy is the first element of the page, because a copy of
+the page (the web interface shows one, and a download is one) has no headers. A
+browser that opens the address itself gets the page inside a frame, so that a
+script cannot send the tab to another address.
+
+A downloaded page opened from the disk keeps the policy, but not the sandbox and
+the frame: a script in it can still send the reader to another address. In all
+cases a frame that the page makes from its own text can still use WebRTC, which
+browsers offer no policy for.
 
 > **Exposing the server?** A non-loopback bind (e.g. `--host 0.0.0.0`)
 > requires `OPENKB_API_TOKEN`: without one, `openkb-api` refuses to start
