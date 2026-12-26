@@ -14,6 +14,8 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - Both branches are protected: no direct pushes, a pull request is mandatory, the `check` and `web` checks must be green on the same revision, the branch must not be behind its target, and history stays linear.
 - The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
 - Who merges depends on the change class (`docs/golden-principles.md`, "Who merges"); when in doubt, only the owner. Auto-merge is disabled.
+- A review ends with a verdict line at the top of its body: `## Review: ready to merge` or `## Review: needs changes`. Only a verdict from a reviewer of record (`paskoaleks1986-prog`, `paleroyal33-cmd`) or an `APPROVED` review from the owner counts — [review verdict](docs/golden-principles.md#review-verdict).
+- **Integration** — the `devteam-integrator` role merges ready pull requests into `dev` (squash, one at a time, in queue order) and prepares releases: changelog draft, release notes, tag on `dev` — [integration](docs/golden-principles.md#integration).
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
 
