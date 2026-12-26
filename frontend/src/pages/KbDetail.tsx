@@ -9,6 +9,7 @@ import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPa
 import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
 import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
+import { toastCloudFailed } from '@/lib/cloudFailed'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
@@ -268,6 +269,7 @@ export default function KbDetail() {
                 prev.map((f, i) => (i === ev.index ? { ...f, status: 'processing' } : f)),
               )
             } else if (ev.type === 'file_done') {
+              toastCloudFailed(t, ev.file.cloud_failed)
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
@@ -359,6 +361,7 @@ export default function KbDetail() {
     async (identifier: string) => {
       try {
         const res = await removeDocument(id, identifier)
+        toastCloudFailed(t, res.cloud_failed)
         if (res.status === 'partial') {
           // HTTP 200, but PageIndex cleanup failed: local wiki files were removed
           // while the remote index was not. Warn (not success) and say why.

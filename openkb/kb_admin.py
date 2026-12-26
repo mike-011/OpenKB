@@ -13,6 +13,7 @@ silently break.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from openkb import config
@@ -83,13 +84,53 @@ def _remove_kb_files(kb_dir: Path) -> list[str]:
     return left
 
 
-def delete_kb(kb_dir: Path) -> list[str]:
+def cloud_uploads(kb_dir: Path) -> tuple[set[str], str | None]:
+    """The PageIndex Cloud documents that go with the knowledge base, and why
+    they could not be read (a broken knowledge base can still be deleted)."""
+    from openkb.indexer import uploaded_documents
+
+    try:
+        return uploaded_documents(kb_dir), None
+    except Exception as exc:
+        return set(), str(exc)
+
+
+def delete_kb_and_uploads(kb_dir: Path) -> tuple[list[str], list[str]]:
+    """:func:`delete_kb`, then delete the cloud documents that adds uploaded.
+
+    They go only if the knowledge base is gone then, not when its deletion
+    failed. Returns the names of the user's other files, which stay, and the ids
+    of the cloud documents that could not be deleted.
+    """
+    from openkb.indexer import cloud_api_key, failed_cloud_deletes, release_cloud_documents
+
+    kb_dir = kb_dir.resolve()
+    uploaded: set[str] = set()
+    api_key = ""
+
+    def read_before_removal() -> None:
+        # The key too: the ``.env`` of the knowledge base goes with it.
+        nonlocal uploaded, api_key
+        uploaded = cloud_uploads(kb_dir)[0]
+        api_key = cloud_api_key(kb_dir) if uploaded else ""
+
+    with failed_cloud_deletes() as failed:
+        try:
+            left = delete_kb(kb_dir, before_removal=read_before_removal)
+        finally:
+            if uploaded and not (kb_dir / ".openkb").exists():
+                release_cloud_documents(kb_dir, uploaded, api_key=api_key)
+    return left, failed
+
+
+def delete_kb(kb_dir: Path, *, before_removal: Callable[[], None] | None = None) -> list[str]:
     """Physically delete a KB and unregister it (irreversible; the CALLER
     confirms). Returns the names of the user's other files, which stay.
 
     An existing ``kb_dir`` MUST be a KB (``.openkb`` + ``wiki``) or
     :class:`ValueError` is raised and nothing removed; a ghost entry (directory
     already gone) is tolerated — nothing to delete, just unregistered.
+    ``before_removal`` runs under the ingest lock, when no add is in flight.
     """
     kb_dir = kb_dir.resolve()
     left: list[str] = []
@@ -103,7 +144,8 @@ def delete_kb(kb_dir: Path) -> list[str]:
         # held during rmtree. Re-check existence in case a concurrent delete won
         # the race while we waited on the barrier.
         with kb_ingest_lock(kb_dir / ".openkb"):
-            pass
+            if before_removal:
+                before_removal()
         if kb_dir.exists():
             left = _remove_kb_files(kb_dir)
     unregister_kb(kb_dir)

@@ -11,6 +11,8 @@ export interface AddFileItem {
   /** Why the file failed or was not processed; texts in `kb:upload.failReason`. */
   reason_code?: string | null
   reason_details?: ReasonDetails | null
+  /** PageIndex Cloud documents that are no longer used but were not deleted. */
+  cloud_failed?: string[]
 }
 
 /** What to do with a file named like a document: make it the new version of
@@ -169,6 +171,8 @@ export interface RemoveResult {
   doc_name?: string | null
   pageindex_error?: string | null
   message?: string | null
+  /** PageIndex Cloud documents that were not deleted. */
+  cloud_failed?: string[]
 }
 
 /**

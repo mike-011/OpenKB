@@ -3575,7 +3575,7 @@ def test_delete_kb_maps_oserror_to_clean_500(monkeypatch, tmp_path):
     def boom(_):
         raise OSError("disk on fire")
 
-    monkeypatch.setattr("openkb.api_kbs_router.delete_kb", boom)
+    monkeypatch.setattr("openkb.api_kbs_router.delete_kb_and_uploads", boom)
     client = _client(monkeypatch)
     r = client.post(
         "/api/v1/kb/delete", json={"kb": "boom-kb", "confirm_name": "boom-kb"}, headers=_auth()
@@ -3596,7 +3596,7 @@ def test_delete_kb_filenotfound_is_idempotent(monkeypatch, tmp_path):
     def already_gone(_):
         raise FileNotFoundError()
 
-    monkeypatch.setattr("openkb.api_kbs_router.delete_kb", already_gone)
+    monkeypatch.setattr("openkb.api_kbs_router.delete_kb_and_uploads", already_gone)
     client = _client(monkeypatch)
     r = client.post(
         "/api/v1/kb/delete", json={"kb": "gone-kb", "confirm_name": "gone-kb"}, headers=_auth()

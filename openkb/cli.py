@@ -1295,6 +1295,7 @@ class AddFileResult:
     message: str
     reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
     reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
+    cloud_failed: list[str] = field(default_factory=list)  # ids not deleted in the cloud
 
 
 def _add_for_api(
@@ -1309,7 +1310,10 @@ def _add_for_api(
     the freshly uploaded raw copy to avoid orphaning it, unless a running watch
     has registered that file as the document's original.
     """
-    status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
+    from openkb.indexer import failed_cloud_deletes
+
+    with failed_cloud_deletes() as cloud_failed:
+        status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
     not_processed = skip_code() if status_str == "skipped" else None
     if not_processed:
         message = skip_message(file_path.name, not_processed)
@@ -1333,6 +1337,7 @@ def _add_for_api(
         message=message,
         reason_code=failure_code() if status_str == "failed" else not_processed,
         reason_details=reason_details() if status_str in ("failed", "skipped") else None,
+        cloud_failed=cloud_failed,
     )
 
 
@@ -2505,8 +2510,12 @@ def run_remove_for_api(
                 "entities_deleted": plan.entity_deletes,
             }
 
-        result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
+        from openkb.indexer import failed_cloud_deletes
+
+        with failed_cloud_deletes() as cloud_failed:
+            result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
         return {
+            "cloud_failed": cloud_failed,
             "status": result.status,
             "name": result.name,
             "doc_name": result.doc_name,
@@ -2660,31 +2669,6 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     return True
 
 
-def _cloud_documents_to_delete(kb_dir: Path) -> set[str]:
-    """The cloud documents ``delete-kb`` deletes when the command ends.
-
-    They go only if the knowledge base is gone then: not when the user said no
-    and not when its deletion failed. The key is read now, because the ``.env``
-    of the knowledge base goes with it.
-    """
-    from openkb.indexer import cloud_api_key, release_cloud_documents, uploaded_documents
-
-    try:
-        uploaded = uploaded_documents(kb_dir)
-    except Exception as exc:  # a broken knowledge base can still be deleted
-        click.echo(f"[WARN] Could not read which documents are in PageIndex Cloud: {exc}")
-        return set()
-    if uploaded:
-        api_key = cloud_api_key(kb_dir)
-
-        def delete_them() -> None:
-            if not (kb_dir / ".openkb").exists():
-                release_cloud_documents(kb_dir, uploaded, api_key=api_key)
-
-        click.get_current_context().call_on_close(delete_them)
-    return uploaded
-
-
 @cli.command(name="delete-kb")
 @click.argument("name")
 @click.option(
@@ -2698,7 +2682,7 @@ def delete_kb_cmd(name, yes):
     the global config. Your other files in the folder stay. There is no undo.
     """
     from openkb.config import _is_kb_dir, registered_kbs, resolve_kb_alias
-    from openkb.kb_admin import delete_kb
+    from openkb.kb_admin import cloud_uploads, delete_kb_and_uploads
 
     try:
         kb_dir = resolve_kb_alias(name)
@@ -2712,7 +2696,10 @@ def delete_kb_cmd(name, yes):
         click.echo(f"No knowledge base named '{name}' found.")
         return
     click.echo(f"About to PERMANENTLY delete knowledge base '{name}':")
-    for doc_id in sorted(_cloud_documents_to_delete(kb_dir)):
+    uploaded, problem = cloud_uploads(kb_dir)
+    if problem:
+        click.echo(f"[WARN] Could not read which documents are in PageIndex Cloud: {problem}")
+    for doc_id in sorted(uploaded):
         click.echo(f"  {doc_id} in your PageIndex Cloud account")
     click.echo(f"  {kb_dir}")
     click.echo("This removes its raw documents, wiki, skills, decks and settings.")
@@ -2722,7 +2709,7 @@ def delete_kb_cmd(name, yes):
         if typed.strip() != name:
             click.echo("Name did not match — aborted.")
             return
-    left = delete_kb(kb_dir)
+    left, _ = delete_kb_and_uploads(kb_dir)  # a failed cloud delete is printed
     click.echo(f"Deleted knowledge base '{name}'.")
     if left:
         click.echo(f"These files stay in {kb_dir}: {', '.join(left)}")

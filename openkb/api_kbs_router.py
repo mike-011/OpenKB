@@ -12,11 +12,27 @@ from fastapi import APIRouter, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _is_kb_dir, require_bearer_token
-from openkb.api_models import KbDeleteRequest, KbDeleteResponse
+from openkb.api_models import KbCloudDocumentsResponse, KbDeleteRequest, KbDeleteResponse
 from openkb.config import registered_kbs, resolve_kb_alias
-from openkb.kb_admin import delete_kb
+from openkb.kb_admin import cloud_uploads, delete_kb_and_uploads
 
 kbs_router = APIRouter()
+
+
+@kbs_router.get("/api/v1/kb/cloud-documents", response_model=KbCloudDocumentsResponse)
+def kb_cloud_documents_endpoint(
+    kb: str,
+    _: None = Depends(require_bearer_token),
+) -> KbCloudDocumentsResponse:
+    """What the delete dialog names before it asks."""
+    try:
+        kb_dir = resolve_kb_alias(kb)
+    except ValueError as exc:  # malformed name
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not _is_kb_dir(kb_dir):  # nothing there, or not a knowledge base
+        return KbCloudDocumentsResponse(doc_ids=[])
+    doc_ids, problem = cloud_uploads(kb_dir)
+    return KbCloudDocumentsResponse(doc_ids=sorted(doc_ids), readable=problem is None)
 
 
 @kbs_router.post("/api/v1/kb/delete", response_model=KbDeleteResponse)
@@ -39,13 +55,15 @@ async def delete_kb_endpoint(
     if not _is_kb_dir(kb_dir) and not registered:
         raise HTTPException(status_code=404, detail=f"No knowledge base named {request.kb!r}.")
     try:
-        kept = await run_in_threadpool(delete_kb, kb_dir)
+        kept, cloud_failed = await run_in_threadpool(delete_kb_and_uploads, kb_dir)
     except ValueError as exc:  # resolved to an existing path that is not a KB
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError:
-        kept = []  # a concurrent delete already removed it — idempotent success
+        kept, cloud_failed = [], []  # a concurrent delete already removed it — idempotent
     except OSError as exc:  # rmtree failed (permission/disk; a still-open file on Windows)
         raise HTTPException(
             status_code=500, detail=f"Failed to delete the knowledge base: {exc}"
         ) from exc
-    return KbDeleteResponse(deleted=True, kb=request.kb, path=str(kb_dir), kept=kept)
+    return KbDeleteResponse(
+        deleted=True, kb=request.kb, path=str(kb_dir), kept=kept, cloud_failed=cloud_failed
+    )

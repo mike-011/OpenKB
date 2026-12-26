@@ -47,5 +47,10 @@
   "dangerConfirmDelete": "Delete permanently",
   "dangerDeletedToast": "Deleted knowledge base “{{kb}}”",
   "dangerFilesKept": "Your other files stay in {{path}}",
+  "dangerCloudChecking": "Checking for documents in PageIndex Cloud…",
+  "dangerCloudDocs_one": "{{count}} uploaded document in your PageIndex Cloud account will be deleted too:",
+  "dangerCloudDocs_other": "{{count}} uploaded documents in your PageIndex Cloud account will be deleted too:",
+  "dangerCloudUnreadable": "The list of documents cannot be read. Documents in PageIndex Cloud will stay in your account.",
+  "dangerCloudCheckError": "Could not list the documents in PageIndex Cloud: {{error}}. Uploaded ones are still deleted with the knowledge base.",
   "dangerDeleteError": "Delete failed: {{error}}"
 }

@@ -58,8 +58,15 @@ delete it by hand. Documents you imported by id are never deleted.
 `openkb remove` also deletes the cloud document that `openkb add` uploaded; the
 preview (`--dry-run`) shows it as `CLOUD`. `openkb delete-kb` lists the uploaded
 documents before it asks, and deletes them after the knowledge base is gone.
-Deleting a knowledge base in the web interface does **not** delete its cloud
-documents.
+The web interface does the same: the delete dialog names the documents (count
+and ids) before it asks.
+
+A cloud document that cannot be deleted is named with its id, in the output of
+the command or in a message of the web interface that stays until you close it.
+The REST API returns these ids as `cloud_failed` (`/api/v1/kb/delete`,
+`/api/v1/remove` and each file of `/api/v1/add`).
+`GET /api/v1/kb/cloud-documents?kb=<name>` lists the documents that deleting a
+knowledge base would delete.
 
 Use a separate PageIndex account or key for documents that you also manage by
 hand: if the cloud answers an upload with a document it already has, OpenKB CE

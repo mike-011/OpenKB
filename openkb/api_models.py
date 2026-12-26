@@ -120,6 +120,8 @@ class AddFileItem(BaseModel):
     reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
     # For ``document_too_long``: size, limit and context_length, in tokens.
     reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
+    # Ids of PageIndex Cloud documents that are no longer used but were not deleted.
+    cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
 
 
 class AddResponse(BaseModel):
@@ -207,6 +209,7 @@ class RemoveResponse(BaseModel):
     pageindex_message: str | None = None
     pageindex_error: str | None = None
     message: str | None = None
+    cloud_failed: list[str] = []  # ids of cloud documents that were not deleted
     candidates: list[dict[str, str]] = []
 
 
@@ -416,6 +419,12 @@ class KbDeleteResponse(BaseModel):
     kb: str
     path: str
     kept: list[str] = []  # names of files and folders that stay
+    cloud_failed: list[str] = []  # ids of cloud documents that were not deleted
+
+
+class KbCloudDocumentsResponse(BaseModel):
+    doc_ids: list[str]  # uploaded documents, deleted with the knowledge base
+    readable: bool = True  # False: the registry is broken, the ids are unknown
 
 
 class MetaResponse(BaseModel):

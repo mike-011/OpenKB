@@ -8,7 +8,7 @@ import {
   ShieldCheck, Clock, Radio,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { deleteKb, getKbConfig, patchKbConfig, type KbConfig, type ConfigSource } from '@/api/kb'
+import { deleteKb, getKbCloudDocuments, getKbConfig, patchKbConfig, type KbConfig, type ConfigSource } from '@/api/kb'
 import {
   watchStart, watchStop, watchStatus, runRecompile, runLint, type WatchStatus,
 } from '@/api/maintenance'
@@ -18,6 +18,8 @@ import { cn } from '@/lib/utils'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
+import CloudIdList from '@/components/CloudIdList'
+import { toastCloudFailed } from '@/lib/cloudFailed'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -851,6 +853,24 @@ function KbMaintenanceSection({
   )
 }
 
+type CloudCheck = { doc_ids: string[]; readable: boolean; error?: string }
+
+/** The cloud documents that go with the KB, named before the user confirms. */
+function CloudNotice({ cloud }: { cloud: CloudCheck | null }) {
+  const { t } = useTranslation('kbSettings')
+  const text = 'text-[12px] text-red-600 dark:text-red-400'
+  if (!cloud) return <p className="text-[12px] text-muted-foreground">{t('dangerCloudChecking')}</p>
+  if (cloud.error) return <p className={text}>{t('dangerCloudCheckError', { error: cloud.error })}</p>
+  if (!cloud.readable) return <p className={text}>{t('dangerCloudUnreadable')}</p>
+  if (cloud.doc_ids.length === 0) return null
+  return (
+    <div className="space-y-1">
+      <p className={text}>{t('dangerCloudDocs', { count: cloud.doc_ids.length })}</p>
+      <CloudIdList ids={cloud.doc_ids} />
+    </div>
+  )
+}
+
 /** Danger zone: permanently delete this KB. A type-the-name confirmation gates
  *  POST /api/v1/kb/delete; on success the parent (KbDetail) navigates away. */
 function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void }) {
@@ -858,23 +878,34 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
   const [confirming, setConfirming] = useState(false)
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
+  // What the deletion takes from PageIndex Cloud; null while it is being asked.
+  const [cloud, setCloud] = useState<CloudCheck | null>(null)
   const matches = typed.trim() === kb
 
+  const askToDelete = () => {
+    setConfirming(true)
+    setCloud(null)
+    getKbCloudDocuments(kb)
+      .then(setCloud)
+      .catch((e) => setCloud({ doc_ids: [], readable: true, error: errMsg(e) }))
+  }
+
   const doDelete = useCallback(async () => {
-    if (!matches || busy) return
+    if (!matches || busy || !cloud) return
     setBusy(true)
     try {
-      const { path, kept } = await deleteKb(kb, kb)
+      const { path, kept, cloud_failed } = await deleteKb(kb, kb)
       toast.success(
         t('kbSettings:dangerDeletedToast', { kb }),
         kept?.length ? { description: t('kbSettings:dangerFilesKept', { path }) } : undefined,
       )
+      toastCloudFailed(t, cloud_failed)
       onDeleted?.()
     } catch (e) {
       toast.error(t('kbSettings:dangerDeleteError', { error: errMsg(e) }))
       setBusy(false)
     }
-  }, [kb, matches, busy, onDeleted, t])
+  }, [kb, matches, busy, cloud, onDeleted, t])
 
   return (
     <div className="space-y-3 pt-2">
@@ -885,7 +916,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
         <p className="text-[12.5px] text-muted-foreground">{t('kbSettings:dangerDesc')}</p>
         {!confirming ? (
           <button
-            onClick={() => setConfirming(true)}
+            onClick={askToDelete}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-red-300 dark:border-red-500/40 text-[12.5px] font-medium text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/10 transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -893,6 +924,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
           </button>
         ) : (
           <div className="space-y-2">
+            <CloudNotice cloud={cloud} />
             <label className="block text-[12px] text-muted-foreground">
               {t('kbSettings:dangerConfirmPrompt', { kb })}
             </label>
@@ -907,7 +939,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
             <div className="flex items-center gap-2">
               <button
                 onClick={doDelete}
-                disabled={busy || !matches}
+                disabled={busy || !matches || !cloud}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-red-600 text-white text-[12.5px] font-medium hover:bg-red-700 transition-colors disabled:opacity-50"
               >
                 {busy ? (

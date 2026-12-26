@@ -47,5 +47,12 @@
   "dangerConfirmDelete": "Удалить безвозвратно",
   "dangerDeletedToast": "База знаний «{{kb}}» удалена",
   "dangerFilesKept": "Остальные ваши файлы остались в {{path}}",
+  "dangerCloudChecking": "Проверка документов в PageIndex Cloud…",
+  "dangerCloudDocs_one": "Также будет удалён {{count}} загруженный документ в вашем аккаунте PageIndex Cloud:",
+  "dangerCloudDocs_few": "Также будут удалены {{count}} загруженных документа в вашем аккаунте PageIndex Cloud:",
+  "dangerCloudDocs_many": "Также будут удалены {{count}} загруженных документов в вашем аккаунте PageIndex Cloud:",
+  "dangerCloudDocs_other": "Также будет удалено {{count}} загруженного документа в вашем аккаунте PageIndex Cloud:",
+  "dangerCloudUnreadable": "Список документов прочитать нельзя. Документы в PageIndex Cloud останутся в вашем аккаунте.",
+  "dangerCloudCheckError": "Не удалось получить список документов в PageIndex Cloud: {{error}}. Загруженные всё равно удаляются вместе с базой знаний.",
   "dangerDeleteError": "Удалить не удалось: {{error}}"
 }
