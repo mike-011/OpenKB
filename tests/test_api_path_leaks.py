@@ -115,7 +115,9 @@ def test_page_keeps_the_reason_for_a_bad_page_name(client):
 
 def test_init_of_an_existing_kb(client, monkeypatch, tmp_path):
     monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path / "root"))
-    (tmp_path / "root" / "taken" / ".openkb").mkdir(parents=True)
+    state = tmp_path / "root" / "taken" / ".openkb"
+    state.mkdir(parents=True)
+    (state / "config.yaml").write_text("model: m\n", encoding="utf-8")
     response = client.post("/api/v1/init", json={"kb": "taken"})
     assert response.status_code == 400
     assert response.json()["detail"] == "Knowledge base already initialized: taken"
