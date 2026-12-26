@@ -274,6 +274,9 @@ def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
         )
         rows_written += len(rows)
 
+    # A delete only marks the words in FTS5: their bytes go when it merges (#790).
+    if outdated:
+        con.execute("INSERT INTO fts(fts) VALUES('optimize')")
     con.commit()
     return files_seen, rows_written
 

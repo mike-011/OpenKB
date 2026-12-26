@@ -156,11 +156,25 @@ An index that another version of the code has built is thrown away and built
 again on the next search; the number `_INDEX_VERSION` in `openkb/fts.py` is
 stored in the database for that.
 
+## Pages that change or go
+
+A sync that deletes or replaces rows ends with the FTS5 `optimize` command, so
+the old words leave the bytes of `fts.db`: after a document is added again, after
+a recompile, after a page is deleted. The index is synced by the next search (or
+`remove`); until then it still holds the old page as a row.
+
+Cost of one sync with one changed page, without / with `optimize`: 0.01 / 0.02 s
+at 300 pages (3 MB), 0.08 / 0.16 s at 3,000 pages (25 MB), 0.33 / 0.55 s at
+10,000 pages (79 MB). A sync with nothing changed costs as before. FTS5's own
+`secure-delete` option is cheaper, but needs SQLite 3.42 to write the index and
+to read it.
+
 ## Removed documents
 
 `openkb remove` takes the pages out of the index at once and leaves none of their
 text in the bytes of `fts.db`: it syncs the index, runs the FTS5 `optimize`
-command (a delete alone only marks the words) and `VACUUM`. Every writing
+command (a delete alone only marks the words) and `VACUUM`, which also clears
+what earlier versions left in free space. Every writing
 connection has `secure_delete` on. The index has no write-ahead log. For a long
 PDF, `pageindex.db` is vacuumed the same way and its write-ahead log is emptied.
 Cost of the index part, with pages of 400 words: about 0.5 s for 3,000 pages
