@@ -276,9 +276,14 @@ def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int,
     docstrings: list[tuple[int, str]] = []
     skip = {tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.NEWLINE}
     parents: list[tuple[int, str]] = []
+    indented = (0, 0)  # the line of the last definition and its indentation
     keyword = ""
     line_start = True
     for token in tokenize.generate_tokens(io.StringIO(code).readline):
+        # Python 3.11 goes on after an error and scans the rest of the line again
+        # for every character: minutes for one long line. 3.12 stops here too.
+        if token.type == tokenize.ERRORTOKEN:
+            raise SyntaxError("not Python")
         if token.type == tokenize.DEDENT:
             while parents and parents[-1][0] >= token.start[1]:
                 parents.pop()
@@ -286,7 +291,10 @@ def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int,
             line_start = line_start or token.type == tokenize.NEWLINE
             continue
         if keyword:
-            row, column = token.start[0], len(token.line) - len(token.line.lstrip())
+            row = token.start[0]
+            if row != indented[0]:  # once a line: a long line can hold very many
+                indented = (row, len(token.line) - len(token.line.lstrip()))
+            column = indented[1]
             while parents and parents[-1][0] >= column:
                 parents.pop()
             parents.append((column, token.string))
