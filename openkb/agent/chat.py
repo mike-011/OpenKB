@@ -917,6 +917,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
             kb_dir=kb_dir,
             model=model,
             max_turns=40,
+            output_file=target,
         )
     except SkillNotFoundError as exc:
         _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
