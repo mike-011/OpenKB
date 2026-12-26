@@ -1,10 +1,11 @@
-"""Amazon S3 list and download. boto3 is imported only when a client is built."""
+"""S3 and S3-compatible list and download. boto3 is imported only when a client is built."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from openkb.connectors.backend import ProviderError, RemoteObject, TransientError
+from openkb.connectors.endpoint_address import connect_to_checked_addresses
 from openkb.connectors.model import S3Binding, s3_object_identity
 
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
@@ -16,10 +17,45 @@ def _load_boto3():
         import boto3  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ProviderError(
-            "Amazon S3 support is not installed. Install it with: "
+            "S3 support is not installed. Install it with: "
             'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
         ) from exc
     return boto3
+
+
+def client_kwargs(binding: S3Binding) -> dict[str, object]:
+    """Keyword arguments for ``boto3.client("s3", ...)`` apart from the keys.
+
+    Amazon S3 (no endpoint) keeps the botocore defaults, except that botocore
+    must not take an endpoint from ``AWS_ENDPOINT_URL``, ``AWS_ENDPOINT_URL_S3``
+    or the AWS config file: an empty bucket of the same name on another server
+    would remove every document of the binding (#743). A custom endpoint
+    (Cloudflare R2, MinIO, Hetzner, ...) gets a config the S3-compatible
+    providers share: SigV4, path-style addressing (``https://host/bucket/key``
+    needs no per-bucket DNS name, which a local or self-hosted server lacks),
+    and checksums only where the operation requires them, since not every
+    provider implements the newer flexible checksums.
+    """
+    kwargs: dict[str, object] = {"region_name": binding.region}
+    try:
+        from botocore.config import Config  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ProviderError(
+            "S3 support is not installed. Install it with: "
+            'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
+        ) from exc
+
+    if not binding.endpoint_url:
+        kwargs["config"] = Config(ignore_configured_endpoint_urls=True)
+        return kwargs
+    kwargs["endpoint_url"] = binding.endpoint_url
+    kwargs["config"] = Config(
+        signature_version="s3v4",
+        s3={"addressing_style": "path"},
+        request_checksum_calculation="when_required",
+        response_checksum_validation="when_required",
+    )
+    return kwargs
 
 
 def _raise_translated(exc: Exception) -> None:
@@ -36,11 +72,36 @@ def _raise_translated(exc: Exception) -> None:
             raise TransientError(f"S3 transient error ({code or status})") from exc
         raise ProviderError(f"S3 error ({code or status})") from exc
     if isinstance(exc, BotoCoreError):
+        # botocore wraps an error of our own connection class.
+        inner = getattr(exc, "kwargs", {}).get("error")
+        if isinstance(inner, ProviderError):
+            raise inner from exc
         name = type(exc).__name__
         if "Timeout" in name or "Connection" in name:
             raise TransientError(f"S3 transient error ({name})") from exc
         raise ProviderError(f"S3 error ({name})") from exc
     raise exc
+
+
+def _check_listing_page(page: object) -> None:
+    """Refuse a listing page that is not a complete ListObjectsV2 answer.
+
+    Sync deletes every synced document that the listing does not show, so an
+    answer that only looks like an empty or short listing must fail instead:
+    a body that is no listing at all (an HTML maintenance page, an empty body)
+    has no ``IsTruncated``, and a server without ListObjectsV2 can say
+    ``IsTruncated=true`` without the token for the next page.
+    """
+    if not isinstance(page, dict) or "IsTruncated" not in page:
+        raise ProviderError(
+            "S3 listing failed: the endpoint did not return an S3 object listing. "
+            "Nothing was removed."
+        )
+    if page.get("IsTruncated") and not page.get("NextContinuationToken"):
+        raise ProviderError(
+            "S3 listing failed: the endpoint returned a partial listing without a "
+            "continuation token (ListObjectsV2 is not supported). Nothing was removed."
+        )
 
 
 class S3Backend:
@@ -63,12 +124,15 @@ class S3Backend:
         if self._client is not None:
             return self._client
         boto3 = _load_boto3()
-        return boto3.client(
+        client = boto3.client(
             "s3",
-            region_name=self._binding.region,
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
+            **client_kwargs(self._binding),
         )
+        if self._binding.endpoint_url:
+            connect_to_checked_addresses(client)
+        return client
 
     def list_objects(self) -> list[RemoteObject]:
         client = self._s3()
@@ -79,6 +143,7 @@ class S3Backend:
         try:
             paginator = client.get_paginator("list_objects_v2")
             for page in paginator.paginate(**kwargs):
+                _check_listing_page(page)
                 for item in page.get("Contents") or []:
                     key = item.get("Key")
                     if not isinstance(key, str) or not key or key.endswith("/"):
