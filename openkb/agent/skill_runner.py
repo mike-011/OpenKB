@@ -34,10 +34,11 @@ from typing import Any, Optional
 
 from agents import Runner, function_tool
 
+from openkb.agent.ollama_adapter import arun_with_retry, is_ollama_backend
 from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.agent.skills import _parse_frontmatter, scan_local_skills
 from openkb.agent.tools import read_kb_file, write_kb_file
-from openkb.config import LlmCredentialBundle
+from openkb.config import LlmCredentialBundle, resolve_effective_config
 
 MAX_TURNS = 80
 MAX_TURNS_WITH_CRITIQUE = 120
@@ -210,7 +211,15 @@ async def run_skill(
     # byte-identical to the pre-bundle behavior (no run_config kwarg passed).
     run_config = build_run_config_from_bundle(model, bundle)
     try:
-        if run_config:
+        if is_ollama_backend(model):
+            await arun_with_retry(
+                agent,
+                user_seed,
+                max_turns=max_turns,
+                run_config=run_config,
+                config=resolve_effective_config(kb_dir)[0],
+            )
+        elif run_config:
             await Runner.run(agent, user_seed, max_turns=max_turns, run_config=run_config)
         else:
             await Runner.run(agent, user_seed, max_turns=max_turns)
