@@ -12,7 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
-from openkb import page_ops
+from openkb import kb_queue, page_ops
 from openkb.api_errors import refusal_text
 from openkb.api_helpers import _resolve_kb, require_bearer_token
 from openkb.api_models import (
@@ -63,7 +63,7 @@ async def delete_page_endpoint(
 ) -> PageDeleteResponse:
     kb_dir = _resolve_kb(request.kb)
     try:
-        result = await run_in_threadpool(
+        result = await kb_queue.run_for_kb(
             delete_wiki_page, kb_dir, request.path, dry_run=request.dry_run
         )
     except ValueError as exc:  # invalid/traversal-unsafe page ref
@@ -95,7 +95,7 @@ async def edit_page_endpoint(
 ) -> PageEditResponse:
     kb_dir = _resolve_kb(request.kb)
     try:
-        result = await run_in_threadpool(edit_wiki_page, kb_dir, request.path, request.content)
+        result = await kb_queue.run_for_kb(edit_wiki_page, kb_dir, request.path, request.content)
     except ValueError as exc:  # invalid/traversal-unsafe page ref
         raise _page_refused("Page save", exc, request.path) from exc
     if result["status"] == "not_found":

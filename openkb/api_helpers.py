@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from openkb import kb_queue
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
 from openkb.agent.chat_session import ChatSession, load_session
 from openkb.agent.query import (
@@ -149,13 +150,7 @@ def _init_kb_for_api(
     api_key: str | None,
     openai_api_base: str | None,
 ) -> dict:
-    """Run ``initialize_kb`` + ``register_kb_alias`` off the event loop.
-
-    Both touch file locks (``register_kb_alias`` holds the global-config
-    lock); running them in a threadpool gives each request its own
-    ``threading.local`` so ``kb_ingest_lock``'s reentrancy bookkeeping is
-    correct, and avoids blocking the event loop.
-    """
+    """Run ``initialize_kb`` + ``register_kb_alias``; not on the event loop (file locks)."""
     # Each value becomes one line of ``.env``; a line break would add more lines.
     for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
         if value is not None and "".join(value.splitlines()) != value:
@@ -344,9 +339,10 @@ async def _run_add_uploads(
     *,
     bundle=None,
 ) -> AddResponse:
-    results = []
-    for saved_path, original_name in saved_uploads:
-        results.append(await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle))
+    results = [
+        await kb_queue.run_for_kb(_add_saved_file, kb_dir, saved_path, original_name, bundle=bundle)
+        for saved_path, original_name in saved_uploads
+    ]
     return _summarize_add_results(kb, results)
 
 
@@ -373,7 +369,9 @@ async def _stream_add_uploads(
                 "file_start",
                 {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
-            item = await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle)
+            item = await kb_queue.run_for_kb(
+                _add_saved_file, kb_dir, saved_path, original_name, bundle=bundle
+            )
             results.append(item)
             yield _sse("file_done", _model_payload(item))
         final = _summarize_add_results(kb, results)
@@ -385,19 +383,19 @@ async def _stream_add_uploads(
     yield _sse("done", {})
 
 
-async def _add_saved_file(
+def _add_saved_file(
     kb_dir: Path, saved_path: Path, original_name: str, *, bundle=None
 ) -> AddFileItem:
-    result = await run_in_threadpool(replace_document, saved_path, kb_dir, bundle=bundle)
+    result = replace_document(saved_path, kb_dir, bundle=bundle)
     if result is None:
-        saved_path = await run_in_threadpool(settle_upload, saved_path, original_name, kb_dir)
-        result = await run_in_threadpool(_add_for_api, saved_path, kb_dir, bundle=bundle)
+        saved_path = settle_upload(saved_path, original_name, kb_dir)
+        result = _add_for_api(saved_path, kb_dir, bundle=bundle)
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
     if item.status == "skipped":
         # A running watch may have added this very file first (#574): then it is
         # the original of the document, not a spare copy.
-        if await run_in_threadpool(_is_registered_raw_artifact, saved_path, kb_dir):
+        if _is_registered_raw_artifact(saved_path, kb_dir):
             item.saved_path = str(saved_path)
         else:
             saved_path.unlink(missing_ok=True)
@@ -453,9 +451,11 @@ async def _stream_query(
                 # client-facing SSE frame is skipped when disconnected.
                 final_answer = data["answer"]
                 append_log(kb_dir / "wiki", "query", request.question)
-                save = (_save_query_answer, kb_dir, request.question, final_answer)
-                # In a thread, which finishes even if the client leaves meanwhile.
-                saved_path = await run_in_threadpool(*save) if request.save else None
+                saved_path = None
+                if request.save:
+                    saved_path = await kb_queue.run_for_kb(
+                        _save_query_answer, kb_dir, request.question, final_answer
+                    )
                 if await fastapi_request.is_disconnected():
                     break
                 yield _sse(
@@ -511,7 +511,7 @@ async def _stream_remove(
     """
     yield _sse("start", {"endpoint": "remove", "identifier": request.identifier})
     try:
-        result = await run_in_threadpool(
+        result = await kb_queue.run_for_kb(
             run_remove_for_api,
             kb_dir,
             request.identifier,

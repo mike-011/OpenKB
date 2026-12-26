@@ -113,6 +113,7 @@ from openkb.config import (
     resolve_init_kb_dir,
     validate_kb_name,
 )
+from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
 from openkb.watch_service import WatchRegistry
@@ -304,14 +305,12 @@ def create_app() -> FastAPI:
                 bundle=bundle,
             )
             append_log(kb_dir / "wiki", "query", request.question)
-            save = (_save_query_answer, kb_dir, request.question, answer)
-            saved_path = await run_in_threadpool(*save) if request.save else None
+            saved_path = None
+            if request.save:
+                saved_path = await run_for_kb(_save_query_answer, kb_dir, request.question, answer)
         except Exception as exc:
             raise server_error("Query", exc) from exc
-        return QueryResponse(
-            answer=answer,
-            saved_path=relative_path(saved_path, kb_dir),
-        )
+        return QueryResponse(answer=answer, saved_path=relative_path(saved_path, kb_dir))
 
     @app.post("/api/v1/chat", response_model=ChatResponse)
     async def chat_endpoint(
@@ -451,7 +450,7 @@ def create_app() -> FastAPI:
                 _stream_remove(request, kb_dir),
                 media_type="text/event-stream",
             )
-        result = await run_in_threadpool(
+        result = await run_for_kb(
             run_remove_for_api,
             kb_dir,
             request.identifier,
@@ -461,9 +460,8 @@ def create_app() -> FastAPI:
         )
         status_value = result.get("status")
         if status_value == "not_found":
-            raise HTTPException(
-                status_code=404, detail=result.get("message", "Document not found.")
-            )
+            detail = result.get("message", "Document not found.")
+            raise HTTPException(status_code=404, detail=detail)
         if status_value == "multiple":
             raise HTTPException(
                 status_code=409,
