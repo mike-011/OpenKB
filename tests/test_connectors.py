@@ -280,8 +280,12 @@ def test_s3_lists_pages_and_empty_prefix_is_the_bucket_root(tmp_path):
 
         def paginate(self, **kwargs):
             self.kwargs = kwargs
-            yield {"Contents": [{"Key": "notes.txt"}, {"Key": "dir/"}]}
-            yield {"Contents": [{"Key": "sub/paper.pdf"}]}
+            yield {
+                "Contents": [{"Key": "notes.txt"}, {"Key": "dir/"}],
+                "IsTruncated": True,
+                "NextContinuationToken": "page-2",
+            }
+            yield {"Contents": [{"Key": "sub/paper.pdf"}], "IsTruncated": False}
 
     class _Client:
         def __init__(self) -> None:
@@ -341,7 +345,7 @@ def _seeded(kb: Path, monkeypatch, identity: str) -> None:
 def test_s3_listing_carries_the_etag_as_the_version(tmp_path):
     class _Paginator:
         def paginate(self, **kwargs):
-            yield {"Contents": [{"Key": "notes.txt", "ETag": '"etag-1"'}]}
+            yield {"Contents": [{"Key": "notes.txt", "ETag": '"etag-1"'}], "IsTruncated": False}
 
     class _Client:
         def get_paginator(self, name):
@@ -572,8 +576,12 @@ def test_s3_stub_boto3_runs_the_sdk_client_path(tmp_path, monkeypatch):
     class _Paginator:
         def paginate(self, **kwargs):
             calls["paginate"] = kwargs
-            yield {"Contents": [{"Key": "docs/notes.txt"}, {"Key": "docs/dir/"}]}
-            yield {"Contents": [{"Key": "docs/sub/paper.pdf"}]}
+            yield {
+                "Contents": [{"Key": "docs/notes.txt"}, {"Key": "docs/dir/"}],
+                "IsTruncated": True,
+                "NextContinuationToken": "page-2",
+            }
+            yield {"Contents": [{"Key": "docs/sub/paper.pdf"}], "IsTruncated": False}
 
     class _Client:
         def get_paginator(self, name: str):
@@ -678,7 +686,7 @@ def test_sync_end_to_end_ingests_through_the_real_add_pipeline(tmp_path, monkeyp
 
     class _Paginator:
         def paginate(self, **kwargs):
-            yield {"Contents": [{"Key": "docs/notes.md"}]}
+            yield {"Contents": [{"Key": "docs/notes.md"}], "IsTruncated": False}
 
     class _Client:
         def get_paginator(self, name: str):

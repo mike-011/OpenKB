@@ -15,6 +15,12 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   Hetzner and others — besides Amazon S3; the region defaults to `auto` with an endpoint
   (R2), and the same field is in `POST /api/v1/connectors` and the Workbench form (#526).
 
+### Fixed
+
+- S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
+  (an HTML page, an empty body, a truncated page without a continuation token) as an empty
+  or short bucket; the binding fails and no synced document is removed (#526).
+
 ## [0.6.0-rc1] — 2026-12-23
 
 Release candidate, tagged on `dev`. ~30 commits since `0.5.1`: the reviewed

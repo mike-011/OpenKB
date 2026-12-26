@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from openkb.api import create_app
 from openkb.cli import cli
-from openkb.connectors.backend import RemoteObject
+from openkb.connectors.backend import ProviderError, RemoteObject
 from openkb.connectors.model import S3Binding, parse_s3_binding, parse_s3_endpoint
 from openkb.connectors.s3 import S3Backend, client_kwargs
 from openkb.connectors.state import fresh_entry, is_stale
@@ -259,7 +259,8 @@ def test_multipart_etag_is_a_usable_change_token(tmp_path):
                 "Contents": [
                     {"Key": "docs/big.pdf", "ETag": '"f77dc0eecdebcd774a2a22cb393ad2ff-2"'},
                     {"Key": "docs/small.md", "ETag": '"bce6bf66aeb76c7040fdd5f4eccb78e6"'},
-                ]
+                ],
+                "IsTruncated": False,
             }
 
     class _Client:
@@ -410,3 +411,161 @@ def test_rest_add_rejects_a_malformed_endpoint_with_400(tmp_path, monkeypatch):
     )
     assert response.status_code == 400
     assert "http:// or https://" in response.json()["detail"]
+
+
+# --- Listing answers that must not delete anything (review of #527) ---------
+
+
+class _PagesClient:
+    """A client whose listing yields ``pages`` as botocore would parse them."""
+
+    def __init__(self, pages):
+        self._pages = pages
+
+    def get_paginator(self, name):
+        pages = self._pages
+
+        class _Paginator:
+            def paginate(self, **kwargs):
+                yield from pages
+
+        return _Paginator()
+
+    def download_file(self, bucket, key, dest):
+        with open(dest, "w", encoding="utf-8") as handle:
+            handle.write("# " + key)
+
+
+# What botocore makes of a 200 answer that is no listing: an HTML maintenance
+# page or an empty body parse to a page with response metadata and no fields.
+_NOT_A_LISTING = {"ResponseMetadata": {"HTTPStatusCode": 200}}
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        pytest.param([_NOT_A_LISTING], id="no-listing-body"),
+        pytest.param(
+            [{"Contents": [{"Key": "docs/a.md"}], "IsTruncated": True}],
+            id="truncated-without-token",
+        ),
+    ],
+)
+def test_an_incomplete_listing_is_an_error_not_a_short_list(pages):
+    binding = parse_s3_binding(name="r2", region="", bucket="acme", endpoint_url=R2_ENDPOINT)
+    backend = S3Backend(binding, "AKIA_TEST", "secret-test", client=_PagesClient(pages))
+    with pytest.raises(ProviderError, match="Nothing was removed"):
+        backend.list_objects()
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param([_NOT_A_LISTING], id="no-listing-body"),
+        pytest.param(
+            [{"Contents": [{"Key": "docs/a.md", "ETag": '"1"'}], "IsTruncated": True}],
+            id="truncated-without-token",
+        ),
+    ],
+)
+def test_sync_keeps_every_document_when_the_listing_is_broken(tmp_path, broken):
+    kb = _kb(tmp_path)
+    upsert_binding(
+        kb,
+        parse_s3_binding(
+            name="r2", region="", bucket="acme", prefix="docs/", endpoint_url=R2_ENDPOINT
+        ),
+    )
+    full = [
+        {
+            "Contents": [
+                {"Key": "docs/a.md", "ETag": '"1"'},
+                {"Key": "docs/b.md", "ETag": '"2"'},
+            ],
+            "IsTruncated": False,
+        }
+    ]
+    pages = {"now": full}
+    removed: list[str] = []
+
+    def backend_for(binding, access, secret):
+        return S3Backend(binding, access, secret, client=_PagesClient(pages["now"]))
+
+    def remove(kb_dir, doc_id):
+        removed.append(doc_id)
+        return "removed"
+
+    def add(path, kb_dir, identity):
+        from openkb.state import HashRegistry
+
+        HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
+            identity, {"doc_name": path.stem, "path": identity, "name": path.name}
+        )
+        return "added"
+
+    first = sync_bindings(kb, add=add, remove=remove, backend_for=backend_for)
+    assert first.reports[0].added == 2
+    pages["now"] = broken
+    second = sync_bindings(kb, add=add, remove=remove, backend_for=backend_for)
+    (report,) = second.reports
+    assert report.ok is False
+    assert report.removed == 0
+    assert removed == []
+    assert "Nothing was removed" in (report.error or "")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://AKIA_TEST:abc/def@s3.noname099.xyz",
+        "https://AKIA_TEST:abc@s3.noname099.xyz",
+        "https://abc/def@s3.noname099.xyz",
+    ],
+)
+def test_no_part_of_a_secret_reaches_the_endpoint_error(endpoint):
+    with pytest.raises(ValueError) as caught:
+        parse_s3_endpoint(endpoint)
+    text = str(caught.value)
+    assert "must not contain credentials" in text
+    for fragment in ("abc", "def", "AKIA_TEST"):
+        assert fragment not in text
+
+
+def test_a_malformed_port_error_does_not_quote_the_input():
+    with pytest.raises(ValueError) as caught:
+        parse_s3_endpoint("https://s3.noname099.xyz:9x9q")
+    assert "malformed" in str(caught.value)
+    assert "9x9q" not in str(caught.value)
+
+
+def test_sync_reports_no_server_path_from_an_unexpected_error(tmp_path):
+    kb = _kb(tmp_path)
+    upsert_binding(
+        kb,
+        parse_s3_binding(
+            name="r2", region="", bucket="acme", prefix="docs/", endpoint_url=R2_ENDPOINT
+        ),
+    )
+    hidden = str(tmp_path / "server-only" / "store.db")
+
+    def add(path, kb_dir, identity):
+        raise OSError(f"cannot open {hidden}")
+
+    def backend_for(binding, access, secret):
+        return S3Backend(
+            binding,
+            access,
+            secret,
+            client=_PagesClient(
+                [{"Contents": [{"Key": "docs/a.md", "ETag": '"1"'}], "IsTruncated": False}]
+            ),
+        )
+
+    outcome = sync_bindings(kb, add=add, backend_for=backend_for)
+    (report,) = outcome.reports
+    assert report.failed == 1
+    assert report.error and "Sync of a.md failed" in report.error
+    assert hidden not in report.error
+    assert str(tmp_path) not in report.error
+    (view,) = binding_views(kb)
+    assert str(tmp_path) not in str(view["error"])
