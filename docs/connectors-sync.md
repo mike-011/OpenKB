@@ -23,7 +23,8 @@ removed` counters.
      and listed as not processed. It gets no registry entry. It is listed at
      every sync, but downloaded again only when its version changes;
    - a failed or *partial* compile is counted `failed` and is retried on the
-     next sync — its version is deliberately not pinned;
+     next sync — it is recorded without a version, so a remote deletion before
+     that still removes its document;
    - objects with unsupported extensions are counted `skipped`.
    - a document that does not fit `context_length` is counted `skipped` and
      listed as not processed, with its size and the limit. Its version is not

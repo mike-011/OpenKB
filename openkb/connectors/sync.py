@@ -260,6 +260,9 @@ def _sync_one(
             skipped += 1
             versions[obj.identity] = obj.version
             continue
+        # Known, but without a version until it succeeds: the next sync tries it
+        # again, and a remote deletion before that still removes its document.
+        versions[obj.identity] = ""
         try:
             with tempfile.TemporaryDirectory(prefix="openkb-src-") as tmp:
                 dest = Path(tmp) / (Path(obj.name).name or "object")
