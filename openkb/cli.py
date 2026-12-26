@@ -1218,6 +1218,8 @@ def _add_single_file_locked_impl(
             if result.source_path is not None:
                 meta["source_path"] = _registry_path(result.source_path, kb_dir)
             if index_result is not None:
+                if index_result.in_cloud:
+                    meta["pageindex"] = "cloud"
                 meta["doc_id"] = index_result.doc_id
             meta.update(registry.kept_original(meta["path"]))
             _apply_outcome_to_meta(meta, compile_outcome)
@@ -1234,6 +1236,17 @@ def _add_single_file_locked_impl(
     def append_ingest_log() -> None:
         append_log(kb_dir / "wiki", "ingest", file_path.name)
 
+    from openkb.indexer import release_cloud_documents, uploaded_documents
+
+    uploaded_before = uploaded_documents(kb_dir)
+
+    def delete_replaced_cloud_document() -> None:
+        release_cloud_documents(kb_dir, uploaded_before)
+
+    def delete_failed_upload() -> None:
+        if index_result is not None and index_result.in_cloud:
+            release_cloud_documents(kb_dir, {index_result.doc_id})
+
     from openkb.add_coordinator import AddMutationPlan, run_add_mutation
 
     plan = AddMutationPlan(
@@ -1245,7 +1258,8 @@ def _add_single_file_locked_impl(
         },
         touched_paths=_snapshot_add_paths(kb_dir, doc_name, changed_raw, final_source),
         body=commit_body,
-        post_commit_hooks=[append_ingest_log],
+        post_commit_hooks=[append_ingest_log, delete_replaced_cloud_document],
+        rollback_hooks=[delete_failed_upload],
         hardlink_dirs={
             kb_dir / "wiki" / "concepts",
             kb_dir / "wiki" / "entities",
@@ -2286,6 +2300,11 @@ def _build_remove_plan(
                 RemoveAction("PAGEINDEX", "delete document (lookup by doc_name; legacy entry)")
             )
 
+    from openkb.indexer import uploaded_documents
+
+    if pageindex_doc_id in uploaded_documents(kb_dir):
+        actions.append(RemoveAction("CLOUD", f"delete {pageindex_doc_id} from PageIndex Cloud"))
+
     # Raw copies are named by doc_name since the collision fix: use the
     # recorded raw_path when present. Only pre-upgrade entries (no
     # raw_path field) fall back to the original filename — a recorded
@@ -2420,10 +2439,14 @@ def _execute_remove_plan(
                 ),
             )
 
+    from openkb.indexer import release_cloud_documents, uploaded_documents
+
+    uploaded_before = uploaded_documents(kb_dir)
     registry.remove_by_hash(plan.file_hash)
     for raw_file in filter(None, [plan.raw_path, *plan.other_raw_files]):
         raw_file.unlink(missing_ok=True)  # of a link only the link, not its target
     append_log(wiki_dir, "remove", name)
+    release_cloud_documents(kb_dir, uploaded_before)
     return RemoveResult(
         status="removed",
         name=name,
@@ -2650,6 +2673,31 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     return True
 
 
+def _cloud_documents_to_delete(kb_dir: Path) -> set[str]:
+    """The cloud documents ``delete-kb`` deletes when the command ends.
+
+    They go only if the knowledge base is gone then: not when the user said no
+    and not when its deletion failed. The key is read now, because the ``.env``
+    of the knowledge base goes with it.
+    """
+    from openkb.indexer import cloud_api_key, release_cloud_documents, uploaded_documents
+
+    try:
+        uploaded = uploaded_documents(kb_dir)
+    except Exception as exc:  # a broken knowledge base can still be deleted
+        click.echo(f"[WARN] Could not read which documents are in PageIndex Cloud: {exc}")
+        return set()
+    if uploaded:
+        api_key = cloud_api_key(kb_dir)
+
+        def delete_them() -> None:
+            if not (kb_dir / ".openkb").exists():
+                release_cloud_documents(kb_dir, uploaded, api_key=api_key)
+
+        click.get_current_context().call_on_close(delete_them)
+    return uploaded
+
+
 @cli.command(name="delete-kb")
 @click.argument("name")
 @click.option(
@@ -2677,6 +2725,8 @@ def delete_kb_cmd(name, yes):
         click.echo(f"No knowledge base named '{name}' found.")
         return
     click.echo(f"About to PERMANENTLY delete knowledge base '{name}':")
+    for doc_id in sorted(_cloud_documents_to_delete(kb_dir)):
+        click.echo(f"  {doc_id} in your PageIndex Cloud account")
     click.echo(f"  {kb_dir}")
     click.echo("This removes its raw documents, wiki, skills, decks and settings.")
     click.echo("Other files in the folder stay. This cannot be undone.")
