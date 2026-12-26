@@ -269,8 +269,8 @@ produce a grounded answer. This requires **instruction-following** and
   models can take 60-730s per request depending on GPU and model size.
 - **Instability:** 12B models may produce different results between runs
   (grounded answer on one run, "could not retrieve" on the next). This is
-  model-level variance, not an adapter issue. Consider fixing
-  temperature/seed if reproducibility is needed.
+  model-level variance, not an adapter issue. If you need reproducibility,
+  set temperature and seed on the model server (a Modelfile `PARAMETER`).
 
 ## Live Test Results
 
