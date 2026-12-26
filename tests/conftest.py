@@ -15,6 +15,18 @@ def _reset_extra_headers():
     set_parallel_tool_calls(None, False)
 
 
+@pytest.fixture(autouse=True)
+def _model_answers(request, monkeypatch):
+    """Tests replace PageIndex and its model; skip the question asked before."""
+    if "real_model_check" not in request.fixturenames:
+        monkeypatch.setattr("openkb.indexer._check_model", lambda *args: None)
+
+
+@pytest.fixture
+def real_model_check():
+    """Ask for this fixture to test the check itself."""
+
+
 @pytest.fixture
 def kb_dir(tmp_path):
     """Create a minimal knowledge base directory structure for testing."""

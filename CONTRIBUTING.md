@@ -72,8 +72,7 @@ Dependabot reads that file from `main`, the default branch: a change to it has n
 Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
 
 - `boto3` and `botocore` have their own group and arrive together.
-- `litellm` is excluded from the Python group and arrives alone. It stays at 1.100.5 until `pageindex` stops calling `litellm.get_api_key` (#460); its red pull request is the reminder.
-- `pageindex`, `openai-agents`, and `fastapi` with `starlette` are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
+- `pageindex`, `openai`, `openai-agents` and `litellm` depend on each other's versions, as do `fastapi` and `starlette`. When Dependabot cannot move one of them alone, they are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
 
 Three kinds of pull request arrive, and they are handled differently.
 
@@ -110,6 +109,12 @@ A published release cannot be edited afterwards — release immutability is enab
 And about the release itself: its notes are not a dump of every commit, but a short coherent description of what changed for the user. The full list is already in the history and in the pull requests.
 
 A hotfix is the single exception to "nothing reaches `main` except through `dev`". When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag — and must be brought back into `dev` as the same change. Otherwise the branches drift apart and the next release drags the already-fixed bug back in.
+
+# Project name
+
+The project is **OpenKB CE by sysadmins**. In documentation, tickets, pull requests and commit messages write **OpenKB CE** (or `OpenKB_CE` where a space does not fit), never plain "OpenKB": plain "OpenKB" is the upstream project of VectifyAI, and mixing the two is exactly the confusion this rule prevents. Plain "OpenKB" stays correct only where the text really means upstream.
+
+The names in the code do not change: the command `openkb`, the Python package `openkb`, the `OPENKB_*` environment variables, the `.openkb/` folder and the repository name `mike-011/OpenKB` stay as they are. Do not rename them to follow this rule. Older text that still says "OpenKB" is corrected when it is touched anyway, not in a sweep of its own. The rule was set in #636.
 
 # Language and pace
 
