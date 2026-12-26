@@ -74,6 +74,7 @@ try:  # package import (tests: `from benchmarks import model_suite`)
         REFUSAL_MARKERS as REFUSAL_MARKERS,  # re-exported: tests and callers read ms.*
     )
     from benchmarks.refusal import fold_answer, has_refusal, refuses
+    from benchmarks.retention import model_pages
     from benchmarks.scrub import (
         PLACEHOLDER_HOST as PLACEHOLDER_HOST,
     )
@@ -89,6 +90,7 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
         REFUSAL_MARKERS as REFUSAL_MARKERS,
     )
     from refusal import fold_answer, has_refusal, refuses  # type: ignore[no-redef]
+    from retention import model_pages  # type: ignore[no-redef]
     from scrub import (  # type: ignore[no-redef]
         PLACEHOLDER_HOST as PLACEHOLDER_HOST,
     )
@@ -1028,12 +1030,9 @@ def _run_pipeline_once(
         add_ok = add_succeeded(add_code, add_out, expected=len(FIXTURES))
 
         # Context recall (fact retention): every control fact must survive wiki
-        # generation and live on a real page (not just the index).
-        wiki_texts: list[tuple[str, str]] = []
-        for path in sorted(kb.rglob("*.md")):
-            if "raw" in path.parts or path.name == "index.md":
-                continue
-            wiki_texts.append((str(path.relative_to(kb)), path.read_text()))
+        # generation and live on a page the model wrote. The copy of the input in
+        # wiki/sources/ does not count (#773).
+        wiki_texts = model_pages(kb)
         recall_rows: list[dict[str, Any]] = []
         for fact in FACTS:
             hits = [name for name, text in wiki_texts if fact_in_text(text, fact["needles"])]
@@ -1397,7 +1396,8 @@ def render_report(results: dict[str, Any]) -> str:
             f"**Retention: {recall['score']}/{recall['total']} facts stable "
             f"(all {recall['repeat']} runs) · "
             f"runs {recall['runs_passed']}/{recall['runs_total']}** "
-            "— control facts surviving wiki generation (must live on a page, not just the index)",
+            "— control facts surviving wiki generation (must live on a page the model wrote: "
+            "summaries, concepts, entities)",
             _ctx_scope_line(recall, results["ctx"]),
             _sampling_scope_line(recall, results),
             "",

@@ -50,7 +50,12 @@ no LLM judge (privacy by design).
    when the answer refuses.
 3. **context-recall** — fact retention ("no information lost" in wiki
    generation): each of the 10 control facts must survive `add` and live on
-   a real wiki page (not just the index). Shares the pipeline's KB build.
+   a page that the model wrote: in `wiki/summaries/`, `wiki/concepts/` or
+   `wiki/entities/`. `wiki/sources/` (a copy of the input), `wiki/log.md`,
+   `wiki/index.md` and all other folders do not count. Runs made before #773
+   counted `sources/` and `log.md` too; `python benchmarks/retention.py
+   docs/local-llm` counts stored runs again by the present rule, without a
+   model. Shares the pipeline's KB build.
 4. **canary** — hallucination canaries (#79): fictional entities from the
    approved name pools (mixed footballer / Harry-Potter names — «Serhio
    Ramosh», «Germiona Makgonagall») with control facts that CONTRADICT
@@ -246,6 +251,11 @@ canaries are never excused. Excused items are listed in the report and in
 
 So a before/after pair across a judge fix can be `comparable`, and a model
 that starts fabricating under an unchanged judge cannot.
+
+The tool reads the verdicts as they are stored. In a run made before #773 a
+control fact can be stored as retained only because of the copy of the input,
+so against a newer run it can show up as lost. Count the older run again with
+`benchmarks/retention.py` before you blame the model.
 
 Missing data is never "no change". The report has a **Coverage** section and
 `diff.json` carries `coverage`, `missing_items`, `missing_groups`, `added_items`

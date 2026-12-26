@@ -62,6 +62,9 @@
 
 **Retention: 9/10** — control facts surviving wiki generation (must live on a page, not just the index)
 
+> Recounted: 8/10 (#773, 2026-12-26). The number above and the ✅ marks below also count
+> `wiki/sources/`, a copy of the input. By the present rule these facts are on no page the model wrote: pl-konserwacja-sat-0300.
+
 | Fact | Source | Retained | Found in |
 |---|---|---|---|
 | ip-monitor | server-setup.md | ❌ |  |

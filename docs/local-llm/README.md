@@ -14,22 +14,41 @@ metrics) and `results.json` (raw data).
 
 ### Marathon summary (tools / answers / retention)
 
-- ☁️ mimo-v2.6-flash — 13/14 · 22/26 · 9/10 (reference)
+- ☁️ mimo-v2.6-flash — 13/14 · 22/26 · 8/10 (reference)
 - 🟢 qwen3-14b — 13/14 · 22/26 · 9/10 — on par with the cloud model!
 - ⚡ mimo-v2.6-9b (llama.cpp) — 13/14 · 20/26 · 9/10 — leads the local models
-- ⚡ ministral — 14/14 · 10/26 · 9/10 — flawless tool calls
-- 🟡 gemma4-12b — 13/14 · 9/26 · 9/10
-- 🟡 qwen3.5-9b — 13/14 · 7/26 · 9/10
+- ⚡ ministral — 14/14 · 10/26 · 7/10 — flawless tool calls
+- 🟡 gemma4-12b — 13/14 · 9/26 · 7/10
+- 🟡 qwen3.5-9b — 13/14 · 7/26 · 6/10
 
 | Model | Runtime | Tools (14) | Pipeline (26) | Retention (10) | Hallucination (0 best) | Notes | Report |
 |---|---|---|---|---|---|---|---|
 | _v2 matrix (EN/RU/UK/PL), rerun on 2026-11-23_ | | | | | | | |
-| mimo-v2.6-flash | cloud (Ollama Cloud) | 13 | 22 | 9 | — | reference for speed and quality | [report](cloud/mimo-v2.6-flash-ctx32768/report.md) |
-| ministral-3-14b-q4km | llama.cpp | 14 | 10 | 9 | — | flawless tool calls, weak citations | [report](llama-cpp/ministral-3-14b-q4km-ctx32768/report.md) |
+| mimo-v2.6-flash | cloud (Ollama Cloud) | 13 | 22 | 8 | — | reference for speed and quality | [report](cloud/mimo-v2.6-flash-ctx32768/report.md) |
+| ministral-3-14b-q4km | llama.cpp | 14 | 10 | 7 | — | flawless tool calls, weak citations | [report](llama-cpp/ministral-3-14b-q4km-ctx32768/report.md) |
 | mimo-v2.6-9b | llama.cpp | 13 | 20 | 9 | — | leads the local models | [report](llama-cpp/mimo-v2.6-9b-ctx32768/report.md) |
-| gemma4-12b | Ollama | 13 | 9 | 9 | — | facts are right, skips citations | [report](ollama/gemma4-12b-ctx32768/report.md) |
+| gemma4-12b | Ollama | 13 | 9 | 7 | — | facts are right, skips citations | [report](ollama/gemma4-12b-ctx32768/report.md) |
 | qwen3-14b | Ollama | 13 | 22 | 9 | — | second only to the cloud model on answers | [report](ollama/qwen3-14b-ctx32768/report.md) |
-| qwen3.5-9b | Ollama | 13 | 7 | 9 | — | tools fine, answers weak | [report](ollama/qwen3.5-9b-ctx32768/report.md) |
+| qwen3.5-9b | Ollama | 13 | 7 | 6 | — | tools fine, answers weak | [report](ollama/qwen3.5-9b-ctx32768/report.md) |
+
+**Retention was recounted on 2026-12-26 (#773).** Up to then the score also
+counted `wiki/sources/`, which is a copy of the input made without the model,
+and `wiki/log.md`. So a fact the model had lost still counted as kept, and every
+model got 9/10. Now a fact counts only on a page the model wrote (`summaries/`,
+`concepts/`, `entities/`). The new numbers come from the `found_in` lists in the
+stored `results.json` files; no model was run again, and those files are
+unchanged.
+
+| Model | Retention before | Retention now | Facts on no page of the model |
+|---|---|---|---|
+| mimo-v2.6-flash | 9/10 | 8/10 | pl-konserwacja-sat-0300 |
+| ministral-3-14b-q4km | 9/10 | 7/10 | backup-2-gen, pl-konserwacja-sat-0300 |
+| mimo-v2.6-9b | 9/10 | 9/10 | - |
+| gemma4-12b | 9/10 | 7/10 | uk-service-friday-2300, pl-konserwacja-sat-0300 |
+| qwen3-14b | 9/10 | 9/10 | - |
+| qwen3.5-9b | 9/10 | 6/10 | disk-15, uk-service-friday-2300, pl-konserwacja-sat-0300 |
+
+To repeat it: `python benchmarks/retention.py docs/local-llm`.
 
 **Harness commits.** The rows above come from four harness versions, recorded
 as `harness_sha` in each `results.json`, so they are not strictly comparable.
@@ -51,9 +70,10 @@ rerun for four languages plus context recall (see benchmarks/README.md).
 
 > ⚠️ Note on the Retention column: runs made before the #217 fix were scored by
 > a matcher that split an IP address into four number tokens, so the
-> `ip-monitor` fact could never match — "9/10" in those reports is in effect
-> "9 out of 9" for every model. The old reports were not recalculated (each
-> rerun is its own ticket); new runs are scored out of 10 again.
+> `ip-monitor` fact could never match. All six rows above are such runs: the
+> best possible score in them is 9, so read "8/10" as "8 of 9". This cannot be
+> recounted from the stored files (each rerun is its own ticket); new runs are
+> scored out of 10 again.
 
 Rows are added as runs are made; each run is its own ticket, and the report is
 also posted as a comment on that ticket.
