@@ -35,23 +35,25 @@ def split_pages(code: str, definitions: list[Definition]) -> list[tuple[int, str
     """
     lines = re.findall(r"[^\n]*\n|[^\n]+", code)
     starts = {d.start for d in definitions}
-    units: list[tuple[int, str]] = []
+    units: list[tuple[int, list[str]]] = []  # joined once: a unit can be the whole file
     for number, line in enumerate(lines, start=1):
         if number in starts or not units:
-            units.append((number, line))
+            units.append((number, [line]))
         else:
-            units[-1] = (units[-1][0], units[-1][1] + line)
+            units[-1][1].append(line)
     pages: list[tuple[int, str]] = []
-    for first, unit in units:
+    for first, parts in units:
+        unit = "".join(parts)
         if pages and len(pages[-1][1]) + len(unit) <= PAGE_CHARS:
             pages[-1] = (pages[-1][0], pages[-1][1] + unit)
             continue
-        while len(unit) > PAGE_CHARS:
-            cut = unit.rfind("\n", 0, PAGE_CHARS) + 1 or PAGE_CHARS
-            pages.append((first, unit[:cut]))
-            first += unit.count("\n", 0, cut)
-            unit = unit[cut:]
-        pages.append((first, unit))
+        done = 0  # the rest is not copied for every page
+        while len(unit) - done > PAGE_CHARS:
+            cut = unit.rfind("\n", done, done + PAGE_CHARS) + 1 or done + PAGE_CHARS
+            pages.append((first, unit[done:cut]))
+            first += unit.count("\n", done, cut)
+            done = cut
+        pages.append((first, unit[done:]))
     return pages
 
 
