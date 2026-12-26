@@ -18,10 +18,12 @@ Keeping them at the package root avoids both circular imports and the
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 __all__ = [
+    "path_inside",
     "skills_root",
     "skill_dir",
     "skill_workspace_dir",
@@ -31,6 +33,20 @@ __all__ = [
 ]
 
 
+def path_inside(root: Path, name: str) -> Path:
+    """``root / name``; ``ValueError`` if this is not a place inside ``root``.
+
+    The second line of defence behind the check of the name. It compares texts
+    and follows no links. Like ``chat_session._session_file`` it is spelled with
+    an anchored prefix, the form that the code scanner of the CI understands.
+    """
+    base = os.path.join(os.path.normpath(root), "")
+    full = os.path.normpath(root / name)
+    if not full.startswith(base):
+        raise ValueError(f"Not a path inside {root.name}/: {name!r}")
+    return root / full[len(base) :]
+
+
 def skills_root(kb_dir: Path) -> Path:
     """``<kb>/output/skills`` — the directory holding every compiled skill."""
     return kb_dir / "output" / "skills"
@@ -38,12 +54,12 @@ def skills_root(kb_dir: Path) -> Path:
 
 def skill_dir(kb_dir: Path, skill_name: str) -> Path:
     """``<kb>/output/skills/<name>`` — one compiled skill's home."""
-    return skills_root(kb_dir) / skill_name
+    return path_inside(skills_root(kb_dir), skill_name)
 
 
 def skill_workspace_dir(kb_dir: Path, skill_name: str) -> Path:
     """``<kb>/output/skills/<name>-workspace`` — iteration history for a skill."""
-    return skills_root(kb_dir) / f"{skill_name}-workspace"
+    return path_inside(skills_root(kb_dir), f"{skill_name}-workspace")
 
 
 _DESC_RE = re.compile(r"^description:\s*(.*?)\s*$", re.MULTILINE)

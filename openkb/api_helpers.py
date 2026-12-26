@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import time
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -17,12 +18,14 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
-from openkb.agent.chat_session import ChatSession, load_session
+from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
     build_query_agent,
     build_run_config_from_bundle,
     iter_agent_response_events,
 )
+from openkb.api_detached import detached_stream
+from openkb.api_errors import error_text, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -34,9 +37,19 @@ from openkb.api_models import (
     SkillRequest,
 )
 from openkb.api_security import SpaStaticFiles, configured_cors_origins
+from openkb.api_uploads import (
+    discard_upload,
+    raw_candidates,
+    refuse_if_nothing_supported,
+    replace_document,
+    reserve_replacement,
+    reserve_unsupported,
+    settle_upload,
+)
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
+    _is_registered_raw_artifact,
     initialize_kb,
     iter_recompile,
     run_remove_for_api,
@@ -182,21 +195,12 @@ def _safe_upload_name(filename: str | None) -> str:
 
 
 def _unique_raw_path(raw_dir: Path, filename: str) -> Path:
-    candidate = raw_dir / filename
-    if not candidate.exists():
-        return candidate
-
-    stem = candidate.stem
-    suffix = candidate.suffix
-    counter = 1
-    while True:
-        candidate = raw_dir / f"{stem}-{counter}{suffix}"
-        if not candidate.exists():
-            return candidate
-        counter += 1
+    return next(path for path in raw_candidates(raw_dir, filename) if not path.exists())
 
 
-def _reserve_upload_path(raw_dir: Path, upload: UploadFile) -> tuple[Path, str]:
+def _reserve_upload_path(
+    raw_dir: Path, upload: UploadFile, *, replace: bool = False
+) -> tuple[Path, str]:
     """Validate an upload's name/type and reserve a unique raw path for it.
 
     Synchronous and fast: allocates via :func:`_unique_raw_path` and creates an
@@ -205,15 +209,10 @@ def _reserve_upload_path(raw_dir: Path, upload: UploadFile) -> tuple[Path, str]:
     (potentially slow) body transfer in :func:`_write_upload`.
     """
     original_name = _safe_upload_name(upload.filename)
-    suffix = Path(original_name).suffix.lower()
-    if suffix not in SUPPORTED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Unsupported file type: {suffix}. "
-                f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
-            ),
-        )
+    if Path(original_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return reserve_unsupported(raw_dir.parent, original_name), original_name
+    if replace and (new_version := reserve_replacement(raw_dir.parent, original_name)):
+        return new_version, original_name
     saved_path = _unique_raw_path(raw_dir, original_name)
     saved_path.touch()
     return saved_path, original_name
@@ -253,10 +252,7 @@ async def _write_upload(
         saved_path.unlink(missing_ok=True)
         if isinstance(exc, HTTPException):
             raise
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Upload save failed: {exc}",
-        ) from exc
+        raise server_error("Upload save", exc) from exc
     finally:
         await upload.close()
     return file_bytes
@@ -280,8 +276,13 @@ def _model_payload(model: BaseModel) -> dict[str, Any]:
 def _reserve_add_uploads(
     kb_dir: Path,
     files: list[UploadFile],
+    on_conflict: str = "keep_both",
 ) -> list[tuple[Path, str]]:
     """Reserve a unique raw path (with a placeholder) for each upload.
+
+    With ``on_conflict="replace"`` a file named like a document becomes its new
+    version. Only the first one of each name: two files of one request must not
+    replace each other.
 
     Fast and synchronous so the caller can hold the per-KB mutation lock for
     this step alone: that makes :func:`_unique_raw_path`'s ``exists()`` check
@@ -293,17 +294,21 @@ def _reserve_add_uploads(
     reserved: list[tuple[Path, str]] = []
     try:
         for upload in files:
-            reserved.append(_reserve_upload_path(raw_dir, upload))
+            names = {name for _, name in reserved}
+            replace = on_conflict == "replace" and _safe_upload_name(upload.filename) not in names
+            reserved.append(_reserve_upload_path(raw_dir, upload, replace=replace))
     except Exception:
         for saved_path, _ in reserved:
-            saved_path.unlink(missing_ok=True)
+            discard_upload(saved_path, kb_dir)
         raise
+    refuse_if_nothing_supported(reserved, kb_dir)
     return reserved
 
 
 async def _write_add_uploads(
     reserved: list[tuple[Path, str]],
     files: list[UploadFile],
+    kb_dir: Path,
 ) -> list[tuple[Path, str]]:
     """Stream each upload's body into its reserved path, outside the lock.
 
@@ -317,7 +322,7 @@ async def _write_add_uploads(
             request_bytes += await _write_upload(saved_path, upload, request_bytes)
     except Exception:
         for saved_path, _ in reserved:
-            saved_path.unlink(missing_ok=True)
+            discard_upload(saved_path, kb_dir)
         raise
     return reserved
 
@@ -335,6 +340,7 @@ async def _run_add_uploads(
     return _summarize_add_results(kb, results)
 
 
+@detached_stream
 async def _stream_add_uploads(
     kb: str,
     kb_dir: Path,
@@ -351,11 +357,11 @@ async def _stream_add_uploads(
         for saved_path, original_name in saved_uploads:
             yield _sse(
                 "uploaded",
-                {"original_name": original_name, "saved_path": str(saved_path)},
+                {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
             yield _sse(
                 "file_start",
-                {"original_name": original_name, "saved_path": str(saved_path)},
+                {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
             item = await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle)
             results.append(item)
@@ -365,19 +371,28 @@ async def _stream_add_uploads(
     except HTTPException as exc:
         yield _sse("error", {"message": exc.detail})
     except Exception as exc:
-        yield _sse("error", {"message": f"Add failed: {exc}"})
+        yield _sse("error", {"message": error_text("Add", exc)})
     yield _sse("done", {})
 
 
 async def _add_saved_file(
     kb_dir: Path, saved_path: Path, original_name: str, *, bundle=None
 ) -> AddFileItem:
-    result = await run_in_threadpool(_add_for_api, saved_path, kb_dir, bundle=bundle)
+    result = await run_in_threadpool(replace_document, saved_path, kb_dir, bundle=bundle)
+    if result is None:
+        saved_path = await run_in_threadpool(settle_upload, saved_path, original_name, kb_dir)
+        result = await run_in_threadpool(_add_for_api, saved_path, kb_dir, bundle=bundle)
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
     if item.status == "skipped":
-        saved_path.unlink(missing_ok=True)
-        item.saved_path = None
+        # A running watch may have added this very file first (#574): then it is
+        # the original of the document, not a spare copy.
+        if _is_registered_raw_artifact(saved_path, kb_dir):
+            item.saved_path = str(saved_path)
+        else:
+            saved_path.unlink(missing_ok=True)
+            item.saved_path = None
+    item.saved_path = relative_path(item.saved_path, kb_dir)
     return item
 
 
@@ -439,7 +454,7 @@ async def _stream_query(
                     "final",
                     {
                         "answer": final_answer,
-                        "saved_path": str(saved_path) if saved_path else None,
+                        "saved_path": relative_path(saved_path, kb_dir),
                     },
                 )
             else:
@@ -447,7 +462,7 @@ async def _stream_query(
                     break
                 yield _sse(event["event"], data)
     except Exception as exc:
-        yield _sse("error", {"message": f"Query failed: {exc}"})
+        yield _sse("error", {"message": error_text("Query", exc)})
     yield _sse("done", {})
 
 
@@ -464,15 +479,20 @@ async def _stream_chat(
     config = resolve_effective_config(kb_dir)[0]
     try:
         append_log(kb_dir / "wiki", "query", request.message)
-        agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
-        async for event in iter_chat_turn_events(
-            agent, session, request.message, run_config=run_config, config=config
-        ):
-            if await fastapi_request.is_disconnected():
-                break
-            yield _sse(event["event"], event["data"])
+
+        def turn() -> AsyncIterator[dict[str, Any]]:
+            agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
+            return iter_chat_turn_events(
+                agent, session, request.message, run_config=run_config, config=config
+            )
+
+        async with aclosing(keep_unfinished_turn(turn, session, request.message)) as events:
+            async for event in events:
+                if await fastapi_request.is_disconnected():
+                    break
+                yield _sse(event["event"], event["data"])
     except Exception as exc:
-        yield _sse("error", {"message": f"Chat failed: {exc}"})
+        yield _sse("error", {"message": error_text("Chat", exc)})
     yield _sse("done", {})
 
 
@@ -523,7 +543,7 @@ async def _stream_remove(
                 yield _sse("progress", {"stage": "wiki_cleanup"})
                 yield _sse("final", {"status": status_value, **result})
     except Exception as exc:
-        yield _sse("error", {"message": f"Remove failed: {exc}"})
+        yield _sse("error", {"message": error_text("Remove", exc)})
     yield _sse("done", {})
 
 
@@ -580,7 +600,7 @@ async def _stream_recompile(
                 elif name == "final":
                     yield _sse("final", {k: v for k, v in event.items() if k != "event"})
         except Exception as exc:
-            yield _sse("error", {"message": f"Recompile failed: {exc}"})
+            yield _sse("error", {"message": error_text("Recompile", exc)})
     yield _sse("done", {})
 
 
@@ -599,6 +619,7 @@ async def _iter_deck(
     """
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
+    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "deck"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -613,18 +634,22 @@ async def _iter_deck(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
+    except OutputConflictError as exc:
+        yield {"event": "error", "code": 409, "message": str(exc)}
+        return
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": f"Deck generation failed: {exc}"}
+        yield {"event": "error", "code": 500, "message": error_text("Deck generation", exc)}
         return
     yield {
         "event": "final",
         "name": request.name,
         "status": "done",
-        "path": str(gen.output_dir),
+        "path": relative_path(gen.output_dir, kb_dir),
     }
 
 
@@ -661,6 +686,7 @@ async def _iter_skill(
     """Raw event generator for skill generation — same shape as ``_iter_deck``."""
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
+    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "skill"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -675,18 +701,22 @@ async def _iter_skill(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
+    except OutputConflictError as exc:
+        yield {"event": "error", "code": 409, "message": str(exc)}
+        return
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": f"Skill generation failed: {exc}"}
+        yield {"event": "error", "code": 500, "message": error_text("Skill generation", exc)}
         return
     yield {
         "event": "final",
         "name": request.name,
         "status": "done",
-        "path": str(gen.output_dir),
+        "path": relative_path(gen.output_dir, kb_dir),
     }
 
 
@@ -764,5 +794,5 @@ async def _stream_watch_events(
                 return
             await asyncio.sleep(0.5)
     except Exception as exc:
-        yield _sse("error", {"message": f"Watch events stream failed: {exc}"})
+        yield _sse("error", {"message": error_text("Watch events stream", exc)})
     yield _sse("done", {})

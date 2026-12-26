@@ -111,6 +111,12 @@ And about the release itself: its notes are not a dump of every commit, but a sh
 
 A hotfix is the single exception to "nothing reaches `main` except through `dev`". When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag — and must be brought back into `dev` as the same change. Otherwise the branches drift apart and the next release drags the already-fixed bug back in.
 
+# Project name
+
+The project is **OpenKB CE by sysadmins**. In documentation, tickets, pull requests and commit messages write **OpenKB CE** (or `OpenKB_CE` where a space does not fit), never plain "OpenKB": plain "OpenKB" is the upstream project of VectifyAI, and mixing the two is exactly the confusion this rule prevents. Plain "OpenKB" stays correct only where the text really means upstream.
+
+The names in the code do not change: the command `openkb`, the Python package `openkb`, the `OPENKB_*` environment variables, the `.openkb/` folder and the repository name `mike-011/OpenKB` stay as they are. Do not rename them to follow this rule. Older text that still says "OpenKB" is corrected when it is touched anyway, not in a sweep of its own. The rule was set in #636.
+
 # Language and pace
 
 Everything in this repository is in English: tickets, pull requests, commits, documentation. That way any contributor and any agent can read it, whatever their native language.
