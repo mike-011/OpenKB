@@ -155,10 +155,12 @@ function ToolStep({ source, done, onOpen }: { source: Source; done: boolean; onO
 }
 
 function AssistantMessage({
+  kb,
   turn,
   onOpen,
   onOpenArtifact,
 }: {
+  kb: string
   turn: ChatTurnState
   onOpen: (s: Source) => void
   onOpenArtifact: (a: Artifact) => void
@@ -189,6 +191,7 @@ function AssistantMessage({
               step.text.trim() ? (
                 <div key={`step-${i}`} className="text-[14px]">
                   <MarkdownView
+                    kb={kb}
                     source={step.text}
                     onWikiLink={(target) => onOpen({ kind: "page", label: target, path: target })}
                   />
@@ -708,6 +711,7 @@ export default function ChatSession() {
             ) : (
               <AssistantMessage
                 key={m.id}
+                kb={kb}
                 turn={m.turn}
                 onOpen={openSource}
                 onOpenArtifact={setPanelArtifact}
@@ -762,7 +766,7 @@ export default function ChatSession() {
                 {t("common:pageLoadError", { error: panel.error })}
               </div>
             )}
-            {panel.content !== null && <MarkdownView source={panel.content} />}
+            {panel.content !== null && <MarkdownView kb={kb} source={panel.content} path={panel.path} />}
           </div>
         </SheetContent>
       </Sheet>

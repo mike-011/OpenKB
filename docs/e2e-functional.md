@@ -77,7 +77,8 @@ parentheses against `frontend/e2e/`:
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
-- **document source** (`POST /api/v1/document/source`) — never requested.
+- **document source** (`POST /api/v1/document/source`) — not in this suite;
+  `frontend/e2e/pictures.spec.ts` opens the reader to check its pictures.
 - **watch stop** (`POST /api/v1/watch/stop`) — the Stop button is only counted.
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
   `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
