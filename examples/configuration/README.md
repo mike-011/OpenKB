@@ -74,6 +74,10 @@ model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
 language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
+# Optional: one OpenAI-compatible LLM gateway in front of every model of this
+# knowledge base. See "Behind a unified LLM gateway" in examples/configuration/README.md.
+# api_base: https://gateway.example.com/v1
+
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and
 # concept/entity compilation — they never overlap, so one setting covers
 # both). Lower it if you hit provider rate limits or "too many open files" on
@@ -164,6 +168,7 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
 | `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. See [`pageindex-cloud/`](../pageindex-cloud/). |
+| `api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |
 | `entity_types` | 7 defaults | Custom vocabulary for entity pages. `other` is always kept. |
@@ -320,6 +325,40 @@ zero-data-retention / regulated content. Only `openrouter/*` models read these
 headers; other providers ignore them.
 
 ---
+
+## Behind a unified LLM gateway
+
+Some deployments send every LLM call through one OpenAI-compatible gateway,
+which owns routing, failover and the provider keys, with local and cloud
+models behind it. OpenKB then needs one base URL, one key and the gateway's
+model names.
+
+`.openkb/config.yaml`:
+
+```yaml
+model: openai/local/qwen3-8b     # openai/<name the gateway routes on>
+api_base: https://gateway.example.com/v1
+```
+
+`.env` (in the knowledge base, or `~/.config/openkb/.env`):
+
+```bash
+LLM_API_KEY=your-gateway-key
+```
+
+- Always write the model as `openai/<gateway name>`. `openai/` selects the
+  protocol and is removed; the rest reaches the gateway unchanged, even when it
+  looks like a provider (`openai/ollama/llama3` sends `ollama/llama3`).
+- To move to a cloud backend, change only the name, for example
+  `model: openai/cloud/claude-sonnet`.
+- `api_base` applies to this knowledge base only and wins over
+  `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
+  This includes a base saved through the REST or Workbench settings.
+- `api_base` must be an `http://` or `https://` URL; anything else is an error.
+  The host is logged once per run, with a warning if a base from the
+  environment or the saved settings is being ignored.
+- Your key is sent to whatever `api_base` names. Read `config.yaml` before
+  using a knowledge base that someone else gave you.
 
 ## 3. API keys & providers
 

@@ -2,6 +2,10 @@ model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
 language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
+# Optional: one OpenAI-compatible LLM gateway in front of every model of this
+# knowledge base. See "Behind a unified LLM gateway" in examples/configuration/README.md.
+# api_base: https://gateway.example.com/v1
+
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and
 # concept/entity compilation — they never overlap, so one setting covers
 # both). Lower it if you hit provider rate limits or "too many open files" on

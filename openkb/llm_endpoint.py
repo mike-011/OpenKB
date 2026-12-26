@@ -36,9 +36,15 @@ functions) to keep this module import-cycle free and monkeypatchable in tests.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
+
+import click
+
+logger = logging.getLogger(__name__)
 
 Precedence = Literal["process", "kb"]
 PROCESS_FIRST: Precedence = "process"  # CLI: shell > <kb>/.env > global .env
@@ -92,6 +98,73 @@ def resolve_env_value(
     return kb_values.get(key) or os.environ.get(key) or global_values.get(key) or None
 
 
+class GatewayConfigError(click.ClickException):
+    """``api_base`` in a KB's config cannot be used as written."""
+
+
+_announced: set[tuple[Path, str]] = set()
+
+
+def configured_api_base(kb_dir: Path | None) -> str | None:
+    """The upstream the KB's own ``config.yaml`` names in ``api_base`` (#423).
+
+    It declares an OpenAI-compatible gateway in front of every model of that
+    KB, so it wins over the environment and over the per-provider variables.
+    A value that cannot work raises :class:`GatewayConfigError`: falling back
+    would send the gateway's key to the default provider. The host is logged
+    once per process, because the key goes there.
+    """
+    if kb_dir is None:
+        return None
+    from openkb.config import resolve_effective_config
+
+    config = resolve_effective_config(kb_dir)[0]
+    value = config.get("api_base")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    host = _upstream_host(value.strip()) if isinstance(value, str) else None
+    if host is None:
+        raise GatewayConfigError(
+            f"api_base in {kb_dir / '.openkb' / 'config.yaml'} must be an http:// or https:// URL."
+        )
+    _check_model_name(str(config.get("model") or ""))
+    base = value.strip()
+    if (kb_dir, base) not in _announced:
+        _announced.add((kb_dir, base))
+        # Host only: the URL may carry credentials.
+        logger.warning("LLM requests of %s go to %s (api_base in config.yaml).", kb_dir, host)
+        for name in (_GENERIC_VAR, _OLLAMA_VAR):
+            other = resolve_env_value(name, kb_dir)
+            if other and other != base:
+                logger.warning("%s is ignored: api_base in config.yaml takes its place.", name)
+    return base
+
+
+def _upstream_host(value: str) -> str | None:
+    """``host[:port]`` of an http(s) URL, or ``None`` when *value* is not one."""
+    try:
+        url = urlsplit(value)
+        host, port = url.hostname, url.port
+    except ValueError:  # an unclosed IPv6 bracket, a port that is no number
+        return None
+    if url.scheme not in ("http", "https") or not host:
+        return None
+    return host if port is None else f"{host}:{port}"
+
+
+def _check_model_name(model: str) -> None:
+    """Explain a bare gateway name before LiteLLM fails on it obscurely."""
+    prefix, slash, _ = model.removeprefix("litellm/").partition("/")
+    if not slash:
+        return
+    import litellm
+
+    if prefix not in {str(getattr(p, "value", p)) for p in litellm.provider_list}:
+        raise GatewayConfigError(
+            f"Model '{model}' names no provider. Behind api_base write it as 'openai/{model}'."
+        )
+
+
 def resolve_llm_endpoint(
     kb_dir: Path | None = None,
     *,
@@ -99,6 +172,9 @@ def resolve_llm_endpoint(
     precedence: Precedence = KB_FIRST,
 ) -> str | None:
     """Resolve the LLM endpoint (``api_base``) without touching global state.
+
+    A KB with ``api_base`` in its config uses exactly that (see
+    :func:`configured_api_base`). Otherwise:
 
     ``model`` defaults to the KB's effective model. For an Ollama model
     ``OLLAMA_API_BASE`` wins over ``OPENAI_API_BASE``; for every other model
@@ -116,6 +192,10 @@ def resolve_llm_endpoint(
     from openkb.agent.ollama_adapter import is_ollama_backend
     from openkb.config import resolve_effective_config
     from openkb.local_server import detect_local_api_base_if_allowed
+
+    configured = configured_api_base(kb_dir)
+    if configured:
+        return configured
 
     if model is None and kb_dir is not None:
         model = str(resolve_effective_config(kb_dir)[0].get("model") or "")
