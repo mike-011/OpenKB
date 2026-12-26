@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import itertools
 import logging
 import re
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pymupdf
@@ -40,56 +42,37 @@ def md_image_ref(alt: str, doc_name: str, filename: str) -> str:
     return f"![{alt}](images/{doc_name}/{filename})"
 
 
-def extract_pdf_images(pdf_path: Path, doc_name: str, images_dir: Path) -> dict[int, list[str]]:
-    """Extract images from a PDF using pymupdf's dict-mode block iteration.
+def _read_pdf(pdf_path: Path, images_dir: Path) -> Iterator[Iterator[tuple[str, str]]]:
+    """Yield the pages of a PDF, each as ``("text", text)`` and ``("image", filename)``.
 
-    Uses ``page.get_text("dict")`` to find image blocks (type 1) in reading
-    order. Each image block is rendered via :class:`pymupdf.Pixmap` and saved
-    as PNG. This captures both embedded bitmaps *and* vector-rendered figures
-    that ``get_images()`` would miss.
-
-    Returns a mapping of page_number (1-based) → list of image paths. Paths
-    are wiki-root-relative (``sources/images/...``) — internal metadata for
-    tools that resolve against the wiki root, not note-rendered markdown.
+    The parts come in reading order. Pictures are saved to *images_dir* as PNG;
+    icons and pictures that cannot be read are left out.
     """
     images_dir.mkdir(parents=True, exist_ok=True)
-    page_images: dict[int, list[str]] = {}
-    img_counter = 0
+    saved = itertools.count(1)
 
-    with pymupdf.open(str(pdf_path)) as doc:
-        for page_idx in range(len(doc)):
-            page = doc[page_idx]
-            page_num = page_idx + 1
-
-            for block in page.get_text("dict")["blocks"]:
-                if block["type"] != 1:  # not an image block
+    def parts(page: pymupdf.Page, page_num: int) -> Iterator[tuple[str, str]]:
+        for block in page.get_text("dict", flags=_TEXT_FLAGS)["blocks"]:
+            if block["type"] == 0:
+                lines = ("".join(s["text"] for s in line["spans"]) for line in block["lines"])
+                yield "text", "\n".join(lines)
+            elif block["type"] == 1 and block.get("image"):
+                if min(block.get("width", 0), block.get("height", 0)) < _MIN_IMAGE_DIM:
                     continue
-
-                width = block.get("width", 0)
-                height = block.get("height", 0)
-                if width < _MIN_IMAGE_DIM or height < _MIN_IMAGE_DIM:
-                    continue
-
-                image_bytes = block.get("image")
-                if not image_bytes:
-                    continue
-
                 try:
-                    pix = pymupdf.Pixmap(image_bytes)
+                    pix = pymupdf.Pixmap(block["image"])
                     if pix.n > 4:
                         pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                    img_counter += 1
-                    filename = f"p{page_num}_img{img_counter}.png"
-                    save_path = images_dir / filename
-                    pix.save(str(save_path))
-                    pix = None
+                    filename = f"p{page_num}_img{next(saved)}.png"
+                    (images_dir / filename).write_bytes(pix.tobytes("png"))
                 except Exception:
                     logger.warning("Failed to save image block on page %d", page_num)
                     continue
+                yield "image", filename
 
-                rel_path = f"sources/images/{doc_name}/{filename}"
-                page_images.setdefault(page_num, []).append(rel_path)
-    return page_images
+    with pymupdf.open(str(pdf_path)) as doc:
+        for page_num, page in enumerate(doc, 1):
+            yield parts(page, page_num)
 
 
 def convert_pdf_to_pages(pdf_path: Path, doc_name: str, images_dir: Path) -> list[dict]:
@@ -101,105 +84,34 @@ def convert_pdf_to_pages(pdf_path: Path, doc_name: str, images_dir: Path) -> lis
     (never rendered from a note), and both ``get_wiki_page_content`` and
     ``read_wiki_image`` resolve them against the wiki root.
     """
-    images_dir.mkdir(parents=True, exist_ok=True)
     pages: list[dict] = []
-    img_counter = 0
-
-    with pymupdf.open(str(pdf_path)) as doc:
-        for page_idx in range(len(doc)):
-            page = doc[page_idx]
-            page_num = page_idx + 1
-            parts: list[str] = []
-            page_images: list[dict] = []
-
-            for block in page.get_text("dict", flags=_TEXT_FLAGS)["blocks"]:
-                if block["type"] == 0:  # text block
-                    lines = []
-                    for line in block["lines"]:
-                        spans_text = "".join(span["text"] for span in line["spans"])
-                        lines.append(spans_text)
-                    parts.append("\n".join(lines))
-
-                elif block["type"] == 1:  # image block
-                    width = block.get("width", 0)
-                    height = block.get("height", 0)
-                    if width < _MIN_IMAGE_DIM or height < _MIN_IMAGE_DIM:
-                        continue
-                    image_bytes = block.get("image")
-                    if not image_bytes:
-                        continue
-                    try:
-                        pix = pymupdf.Pixmap(image_bytes)
-                        if pix.n > 4:
-                            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                        img_counter += 1
-                        filename = f"p{page_num}_img{img_counter}.png"
-                        (images_dir / filename).write_bytes(pix.tobytes("png"))
-                        pix = None
-                        img_path = f"sources/images/{doc_name}/{filename}"
-                        parts.append(f"\n![image]({img_path})\n")
-                        page_images.append({"path": img_path})
-                    except Exception:
-                        logger.warning("Failed to save image block on page %d", page_num)
-
-            pages.append(
-                {
-                    "page": page_num,
-                    "content": "\n".join(parts),
-                    "images": page_images,
-                }
-            )
+    for page_num, parts in enumerate(_read_pdf(pdf_path, images_dir), 1):
+        content: list[str] = []
+        images: list[dict] = []
+        for kind, value in parts:
+            if kind == "image":
+                path = f"sources/images/{doc_name}/{value}"
+                images.append({"path": path})
+                value = f"\n![image]({path})\n"
+            content.append(value)
+        pages.append({"page": page_num, "content": "\n".join(content), "images": images})
     return pages
 
 
 def convert_pdf_with_images(pdf_path: Path, doc_name: str, images_dir: Path) -> str:
-    """Convert a PDF to markdown with inline images using pymupdf dict-mode.
+    """Convert a PDF to markdown with the images inline, in reading order.
 
-    Iterates blocks in reading order per page. Text blocks become text,
-    image blocks are saved to disk and replaced with a note-relative
-    ``![image](images/{doc_name}/...)`` link inline — preserving the
-    original position in the document.
-
-    Returns the full markdown string.
+    Images are saved to *images_dir* and linked relative to the note
+    (``![image](images/{doc_name}/...)``).
     """
-    images_dir.mkdir(parents=True, exist_ok=True)
-    parts: list[str] = []
-    img_counter = 0
-
-    with pymupdf.open(str(pdf_path)) as doc:
-        for page_idx in range(len(doc)):
-            page = doc[page_idx]
-            page_num = page_idx + 1
-            parts.append("\n\n")
-
-            for block in page.get_text("dict", flags=_TEXT_FLAGS)["blocks"]:
-                if block["type"] == 0:  # text block
-                    lines = []
-                    for line in block["lines"]:
-                        spans_text = "".join(span["text"] for span in line["spans"])
-                        lines.append(spans_text)
-                    parts.append("\n".join(lines))
-
-                elif block["type"] == 1:  # image block
-                    width = block.get("width", 0)
-                    height = block.get("height", 0)
-                    if width < _MIN_IMAGE_DIM or height < _MIN_IMAGE_DIM:
-                        continue
-                    image_bytes = block.get("image")
-                    if not image_bytes:
-                        continue
-                    try:
-                        pix = pymupdf.Pixmap(image_bytes)
-                        if pix.n > 4:
-                            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                        img_counter += 1
-                        filename = f"p{page_num}_img{img_counter}.png"
-                        (images_dir / filename).write_bytes(pix.tobytes("png"))
-                        pix = None
-                        parts.append(f"\n{md_image_ref('image', doc_name, filename)}\n")
-                    except Exception:
-                        logger.warning("Failed to save image block on page %d", page_num)
-    return "\n".join(parts)
+    content: list[str] = []
+    for parts in _read_pdf(pdf_path, images_dir):
+        content.append("\n\n")
+        for kind, value in parts:
+            if kind == "image":
+                value = f"\n{md_image_ref('image', doc_name, value)}\n"
+            content.append(value)
+    return "\n".join(content)
 
 
 def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str:
