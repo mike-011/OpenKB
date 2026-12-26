@@ -73,6 +73,8 @@ export interface ChatTurnState {
   done: boolean
   /** Error message from an `error` event, else null. */
   error: string | null
+  /** Set when the answer is not complete: stopped, or failed (#719). */
+  unfinished: Unfinished | null
   /** Viewable HTML files this turn produced via the chat agent's write_file
    *  tool (from `artifact` SSE events). `kb` is captured at fold time (the
    *  active KB when the artifact event arrived), NOT re-attached at render
@@ -80,6 +82,14 @@ export interface ChatTurnState {
    *  switch), and a historical turn's file must keep pointing at the KB it
    *  was actually produced under. */
   artifacts: { path: string; name: string; kb: string }[]
+}
+
+export type Unfinished = "stopped" | "failed"
+
+/** How a saved turn ended, when it did not finish. */
+export function unfinishedOf(trace: PersistedTraceStep[] | undefined): Unfinished | null {
+  const last = trace?.[trace.length - 1]?.kind
+  return last === "stopped" || last === "failed" ? last : null
 }
 
 export function initialTurnState(): ChatTurnState {
@@ -93,6 +103,7 @@ export function initialTurnState(): ChatTurnState {
     turnCount: null,
     done: false,
     error: null,
+    unfinished: null,
     artifacts: [],
   }
 }
@@ -394,7 +405,8 @@ export function listSessions(kb: string): Promise<ChatSessionListResponse> {
  *  but a tool step keeps the RAW name/arguments so the read-only whitelist is
  *  re-applied on restore, exactly as live). */
 export interface PersistedTraceStep {
-  kind: "text" | "tool"
+  /** `stopped` or `failed` is the last step of an unfinished turn. */
+  kind: "text" | "tool" | Unfinished
   text?: string
   name?: string
   arguments?: string
