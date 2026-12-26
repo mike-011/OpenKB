@@ -17,10 +17,13 @@ def server_error(action: str, exc: Exception) -> HTTPException:
 
 
 def relative_path(path: Path | str | None, kb_dir: Path) -> str | None:
-    """``path`` as seen from the knowledge base; only its name if it is outside."""
+    """``path`` as seen from the knowledge base; only its name if it is outside.
+
+    By the text of the path alone: every caller builds it from ``kb_dir``.
+    """
     if path is None:
         return None
     try:
-        return Path(path).resolve().relative_to(kb_dir.resolve()).as_posix()
+        return Path(path).relative_to(kb_dir).as_posix()
     except ValueError:
         return Path(path).name
