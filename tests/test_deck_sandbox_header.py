@@ -58,3 +58,14 @@ def test_every_html_answer_of_the_api_is_sandboxed(monkeypatch, kb_dir):
 
     # The walk really reached the HTML endpoints.
     assert html_routes >= {"/api/v1/deck/{name}", "/api/v1/graph/html", "/api/v1/output"}
+
+
+def test_deck_file_that_links_out_of_the_decks_folder_is_refused(monkeypatch, kb_dir):
+    client = _client(monkeypatch, kb_dir)
+    index = kb_dir / "output" / "decks" / "my-deck" / "index.html"
+    index.unlink()
+    index.symlink_to(kb_dir / "output" / "page.html")
+
+    response = _get(client, "/api/v1/deck/my-deck", {"kb": "test-kb"})
+
+    assert response.status_code == 400
