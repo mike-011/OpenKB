@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from openkb.script_pages import PAGE_CHARS, split_pages
 from openkb.script_text import scan
 
 
@@ -184,6 +185,8 @@ def test_very_many_functions_and_comments_are_read_in_one_pass(suffix, code):
         'x="$(case $1 in\na) echo "b\nfake() {\n" ;;\nesac)"\nF() { :; }\n',
         "x=\"$(case $1 in\na) echo '\"' ;;\nesac)\"\nF() { :; }\necho '\"'\n",
         'x="$( (case $1 in a|b) echo "c\nfake() {\n";; (d) ;; esac) )"\nF() { :; }\n',
+        # "in" on the next line
+        'x="$(case $1\n  in\na) echo "b\nfake() {\n" ;;\nesac)"\nF() { :; }\n',
         # "case" and "esac" as plain words change nothing
         'x="$(echo the case is in)"\ny="a\nfake() {\n"\nF() { :; }\n',
         'x="$(case $1 in\na) echo esac "b\nfake() {\n" ;;\nesac)"\nF() { :; }\n',
@@ -210,3 +213,14 @@ def test_a_line_inside_a_string_is_not_a_comment(suffix, code):
 
 def test_a_comment_after_the_end_of_a_string_is_not_a_line_of_its_own():
     assert scan('x = """\ntext\n""" # trailing\n', ".py")[1] == []
+
+
+def test_a_long_script_without_functions_is_split_in_linear_time():
+    line = "# a line of one long comment block\n"
+    code = line * 300_000  # 10 MB; 1.4 MB took 3 s before
+    started = time.monotonic()
+    pages = split_pages(code, [])
+    assert time.monotonic() - started < 20
+    assert "".join(text for _, text in pages) == code
+    per_page = PAGE_CHARS // len(line)
+    assert [first for first, _ in pages] == list(range(1, 300_001, per_page))
