@@ -90,14 +90,6 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #           parallel_tool_calls is sent at all (any value). See #175.
 # parallel_tool_calls: null
 
-# Optional: sampling parameters sent with the request body of `openkb query`,
-# `openkb chat` and the non-streaming REST /query. Not applied to compilation,
-# lint, skills, REST /chat or streaming REST requests. Use names your provider
-# accepts.
-# generation:
-#   temperature: 0.2
-#   top_p: 0.9
-
 # Optional: override the entity-type vocabulary used for entity pages.
 # Omit this key to use the default 7 types
 # (person, organization, place, product, work, event, other).
@@ -160,7 +152,6 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | `entity_types` | 7 defaults | Custom vocabulary for entity pages. `other` is always kept. |
 | `debug` | `false` | Enable per-file debug logging to `logs/<file>.log` (see below) without needing `-v` on every command. |
 | `litellm:` | – | A pass-through block for LiteLLM. See below. |
-| `generation` | unset | A mapping of sampling parameters sent in the request body by `openkb query`, `openkb chat` and the non-streaming REST `/query`. Compilation, lint, skills, REST `/chat` and streaming REST requests ignore it. |
 | `ollama:` | – | `timeout` and `tool_call_retries` for `ollama/` and `ollama_chat/` models. |
 | `auto_delete_added_files` | `false` | **Destructive.** `openkb add` deletes a file under `raw/` after it was added completely; never after a skip, a partial compile or a failure, and never outside `raw/`. Must be a real YAML boolean. |
 

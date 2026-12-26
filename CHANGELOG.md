@@ -9,7 +9,13 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
-Nothing yet.
+### Removed
+
+- The `generation:` setting of `config.yaml`. OpenKB CE adds no sampling parameter
+  (`temperature`, `top_p`, `seed` and the like) to a request: providers do not accept
+  them in one common form, and Ollama ignored the documented form. A `config.yaml`
+  that still has the key loads with one warning and the key is ignored. To change
+  sampling, set it on the model server.
 
 ## [0.6.0-rc1] — 2026-12-23
 
