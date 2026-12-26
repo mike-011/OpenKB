@@ -19,6 +19,7 @@ from pageindex.utils import fallback_summary
 
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.llm_endpoint import PROCESS_FIRST, resolve_env_value
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
@@ -345,25 +346,33 @@ def uploaded_documents(kb_dir: Path) -> set[str]:
     """Ids of the cloud documents that adds of this knowledge base uploaded.
 
     Imported documents (``pageindex_cloud``) belong to the user and are left
-    out. Entries written before the ``pageindex`` field existed are told by the
-    form of the id.
+    out, also when an add uploaded them. Entries written before the
+    ``pageindex`` field existed are told by the form of the id.
     """
     from openkb.state import HashRegistry
 
-    return {
+    entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
+    uploaded = {
         meta["doc_id"]
-        for meta in HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
+        for meta in entries
         if meta.get("type") == "long_pdf"
         and meta.get("doc_id")
         and (meta.get("pageindex") == "cloud" or not _LOCAL_DOC_ID.fullmatch(meta["doc_id"]))
     }
+    return uploaded - {meta.get("doc_id") for meta in entries if meta.get("origin") == "cloud"}
 
 
-def release_cloud_documents(kb_dir: Path, doc_ids: set[str]) -> None:
+def cloud_api_key(kb_dir: Path) -> str:
+    """The PageIndex Cloud key: from the environment, else from the ``.env`` files."""
+    return resolve_env_value("PAGEINDEX_API_KEY", kb_dir, precedence=PROCESS_FIRST) or ""
+
+
+def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | None = None) -> None:
     """Delete ``doc_ids`` from PageIndex Cloud, except those still registered.
 
     Never call it with a document that a later rollback could bring back. A
-    failure is no error of the add: it gives one warning per document.
+    failure is no error of the command: it gives one warning per document.
+    ``api_key`` is for a knowledge base whose ``.env`` is gone already.
     """
     from openkb.state import HashRegistry
 
@@ -371,12 +380,12 @@ def release_cloud_documents(kb_dir: Path, doc_ids: set[str]) -> None:
     for doc_id in sorted(doc_ids - {meta.get("doc_id") for meta in entries}):
         try:
             # An empty key is refused by the client: that is the warning below.
-            client = PageIndexCloudClient(os.environ.get("PAGEINDEX_API_KEY", ""))
+            client = PageIndexCloudClient(cloud_api_key(kb_dir) if api_key is None else api_key)
             client.delete_document(doc_id)
         except Exception as exc:
             if getattr(exc, "status_code", None) == 404:
                 continue  # gone already
-            cause = " ".join(str(exc).split())[:200]
+            cause = " ".join(str(exc).split())[:200].rstrip(".")
             click.echo(
                 f"  [WARN] The document {doc_id} is no longer used but could not be deleted "
                 f"from PageIndex Cloud: {cause}. Delete it there by hand."

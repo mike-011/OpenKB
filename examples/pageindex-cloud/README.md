@@ -53,6 +53,18 @@ If a cloud document cannot be deleted (no connection, or `PAGEINDEX_API_KEY` is
 no longer set), the add still succeeds. One warning names its id, so that you can
 delete it by hand. Documents you imported by id are never deleted.
 
+### Removing it
+
+`openkb remove` also deletes the cloud document that `openkb add` uploaded; the
+preview (`--dry-run`) shows it as `CLOUD`. `openkb delete-kb` lists the uploaded
+documents before it asks, and deletes them after the knowledge base is gone.
+Deleting a knowledge base in the web interface does **not** delete its cloud
+documents.
+
+Use a separate PageIndex account or key for documents that you also manage by
+hand: if the cloud answers an upload with a document it already has, OpenKB CE
+treats that document as its own upload.
+
 ---
 
 ## Importing an already-indexed cloud document

@@ -76,6 +76,7 @@ class CloudAccount:
 def cloud(monkeypatch):
     account = CloudAccount()
     monkeypatch.setenv("PAGEINDEX_API_KEY", "pi-key")
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", Path("/nonexistent"))
     monkeypatch.setattr("openkb.indexer.PageIndexCloudClient", account)
     return account
 
