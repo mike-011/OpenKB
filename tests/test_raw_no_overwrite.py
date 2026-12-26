@@ -189,3 +189,19 @@ def test_file_of_another_document_is_not_overwritten(kb_dir, compiled, tmp_path_
     assert add_single_file(outside, kb_dir) == "added"
 
     assert (raw / "my-paper.md").read_text(encoding="utf-8") == "SECOND"
+
+
+@pytest.mark.parametrize("path", [{}, {"path": "raw/звіт.md"}], ids=["no-path", "path"])
+def test_document_of_an_older_release_keeps_its_file(kb_dir, compiled, path):
+    """Its entry has no ``raw_path``; a new version must not get a second file."""
+    paper = kb_dir / "raw" / "звіт.md"
+    paper.write_text("first", encoding="utf-8")
+    entry = {"name": "звіт.md", "doc_name": "звіт", "type": "md", **path}
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    registry.add(HashRegistry.hash_file(paper), entry)
+
+    paper.write_text("second", encoding="utf-8")
+    assert add_single_file(paper, kb_dir) == "added"
+
+    assert [p.name for p in (kb_dir / "raw").iterdir()] == ["звіт.md"]
+    assert [meta["doc_name"] for meta in _entries(kb_dir).values()] == ["звіт"]

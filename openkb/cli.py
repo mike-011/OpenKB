@@ -682,6 +682,19 @@ def _raw_name_note(name: str, doc_name: str, raw_file: Path | None) -> str | Non
     return f"raw/{other.name} stays as it is; the copy of {name} is raw/{raw_file.name}."
 
 
+def _raw_name_note_of(file_path: Path, kb_dir: Path) -> str | None:
+    """:func:`_raw_name_note` for a file that has just been added."""
+    from openkb.state import HashRegistry
+
+    if not file_path.is_file():
+        return None
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    meta = registry.get(HashRegistry.hash_file(file_path)) or {}
+    if not meta.get("raw_path"):
+        return None
+    return _raw_name_note(file_path.name, meta["doc_name"], kb_dir / meta["raw_path"])
+
+
 def _is_registered_raw_artifact(file_path: Path, kb_dir: Path) -> bool:
     """True when a registry entry records ``file_path`` as its raw artifact (#192).
 
@@ -1084,19 +1097,6 @@ class AddFileResult:
     saved_path: str | None
     status: str
     message: str
-
-
-def _raw_name_note_of(file_path: Path, kb_dir: Path) -> str | None:
-    """:func:`_raw_name_note` for a file that has just been added."""
-    from openkb.state import HashRegistry
-
-    if not file_path.is_file():
-        return None
-    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-    meta = registry.get(HashRegistry.hash_file(file_path)) or {}
-    if not meta.get("raw_path"):
-        return None
-    return _raw_name_note(file_path.name, meta["doc_name"], kb_dir / meta["raw_path"])
 
 
 def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult:
