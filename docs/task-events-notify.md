@@ -263,7 +263,12 @@ the external trigger.
   (`TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_TASKS` — the alerts group / TASKS
   topic) wired into both workflows' `env` blocks; the IDs live only in those
   secrets and are never committed (example placeholders in this doc:
-  `-1001234567890`, thread `111`).
+  `-1001234567890`, thread `111`). When Telegram refuses a message, the log
+  shows only the error code and the description of its answer, never the rest
+  (#776): the answer for a group that was upgraded to a supergroup holds the
+  **new chat id**, and GitHub masks only the stored, old one. The log then says
+  that `TELEGRAM_CHAT_ID` must be updated. Take the new id from a private
+  `getUpdates` call, not from the log.
 - Both workflows run with top-level `permissions: contents: read` (checkout
   only).
 
