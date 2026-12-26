@@ -32,12 +32,18 @@ import litellm
 
 from openkb import frontmatter
 from openkb.agent import retry_policy
+from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
     get_extra_headers,
     get_timeout,
     resolve_entity_types,
+)
+from openkb.context_length import (
+    ensure_fits,
+    refuse_long_document,
+    resolve_context_length,
 )
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
@@ -615,6 +621,7 @@ def _llm_call(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
+    ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
@@ -748,6 +755,7 @@ async def _llm_call_async(
     timeout = bundle.timeout if bundle is not None else get_timeout()
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
+    ensure_fits(model, messages, bundle)
     if bundle is not None:
         kwargs.setdefault("api_key", bundle.api_key)
         kwargs.setdefault("base_url", bundle.base_url)
@@ -883,7 +891,7 @@ async def _close_async_llm_clients() -> None:
     mask a real compilation error or break ingest.
     """
     try:
-        await litellm.close_litellm_async_clients()
+        await close_clients_of_this_loop()
     except Exception:
         logger.debug("litellm async client cleanup failed", exc_info=True)
 
@@ -1362,6 +1370,10 @@ def _sanitize_concept_name(name: str) -> str:
     name = unicodedata.normalize("NFKC", name)
     sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
     return sanitized or "unnamed-concept"
+
+
+def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
+    return (wiki_dir / "concepts" / f"{_sanitize_concept_name(name)}.md").exists()
 
 
 _yaml_kv_line = frontmatter.kv_line
@@ -1914,8 +1926,8 @@ def _update_index(
 
     When ``doc_brief`` or entries in ``concept_briefs`` are provided, entries
     are written as ``- [[link]] (type) — brief text``. Existing entries are
-    detected within their own section by exact entry prefix and skipped to
-    avoid duplicates.
+    detected within their own section by exact entry prefix and replaced in
+    their place.
     ``doc_type`` is ``"short"`` or ``"pageindex"`` — shown in the entry so the
     query agent knows how to access detailed content.
     """
@@ -1933,10 +1945,15 @@ def _update_index(
         _ensure_h2_section(lines, "## Concepts")
 
     doc_link = f"[[summaries/{doc_name}]]"
-    if not _section_contains_link(lines, "## Documents", doc_link):
-        doc_entry = f"- {doc_link} ({doc_type})"
-        if doc_brief:
-            doc_entry += f" — {doc_brief}"
+    if not doc_brief:
+        # A compile without a description keeps the one from before.
+        start, end = _get_section_bounds(lines, "## Documents") or (0, 0)
+        old = next((x for x in lines[start:end] if x.startswith(f"- {doc_link}")), "")
+        doc_brief = old.partition(" — ")[2]
+    doc_entry = f"- {doc_link} ({doc_type})"
+    if doc_brief:
+        doc_entry += f" — {doc_brief}"
+    if not _replace_section_entry(lines, "## Documents", doc_link, doc_entry):
         _insert_section_entry(lines, "## Documents", doc_entry)
 
     for name in concept_names:
@@ -2178,6 +2195,16 @@ async def _compile_concepts(
     entity_create = entities_plan["create"]
     entity_update = entities_plan["update"]
     entity_related = entities_plan["related"]
+
+    # Whether a concept is new is decided by the file, not by the model
+    # (#608): a "create" for a page that exists would replace its text and its
+    # sources. It is generated as an update instead, as entities already are.
+    update_slugs = {_sanitize_concept_name(c["name"]) for c in update_items}
+    for item in [c for c in create_items if _concept_page_exists(wiki_dir, c["name"])]:
+        create_items.remove(item)
+        if _sanitize_concept_name(item["name"]) not in update_slugs:
+            update_items.append(item)
+            update_slugs.add(_sanitize_concept_name(item["name"]))
 
     # "related" must reference pages that ALREADY exist on disk (the plan
     # prompt asks for existing slugs). The LLM sometimes lists non-existent
@@ -2769,6 +2796,21 @@ async def _compile_concepts(
     )
 
 
+def refuse_too_long(
+    doc_name: str, page: Path, kb_dir: Path, model: str, context_length: int | None
+) -> None:
+    """Raise when *page*, with the instructions around it, exceeds ``context_length``.
+
+    *page* is what the compiler sends: the converted text of a short document,
+    the summary page of a long one. Called before any model call.
+    """
+    if context_length is None:
+        return
+    prompt = _SYSTEM_TEMPLATE + get_agents_md(kb_dir / "wiki") + _SUMMARY_USER
+    text = prompt + page.read_text(encoding="utf-8")
+    refuse_long_document(doc_name, text, context_length, model)
+
+
 async def compile_short_doc(
     doc_name: str,
     source_path: Path,
@@ -2823,7 +2865,11 @@ async def compile_short_doc(
     # see _max_input_tokens) instead of sending a request that's certain to
     # fail. The doc stays in the KB as a plain reference, like an unreadable
     # image would.
-    max_input_tokens = _max_input_tokens(model)
+    # An administrator's context_length wins over LiteLLM's model table. Such a
+    # document is refused instead: nothing in the wiki changes (#708).
+    context_length = resolve_context_length(config)
+    refuse_too_long(doc_name, source_path, kb_dir, model, context_length)
+    max_input_tokens = None if context_length else _max_input_tokens(model)
     if max_input_tokens is not None:
         prompt_tokens = litellm.token_counter(model=model, messages=[system_msg, doc_msg])
         if prompt_tokens > max_input_tokens - _CONTEXT_WINDOW_HEADROOM_TOKENS:
@@ -2858,6 +2904,8 @@ async def compile_short_doc(
             bundle=bundle,
         )
     except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
+        if context_length is not None:
+            raise
         # The preflight check above is best-effort (unmapped model, or
         # litellm's token_counter estimate came in under the real one) — this
         # is the safety net for when it still slips through.
@@ -2968,6 +3016,8 @@ async def compile_long_doc(
             )
         ),
     }
+
+    refuse_too_long(doc_name, summary_path, kb_dir, model, resolve_context_length(config))
 
     # --- Step 1: Generate overview ---
     overview = _llm_call(model, [system_msg, doc_msg], "overview", bundle=bundle)

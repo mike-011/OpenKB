@@ -106,6 +106,7 @@ class TestLlmCallApiBase:
         bundle.base_url = "http://kb-llm:9000"
         bundle.extra_headers = {}
         bundle.timeout = None
+        bundle.context_length = None
         with patch("openkb.agent.compiler.litellm") as mock_litellm:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary", bundle=bundle)
@@ -139,6 +140,7 @@ class TestLlmCallApiBase:
         bundle.base_url = "http://kb-llm:9000"
         bundle.extra_headers = {}
         bundle.timeout = None
+        bundle.context_length = None
         with patch("openkb.agent.compiler.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=[_fake_response()])
             await _llm_call_async("ollama_chat/gemma4:12b", MESSAGES, "summary", bundle=bundle)
