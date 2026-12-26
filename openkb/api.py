@@ -23,11 +23,16 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
-from openkb.agent.chat_session import delete_session, list_sessions, load_session
+from openkb.agent.chat_session import (
+    delete_session,
+    keep_unfinished_turn,
+    list_sessions,
+    load_session,
+)
 from openkb.agent.query import build_run_config_from_bundle, run_query
 from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
@@ -97,7 +102,7 @@ from openkb.api_models import (
     WatchStartRequest,
     WatchStatusResponse,
 )
-from openkb.api_output import output_router
+from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind
 from openkb.api_stream import event_stream
@@ -336,10 +341,15 @@ def create_app() -> FastAPI:
         try:
             answer = ""
             append_log(kb_dir / "wiki", "query", request.message)
-            agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
-            async for event in iter_chat_turn_events(
-                agent, session, request.message, run_config=run_config, config=config
-            ):
+
+            def turn() -> Any:
+                agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
+                return iter_chat_turn_events(
+                    agent, session, request.message, run_config=run_config, config=config
+                )
+
+            # Like a streamed turn, one that fails is saved (#723).
+            async for event in keep_unfinished_turn(turn, session, request.message):
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:
@@ -622,24 +632,24 @@ def create_app() -> FastAPI:
 
     @app.get("/api/v1/deck/{name}")
     async def deck_download_endpoint(
+        request: Request,
         name: str,
         kb: str = Query(...),
         _: None = Depends(require_bearer_token),
     ) -> Any:
         from openkb.cli import _validate_skill_name
-        from openkb.deck import deck_dir, decks_root
+        from openkb.deck import decks_root
 
         if _validate_skill_name(name):
             raise HTTPException(status_code=400, detail="Invalid deck name.")
         kb_dir = _resolve_kb(kb)
         root = decks_root(kb_dir).resolve()
-        target = deck_dir(kb_dir, name).resolve()
-        if not target.is_relative_to(root):
+        index = os.path.realpath(root / name / "index.html")
+        if not index.startswith(f"{root}{os.sep}"):
             raise HTTPException(status_code=400, detail="Invalid deck name.")
-        index = target / "index.html"
-        if not index.is_file():
+        if not os.path.isfile(index):
             raise HTTPException(status_code=404, detail=f"Deck not found: {name}")
-        return FileResponse(index, media_type="text/html")
+        return await artifact_file(index, request)
 
     @app.post("/api/v1/skill", response_model=SkillResponse)
     async def skill_endpoint(

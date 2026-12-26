@@ -8,13 +8,13 @@ read-only and depend only on module-level helpers (``_resolve_kb``,
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
 from openkb.api_models import GraphRequest, GraphResponse
-from openkb.api_output import ARTIFACT_HEADERS
+from openkb.api_output import artifact_response
 
 graph_router = APIRouter()
 
@@ -33,6 +33,7 @@ async def graph_endpoint(
 
 @graph_router.get("/api/v1/graph/html")
 async def graph_html_endpoint(
+    request: Request,
     kb: str = Query(...),
     _: None = Depends(require_bearer_token),
 ) -> HTMLResponse:
@@ -43,4 +44,4 @@ async def graph_html_endpoint(
     from openkb.visualize import build_graph, render_html
 
     html = await run_in_threadpool(lambda: render_html(build_graph(kb_dir / "wiki")))
-    return HTMLResponse(content=html, headers=ARTIFACT_HEADERS)
+    return artifact_response(html.encode("utf-8"), request)
