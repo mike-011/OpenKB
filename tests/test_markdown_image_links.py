@@ -82,14 +82,14 @@ def test_local_html_file(kb_dir, folder, name):
 
 def test_html_does_not_copy_other_files_as_pictures(kb_dir, folder):
     (folder / "notes.txt").write_text("private", encoding="utf-8")
-    text, copied = _add(kb_dir, folder, "page.html", '<img src="notes.txt">')
+    text, copied = _add(kb_dir, folder, "page.html", '<p>x</p><img src="notes.txt">')
     assert copied == []
     assert "(notes.txt)" in text
 
 
 def test_embedded_picture_does_not_overwrite_a_copied_one(kb_dir, folder):
     (folder / "img_001.png").write_bytes(PNG + b"file")
-    html = '<img src="img_001.png"><img src="data:image/png;base64,iVBORw0KGgo=">'
+    html = '<p>x</p><img src="img_001.png"><img src="data:image/png;base64,iVBORw0KGgo=">'
     _, copied = _add(kb_dir, folder, "page.html", html)
     assert copied == ["file_img_001.png", "img_001.png"]
 
