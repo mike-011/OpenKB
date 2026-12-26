@@ -704,14 +704,15 @@ def _is_registered_raw_artifact(file_path: Path, kb_dir: Path) -> bool:
 
 
 def _is_kb_internal_path(file_path: Path, kb_dir: Path) -> bool:
-    """True for paths inside the KB's own ``wiki/`` or ``.openkb/`` trees (#192).
+    """True for paths inside the KB's own ``wiki/``, ``.openkb/`` or ``output/`` (#192, #670).
 
     A directory ingest that covers the KB itself (``openkb add <kb_dir>``)
-    must never treat wiki/ pages or .openkb/ internals as source documents.
+    must never treat wiki/ pages, .openkb/ internals or the generated skills
+    and decks in output/ as source documents.
     """
     try:
         resolved = file_path.resolve()
-        roots = [(kb_dir / name).resolve() for name in ("wiki", ".openkb")]
+        roots = [(kb_dir / name).resolve() for name in ("wiki", ".openkb", "output")]
     except OSError:
         return False
     return any(resolved == root or resolved.is_relative_to(root) for root in roots)
@@ -774,7 +775,7 @@ def _delete_if_auto_cleanup_enabled(
 def _files_to_add(folder: Path, kb_dir: Path) -> list[Path]:
     """Return the documents that an add of ``folder`` takes, sorted.
 
-    Never the KB's own wiki/ pages or .openkb/ internals (#192, #561).
+    Never the KB's own wiki/ pages, .openkb/ internals or output/ (#192, #561, #670).
     """
     return [
         f
@@ -1610,7 +1611,7 @@ def add(ctx, path, from_pageindex_cloud):
     failed/deleted counts) is printed at the end, and — if
     ``auto_delete_added_files`` is enabled — now-empty subdirectories under
     ``raw/`` are cleaned up. Directory ingestion always skips the KB's own
-    ``wiki/`` and ``.openkb/`` trees (#192).
+    ``wiki/``, ``.openkb/`` and ``output/`` trees (#192, #670).
 
     Alternatively, pass --from-pageindex-cloud <DOC_ID> to import a document
     that is already indexed in PageIndex Cloud, with no local file. Requires

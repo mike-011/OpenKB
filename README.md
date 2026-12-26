@@ -278,7 +278,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/help`: list available commands
 - `/status`: show knowledge base status
 - `/list`: list all documents
-- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` is left out, and a summary is printed at the end
+- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/` are left out, and a summary is printed at the end
 - `/skill new <skill-name> "<intent>"`: compile a skill from this chat (see below)
 - `/deck new <name> "<intent>"`: generate an HTML slide deck from the wiki
 - `/critique <path>`: run the HTML critic over an existing deck
