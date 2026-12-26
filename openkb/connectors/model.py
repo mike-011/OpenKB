@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from openkb.connectors.endpoint_address import is_link_local, literal_address
+from openkb.connectors.endpoint_address import is_link_local, is_public_host, literal_address
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
@@ -142,6 +142,19 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
     if port is not None:
         netloc = f"{netloc}:{port}"
     return f"{scheme}://{netloc}"
+
+
+def plain_http_warning(binding: object) -> str:
+    """A warning when documents would travel unencrypted to a public host, else ``""``."""
+    if not isinstance(binding, S3Binding):
+        return ""
+    parts = urlsplit(binding.endpoint_url)
+    if parts.scheme != "http" or not is_public_host(parts.hostname or ""):
+        return ""
+    return (
+        f"Warning: {binding.endpoint_url} uses plain http, so the documents are not encrypted "
+        "on the way and can be read or changed. Use https if the server has it."
+    )
 
 
 def parse_s3_binding(

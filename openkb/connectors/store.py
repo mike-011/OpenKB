@@ -23,6 +23,7 @@ from openkb.connectors.model import (
     parse_gdrive_binding,
     parse_onedrive_binding,
     parse_s3_binding,
+    plain_http_warning,
 )
 from openkb.connectors.state import (
     BUSY_MESSAGE,
@@ -152,7 +153,8 @@ def upsert_binding(kb_dir: Path, binding: Binding) -> str:
         raise KbBusyError(BUSY_MESSAGE) from exc
     except portalocker.exceptions.LockException as exc:
         raise KbBusyError(BUSY_MESSAGE) from exc
-    return message
+    warning = plain_http_warning(binding)
+    return f"{message}\n{warning}" if warning else message
 
 
 def remove_binding(kb_dir: Path, name: str) -> str:
