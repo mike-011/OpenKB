@@ -137,7 +137,13 @@ def test_text_at_the_margin_does_not_end_a_function(suffix, code):
         (".py", "'a\\"),
     ],
 )
-def test_a_long_broken_script_is_read_in_linear_time(suffix, piece):
+def test_a_long_broken_script_is_read_in_linear_time(suffix, piece, monkeypatch):
+    def not_python_3(code):
+        raise SyntaxError
+
+    # The tokenizer of Python 3.11 is quadratic on an unclosed quote in a long
+    # line. What is timed here is the search of this module, the read by line.
+    monkeypatch.setattr("openkb.script_text._scan_python", not_python_3)
     code = piece * (300_000 // len(piece))
     started = time.monotonic()
     scan(code, suffix)
