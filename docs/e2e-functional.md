@@ -73,6 +73,13 @@ leaving the page and coming back (also for an upload started by the
 "Replace" / "Keep both" answer), the reload of the document list after the
 run, and the browser's question before a reload.
 
+## Connection (`connection.spec.ts`, #765)
+
+The dialog with the API address and the access token tries both before it saves
+them and names the problem. A stored connection that does not work is asked for
+again on load. The dialog also opens from the settings, and from the message
+that replaces a page that could not be drawn.
+
 ## Not covered (#213)
 
 No test drives these flows yet — all of them are mockable through this

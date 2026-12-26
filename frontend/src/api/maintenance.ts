@@ -1,4 +1,4 @@
-import { apiFetch, apiStream, getToken, getApiBase } from "./client"
+import { apiFetch, apiRequest, apiStream } from "./client"
 import i18n from "@/lib/i18n"
 import type { ReasonDetails } from "@/lib/uploadReason"
 
@@ -63,10 +63,8 @@ export type UploadEvent =
  * Upload documents via multipart `POST /api/v1/add` with `stream=true`, calling
  * `onEvent` as the backend reports per-file progress over SSE.
  *
- * This does NOT go through `apiStream` because the body is `FormData`, not JSON
- * — but the bearer token must still be attached by hand so the request carries
- * `Authorization` when a token is set. The SSE frame parsing mirrors
- * `apiStream` in `client.ts`. Events map to `_stream_add_uploads`:
+ * This does NOT go through `apiStream` because the body is `FormData`, not JSON.
+ * The SSE frame parsing mirrors `apiStream` in `client.ts`. Events map to `_stream_add_uploads`:
  *   `file_start` → compile starting for one file,
  *   `file_done`  → that file's `AddFileItem` (status added/skipped/failed),
  *   `final`      → the summary `AddResponse`,
@@ -95,13 +93,7 @@ export async function streamUpload(
   form.append("stream", "true")
   form.append("on_conflict", onConflict)
   files.forEach((f) => form.append("files", f))
-  const token = getToken()
-  const res = await fetch(getApiBase().replace(/\/$/, "") + "/api/v1/add", {
-    method: "POST",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    body: form,
-    signal,
-  })
+  const res = await apiRequest("/api/v1/add", { method: "POST", body: form, signal })
   if (!res.ok || !res.body) {
     let detail = `${res.status} ${res.statusText}`
     try {
