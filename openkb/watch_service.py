@@ -257,7 +257,9 @@ class WatchRegistry:
                 name=f"openkb-watch-{kb}",
             )
             self._watchers[kb] = state
-        state.worker_thread.start()
+            # Under the lock: a start or stop at the same time must not find a
+            # worker that does not run yet.
+            state.worker_thread.start()
         return state
 
     def get(self, kb: str) -> WatcherState | None:
