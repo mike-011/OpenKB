@@ -34,6 +34,14 @@
   "watchOff": "Not running · new files auto-compile once started",
   "stop": "Stop",
   "startWatch": "Start watching",
+  "watchEvent": {
+    "file_start": "Adding",
+    "file_done": "Finished",
+    "error": "Error",
+    "watcher_draining": "Finishing the last files",
+    "watcher_stopped": "Watching stopped",
+    "unknown": "Unknown event"
+  },
   "noCompiledDocs": "No compiled documents yet",
   "recompileAll": "Recompile all",
   "recompileConfirm_one": "Recompile {{count}} document?",
