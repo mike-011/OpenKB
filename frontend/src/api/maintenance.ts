@@ -1,5 +1,6 @@
 import { apiFetch, apiStream, getToken, getApiBase } from "./client"
 import i18n from "@/lib/i18n"
+import type { ReasonDetails } from "@/lib/uploadReason"
 
 /** One file's outcome in an `/api/v1/add` response (`AddFileItem`). */
 export interface AddFileItem {
@@ -7,7 +8,14 @@ export interface AddFileItem {
   saved_path: string | null
   status: string
   message: string
+  /** Why the file failed or was not processed; texts in `kb:upload.failReason`. */
+  reason_code?: string | null
+  reason_details?: ReasonDetails | null
 }
+
+/** What to do with a file named like a document: make it the new version of
+ *  that document, or add it as another one (the backend default). */
+export type OnConflict = "keep_both" | "replace"
 
 /** `/api/v1/add` JSON response (`AddResponse`). */
 export interface AddResult {
@@ -72,17 +80,20 @@ export type UploadEvent =
  *
  * Pass an optional `signal` to make the upload cancellable — aborting it rejects
  * the in-flight `fetch`/`reader.read()` with an `AbortError` that propagates out
- * (mirrors `apiStream`/`runRecompile`), so navigating away mid-upload cancels it.
+ * (mirrors `apiStream`/`runRecompile`). That only stops the progress events: the
+ * server still adds every file it has received.
  */
 export async function streamUpload(
   kb: string,
   files: File[],
   onEvent: (ev: UploadEvent) => void,
   signal?: AbortSignal,
+  onConflict: OnConflict = "keep_both",
 ): Promise<void> {
   const form = new FormData()
   form.append("kb", kb)
   form.append("stream", "true")
+  form.append("on_conflict", onConflict)
   files.forEach((f) => form.append("files", f))
   const token = getToken()
   const res = await fetch(getApiBase().replace(/\/$/, "") + "/api/v1/add", {
@@ -120,7 +131,7 @@ export async function streamUpload(
       const dataLine = lines.find((l) => l.startsWith("data: "))
       if (!eventLine || !dataLine) continue
       const event = eventLine.slice("event: ".length)
-      let data: any
+      let data: Record<string, unknown>
       try {
         data = JSON.parse(dataLine.slice("data: ".length))
       } catch {
@@ -131,13 +142,13 @@ export async function streamUpload(
       switch (event) {
         case "file_start":
           fileCursor += 1
-          onEvent({ type: "file_start", index: fileCursor, original_name: data.original_name })
+          onEvent({ type: "file_start", index: fileCursor, original_name: data.original_name as string })
           break
         case "file_done":
-          onEvent({ type: "file_done", index: fileCursor, file: data as AddFileItem })
+          onEvent({ type: "file_done", index: fileCursor, file: data as unknown as AddFileItem })
           break
         case "final":
-          onEvent({ type: "final", result: data as AddResult })
+          onEvent({ type: "final", result: data as unknown as AddResult })
           break
         case "error":
           onEvent({ type: "error", message: String(data.message ?? "") })
@@ -163,15 +174,12 @@ export interface RemoveResult {
 /**
  * Remove one document from a KB via `POST /api/v1/remove`.
  *
- * `identifier` is resolved by the backend (`_resolve_doc_identifier`) against
- * the original filename first (`metadata['name']`), then the slug
- * (`doc_name`), then a case-insensitive substring — so passing a document's
- * exact original `name` gives a deterministic single hit. A 404 means no
- * match; a 409 means the identifier matched multiple documents. Both surface
- * as an `ApiError` from `apiFetch`.
+ * `hash` is the one from `/list`. A name would not do: the backend falls back to
+ * a match by a part of the name, and two documents can have the same name. A 404
+ * (`ApiError`) means the document is already gone.
  */
-export function removeDocument(kb: string, identifier: string): Promise<RemoveResult> {
-  return apiFetch<RemoveResult>("/api/v1/remove", { body: { kb, identifier } })
+export function removeDocument(kb: string, hash: string): Promise<RemoveResult> {
+  return apiFetch<RemoveResult>("/api/v1/remove", { body: { kb, identifier: hash } })
 }
 
 export function watchStart(kb: string, debounce?: number): Promise<WatchStatus> {
@@ -189,11 +197,9 @@ export function watchStatus(kb: string): Promise<WatchStatus> {
  * `start` / `doc` / `final` / `error` / `done` (see `_stream_recompile`).
  * With no `docName` it recompiles every indexed doc (`all_docs: true`).
  *
- * Pass an optional `signal` to make the stream cancellable — the caller aborts
- * it to stop the SSE (e.g. when the settings sheet closes) without leaving the
- * recompile running headless. Backward-compatible: omit it and nothing changes.
+ * The server stops the recompile when the request is cancelled.
  */
-export function runRecompile(kb: string, docName?: string, signal?: AbortSignal) {
+export function runRecompile(kb: string, docName?: string) {
   return apiStream(
     "/api/v1/recompile",
     {
@@ -202,7 +208,6 @@ export function runRecompile(kb: string, docName?: string, signal?: AbortSignal)
       all_docs: !docName,
       stream: true,
     },
-    signal,
   )
 }
 
