@@ -33,7 +33,6 @@ _BLANKET_CLAIM = "every page and flow"
 _NOT_COVERED_KEYWORDS = (
     "document delete",
     "kb delete",
-    "recompile",
     "structure check",
     "connector",
     "credential save",
@@ -67,7 +66,7 @@ def test_not_covered_section_names_every_undriven_flow():
     section = _not_covered_section(_doc_text())
     assert section is not None, (
         "docs/e2e-functional.md has no '## Not covered' section. Add one naming "
-        "every flow no test drives: document/KB/page delete, recompile, "
+        "every flow no test drives: document/KB/page delete, "
         "lint (Structure check), connector bind/sync/remove, credential save, "
         "page save, document source, watch stop and the chat slash-command "
         "artifacts (see #213)."

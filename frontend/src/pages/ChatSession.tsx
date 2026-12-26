@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react"
 import { useLocation, useNavigate, useParams } from "react-router"
-import { useTranslation, Trans } from "react-i18next"
+import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
-import { ArrowLeft, FileText, FolderInput, Loader2, Sparkles, BookText, CheckCircle2, CircleStop } from "lucide-react"
+import { ArrowLeft, Loader2, Sparkles, CircleStop } from "lucide-react"
 import { toast } from "sonner"
 import ChatInput, { slashCommands, type SlashCommand } from "@/components/ChatInput"
 import MarkdownView from "@/components/MarkdownView"
+import AssistantMessage from "@/components/AssistantMessage"
 import ArtifactCard, { type Artifact } from "@/components/ArtifactCard"
 import { AnimatePresence } from "motion/react"
 import ArtifactPanel, { artifactKey } from "@/components/ArtifactPanel"
@@ -13,12 +14,14 @@ import {
   Sheet, SheetContent, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet"
 import { getGraph, getPage } from "@/api/wiki"
+import { stripFrontmatter } from "@/lib/frontmatter"
+import { useFollowEnd } from "@/hooks/useFollowEnd"
 import { listKbs } from "@/api/kb"
 import { runDeckCommand, runSkillCommand } from "@/api/artifacts"
 import { ApiError, type SseEvent } from "@/api/client"
 import {
   foldSseEvent, initialTurnState, listSessions, loadSession, markToolStepsDone,
-  stepsFromTrace, streamChat,
+  stepsFromTrace, streamChat, unfinishedOf,
   type ChatTurnState, type Source,
 } from "@/api/chat"
 
@@ -105,134 +108,6 @@ interface PanelState {
 
 const CLOSED_PANEL: PanelState = { open: false, path: "", content: null, error: null, loading: false }
 
-/**
- * One tool-read step in the interleaved turn trace: a compact status line that
- * shows a spinner while the read is in flight and a green ✅ once it resolves.
- * A `page` read is clickable (opens the real wiki page via {@link openSource},
- * exactly like the old source chip); a `doc` read is a non-clickable label
- * (its PageIndex-internal content has no standalone page to open).
- */
-function ToolStep({ source, done, onOpen }: { source: Source; done: boolean; onOpen: (s: Source) => void }) {
-  const { t } = useTranslation("chat")
-  const TypeIcon = source.kind === "page" ? FileText : BookText
-  const base =
-    "inline-flex items-center gap-2 max-w-full rounded-xl border border-[hsl(var(--glass-border))] glass-2 px-3 py-1.5 text-[12.5px] text-muted-foreground"
-  const inner = (
-    <>
-      {done ? (
-        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-      ) : (
-        <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-accent-brand" />
-      )}
-      <TypeIcon className="w-3 h-3 shrink-0 opacity-70" />
-      <span className="min-w-0 break-all">
-        <Trans
-          t={t}
-          i18nKey="chat:step.read"
-          values={{ path: source.label }}
-          components={[<span className="font-mono2 text-foreground" />]}
-        />
-      </span>
-    </>
-  )
-  if (source.kind === "page") {
-    return (
-      <button
-        type="button"
-        onClick={() => onOpen(source)}
-        title={t("sources.pageTip")}
-        className={`${base} text-left hover:text-accent-brand hover:border-accent-brand/40 transition duration-fast ease-out-apple active:scale-[0.97]`}
-      >
-        {inner}
-      </button>
-    )
-  }
-  return (
-    <div className={base} title={t("sources.internalTip")}>
-      {inner}
-    </div>
-  )
-}
-
-function AssistantMessage({
-  turn,
-  onOpen,
-  onOpenArtifact,
-}: {
-  turn: ChatTurnState
-  onOpen: (s: Source) => void
-  onOpenArtifact: (a: Artifact) => void
-}) {
-  const { t } = useTranslation("chat")
-  const streaming = !turn.done
-  // "Thinking…" only before any trace exists; once steps arrive, the trailing
-  // not-done tool step (or streaming text) carries the in-flight affordance.
-  const showThinking = streaming && turn.steps.length === 0 && !turn.error
-  return (
-    <div className="flex gap-3 anim-fade-up">
-      <span className="w-7 h-7 rounded-lg bg-accent-brand text-white grid place-items-center shrink-0 mt-0.5">
-        <Sparkles className="w-3.5 h-3.5" />
-      </span>
-      <div className="min-w-0 flex-1 max-w-[720px]">
-        {/* 思考中：尚无任何步骤时的等待态 */}
-        {showThinking && (
-          <div className="inline-flex items-center gap-2 rounded-xl border border-[hsl(var(--glass-border))] glass-2 px-3 py-1.5 text-[12.5px] text-muted-foreground">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent-brand" />
-            {t("chat:reading.thinking")}
-          </div>
-        )}
-
-        {/* 有序步骤轨迹：叙述文本与工具读取按 SSE 到达顺序交错渲染 */}
-        <div className="space-y-3">
-          {turn.steps.map((step, i) =>
-            step.kind === "text" ? (
-              step.text.trim() ? (
-                <div key={`step-${i}`} className="text-[14px]">
-                  <MarkdownView
-                    source={step.text}
-                    onWikiLink={(target) => onOpen({ kind: "page", label: target, path: target })}
-                  />
-                </div>
-              ) : null
-            ) : (
-              <div key={`step-${i}`}>
-                <ToolStep source={step.source} done={step.done} onOpen={onOpen} />
-              </div>
-            ),
-          )}
-        </div>
-
-        {/* 错误 */}
-        {turn.error && (
-          <div className="mt-3 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
-            {t("chat:requestError", { error: turn.error })}
-          </div>
-        )}
-
-        {/* 会话中生成的可查看 HTML 文件（来自 write_file 的 artifact 事件） */}
-        {turn.artifacts.length > 0 && (
-          <div className="mt-3 space-y-2">
-            {turn.artifacts.map((f) => (
-              <ArtifactCard
-                key={f.path}
-                artifact={{ type: "file", kb: f.kb, name: f.name, path: f.path }}
-                onOpen={onOpenArtifact}
-              />
-            ))}
-          </div>
-        )}
-
-        {/* 沉淀提示（query 的 saved_path） */}
-        {turn.savedPath && (
-          <div className="mt-3 inline-flex items-center gap-1.5 text-[12px] text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/25 rounded-lg px-2.5 py-1.5">
-            <FolderInput className="w-3.5 h-3.5" />{t("chat:savedTo", { path: turn.savedPath })}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 /** Renders a generator turn: a live status strip, then the finished artifact. */
 function ArtifactMessage({ art, onOpen }: { art: ArtifactTurn; onOpen: (a: Artifact) => void }) {
   const { t } = useTranslation("chat")
@@ -296,22 +171,25 @@ export default function ChatSession() {
   // same graph key; a same-name /deck overwrites; a re-written output/*.html
   // path collapses to its latest) so the switcher shows one pill per artifact
   // and never emits duplicate React keys; the latest occurrence wins.
+  const producedArtifacts = msgs
+    .flatMap((m): Artifact[] => {
+      if (m.role === "artifact" && m.art.artifact && m.art.artifact.type !== "skill") {
+        return [m.art.artifact]
+      }
+      if (m.role === "assistant") {
+        return m.turn.artifacts.map((f) => ({ type: "file", kb: f.kb, name: f.name, path: f.path }))
+      }
+      return []
+    })
   const viewableArtifacts = Array.from(
-    msgs
-      .flatMap((m): Artifact[] => {
-        if (m.role === "artifact" && m.art.artifact && m.art.artifact.type !== "skill") {
-          return [m.art.artifact]
-        }
-        if (m.role === "assistant") {
-          return m.turn.artifacts.map((f) => ({ type: "file", kb: f.kb, name: f.name, path: f.path }))
-        }
-        return []
-      })
-      .reduce((map, a) => map.set(artifactKey(a), a), new Map<string, Artifact>())
-      .values(),
+    producedArtifacts.reduce((map, a) => map.set(artifactKey(a), a), new Map<string, Artifact>()).values(),
   )
+  // Grows when the open artifact is produced again (/visualize, same /deck).
+  const panelRevision = panelArtifact
+    ? producedArtifacts.filter((a) => artifactKey(a) === artifactKey(panelArtifact)).length
+    : 0
 
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const { scrollRef, onScroll, follow } = useFollowEnd(msgs)
   const startedRef = useRef(false)
   // The session id whose turns are currently held in `msgs`. Set both when the
   // restore effect finishes loading a session AND when runTurn adopts a real
@@ -425,7 +303,9 @@ export default function ChatSession() {
       const stream = streamChat(activeKb, sessionIdRef.current, question, controller.signal)
       for await (const event of stream) {
         patch((t) => foldSseEvent(t, event, activeKb))
-        if (event.event === "final" && typeof event.data?.session_id === "string") {
+        // `start` already names the session: a first answer that is stopped or
+        // fails must not leave the next question in another one.
+        if ((event.event === "start" || event.event === "final") && typeof event.data?.session_id === "string") {
           const sid = event.data.session_id as string
           if (sid && sid !== sessionIdRef.current) {
             sessionIdRef.current = sid
@@ -471,7 +351,15 @@ export default function ChatSession() {
       // Only relinquish the shared ref if this turn still owns it (a later turn
       // may have already replaced it).
       if (abortRef.current === controller) abortRef.current = null
-      patch((t) => ({ ...t, reading: null, done: true, steps: markToolStepsDone(t.steps) }))
+      // Stop: the answer is not complete unless its `final` is there already.
+      const stopped = controller.signal.aborted
+      patch((t) => ({
+        ...t,
+        reading: null,
+        done: true,
+        steps: markToolStepsDone(t.steps),
+        unfinished: stopped && t.turnCount === null ? "stopped" : t.unfinished,
+      }))
       setStoppable(false)
       setRunning(false)
     }
@@ -483,6 +371,9 @@ export default function ChatSession() {
     // Seed on any text OR a bare command (e.g. `/visualize` with no text).
     if (id !== "new" || startedRef.current || (!st?.text && !st?.commandId)) return
     startedRef.current = true
+    // The history entry keeps its state over a reload and Back. Drop the message
+    // from it, or it is sent again (#581).
+    navigate("/chat/new", { replace: true, state: { kbId: st.kbId } })
     setKb(st.kbId ?? "")
     const command = st.commandId ? slashCommands.find((c) => c.id === st.commandId) ?? null : null
     const text = st.text ?? ""
@@ -524,6 +415,7 @@ export default function ChatSession() {
     setMsgs([])
     setPanel(CLOSED_PANEL)
     setPanelArtifact(null)
+    follow()
 
     let cancelled = false
     const restore = async () => {
@@ -572,6 +464,7 @@ export default function ChatSession() {
                 steps,
                 done: true,
                 sessionId: id,
+                unfinished: unfinishedOf(trace),
               },
             })
           }
@@ -596,11 +489,6 @@ export default function ChatSession() {
     // time"; listing them would re-restore on unrelated changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
-
-  // Auto-scroll to the newest content.
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" })
-  }, [msgs])
 
   // Abort the in-flight turn's fetch when the user navigates away (real
   // unmount), so a half-finished stream stops burning tokens and can't fire
@@ -644,6 +532,7 @@ export default function ChatSession() {
   const send = (text: string, command: SlashCommand | null) => {
     // A selected command may carry no text (e.g. `/visualize` takes no args).
     if (running || restoringRef.current || !kbRef.current || (!text.trim() && !command)) return false
+    follow()
     setMsgs((m) => [...m, { id: nid(), role: "user", text, command: command?.cmd }])
     void runTurn(text, command)
   }
@@ -691,7 +580,7 @@ export default function ChatSession() {
       </div>
 
       {/* 消息流 */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
+      <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto">
         <div className="max-w-[860px] xl:max-w-[1000px] mx-auto px-6 py-6 space-y-6">
           {msgs.map((m) =>
             m.role === "user" ? (
@@ -700,7 +589,7 @@ export default function ChatSession() {
                   {m.command && (
                     <span className="inline-block font-mono2 text-[11.5px] text-white/90 bg-white/15 rounded px-1.5 py-0.5 mr-2 mb-0.5">{m.command}</span>
                   )}
-                  <span className="text-[14px] leading-relaxed">{m.text}</span>
+                  <span className="text-[14px] leading-relaxed whitespace-pre-wrap break-words">{m.text}</span>
                 </div>
               </div>
             ) : m.role === "artifact" ? (
@@ -708,6 +597,7 @@ export default function ChatSession() {
             ) : (
               <AssistantMessage
                 key={m.id}
+                kb={kb}
                 turn={m.turn}
                 onOpen={openSource}
                 onOpenArtifact={setPanelArtifact}
@@ -740,6 +630,7 @@ export default function ChatSession() {
             onKbChange={switchKb}
             onSend={send}
             disabled={running}
+            autoFocus
             placeholder={t("chat:inputPlaceholder")}
           />
         </div>
@@ -762,7 +653,7 @@ export default function ChatSession() {
                 {t("common:pageLoadError", { error: panel.error })}
               </div>
             )}
-            {panel.content !== null && <MarkdownView source={panel.content} />}
+            {panel.content !== null && <MarkdownView kb={kb} source={stripFrontmatter(panel.content)} path={panel.path} />}
           </div>
         </SheetContent>
       </Sheet>
@@ -775,6 +666,7 @@ export default function ChatSession() {
             key="artifact-panel"
             artifacts={viewableArtifacts}
             active={panelArtifact}
+            revision={panelRevision}
             onSwitch={setPanelArtifact}
             onClose={() => setPanelArtifact(null)}
           />
