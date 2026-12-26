@@ -20,7 +20,12 @@ from pathlib import Path
 from agents import Agent, Runner, ToolOutputImage, ToolOutputText, function_tool
 from agents.model_settings import ModelSettings
 
-from openkb.config import LlmCredentialBundle, resolve_model_settings
+from openkb.agent.ollama_adapter import (
+    arun_with_retry,
+    is_ollama_backend,
+    rewrite_ollama_model,
+)
+from openkb.config import LlmCredentialBundle, resolve_effective_config, resolve_model_settings
 from openkb.context_length import context_guard
 from openkb.prompts import load_prompt
 from openkb.schema import get_agents_md
@@ -70,6 +75,7 @@ def build_skill_create_agent(
             the existing ``resolve_model_settings`` behavior.
     """
     Path(skill_root).mkdir(parents=True, exist_ok=True)
+    model = rewrite_ollama_model(model)
 
     wiki_schema = get_agents_md(Path(wiki_root))
     instructions = load_prompt("skill_create").format(
@@ -135,10 +141,17 @@ def build_skill_create_agent(
         another LLM's summary.
         """
         # Lazy import to avoid a circular dependency at module load time.
-        from openkb.agent.query import run_query
+        from openkb.agent.query import build_run_config_from_bundle, run_query
 
         kb_dir = Path(wiki_root).parent
-        return await run_query(question, kb_dir, model, stream=False)
+        return await run_query(
+            question,
+            kb_dir,
+            model,
+            stream=False,
+            run_config=build_run_config_from_bundle(model, bundle),
+            bundle=bundle,
+        )
 
     @function_tool
     def write_skill_file(path: str, content: str) -> str:
@@ -192,6 +205,7 @@ async def run_skill_create(
     skill_name: str,
     intent: str,
     model: str,
+    skill_root: Path | None = None,
     bundle: LlmCredentialBundle | None = None,
 ) -> Path:
     """Compile a single skill from the KB's wiki.
@@ -200,12 +214,15 @@ async def run_skill_create(
     ``RuntimeError`` if the agent finishes without writing ``SKILL.md``,
     or if the SDK hits its turn cap before the agent declares done.
 
+    ``skill_root`` is the folder to write to, ``output/skills/<name>`` by
+    default.
+
     ``bundle`` is an optional per-request LLM credential/config bundle
     forwarded to :func:`build_skill_create_agent`; ``None`` (CLI default)
     preserves the existing behavior.
     """
     wiki_root = str(kb_dir / "wiki")
-    skill_root = skill_dir(kb_dir, skill_name)
+    skill_root = skill_root or skill_dir(kb_dir, skill_name)
 
     agent = build_skill_create_agent(
         wiki_root=wiki_root,
@@ -237,7 +254,15 @@ async def run_skill_create(
 
     run_config = build_run_config_from_bundle(model, bundle)
     try:
-        if run_config:
+        if is_ollama_backend(model):
+            await arun_with_retry(
+                agent,
+                seed,
+                max_turns=MAX_TURNS,
+                run_config=run_config,
+                config=resolve_effective_config(kb_dir)[0],
+            )
+        elif run_config:
             await Runner.run(agent, seed, max_turns=MAX_TURNS, run_config=run_config)
         else:
             await Runner.run(agent, seed, max_turns=MAX_TURNS)

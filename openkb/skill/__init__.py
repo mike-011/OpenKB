@@ -22,6 +22,8 @@ import os
 import re
 from pathlib import Path
 
+import yaml
+
 __all__ = [
     "path_inside",
     "skills_root",
@@ -65,6 +67,13 @@ def skill_workspace_dir(kb_dir: Path, skill_name: str) -> Path:
 _DESC_RE = re.compile(r"^description:\s*(.*?)\s*$", re.MULTILINE)
 
 
+def _frontmatter_end(lines: list[str]) -> int | None:
+    """The index of the closing ``---``. Like the opening one it may have spaces after it."""
+    if not lines or lines[0].strip() != "---":
+        return None
+    return next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+
+
 def extract_frontmatter(text: str) -> str | None:
     """Return the YAML body between the first two ``---`` lines, or ``None``.
 
@@ -74,13 +83,8 @@ def extract_frontmatter(text: str) -> str | None:
     evaluator, marketplace, and workspace modules.
     """
     lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    try:
-        end = lines.index("---", 1)
-    except ValueError:
-        return None
-    return "\n".join(lines[1:end])
+    end = _frontmatter_end(lines)
+    return None if end is None else "\n".join(lines[1:end])
 
 
 def extract_body(text: str) -> str:
@@ -92,13 +96,8 @@ def extract_body(text: str) -> str:
     full text unchanged.
     """
     lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return text
-    try:
-        end = lines.index("---", 1)
-    except ValueError:
-        return text
-    return "\n".join(lines[end + 1 :])
+    end = _frontmatter_end(lines)
+    return text if end is None else "\n".join(lines[end + 1 :])
 
 
 def extract_description(skill_md: Path) -> str:
@@ -114,5 +113,11 @@ def extract_description(skill_md: Path) -> str:
     fm = extract_frontmatter(text)
     if fm is None:
         return ""
-    m = _DESC_RE.search(fm)
+    try:
+        meta = yaml.safe_load(fm)
+    except yaml.YAMLError:
+        meta = None
+    if isinstance(meta, dict) and isinstance(meta.get("description"), str):
+        return meta["description"].strip()
+    m = _DESC_RE.search(fm)  # not valid YAML: take the line as it is
     return m.group(1).strip() if m else ""

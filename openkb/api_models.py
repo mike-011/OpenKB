@@ -251,6 +251,7 @@ class DeckRequest(BaseModel):
     name: str = Field(..., min_length=1)
     intent: str = Field(..., min_length=1)
     stream: bool = True
+    overwrite: bool = False
 
 
 class DeckResponse(BaseModel):
@@ -268,6 +269,7 @@ class SkillRequest(BaseModel):
     name: str = Field(..., min_length=1)
     intent: str = Field(..., min_length=1)
     stream: bool = True
+    overwrite: bool = False
 
 
 class SkillResponse(BaseModel):

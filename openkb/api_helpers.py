@@ -615,6 +615,7 @@ async def _iter_deck(
     this directly. Mirrors ``iter_recompile``'s split so the SSE formatting
     lives only in the thin ``_stream_deck`` wrapper, never here.
     """
+    from openkb.api_errors import generation_error
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
 
@@ -631,12 +632,14 @@ async def _iter_deck(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
+        gen.require_good_deck()
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": error_text("Deck generation", exc)}
+        yield generation_error("Deck generation", exc)
         return
     yield {
         "event": "final",
@@ -677,6 +680,7 @@ async def _iter_skill(
     bundle=None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Raw event generator for skill generation — same shape as ``_iter_deck``."""
+    from openkb.api_errors import generation_error
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
 
@@ -693,12 +697,13 @@ async def _iter_skill(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": error_text("Skill generation", exc)}
+        yield generation_error("Skill generation", exc)
         return
     yield {
         "event": "final",

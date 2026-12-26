@@ -116,7 +116,14 @@ Common status codes across all endpoints:
 - `403` — state-changing request carrying a foreign `Origin` header (see
   [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
-- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
+- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`;
+  for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
+  run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
+  current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
+  A run that fails changes nothing. The `error` event of these two has a `reason_code`
+  when the text is one for the user: `exists`, `in_use` (another run is writing the name)
+  or `check_failed` (`500`: the new deck did not pass the check; the text has the reasons
+  and the folder of the deck).
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 

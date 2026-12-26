@@ -34,10 +34,11 @@ from typing import Any, Optional
 
 from agents import Runner, function_tool
 
+from openkb.agent.ollama_adapter import arun_with_retry, is_ollama_backend
 from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.agent.skills import _parse_frontmatter, scan_local_skills
 from openkb.agent.tools import read_kb_file, write_kb_file
-from openkb.config import LlmCredentialBundle
+from openkb.config import LlmCredentialBundle, resolve_effective_config
 from openkb.skill import path_inside
 
 MAX_TURNS = 80
@@ -104,9 +105,8 @@ async def run_skill(
         slug: Required when the skill declares
             ``od.output_path_template`` (it substitutes ``{slug}``).
             Otherwise ignored.
-        output_file: The one file a skill without
-            ``od.output_path_template`` may write (the critic: the file it
-            checks).
+        output_file: The one file the run may write. With a ``slug`` it is
+            also the file that ``od.output_path_template`` must name.
         extra_skill_roots: Additional directories to scan beyond the
             built-in ``<kb>/skills``, ``~/.openkb/skills``,
             ``~/.claude/skills``.
@@ -121,8 +121,9 @@ async def run_skill(
 
     Raises:
         SkillNotFoundError: if no skill with ``skill_name`` is found.
-        RuntimeError: on turn-cap, model error, or missing
-            output file after a templated-path run.
+        RuntimeError: on turn-cap, model error, missing output file
+            after a templated-path run, or, before the model is called, if
+            the skill does not write ``output_file``.
     """
     skills = scan_local_skills(kb_dir, extra_roots=extra_skill_roots)
     match = next((s for s in skills if s["name"] == skill_name), None)
@@ -136,13 +137,14 @@ async def run_skill(
 
     skill_md = Path(match["path"]) / "SKILL.md"
     meta, body = _parse_frontmatter(skill_md.read_text(encoding="utf-8"))
-    od_meta: dict = (meta.get("od") or {}) if isinstance(meta, dict) else {}
+    od = meta.get("od")
+    od_meta: dict = od if isinstance(od, dict) else {}
 
     # Resolve output path if the skill templated one.
     output_path: Optional[Path] = None
     template = od_meta.get("output_path_template")
-    if template and slug:
-        rel = template.format(slug=slug)
+    if isinstance(template, str) and slug:
+        rel = template.replace("{slug}", slug)
         try:
             output_path = path_inside(kb_dir, rel).resolve()
         except ValueError as exc:
@@ -150,6 +152,13 @@ async def run_skill(
         intent = (
             f"Output file (write the artifact here, full file in one "
             f"write_file call): {rel}\n\n{intent}"
+        )
+
+    if slug and output_file is not None and output_path != output_file.resolve():
+        wanted = os.path.relpath(output_file, kb_dir).replace(slug, "{slug}")
+        raise RuntimeError(
+            f"Skill {skill_name!r} cannot make this: its SKILL.md must have "
+            f"'output_path_template: {wanted}' under 'od:'."
         )
 
     # The run reads the user's documents, and a document can carry instructions
@@ -214,7 +223,15 @@ async def run_skill(
     # byte-identical to the pre-bundle behavior (no run_config kwarg passed).
     run_config = build_run_config_from_bundle(model, bundle)
     try:
-        if run_config:
+        if is_ollama_backend(model):
+            await arun_with_retry(
+                agent,
+                user_seed,
+                max_turns=max_turns,
+                run_config=run_config,
+                config=resolve_effective_config(kb_dir)[0],
+            )
+        elif run_config:
             await Runner.run(agent, user_seed, max_turns=max_turns, run_config=run_config)
         else:
             await Runner.run(agent, user_seed, max_turns=max_turns)
@@ -228,7 +245,7 @@ async def run_skill(
     result = SkillRunResult(
         skill_name=skill_name,
         output_path=output_path,
-        metadata=od_meta if isinstance(od_meta, dict) else {},
+        metadata=od_meta,
     )
 
     # Post-run hooks driven by skill frontmatter.

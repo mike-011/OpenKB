@@ -3,7 +3,8 @@
 The ``/critique <path>`` slash command is the user-facing entry point
 for the html-critic skill. It does path resolution, file-not-found
 gating, and translates SkillNotFoundError / RuntimeError into
-user-visible error messages — none of that was exercised before.
+user-visible error messages — none of that was exercised before. A deck goes
+another way, see ``test_critique_and_rest_deck.py``.
 """
 
 from __future__ import annotations
@@ -63,17 +64,17 @@ async def test_critique_invokes_html_critic_skill(tmp_path: Path, capsys):
     """Happy path: file exists → run_skill called with the html-critic
     skill name and a path that includes the relative target."""
     kb_dir = _make_kb_with_config(tmp_path)
-    target = kb_dir / "output" / "decks" / "real" / "index.html"
+    target = kb_dir / "output" / "pages" / "real" / "index.html"
     target.parent.mkdir(parents=True)
     target.write_text("<html>existing deck</html>", encoding="utf-8")
 
     with patch("openkb.agent.skill_runner.run_skill", new=AsyncMock()) as run_skill:
-        await _handle_slash_critique("output/decks/real/index.html", kb_dir, _STYLE)
+        await _handle_slash_critique("output/pages/real/index.html", kb_dir, _STYLE)
 
     run_skill.assert_called_once()
     kwargs = run_skill.call_args.kwargs
     assert kwargs["skill_name"] == "openkb-html-critic"
-    assert "output/decks/real/index.html" in kwargs["intent"]
+    assert "output/pages/real/index.html" in kwargs["intent"]
     assert kwargs["kb_dir"] == kb_dir
     out = capsys.readouterr().out
     assert "Critique pass complete" in out
@@ -84,7 +85,7 @@ async def test_critique_accepts_absolute_path_inside_kb(tmp_path: Path):
     """Absolute paths under the KB are accepted and converted to the
     relative form for the skill's intent."""
     kb_dir = _make_kb_with_config(tmp_path)
-    target = kb_dir / "output" / "decks" / "abs" / "index.html"
+    target = kb_dir / "output" / "pages" / "abs" / "index.html"
     target.parent.mkdir(parents=True)
     target.write_text("<html></html>", encoding="utf-8")
 
