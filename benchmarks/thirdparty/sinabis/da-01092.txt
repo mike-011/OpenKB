@@ -1,0 +1,77 @@
+ SALLOWCREST BANK
+
+Fennvalveien 573   | 33617 København   | Telefon +45 55 50 01 19   | E-mail service@sallowcrest-bank.example   | www.sallowcrest-bank.example
+
+BANK STATEMENT
+
+  Statement for
+ Nikolaj Nielsen
+ Dunholmgränd 147
+ 6100 Haderslev
+
+  Statement number          Statement Date           From – To              IBAN                    Customer ID              Your contact
+
+ 0645               04.11.21            01.10.21 –        DK51 0006 4094    82066             Line Olesen
+                                        31.10.21          1792 09
+
+Your Account
+                                                    Summary
+Account name              Nikolaj Nielsen
+                                                                        Previous balance (30.09.21)               110.251,64 kr.
+Account type              Personal Account
+                                                                 + Deposits & credits                       42.585,24 kr.
+IBAN                 DK51 0006 4094 1792 09
+                                                        – Withdrawals & debits                    18.509,51 kr.BIC                  GVIQDKFP
+Currency             DKK                           New balance (31.10.21)           134.327,37 kr.
+
+Account activity                                                                                           Amounts in DKK
+
+ Booking  Value  Description                                                                                        Debit        Credit
+ date     date
+
+ 30.09.          Previous balance                                                                                   110.251,64
+
+ 01.10.    01.10.  Recurring payment Thaldale Real Estate Ltd. – Rent 11/2021 19                                  14.000,00
+
+ 01.10.    01.10.  Automatic payment Morrwick Assurance – Premium 10/2021 policy no. 483297058                  975,27
+
+ 04.10.    04.10.  Debit card purchase Nordisk Kaffehus ApS, Copenhagen – 04.10. Debit card ****3900                171,24
+
+ 05.10.    05.10.  Cash withdrawal Sallowcrest – 05.10. 16:00 Debit card ****3900                                    1.000,00
+
+ 11.10.    11.10.  Automatic payment Nordsee Energy Partners A/S – Account 576183484 instalment 10/2021          680,00
+
+ 12.10.    12.10.  Transfer received Camilla Andersen – Share of groceries                                                        2.000,00
+
+ 15.10.    14.10.  Debit card purchase Norrcombe Noodle Bar, Haderslev – 14.10. 20:40 Debit card ****3900            274,02
+
+ 15.10.    14.10.  Debit card purchase FjordFøde A/S, Aarhus – 14.10. Debit card ****3900                              97,95
+
+ 19.10.    19.10.  Automatic payment Brambrook Connect – Contract 57271067 bill 10/2021                          284,29
+
+ 19.10.    19.10.  Debit card purchase Nordisk Kaffehus ApS, Copenhagen – Debit card ****3900 19.10. 09:41           289,05
+
+ 25.10.    25.10.  Salary payment Wylldale Group – Salary 10/2021 – thank you                                                 39.855,24
+
+ 25.10.    25.10.  Transfer received Frederik Thomsen – Gift                                                                   730,00
+
+ 25.10.    24.10.  Debit card purchase Norrhaven Service Station, Copenhagen – Debit card ****3900 24.10. 16:14       593,92
+
+ 28.10.    27.10.  Debit card purchase Fjord Grønt ApS, Aarhus – 27.10. Debit card ****3900                            98,92
+
+ 29.10.    31.10.  Fee Sallowcrest Bank – Account package 10/2021                                                    44,85
+
+                 Totals                                                                                   18.509,51   42.585,24
+
+ 31.10.        New balance                                                                                       134.327,37
+
+                                                               *** End of statement ***
+
+Please examine this statement carefully and notify us of any discrepancy within 30 days.
+Deposit protection: up to 750.000,00 kr. per customer (Brinley Deposit Assurance Board).
+Computer-generated statement – valid without signature.
+
+                                            Sallowcrest Bank  | Fennvalveien 573  | 33617 København  | Telefon +45 55 50 01 19
+                                                       Sallowcrest Bank  | BIC GVIQDKFP  | CVR-nr. CVR 80486592
+
+                                                                                                                                                           Side 1/1

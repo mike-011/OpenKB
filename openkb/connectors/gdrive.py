@@ -18,27 +18,24 @@ from openkb.connectors.backend import (
     TransientError,
     call_renewing_once,
 )
-from openkb.connectors.credentials import GDRIVE_REFRESH_TOKEN, gdrive_client, gdrive_refresh_token
+from openkb.connectors.credentials import GDRIVE_REFRESH_TOKEN, gdrive_client
 from openkb.connectors.model import GDriveBinding, gdrive_object_identity, parse_gdrive_binding
 from openkb.connectors.oauth import (
     GDRIVE_REDIRECT_URI,
-    AuthRejected,
+    Announce,
+    RefreshFn,
     refresh_access_token,
-    save_refresh_token,
     sign_in,
+    token_from_sign_in,
 )
 from openkb.connectors.store import upsert_binding
-from openkb.connectors.sync import recover_auth
+from openkb.connectors.sync import SignInFn
 
 GDRIVE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GDRIVE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _FOLDER_MIME = "application/vnd.google-apps.folder"
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
-
-Announce = Callable[[str], None]
-RefreshFn = Callable[[str], tuple[str, str | None]]
-SignInFn = Callable[[], object]
 
 
 class DriveClient(Protocol):
@@ -292,41 +289,19 @@ def access_token_for(
     """
     if gdrive_client(kb_dir) is None:
         raise ProviderError(_missing_client_message())
-    refresh_fn = refresh or (lambda token: _default_refresh(kb_dir, token))
 
     def browser_sign_in() -> object:
         if sign_in_hook is not None:
             return sign_in_hook()
         return run_gdrive_sign_in(kb_dir, announce=announce)
 
-    def use(token: str) -> str:
-        last: TransientError | None = None
-        for _attempt in range(3):
-            try:
-                access, rotated = refresh_fn(token)
-            except TransientError as exc:
-                last = exc
-                continue
-            if rotated and rotated != token:
-                save_refresh_token(kb_dir, GDRIVE_REFRESH_TOKEN, rotated)
-            return access
-        assert last is not None
-        raise ProviderError(str(last)) from last
-
-    stored = gdrive_refresh_token(kb_dir)
-    if stored:
-        try:
-            return use(stored)
-        except AuthRejected:
-            if non_interactive:
-                raise ProviderError(
-                    "Sign-in is required. Re-run without --non-interactive to open a browser."
-                ) from None
-    token = recover_auth(non_interactive=non_interactive, sign_in=browser_sign_in)
-    if not isinstance(token, str) or not token:
-        raise ProviderError("Sign-in did not return a refresh token.")
-    save_refresh_token(kb_dir, GDRIVE_REFRESH_TOKEN, token)
-    return use(token)
+    return token_from_sign_in(
+        kb_dir,
+        token_key=GDRIVE_REFRESH_TOKEN,
+        refresh=refresh or (lambda token: _default_refresh(kb_dir, token)),
+        sign_in=browser_sign_in,
+        non_interactive=non_interactive,
+    )
 
 
 def prepare_gdrive_binding(
