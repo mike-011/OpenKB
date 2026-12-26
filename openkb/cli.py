@@ -450,6 +450,15 @@ def _final_artifact_paths(result, kb_dir: Path) -> tuple[Path | None, Path | Non
     return final_raw, final_source
 
 
+def _remove_other_source(kb_dir: Path, doc_name: str, is_long_doc: bool) -> None:
+    """Delete the source file an earlier version of the other length has left.
+
+    A long document is ``<doc_name>.json``, a short one ``<doc_name>.md``.
+    """
+    suffix = ".md" if is_long_doc else ".json"
+    (kb_dir / "wiki" / "sources" / f"{doc_name}{suffix}").unlink(missing_ok=True)
+
+
 def _snapshot_add_paths(
     kb_dir: Path,
     doc_name: str,
@@ -470,6 +479,7 @@ def _snapshot_add_paths(
         kb_dir / ".openkb" / "pageindex.db-journal",
         kb_dir / "wiki" / "summaries" / f"{doc_name}.md",
         kb_dir / "wiki" / "sources" / f"{doc_name}.json",
+        kb_dir / "wiki" / "sources" / f"{doc_name}.md",
         kb_dir / "wiki" / "sources" / "images" / doc_name,
         kb_dir / "wiki" / "concepts",
         kb_dir / "wiki" / "entities",
@@ -919,6 +929,7 @@ def _add_single_file_locked_impl(
     def commit_body(snapshot) -> None:
         nonlocal index_result, compile_outcome
         publish_staged_tree(staging_dir, kb_dir)
+        _remove_other_source(kb_dir, doc_name, result.is_long_doc)
         if final_raw is not None:
             result.raw_path = final_raw
         if final_source is not None:
