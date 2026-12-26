@@ -546,6 +546,17 @@ Response (`RecompileResponse`, `200`): `status` (`done`), `total`, `recompiled`,
 Start/stop/inspect a filesystem watcher that auto-compiles files dropped into
 `raw/` (same as `openkb watch`), plus an SSE feed of watcher events.
 
+A start also looks through `raw/` and adds the files that are new, for example
+files copied while watching was off. A file whose content was already added is
+left alone, also under another name. A changed file updates its document. A file
+kept with `remove --keep-raw` is no longer in the list of documents, so the next
+start adds it again.
+
+While watching runs, a file is added when it is new or its content changed. A
+file whose content was already added gives no event, so a document that ended as
+partial is not compiled again by itself: run `openkb recompile` or add the file
+again. A failed file is tried again when it is copied again or at the next start.
+
 ```http
 POST /api/v1/watch/start
 POST /api/v1/watch/stop
@@ -565,7 +576,9 @@ must be `> 0`). `watch/stop` and `watch/status` take only `kb`.
 All three return `WatchStatusResponse`: `kb`, `active` (bool), `started_at`
 (epoch or `null`), `raw_dir`, `debounce`, `counters` (`{added, updated, failed,
 ...}`), `recent_events` (`[{ts, event, data}]`). `watch/stop` returns `404` if
-no watcher is active for that KB.
+no watcher is active for that KB. A document that is still being added when
+watching stops is finished in the background; `active` is already `false`.
+`watch/start` works at once: new files are added after that document.
 
 `GET /api/v1/watch/events` is always SSE. Query params: `kb` (required),
 `max_events` (int, `>=1`, stop after N events), `timeout_seconds` (float, `>=0`,
