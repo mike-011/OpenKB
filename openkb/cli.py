@@ -594,8 +594,12 @@ def _apply_outcome_to_meta(meta: dict, outcome: CompileOutcome) -> None:
 
 def _record_compile_outcome(registry, file_hash: str, meta: dict, outcome: CompileOutcome) -> None:
     """Persist ``outcome`` on the registry entry ``file_hash`` -> ``meta``."""
+    from openkb.removed_text import sync_search_index
+
     _apply_outcome_to_meta(meta, outcome)
     registry.add(file_hash, meta)
+    # A compile has rewritten pages: <kb>/.openkb/hashes.json names the KB.
+    sync_search_index(registry._path.parents[1])
 
 
 def _is_refused(name: str, page: Path, kb_dir: Path, config: dict, model: str) -> bool:
@@ -1100,6 +1104,14 @@ def _add_single_file_locked_impl(
     compile_outcome = _normalize_compile_outcome(True)
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
+    changed_raw = final_raw
+    if staging_dir is not None and final_raw is not None:
+        staged_raw = staging_dir / "raw" / final_raw.name
+        if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
+            # The file is already in its place. Writing it again, here or in a
+            # rollback, would make a running watch start the next add (#687).
+            staged_raw.unlink(missing_ok=True)
+            changed_raw = None
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
@@ -1231,7 +1243,7 @@ def _add_single_file_locked_impl(
             "name": file_path.name,
             "doc_name": doc_name,
         },
-        touched_paths=_snapshot_add_paths(kb_dir, doc_name, final_raw, final_source),
+        touched_paths=_snapshot_add_paths(kb_dir, doc_name, changed_raw, final_source),
         body=commit_body,
         post_commit_hooks=[append_ingest_log],
         hardlink_dirs={
@@ -2050,44 +2062,32 @@ def _cleanup_pageindex(
     doc_name: str,
     doc_id: str | None,
 ) -> tuple[bool, str]:
-    """Drop a long-doc entry from PageIndex's local SQLite + remove its
-    managed files. Returns ``(did_cleanup, message)``.
+    """Remove what an older OpenKB kept for a long document.
+
+    Up to PageIndex 0.3 a copy of the PDF and its images stayed under
+    ``.openkb/files/<collection>/`` next to ``pageindex.db``. Since #627
+    nothing is kept there: the wiki holds the result. The files of this
+    document are deleted; the database itself is no longer read or written.
+    Returns ``(did_cleanup, message)``.
 
     No-op (returns ``(False, "no PageIndex state")``) when no
-    ``pageindex.db`` exists — short-doc-only KBs never created any.
-
-    Falls back to matching by ``doc_name`` via ``list_documents()`` when
-    the registry entry pre-dates PR #51's ``doc_id`` field. Ambiguous
-    multi-match cases are skipped with a warning rather than guessed.
+    ``pageindex.db`` exists: the knowledge base never had such files.
     """
     if not (openkb_dir / "pageindex.db").exists():
         return False, "no PageIndex state"
+    if not doc_id:
+        return False, "no PageIndex doc to delete"
 
-    from openkb.config import resolve_credential_bundle
-    from openkb.indexer import PageIndexClient, _build_index_config
+    from glob import escape
 
-    _setup_llm_key(kb_dir)
-    config = resolve_effective_config(kb_dir)[0]
-    model = config.get("model", DEFAULT_CONFIG.get("model", "gpt-5.4"))
-    client = PageIndexClient(
-        model=model,
-        storage_path=str(openkb_dir),
-        index_config=_build_index_config(config, resolve_credential_bundle(kb_dir)),
-    )
-    col = client.collection()
-
-    if doc_id is None:
-        candidates = [d for d in col.list_documents() if d.get("doc_name") == doc_name]
-        if not candidates:
-            return False, "no PageIndex doc to delete"
-        if len(candidates) > 1:
-            return False, (
-                f"{len(candidates)} PageIndex docs match doc_name='{doc_name}'; "
-                "skipping (re-add to refresh)"
-            )
-        doc_id = candidates[0]["doc_id"]
-
-    col.delete_document(doc_id)
+    leftovers = list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*"))
+    for path in leftovers:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    if not leftovers:
+        return False, "no PageIndex doc to delete"
     return True, f"deleted PageIndex doc ({doc_id[:12]}…)"
 
 
@@ -2272,10 +2272,10 @@ def _build_remove_plan(
 
     actions.append(RemoveAction("REGISTRY", f"remove hash entry  ({file_hash[:12]}…)"))
 
-    # Long PDFs leave state in PageIndex's local store (`.openkb/pageindex.db`
-    # row + `.openkb/files/<collection>/<doc_id>.pdf` + extracted images).
-    # Only flag this when both the registry says long_pdf and PageIndex
-    # state exists on disk — short-doc-only KBs never created any.
+    # Up to PageIndex 0.3 a long PDF left state in `.openkb`: a row in
+    # `pageindex.db`, `files/<collection>/<doc_id>.pdf` and extracted images.
+    # Only flag this when both the registry says long_pdf and that old state
+    # exists on disk. Since #627 nothing is kept there.
     pageindex_doc_id = meta.get("doc_id")
     cleanup_pageindex = doc_type == "long_pdf" and (openkb_dir / "pageindex.db").exists()
     if cleanup_pageindex:
@@ -2361,6 +2361,7 @@ def _execute_remove_plan(
         remove_doc_from_index,
     )
     from openkb.lint import fix_broken_links
+    from openkb.removed_text import purge_search_index, scrub_pageindex_db
 
     wiki_dir = kb_dir / "wiki"
     openkb_dir = kb_dir / ".openkb"
@@ -2388,6 +2389,7 @@ def _execute_remove_plan(
     if index_md.exists():
         lint_scope.append(index_md)
     files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope)
+    purge_search_index(kb_dir)
 
     pageindex_message: str | None = None
     if plan.cleanup_pageindex:
@@ -2398,6 +2400,7 @@ def _execute_remove_plan(
                 doc_name,
                 plan.pageindex_doc_id,
             )
+            scrub_pageindex_db(openkb_dir, plan.pageindex_doc_id)
         except Exception as exc:
             logging.getLogger(__name__).warning("PageIndex cleanup failed", exc_info=True)
             return RemoveResult(
@@ -4568,10 +4571,13 @@ async def run_lint_report(
     lint_files_changed: int | None = None
     lint_ghosts_removed: int | None = None
     if fix:
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            files_changed, ghosts = fix_broken_links(kb_dir / "wiki")
-        lint_files_changed = files_changed
-        lint_ghosts_removed = ghosts
+
+        def fix_links() -> tuple[int, int]:
+            with kb_ingest_lock(kb_dir / ".openkb"):
+                return fix_broken_links(kb_dir / "wiki")
+
+        # In a thread: the wait for the lock must not stop the API server (#570).
+        lint_files_changed, lint_ghosts_removed = await asyncio.to_thread(fix_links)
 
     openkb_dir = kb_dir / ".openkb"
     hashes_file = openkb_dir / "hashes.json"
@@ -4602,7 +4608,7 @@ async def run_lint_report(
 
     if echo:
         click.echo("Running structural lint...")
-    structural_report = run_structural_lint(kb_dir)
+    structural_report = await asyncio.to_thread(run_structural_lint, kb_dir)
     if echo:
         click.echo(structural_report)
         click.echo("Running knowledge lint...")
