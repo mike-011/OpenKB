@@ -45,15 +45,15 @@ jobs:
           persist-credentials: false
 
       # Fork pull requests get no secrets. Skip instead of failing.
-      # The endpoint and bucket are not secret; they are read from Actions
-      # variables, or from secrets if they were stored there.
+      # All four settings are repository secrets, the endpoint and the bucket
+      # too: an Actions variable would be printed in this public log.
       - name: Check R2 settings
         id: settings
         env:
           ACCESS_KEY_ID: ${{ secrets.OPENKB_CLOUDFLARE_S3_ACCESS_KEY_ID }}
           SECRET_ACCESS_KEY: ${{ secrets.OPENKB_CLOUDFLARE_S3_SECRET_ACCESS_KEY }}
-          ENDPOINT: ${{ vars.OPENKB_CLOUDFLARE_R2_ENDPOINT || secrets.OPENKB_CLOUDFLARE_R2_ENDPOINT }}
-          BUCKET: ${{ vars.OPENKB_CLOUDFLARE_R2_BUCKET || secrets.OPENKB_CLOUDFLARE_R2_BUCKET }}
+          ENDPOINT: ${{ secrets.OPENKB_CLOUDFLARE_R2_ENDPOINT }}
+          BUCKET: ${{ secrets.OPENKB_CLOUDFLARE_R2_BUCKET }}
         run: |
           if [ -n "$ACCESS_KEY_ID" ] && [ -n "$SECRET_ACCESS_KEY" ] && [ -n "$ENDPOINT" ] && [ -n "$BUCKET" ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
@@ -77,6 +77,6 @@ jobs:
         env:
           OPENKB_S3_ACCESS_KEY_ID: ${{ secrets.OPENKB_CLOUDFLARE_S3_ACCESS_KEY_ID }}
           OPENKB_S3_SECRET_ACCESS_KEY: ${{ secrets.OPENKB_CLOUDFLARE_S3_SECRET_ACCESS_KEY }}
-          OPENKB_S3_ENDPOINT_URL: ${{ vars.OPENKB_CLOUDFLARE_R2_ENDPOINT || secrets.OPENKB_CLOUDFLARE_R2_ENDPOINT }}
-          OPENKB_S3_BUCKET: ${{ vars.OPENKB_CLOUDFLARE_R2_BUCKET || secrets.OPENKB_CLOUDFLARE_R2_BUCKET }}
+          OPENKB_S3_ENDPOINT_URL: ${{ secrets.OPENKB_CLOUDFLARE_R2_ENDPOINT }}
+          OPENKB_S3_BUCKET: ${{ secrets.OPENKB_CLOUDFLARE_R2_BUCKET }}
         run: uv run --no-sync pytest -m live tests/live -v -rs
