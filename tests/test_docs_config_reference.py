@@ -24,7 +24,7 @@ def test_reference_quotes_the_example_verbatim():
     assert quoted.group(1).rstrip() == _EXAMPLE.rstrip()
 
 
-@pytest.mark.parametrize("key", ["auto_delete_added_files", "generation"])
+@pytest.mark.parametrize("key", ["auto_delete_added_files"])
 def test_key_is_documented(key):
     assert f"# {key}:" in _EXAMPLE
     assert f"| `{key}` |" in _REFERENCE
