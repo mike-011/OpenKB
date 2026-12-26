@@ -199,6 +199,12 @@ openkb source sync papers
 
 Short documents are read in full by the LLM. Long PDFs are processed by [PageIndex](https://github.com/VectifyAI/PageIndex) into a hierarchical tree index. The LLM reads the tree instead of the full text, enabling accurate and scalable retrieval for long documents.
 
+**Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
+
+A script of more than 60,000 characters is split into pages at its functions. The LLM reads an outline of functions and comments and opens the pages it needs, as with a long PDF; PageIndex is not used for this.
+
+**Old encodings.** Russian and Ukrainian `.txt` and `.md` files in cp1251, cp866, KOI8-R and KOI8-U are recognised as well. Save other `.md` files as UTF-8.
+
 ### Knowledge Compilation
 
 When you add a document, the LLM:
