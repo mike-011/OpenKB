@@ -1,0 +1,82 @@
+name: Live S3 sync (Cloudflare R2)
+
+# Live test of the S3 connector against the Cloudflare R2 bucket (#39).
+# Read-only: the token can only list and read objects.
+#
+# GitHub schedules a workflow only from the default branch, so the weekly run
+# starts once this file is on `main`; like mutation.yml it checks out `dev`.
+# Pull requests check out the PR itself.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * 0"  # Sundays
+      timezone: "Europe/Berlin"
+  pull_request:
+    branches: [dev]
+    paths:
+      - "openkb/connectors/**"
+      - "openkb/source_cmd.py"
+      - "tests/live/**"
+      - ".github/workflows/live-s3-r2.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-s3-r2-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live-s3-r2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
+        if: github.event_name != 'pull_request'
+        with:
+          ref: dev
+          persist-credentials: false
+
+      # Fork pull requests get no secrets. Skip instead of failing.
+      # All four settings are repository secrets, the endpoint and the bucket
+      # too: an Actions variable would be printed in this public log.
+      - name: Check R2 settings
+        id: settings
+        env:
+          ACCESS_KEY_ID: ${{ secrets.OPENKB_CLOUDFLARE_S3_ACCESS_KEY_ID }}
+          SECRET_ACCESS_KEY: ${{ secrets.OPENKB_CLOUDFLARE_S3_SECRET_ACCESS_KEY }}
+          ENDPOINT: ${{ secrets.OPENKB_CLOUDFLARE_R2_ENDPOINT }}
+          BUCKET: ${{ secrets.OPENKB_CLOUDFLARE_R2_BUCKET }}
+        run: |
+          if [ -n "$ACCESS_KEY_ID" ] && [ -n "$SECRET_ACCESS_KEY" ] && [ -n "$ENDPOINT" ] && [ -n "$BUCKET" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "R2 settings are not available (for example on a fork pull request); skipping the live test."
+          fi
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        if: steps.settings.outputs.available == 'true'
+        with:
+          version: "0.10.2"
+          enable-cache: true
+
+      - name: Install (locked, with the s3 extra)
+        if: steps.settings.outputs.available == 'true'
+        run: uv sync --locked --extra dev --extra api --extra s3 --python 3.12
+
+      - name: Live R2 sync test
+        if: steps.settings.outputs.available == 'true'
+        env:
+          OPENKB_S3_ACCESS_KEY_ID: ${{ secrets.OPENKB_CLOUDFLARE_S3_ACCESS_KEY_ID }}
+          OPENKB_S3_SECRET_ACCESS_KEY: ${{ secrets.OPENKB_CLOUDFLARE_S3_SECRET_ACCESS_KEY }}
+          OPENKB_S3_ENDPOINT_URL: ${{ secrets.OPENKB_CLOUDFLARE_R2_ENDPOINT }}
+          OPENKB_S3_BUCKET: ${{ secrets.OPENKB_CLOUDFLARE_R2_BUCKET }}
+        run: uv run --no-sync pytest -m live tests/live -v -rs

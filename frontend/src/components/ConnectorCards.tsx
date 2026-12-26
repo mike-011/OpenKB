@@ -37,9 +37,10 @@ const FORMS: Record<string, { needKb: string; hint?: string; fields: FieldSpec[]
     needKb: "connector.needKb",
     fields: [
       { key: "name", label: "connector.name" },
-      { key: "region", label: "connector.region" },
+      { key: "region", label: "connector.region", hint: "connector.regionHint" },
       { key: "bucket", label: "connector.bucket" },
       { key: "prefix", label: "connector.prefix", hint: "connector.prefixHint" },
+      { key: "endpoint_url", label: "connector.endpointUrl", hint: "connector.endpointUrlHint" },
     ],
   },
   gdrive: {
