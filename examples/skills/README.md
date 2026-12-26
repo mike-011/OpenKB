@@ -53,6 +53,10 @@ That command produced [`transformer-attention/`](transformer-attention/) and
 skill (`--yes` to skip the overwrite prompt) backs up the old version into
 `output/skills/<name>-workspace/iteration-N/` with a `diff.md`.
 
+The new version is built in `output/skills/<name>-workspace/draft/` and takes the
+place of the old one only when the run succeeded. A failed or stopped run changes
+nothing: the current skill and its history stay as they were.
+
 ---
 
 ## Iterate, validate, evaluate

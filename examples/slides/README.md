@@ -40,6 +40,12 @@ drive this from inside [`openkb chat`](../chat/) with `/deck new …`.
 | `--critique` | Run a second-pass critic (`openkb-html-critic`) that reviews and fixes CSS/UX issues before saving. |
 | `-y, --yes` | Overwrite an existing deck without prompting (the old one is backed up to `output/decks/<name>-workspace/iteration-N/`). |
 
+The new deck is built in `output/decks/<name>-workspace/draft/` and takes the place of
+the old one only when the run succeeded. A failed or stopped run leaves the current deck
+as it was. A new deck that fails the check does not replace the current one; it is kept in
+`output/decks/<name>-workspace/failed/`. To go back to an old deck, copy
+its `iteration-N/` folder back by hand.
+
 ```bash
 # Warm editorial look, with a quality pass:
 openkb deck new okf-pitch "Pitch OpenKB to a data team" \

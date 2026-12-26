@@ -1,0 +1,276 @@
+"""No run of ``skill new`` / ``deck new`` loses the user's work (#753).
+
+A stand-in for the model calls the real write tools of the agent; everything
+around it is the real code.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from agents.tool_context import ToolContext
+from click.testing import CliRunner
+
+from openkb.cli import cli
+from openkb.locks import kb_ingest_lock
+from openkb.skill.workspace import new_draft, publish_draft
+
+KINDS = ["skill", "deck"]
+MAIN = {"skill": "output/skills/one/SKILL.md", "deck": "output/decks/one/index.html"}
+
+
+def _text(kind: str, mark: str) -> str:
+    if kind == "skill":
+        return (
+            f"---\nname: one\ndescription: What the skill called {mark} is for.\n---\n\n# {mark}\n"
+        )
+    slides = "".join(
+        f'<section class="slide" data-type="{t}">{mark}</section>'
+        for t in ("cover", "thesis", "quote", "data", "thesis", "compare", "chapter", "closing")
+    )
+    return f"<!doctype html><html><body>{slides}</body></html>"
+
+
+async def _call(agent, name: str, **arguments: str) -> str:
+    tool = next(t for t in agent.tools if t.name == name)
+    text = json.dumps(arguments)
+    context = ToolContext(None, tool_name=name, tool_call_id="1", tool_arguments=text)
+    return str(await tool.on_invoke_tool(context, text))
+
+
+async def _write_main(agent, kind: str, text: str) -> None:
+    if kind == "skill":
+        answer = await _call(agent, "write_skill_file", path="SKILL.md", content=text)
+    else:
+        path = agent.instructions.split("write_file call): ")[1].split("\n")[0]
+        answer = await _call(agent, "write_file", path=path, content=text)
+    assert answer.startswith("Written:"), answer
+
+
+def _model(kind: str, mark: str | None, error: BaseException | None = None):
+    """The model writes one version (``mark``), or nothing, and may then fail."""
+
+    async def run(agent, seed, **kwargs):
+        if mark is not None:
+            await _write_main(agent, kind, _text(kind, mark))
+        if error is not None:
+            raise error
+
+    return patch("agents.Runner.run", new=run)
+
+
+@pytest.fixture
+def kb(tmp_path: Path, monkeypatch) -> Path:
+    root = tmp_path / "kb"
+    (root / ".openkb").mkdir(parents=True)
+    (root / ".openkb" / "config.yaml").write_text("model: openai/gpt-4o\n", encoding="utf-8")
+    (root / "wiki" / "concepts").mkdir(parents=True)
+    (root / "wiki" / "concepts" / "a.md").write_text("# A\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    return root
+
+
+def _cli(kb: Path, *args: str):
+    result = CliRunner().invoke(cli, ["--kb-dir", str(kb), *args])
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    return result
+
+
+def _new(kb: Path, kind: str, mark: str | None, *args: str, error=None, name: str = "one"):
+    with _model(kind, mark, error):
+        return _cli(kb, kind, "new", name, "an intent", *args)
+
+
+def _output(kb: Path) -> dict[str, str]:
+    root = kb / "output"
+    return {
+        p.relative_to(kb).as_posix(): p.read_text(encoding="utf-8")
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+
+def _folders(kb: Path, kind: str) -> list[str]:
+    return sorted(p.name for p in (kb / "output" / f"{kind}s").iterdir())
+
+
+# ─── a failed run (#753) ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    ("mark", "error"),
+    [
+        (None, None),
+        ("partial", ConnectionError("provider is down")),
+        ("partial", RuntimeError("model error")),
+        ("partial", KeyboardInterrupt()),
+    ],
+    ids=["writes nothing", "provider error", "runtime error", "ctrl-c"],
+)
+def test_failed_run_changes_nothing(kb: Path, kind: str, mark, error):
+    assert _new(kb, kind, "first").exit_code == 0
+    assert _new(kb, kind, "second", "-y").exit_code == 0
+    before = _output(kb)
+
+    result = _new(kb, kind, mark, "-y", error=error)
+
+    assert result.exit_code != 0
+    assert _output(kb) == before
+    if not isinstance(error, KeyboardInterrupt):
+        assert "[ERROR]" in result.output
+        assert f"The current output/{kind}s/one/ is unchanged." in result.output
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_failed_first_run_leaves_no_folder(kb: Path, kind: str):
+    result = _new(kb, kind, "partial", error=ConnectionError("provider is down"))
+
+    assert result.exit_code == 1
+    assert "provider is down" in result.output
+    assert _folders(kb, kind) == []
+    assert _new(kb, kind, "first").exit_code == 0  # the name is still free
+
+
+def test_rollback_after_a_failed_run_restores_the_version_before(kb: Path):
+    _new(kb, "skill", "first")
+    _new(kb, "skill", "second", "-y")
+    _new(kb, "skill", None, "-y")
+
+    assert _cli(kb, "skill", "rollback", "one", "-y").exit_code == 0
+
+    assert _output(kb)[MAIN["skill"]] == _text("skill", "first")
+    assert (
+        _text("skill", "second") == _output(kb)["output/skills/one-workspace/iteration-2/SKILL.md"]
+    )
+
+
+def test_typing_mistake_in_the_skill_name_keeps_the_deck(kb: Path):
+    _new(kb, "deck", "first")
+    before = _output(kb)
+
+    result = _new(kb, "deck", "second", "-y", "--skill", "openkb-deck-neonn")
+
+    assert result.exit_code == 1
+    assert "not installed" in result.output
+    assert _output(kb) == before
+
+
+def test_deck_that_fails_the_check_does_not_replace_the_current_one(kb: Path):
+    _new(kb, "deck", "first")
+    before = _output(kb)
+
+    result = _new(kb, "deck", "x\"><img src='https://foreign.example/a.png'>", "-y")
+
+    assert result.exit_code == 1
+    assert "not self-contained" in result.output
+    assert "output/decks/one-workspace/failed/" in result.output
+    after = _output(kb)
+    assert "foreign.example" in after.pop("output/decks/one-workspace/failed/index.html")
+    assert after == before
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_good_run_saves_the_current_version(kb: Path, kind: str):
+    _new(kb, kind, "first")
+    current = kb / MAIN[kind]
+    current.write_text("edited by hand", encoding="utf-8")
+    (current.parent / "references").mkdir()
+    (current.parent / "references" / "old.md").write_text("old", encoding="utf-8")
+
+    result = _new(kb, kind, "second", "-y")
+
+    assert result.exit_code == 0, result.output
+    assert f"one-workspace{os.sep}iteration-1" in result.output
+    assert "second" in current.read_text(encoding="utf-8")
+    assert not (current.parent / "references").exists()
+    saved = current.parent.parent / "one-workspace" / "iteration-1"
+    assert (saved / current.name).read_text(encoding="utf-8") == "edited by hand"
+    assert (saved / "references" / "old.md").is_file()
+    assert _folders(kb, kind) == ["one", "one-workspace"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_linked_folder_is_refused_before_the_model_runs(kb: Path, kind: str, tmp_path: Path):
+    outside = tmp_path / "mine"
+    outside.mkdir()
+    (outside / "a.txt").write_text("mine", encoding="utf-8")
+    link = (kb / MAIN[kind]).parent
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside)
+
+    result = _new(kb, kind, None, "-y", error=AssertionError("the model was called"))
+
+    assert result.exit_code == 1
+    assert "is a link" in result.output
+    assert (outside / "a.txt").read_text(encoding="utf-8") == "mine"
+
+
+def test_error_in_the_swap_is_rolled_back(kb: Path):
+    _new(kb, "skill", "first")
+    before = _output(kb)
+    rename = Path.rename
+
+    def broken(self, target):
+        if self.name == "draft":
+            raise OSError("disk full")
+        return rename(self, target)
+
+    with new_draft(kb, "one", "skills", overwrite=True) as draft:
+        (draft / "SKILL.md").write_text("new", encoding="utf-8")
+        with patch.object(Path, "rename", broken), pytest.raises(OSError, match="disk full"):
+            publish_draft(kb, "one", "skills", draft)
+
+    assert _output(kb) == before
+
+
+def _python(code: str, *args: object) -> subprocess.Popen:
+    head = f"import sys; sys.path[:0] = {[str(Path(__file__).parent), *sys.path]!r}\n"
+    env = {**os.environ, "LLM_API_KEY": "test-key"}
+    return subprocess.Popen(
+        [sys.executable, "-c", head + textwrap.dedent(code), *map(str, args)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize("moment", ["run", "swap"])
+def test_killed_process_leaves_the_current_version(kb: Path, moment: str):
+    _new(kb, "skill", "first")
+    before = _output(kb)
+    killed = _python(
+        """
+        import os
+        from pathlib import Path
+        from openkb.skill.workspace import new_draft, publish_draft
+
+        kb, moment = Path(sys.argv[1]), sys.argv[2]
+        with new_draft(kb, "one", "skills", overwrite=True) as draft:
+            (draft / "SKILL.md").write_text("new", encoding="utf-8")
+            if moment == "run":
+                os._exit(9)
+            Path.rename = lambda self, target: os._exit(9)
+            publish_draft(kb, "one", "skills", draft)
+        """,
+        kb,
+        moment,
+    )
+    assert killed.wait(60) == 9
+    if moment == "swap":
+        assert MAIN["skill"] not in _output(kb)  # the old folder was already gone
+
+    # The next process that takes the lock of the knowledge base repairs it.
+    with kb_ingest_lock(kb / ".openkb"):
+        pass
+    assert (kb / MAIN["skill"]).read_text(encoding="utf-8") == before[MAIN["skill"]]
+    _new(kb, "skill", None, "-y")  # and the next run removes the draft
+    assert _output(kb) == before
