@@ -10,6 +10,9 @@ from urllib.parse import urlsplit
 from openkb.connectors.endpoint_address import is_link_local, is_public_host, literal_address
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+# What botocore takes as a host name; anything else would fail only at sync.
+_HOST_LABEL = r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
+_HOST_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?")
 
 
 # Region used when an endpoint is given without one: Cloudflare R2 expects
@@ -132,6 +135,11 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
         # 169.254.169.254 and its kind answer cloud metadata, never S3; over
         # REST such an endpoint would let a client probe the server's network.
         raise ValueError("S3 endpoint URL must not be a link-local address." + hint)
+    if address is None and not _HOST_RE.fullmatch(host):
+        raise ValueError(
+            "S3 endpoint host is not valid: only Latin letters, digits, '-' and '.' are "
+            "allowed, and a placeholder such as <ACCOUNT_ID> must be replaced." + hint
+        )
     if parts.path not in {"", "/"}:
         raise ValueError(
             "S3 endpoint URL must not contain a path. Pass the bucket with --bucket." + hint

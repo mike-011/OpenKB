@@ -188,8 +188,14 @@ def test_aws_client_kwargs_keep_the_botocore_defaults():
     kwargs = client_kwargs(binding)
     config = kwargs.pop("config")
     assert kwargs == {"region_name": "eu-central-1"}
-    # The only setting: no endpoint from the environment or the AWS config file (#743).
-    assert config._user_provided_options == {"ignore_configured_endpoint_urls": True}
+    # No endpoint from the environment or the AWS config file (#743), and
+    # shorter waits (#746). Everything else is botocore's.
+    assert set(config._user_provided_options) == {
+        "ignore_configured_endpoint_urls",
+        "connect_timeout",
+        "read_timeout",
+        "retries",
+    }
 
 
 def test_endpoint_client_kwargs_use_sigv4_path_style_and_optional_checksums():
@@ -439,9 +445,12 @@ class _PagesClient:
 
         return _Paginator()
 
-    def download_file(self, bucket, key, dest):
-        with open(dest, "w", encoding="utf-8") as handle:
-            handle.write("# " + key)
+    def get_object(self, Bucket, Key):
+        class _Body:
+            def iter_chunks(self, chunk_size):
+                yield b"# " + Key.encode("utf-8")
+
+        return {"Body": _Body(), "ContentLength": len(Key.encode("utf-8")) + 2}
 
 
 # What botocore makes of a 200 answer that is no listing: an HTML maintenance

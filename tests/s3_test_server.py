@@ -39,7 +39,8 @@ class S3TestServer:
                 status, body, headers = found or outer._normal(parts, query)
                 self.send_response(status)
                 for key, value in headers.items():
-                    self.send_header(key, value)
+                    if value:  # an empty Content-Length sends none
+                        self.send_header(key, value)
                 if "Content-Length" not in headers:
                     self.send_header("Content-Length", str(len(body)))
                 self.end_headers()

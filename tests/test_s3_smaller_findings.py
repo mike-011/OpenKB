@@ -5,14 +5,16 @@ from __future__ import annotations
 import os
 
 import pytest
+import yaml
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
-from s3_test_server import S3TestServer, add_document, make_kb, remove_document
+from s3_test_server import S3TestServer, add_document, documents, make_kb, remove_document
 
 from openkb.api import create_app
 from openkb.cli import cli
 from openkb.connectors.model import parse_s3_binding
-from openkb.connectors.store import load_bindings, upsert_binding
+from openkb.connectors.s3 import S3Backend
+from openkb.connectors.store import config_path, load_bindings, upsert_binding
 from openkb.connectors.sync import sync_bindings
 
 pytest.importorskip("boto3")
@@ -89,3 +91,120 @@ def test_plain_http_to_a_public_host_is_warned_about(tmp_path, monkeypatch, endp
     )
     assert answer.status_code == 200
     assert ("not encrypted" in answer.json()["message"]) is warned
+
+
+# --- #746: smaller findings of the first review --------------------------------
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["min_io", "h..xyz", "<ACCOUNT_ID>.r2.cloudflarestorage.com", "-a.xyz", "приклад.укр"],
+)
+def test_a_host_that_s3_clients_refuse_is_not_saved(tmp_path, host):
+    kb = make_kb(tmp_path)
+    added = _cli_add(kb, f"https://{host}")
+    assert added.exit_code == 1
+    assert "S3 endpoint host is not valid" in added.output
+    assert load_bindings(kb) == []
+
+
+def test_a_long_cyrillic_file_name_is_downloaded(tmp_path, server):
+    name = "ї" * 126 + ".md"  # 255 bytes, the longest name a file system takes
+    one = server({name: b"text"})
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    (report,) = _sync(kb)
+    assert (report.ok, report.added, report.error) == (True, 1, None)
+
+
+def test_a_dead_endpoint_does_not_block_for_long():
+    for endpoint in ("", "http://127.0.0.1:9000"):
+        binding = parse_s3_binding(
+            name="n", region="us-east-1", bucket="docs", endpoint_url=endpoint
+        )
+        config = S3Backend(binding, "AKIA_TEST", "secret-test")._s3().meta.config
+        assert (config.connect_timeout, config.read_timeout) == (10, 30)
+        assert config.retries["total_max_attempts"] == 3
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_a_redirect_is_named_and_not_followed(tmp_path, server, status):
+    one = server()
+    one.answer = lambda *_: (status, b"", {"Location": "http://192.168.0.17/hidden"})
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    (report,) = _sync(kb)
+    assert "redirect" in (report.error or "")
+    assert "hidden" not in (report.error or "")
+    assert len(one.requests) == 1
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_file_over_the_download_cap_is_refused(tmp_path, server, monkeypatch, declared):
+    monkeypatch.setattr("openkb.connectors.s3.MAX_DOWNLOAD_BYTES", 1024, raising=False)
+    one = server({"big.md": b"x" * 2048, "small.md": b"x" * 1024})
+    if not declared:
+
+        def chunked(srv, parts, query):
+            if not parts.path.endswith("big.md"):
+                return None
+            body = b"800\r\n" + b"x" * 2048 + b"\r\n0\r\n\r\n"
+            return 200, body, {"Transfer-Encoding": "chunked", "Content-Length": ""}
+
+        one.answer = chunked
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    (report,) = _sync(kb)
+    assert (report.added, report.failed) == (1, 1)
+    assert "1024-byte download cap" in (report.error or "")
+    assert list(documents(kb)) == ["s3://docs/small.md"]
+
+
+def test_a_cut_off_download_is_tried_again(tmp_path, server):
+    one = server({"a.md": b"complete text"})
+    cut: list[int] = []
+
+    def answer(srv, parts, query):
+        if parts.path.endswith("a.md") and not cut:
+            cut.append(1)
+            return 200, b"complete", {"Content-Length": "13", "Connection": "close"}
+        return None
+
+    one.answer = answer
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    (report,) = _sync(kb)
+    assert (report.ok, report.added) == (True, 1)
+    assert cut and documents(kb) == {"s3://docs/a.md": "complete text"}
+
+
+def test_a_saved_binding_that_cannot_be_used_is_reported(tmp_path, server, monkeypatch):
+    kb = make_kb(tmp_path)
+    _bind(kb, server({"a.md": b"text"}).url)
+    raw = yaml.safe_load(config_path(kb).read_text(encoding="utf-8"))
+    bad = {
+        "name": "bad",
+        "provider": "s3",
+        "bucket": "docs",
+        "endpoint_url": "ftp://denegv2030.net",
+    }
+    raw["connectors"] += [bad, {"name": "odd", "provider": "dropbox"}]
+    config_path(kb).write_text(yaml.safe_dump(raw), encoding="utf-8")
+    good, first, second = _sync(kb)
+    assert good.ok and good.added == 1
+    assert (first.name, first.ok, second.name, second.ok) == ("bad", False, "odd", False)
+    assert "http:// or https://" in (first.error or "")
+    assert "dropbox" in (second.error or "")
+    # Asked for by name: the reason, not "No binding named".
+    result = _cli(kb, "sync", "bad")
+    assert result.exit_code == 1
+    assert "http:// or https://" in result.output
+    assert "http:// or https://" in _cli(kb, "list").output
+    monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
+    monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda _: kb)
+    listed = TestClient(create_app(), base_url="http://localhost").get(
+        "/api/v1/connectors", headers={"Authorization": "Bearer secret"}, params={"kb": "k"}
+    )
+    assert listed.status_code == 200
+    assert [row["name"] for row in listed.json()["connectors"]] == ["n", "bad", "odd"]
+    assert _cli(kb, "remove", "bad").exit_code == 0

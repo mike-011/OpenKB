@@ -10,7 +10,9 @@ removed` counters.
 1. **List the remote**, recursively, through the provider backend. A listing
    that still fails after the transient-retry budget fails only this
    binding's report row: nothing is downloaded, compiled or removed, and the
-   previously recorded state is preserved.
+   previously recorded state is preserved. A server that does not answer is
+   given up after 10 seconds for a connection and 30 seconds for an answer,
+   nine times in all. A redirect is not followed and fails the row.
    An S3 answer that is not a complete listing fails the row the same way:
    a page without `IsTruncated` (an HTML maintenance page or an empty body
    from a proxy) or with `IsTruncated` true and no continuation token (a
@@ -34,7 +36,8 @@ removed` counters.
    - a document that does not fit `context_length` is counted `skipped` and
      listed as not processed, with its size and the limit. Its version is not
      pinned, so the next sync tries it again; an older version that is
-     already in the knowledge base stays.
+     already in the knowledge base stays;
+   - a file over 512 MiB is counted `failed`, for every provider.
 3. **Propagate deletions.** An identity that the last completed sync
    recorded and the listing no longer shows is removed through the regular
    remove pipeline (summary and source files, concept/entity page pruning,
@@ -85,6 +88,11 @@ provider errors — including a `TransientError` from a token or sign-in
 endpoint — fail that provider's row while the other providers still run.
 `--non-interactive` turns any need for browser sign-in into a provider
 failure instead of opening a browser.
+
+An entry under `connectors` in `.openkb/config.yaml` that cannot be used (an
+invalid endpoint, an unknown provider) gets a failed row with the reason, so
+the exit code is 1, and `openkb source list` shows it. Correct it by hand, add
+it again under the same name, or remove it.
 
 A provider error keeps its own fixed text in the report. Any other error
 (a failed compile, a file the server could not read) is logged in full, and
