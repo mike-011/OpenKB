@@ -46,13 +46,53 @@ def unregister_kb(kb_path: Path) -> None:
             config._atomic_yaml_dump(config.GLOBAL_CONFIG_PATH, gc)
 
 
-def delete_kb(kb_dir: Path) -> None:
-    """Physically delete a KB directory and unregister it (irreversible; the
-    CALLER confirms). An existing ``kb_dir`` MUST be a KB (``.openkb`` + ``wiki``)
-    or :class:`ValueError` is raised and nothing removed; a ghost entry
-    (directory already gone) is tolerated — no ``rmtree``, just unregistered.
+# What OpenKB writes into a KB directory. `.openkb` is last: if a deletion fails
+# half way, the folder should still be recognizable for as long as possible.
+_KB_PARTS = (
+    "raw",
+    "output/skills",
+    "output/decks",
+    "output/visualize",
+    ".claude-plugin/marketplace.json",
+    "wiki",
+    ".openkb",
+)
+
+
+def _remove_kb_files(kb_dir: Path) -> list[str]:
+    """Delete what OpenKB created in ``kb_dir``; return the names of what stays.
+
+    A KB can live in a folder with the user's own files (#576), so the folder
+    itself goes only when nothing else is in it.
+    """
+    for part in _KB_PARTS:
+        path = kb_dir / part
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    for parent in ("output", ".claude-plugin"):
+        path = kb_dir / parent
+        if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+            path.rmdir()
+    # `.env` and `.gitignore` may be the user's own, so they stay with other files.
+    left = sorted(entry.name for entry in kb_dir.iterdir())
+    if set(left) <= {".env", ".gitignore"}:
+        shutil.rmtree(kb_dir)
+        return []
+    return left
+
+
+def delete_kb(kb_dir: Path) -> list[str]:
+    """Physically delete a KB and unregister it (irreversible; the CALLER
+    confirms). Returns the names of the user's other files, which stay.
+
+    An existing ``kb_dir`` MUST be a KB (``.openkb`` + ``wiki``) or
+    :class:`ValueError` is raised and nothing removed; a ghost entry (directory
+    already gone) is tolerated — nothing to delete, just unregistered.
     """
     kb_dir = kb_dir.resolve()
+    left: list[str] = []
     if kb_dir.exists():
         if not config._is_kb_dir(kb_dir):
             raise ValueError(f"Refusing to delete: not a knowledge base directory: {kb_dir}")
@@ -65,5 +105,6 @@ def delete_kb(kb_dir: Path) -> None:
         with kb_ingest_lock(kb_dir / ".openkb"):
             pass
         if kb_dir.exists():
-            shutil.rmtree(kb_dir)
+            left = _remove_kb_files(kb_dir)
     unregister_kb(kb_dir)
+    return left
