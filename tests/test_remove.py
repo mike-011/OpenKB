@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1393,6 +1394,27 @@ def test_run_remove_for_api_removes_doc(kb_dir):
     assert not (kb_dir / "wiki" / "summaries" / "paper.md").exists()
     assert not (kb_dir / "raw" / "paper.pdf").exists()
     assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {}
+
+
+def test_run_remove_for_api_keeps_a_document_added_while_it_waited(kb_dir, monkeypatch):
+    """(#566) Another add may finish while the removal waits for the lock."""
+    _seed_one_doc_kb(kb_dir)
+    from openkb import cli as cli_module
+
+    real_lock = cli_module.kb_ingest_lock
+
+    @contextmanager
+    def lock_after_another_add(openkb_dir):
+        HashRegistry(openkb_dir / "hashes.json").add("h_new", {"name": "new.md"})
+        with real_lock(openkb_dir):
+            yield
+
+    monkeypatch.setattr(cli_module, "kb_ingest_lock", lock_after_another_add)
+
+    assert cli_module.run_remove_for_api(kb_dir, "paper.pdf")["status"] == "removed"
+    assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {
+        "h_new": {"name": "new.md"}
+    }
 
 
 def test_run_remove_for_api_not_found(kb_dir):

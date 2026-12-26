@@ -2446,8 +2446,9 @@ def run_remove_for_api(
     from openkb.state import HashRegistry
 
     openkb_dir = kb_dir / ".openkb"
-    registry = HashRegistry(openkb_dir / "hashes.json")
     with kb_ingest_lock(openkb_dir):
+        # Read the list only now: an add may have changed it while we waited.
+        registry = HashRegistry(openkb_dir / "hashes.json")
         matches = _resolve_doc_identifier(registry, identifier)
         if not matches:
             return {"status": "not_found", "identifier": identifier}
@@ -2923,12 +2924,14 @@ async def iter_recompile(
 
     openkb_dir = kb_dir / ".openkb"
     wiki_dir = kb_dir / "wiki"
-    registry = HashRegistry(openkb_dir / "hashes.json")
 
     def _classify(meta: dict) -> str:
         return "long" if _is_long_doc(meta) else "short"
 
     with kb_ingest_lock(openkb_dir):
+        # Read the list only now: an add may have changed it while we waited.
+        registry = HashRegistry(openkb_dir / "hashes.json")
+
         # --- validate args ---
         if all_docs and doc_name:
             yield {
