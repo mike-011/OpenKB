@@ -361,7 +361,6 @@ export default function KbDetail() {
     async (identifier: string) => {
       try {
         const res = await removeDocument(id, identifier)
-        toastCloudFailed(t, res.cloud_failed)
         if (res.status === 'partial') {
           // HTTP 200, but PageIndex cleanup failed: local wiki files were removed
           // while the remote index was not. Warn (not success) and say why.
@@ -373,6 +372,7 @@ export default function KbDetail() {
         } else {
           toast.success(t('kb:docs.delete.success', { name: res.name || identifier }))
         }
+        toastCloudFailed(t, res.cloud_failed)
         await refreshInventory()
       } catch (e) {
         // A 409 multiple-match carries a structured detail `{ message, candidates }`
