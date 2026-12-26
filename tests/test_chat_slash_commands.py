@@ -308,3 +308,41 @@ def test_save_transcript_strips_ghost_wikilinks(tmp_path):
     assert "positional encoding" in text
     # User turn preserved verbatim (not stripped)
     assert "What is a transformer?" in text
+
+
+def _chat_saying(kb_dir, text):
+    session = _make_session(kb_dir)
+    session.user_turns = [text]
+    session.assistant_texts = ["an answer"]
+    session.title = text
+    return session
+
+
+def test_save_transcript_never_overwrites_another_chat(tmp_path):
+    """(#562) Two chats of one day that start the same way get their own files."""
+    from openkb.agent.chat import _save_transcript
+
+    kb_dir = _setup_kb(tmp_path)
+    first, second = _chat_saying(kb_dir, "hello"), _chat_saying(kb_dir, "hello")
+    second.id = first.id + "-other"
+    first_path = _save_transcript(kb_dir, first, name=None)
+    first_text = first_path.read_text(encoding="utf-8")
+    second_path = _save_transcript(kb_dir, second, name=None)
+
+    assert second_path != first_path
+    assert first_path.read_text(encoding="utf-8") == first_text
+
+    # Saving a chat again updates its own file.
+    second.user_turns.append("one more question")
+    second.assistant_texts.append("one more answer")
+    assert _save_transcript(kb_dir, second, name=None) == second_path
+    assert "one more answer" in second_path.read_text(encoding="utf-8")
+    assert len(list(first_path.parent.iterdir())) == 2
+
+
+def test_save_transcript_keeps_letters_of_all_scripts(tmp_path):
+    from openkb.agent.chat import _save_transcript
+
+    kb_dir = _setup_kb(tmp_path)
+    path = _save_transcript(kb_dir, _chat_saying(kb_dir, "x"), name="Привіт, 世界!")
+    assert path.name.startswith("привіт-世界-")
