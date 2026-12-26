@@ -118,6 +118,14 @@ python benchmarks/model_suite.py \
 - `--provider openai` → `<api-base>/v1/chat/completions` (llama.cpp llama-server,
   llama-swap facade, any OpenAI-compatible server)
 
+**Your own settings are not used and not changed** (#781). Both this suite and
+the multilingual benchmark run the `openkb` commands with an empty home folder
+of their own: no `~/.config/openkb` (global settings, saved keys, list of
+knowledge bases) and no `OPENKB_*` variables. If the model server needs a key
+for the pipeline groups, put it into the environment as `LLM_API_KEY`; a key
+saved in `~/.config/openkb/.env` is not read. If `openkb init` fails, the run
+stops with its message.
+
 Sampling protocol (#220; scoped per group since #389): temperature 0 and a
 fixed `--seed` (default 0) are **sent** as follows, and the report prints one
 `sampling:` line per group saying so — there is no run-wide claim:

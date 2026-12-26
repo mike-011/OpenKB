@@ -70,6 +70,7 @@ try:  # package import (tests: `from benchmarks import model_suite`)
         fabricated_details,
         fixture_files,
     )
+    from benchmarks.cli_run import own_settings_env
     from benchmarks.refusal import (
         REFUSAL_MARKERS as REFUSAL_MARKERS,  # re-exported: tests and callers read ms.*
     )
@@ -86,6 +87,7 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
         fabricated_details,
         fixture_files,
     )
+    from cli_run import own_settings_env  # type: ignore[no-redef]
     from refusal import (  # type: ignore[no-redef]
         REFUSAL_MARKERS as REFUSAL_MARKERS,
     )
@@ -1008,8 +1010,7 @@ def _run_pipeline_once(
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
         kb = Path(tmp) / "kb"
         kb.mkdir()
-        env = dict(os.environ)
-        env["LLM_API_KEY"] = env.get("LLM_API_KEY", "bench-key")
+        env = own_settings_env(Path(tmp) / "home")
         litellm_model = model
         if provider == "ollama_chat":
             env["OLLAMA_API_BASE"] = api_base.rstrip("/")
@@ -1018,7 +1019,9 @@ def _run_pipeline_once(
             env["OPENAI_API_BASE"] = api_base.rstrip("/") + "/v1"
             litellm_model = f"openai/{model}"
 
-        _, _, _ = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
+        code, out, err = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
+        if code:
+            raise RuntimeError(f"openkb init failed: {(err or out).strip()[-300:]}")
         raw = kb / "raw"
         raw.mkdir(exist_ok=True)
         for name, text in FIXTURES.items():
