@@ -80,6 +80,11 @@ variable:
 
   A missing or wrong token is rejected with `401`.
 
+HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
+`/api/v1/graph/html`) is answered with
+`Content-Security-Policy: sandbox allow-scripts`, so its scripts cannot reach
+the API when the page is opened directly in a browser.
+
 > **Exposing the server?** A non-loopback bind (e.g. `--host 0.0.0.0`)
 > requires `OPENKB_API_TOKEN`: without one, `openkb-api` refuses to start
 > (exit code 2). This keeps the unauthenticated (local-first) API off

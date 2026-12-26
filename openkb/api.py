@@ -96,7 +96,7 @@ from openkb.api_models import (
     WatchStartRequest,
     WatchStatusResponse,
 )
-from openkb.api_output import output_router
+from openkb.api_output import ARTIFACT_HEADERS, output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind
 from openkb.cli import (
@@ -679,7 +679,7 @@ def create_app() -> FastAPI:
         index = target / "index.html"
         if not index.is_file():
             raise HTTPException(status_code=404, detail=f"Deck not found: {name}")
-        return FileResponse(index, media_type="text/html")
+        return FileResponse(index, media_type="text/html", headers=ARTIFACT_HEADERS)
 
     @app.post("/api/v1/skill", response_model=SkillResponse)
     async def skill_endpoint(
