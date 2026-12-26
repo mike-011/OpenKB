@@ -208,14 +208,15 @@ class MutationSnapshot:
             key=lambda item: len(item[0].parts),
             reverse=True,
         ):
+            # A hardlinked dir backup supports an O(touched) inode-diff restore
+            # (leave untouched shared-inode files, only touch changed ones) —
+            # do NOT rmtree it first, which would discard those shared inodes.
+            hardlinked = target.is_dir() and target in self.hardlinked_dirs
             is_real_dir = target.is_dir() and not target.is_symlink()
             if is_real_dir and backup is not None and backup.is_file():
                 _restore_file_over_dir(backup, target)
                 continue
-            # A hardlinked dir backup supports an O(touched) inode-diff restore
-            # (leave untouched shared-inode files, only touch changed ones) —
-            # do NOT rmtree it first, which would discard those shared inodes.
-            if target.is_dir() and target in self.hardlinked_dirs:
+            if hardlinked:
                 if backup is not None and backup.is_dir():
                     _restore_hardlinked_dir(backup, target)
                 else:
