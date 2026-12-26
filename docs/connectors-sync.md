@@ -19,12 +19,12 @@ removed` counters.
      the regular `add` pipeline: `added` for a new document, `updated` when
      the registry already had that identity, `skipped` when `add` dedups
      (identical content already in the KB);
-   - a failed or *partial* compile is counted `failed` and is retried on the
-     next sync — its version is deliberately not pinned;
-   - objects with unsupported extensions are counted `skipped`;
    - an object that is empty, or has no text (a scan), is counted `skipped`
      and listed as not processed. It gets no registry entry. It is listed at
-     every sync, but downloaded again only when its version changes.
+     every sync, but downloaded again only when its version changes;
+   - a failed or *partial* compile is counted `failed` and is retried on the
+     next sync — its version is deliberately not pinned;
+   - objects with unsupported extensions are counted `skipped`.
 3. **Propagate deletions.** An identity that the last completed sync
    recorded and the listing no longer shows is removed through the regular
    remove pipeline (summary and source files, concept/entity page pruning,
