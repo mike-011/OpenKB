@@ -556,7 +556,10 @@ def _is_kb_dir(kb_dir: Path) -> bool:
     imports this module). Used to recognize ``kb_root_dir()`` children so a
     root-level KB is never shadowed by a same-named off-root registry entry.
     """
-    return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
+    try:
+        return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
+    except OSError:  # no permission to look inside: must not break the KB list
+        return False
 
 
 def _root_child_names() -> set[str]:

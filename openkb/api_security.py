@@ -29,12 +29,13 @@ Static mount and upload limits (#247), wired in by ``api_helpers``/``create_app`
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
@@ -63,7 +64,10 @@ def allowed_hosts() -> list[str]:
 
 def configure_trusted_hosts(app: FastAPI) -> None:
     """Reject (400) requests whose ``Host`` header is not on the allow-list."""
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts())
+    hosts = allowed_hosts()
+    # The Host header writes an IPv6 address in brackets: ``[::1]:7566``.
+    hosts += [f"[{host}]" for host in hosts if ":" in host and not host.startswith("[")]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
 
 def is_loopback_bind(host: str) -> bool:
@@ -252,8 +256,16 @@ class RejectForeignOriginMiddleware:
         await response(scope, receive, send)
 
 
+async def _name_too_long(_request: Request, exc: Exception) -> JSONResponse:
+    """A name the file system cannot hold is the client's mistake, not a crash."""
+    if not isinstance(exc, OSError) or exc.errno != errno.ENAMETOOLONG:
+        raise exc
+    return JSONResponse({"detail": "A file or folder name is too long."}, status_code=400)
+
+
 def add_request_guards(app: FastAPI, *, max_upload_bytes: int) -> None:
     """Install the request guards; the last one added is the outermost."""
+    app.add_exception_handler(OSError, _name_too_long)
     # Cap form uploads before the body is spooled: on Content-Length, else while streaming (#247).
     app.add_middleware(UploadBodyLimitMiddleware, max_request_bytes=max_upload_bytes)
     # CSRF guard (#244): refuses foreign-Origin mutations early.

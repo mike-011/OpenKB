@@ -48,6 +48,7 @@ from openkb.config import (
     resolve_effective_config,
     resolve_kb_alias,
 )
+from openkb.envfile import _has_line_separator
 from openkb.log import append_log
 from openkb.watch_service import WatchRegistry
 
@@ -106,7 +107,9 @@ def require_bearer_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer token required.",
         )
-    if not hmac.compare_digest(credentials.credentials, expected):
+    # Bytes: compare_digest refuses non-ASCII text. Headers are decoded as latin-1.
+    sent = credentials.credentials.encode("latin-1")
+    if not hmac.compare_digest(sent, expected.encode("utf-8", "surrogateescape")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid bearer token.",
@@ -131,7 +134,10 @@ def _resolve_kb(value: str) -> Path:
 
 def _is_kb_dir(kb_dir: Path) -> bool:
     """A directory counts as a KB when it has both ``.openkb`` and ``wiki``."""
-    return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
+    try:
+        return (kb_dir / ".openkb").is_dir() and (kb_dir / "wiki").is_dir()
+    except OSError:  # no permission to look inside
+        return False
 
 
 def _init_kb_for_api(
@@ -149,6 +155,10 @@ def _init_kb_for_api(
     ``threading.local`` so ``kb_ingest_lock``'s reentrancy bookkeeping is
     correct, and avoids blocking the event loop.
     """
+    # Each value becomes one line of ``.env``; a line break would add more lines.
+    for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
+        if value is not None and _has_line_separator(value):
+            raise ValueError(f"{name} must not contain newline characters")
     result = initialize_kb(
         kb_dir,
         model=model,
@@ -173,6 +183,8 @@ def _parse_stream_form(value: str | bool | None) -> bool:
 
 def _safe_upload_name(filename: str | None) -> str:
     name = Path(filename or "").name
+    if "\0" in name:
+        raise HTTPException(status_code=400, detail="A file name must not contain a zero byte.")
     if not name:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

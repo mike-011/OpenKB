@@ -31,7 +31,8 @@ from typing import Any
 from watchdog.observers import Observer
 
 from openkb.cli import SUPPORTED_EXTENSIONS, _add_for_api
-from openkb.config import LlmCredentialBundle, resolve_credential_bundle
+from openkb.config import resolve_credential_bundle
+from openkb.watch_folder import WatchedFolder
 from openkb.watcher import start_watch
 
 # How many recent events to retain per KB for status() and SSE replay.
@@ -59,7 +60,8 @@ class WatcherState:
     counters: dict[str, int] = field(
         default_factory=lambda: {"added": 0, "skipped": 0, "failed": 0}
     )
-    bundle: LlmCredentialBundle | None = None
+    # The ``raw/`` folder as it was at the start: it may be deleted or replaced.
+    folder: WatchedFolder | None = None
     _seq: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -143,7 +145,9 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
         },
     )
     try:
-        result = _add_for_api(path, state.kb_dir, bundle=state.bundle)
+        # Read for every file: the key or the address may have changed.
+        bundle = resolve_credential_bundle(state.kb_dir)
+        result = _add_for_api(path, state.kb_dir, bundle=bundle)
     except Exception as exc:  # worker must never die
         _record_event(
             state,
@@ -174,6 +178,22 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
     _inc(state, status)
 
 
+def _still_watches(state: WatcherState, raw_dir: Path) -> bool:
+    return state.folder is None or state.folder.is_at(raw_dir)
+
+
+def _signal_stop(state: WatcherState) -> None:
+    """End the observer and let the worker end after its queued files."""
+    state.stopping = True
+    try:
+        if state.observer is not None:
+            state.observer.stop()
+            state.observer.join(timeout=5.0)
+    except Exception:
+        pass
+    state.queue.put(None)
+
+
 class WatchRegistry:
     """Thread-safe registry of per-KB watchers (one app instance owns one)."""
 
@@ -188,7 +208,8 @@ class WatchRegistry:
         If a prior watcher state exists but its worker thread is no longer
         alive (the daemon died), a fresh watcher replaces it.
         A still-running worker for *kb* is returned as-is, unless ``stop`` was
-        called for it: its observer is gone, so a fresh watcher replaces it.
+        called for it, or its ``raw/`` folder was deleted since: then it sees
+        no new files, so a fresh watcher replaces it.
         The new worker begins when the old one has finished its documents.
         """
         previous_worker = None
@@ -199,24 +220,22 @@ class WatchRegistry:
                     existing.worker_thread is not None and existing.worker_thread.is_alive()
                 )
                 if existing.running.is_set() and worker_alive and not existing.stopping:
-                    return existing
+                    if _still_watches(existing, kb_dir / "raw"):
+                        return existing
+                    _signal_stop(existing)
                 if worker_alive:
                     previous_worker = existing.worker_thread
                 # Stopped or dead watcher: replaced below, once the new
                 # observer runs. If that fails, the next start() still finds it.
             raw_dir = kb_dir / "raw"
             raw_dir.mkdir(parents=True, exist_ok=True)
-            # Resolve the KB's credentials once at watcher start so background
-            # ingests use the same per-KB bundle as REST endpoints instead of
-            # mutating process-wide env state.
-            bundle = resolve_credential_bundle(kb_dir)
             state = WatcherState(
                 kb=kb,
                 kb_dir=kb_dir,
                 raw_dir=raw_dir,
                 debounce=debounce,
-                bundle=bundle,
                 started_at=time.time(),
+                folder=WatchedFolder(raw_dir),
                 events=deque(maxlen=self._max_events),
                 previous_worker=previous_worker,
             )
@@ -256,7 +275,9 @@ class WatchRegistry:
                 counters = dict(state.counters)
             return {
                 "kb": state.kb,
-                "active": state.running.is_set() and not state.stopping,
+                "active": state.running.is_set()
+                and not state.stopping
+                and _still_watches(state, state.raw_dir),
                 "started_at": state.started_at,
                 "raw_dir": str(state.raw_dir),
                 "debounce": state.debounce,
@@ -282,13 +303,7 @@ class WatchRegistry:
                 return False
             state.stopping = True
         # Signal the worker and observer to stop, then wait for them.
-        try:
-            if state.observer is not None:
-                state.observer.stop()
-                state.observer.join(timeout=5.0)
-        except Exception:
-            pass
-        state.queue.put(None)
+        _signal_stop(state)
         if state.worker_thread is not None:
             state.worker_thread.join(timeout=5.0)
 
