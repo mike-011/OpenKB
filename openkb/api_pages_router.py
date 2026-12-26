@@ -12,6 +12,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
+from openkb import page_ops
+from openkb.api_errors import refusal_text
 from openkb.api_helpers import _resolve_kb, require_bearer_token
 from openkb.api_models import (
     PageDeleteRequest,
@@ -26,6 +28,13 @@ from openkb.api_models import (
 from openkb.page_ops import delete_wiki_page, edit_wiki_page, page_link_context, page_version
 
 pages_router = APIRouter()
+
+
+def _page_refused(
+    action: str, exc: ValueError, path: str, allowed: tuple[str, ...] = page_ops.EDITABLE_SECTIONS
+) -> HTTPException:
+    detail = refusal_text(action, exc, lambda: page_ops.validate_page_ref(path, allowed=allowed))
+    return HTTPException(status_code=400, detail=detail)
 
 
 @pages_router.post("/api/v1/page", response_model=PageResponse)
@@ -58,7 +67,7 @@ async def delete_page_endpoint(
             delete_wiki_page, kb_dir, request.path, dry_run=request.dry_run
         )
     except ValueError as exc:  # invalid/traversal-unsafe page ref
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _page_refused("Page delete", exc, request.path, page_ops.DELETABLE_SECTIONS) from exc
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
     return PageDeleteResponse(**result)
@@ -73,7 +82,7 @@ async def page_links_endpoint(
     try:
         result = await run_in_threadpool(page_link_context, kb_dir, request.path)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _page_refused("Page links", exc, request.path) from exc
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
     return PageLinksResponse(**result)
@@ -90,7 +99,7 @@ async def edit_page_endpoint(
             edit_wiki_page, kb_dir, request.path, request.content, version=request.version
         )
     except ValueError as exc:  # invalid/traversal-unsafe page ref
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _page_refused("Page save", exc, request.path) from exc
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
     if result["status"] == "changed":

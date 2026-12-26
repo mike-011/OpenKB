@@ -19,6 +19,7 @@ Design notes:
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import threading
@@ -30,6 +31,8 @@ from typing import Any
 
 from watchdog.observers import Observer
 
+from openkb.add_failure import failure_message, note_failure
+from openkb.api_errors import relative_path
 from openkb.cli import SUPPORTED_EXTENSIONS, _add_for_api
 from openkb.config import resolve_credential_bundle
 from openkb.watch_folder import WatchedFolder
@@ -121,6 +124,7 @@ def _run_worker(state: WatcherState) -> None:
 
 def _process_file(state: WatcherState, raw_path: str) -> None:
     path = Path(raw_path)
+    shown = relative_path(path, state.kb_dir)  # no server path in an event (#703)
     suffix = path.suffix.lower()
     if not suffix or suffix not in SUPPORTED_EXTENSIONS:
         supported = ", ".join(sorted(SUPPORTED_EXTENSIONS))
@@ -128,7 +132,7 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
             state,
             "file_done",
             {
-                "path": str(path),
+                "path": shown,
                 "original_name": path.name,
                 "status": "skipped",
                 "message": f"Skipping unsupported file type: {suffix}. Supported: {supported}",
@@ -140,7 +144,7 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
         state,
         "file_start",
         {
-            "path": str(path),
+            "path": shown,
             "original_name": path.name,
         },
     )
@@ -149,13 +153,15 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
         bundle = resolve_credential_bundle(state.kb_dir)
         result = _add_for_api(path, state.kb_dir, bundle=bundle)
     except Exception as exc:  # worker must never die
+        logging.getLogger(__name__).error("Adding %s failed", path, exc_info=exc)
+        note_failure(exc)
         _record_event(
             state,
             "error",
             {
-                "path": str(path),
+                "path": shown,
                 "original_name": path.name,
-                "message": f"Failed to add: {path.name}: {exc}",
+                "message": failure_message(path.name),
             },
         )
         _inc(state, "failed")
@@ -169,7 +175,7 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
         state,
         "file_done",
         {
-            "path": str(path),
+            "path": shown,
             "original_name": path.name,
             "status": status,
             "message": result.message,
@@ -279,7 +285,7 @@ class WatchRegistry:
                 and not state.stopping
                 and _still_watches(state, state.raw_dir),
                 "started_at": state.started_at,
-                "raw_dir": str(state.raw_dir),
+                "raw_dir": relative_path(state.raw_dir, state.kb_dir),
                 "debounce": state.debounce,
                 "counters": counters,
                 "recent_events": [_public_event(e) for e in state.events],
