@@ -49,7 +49,7 @@ flash-tier cloud models. The agent's tool set is now
   word after a hyphen. A different word that looks like a form can be found too.
 - A search for several words fills the list up to its limit: first the pages
   that have all the words, then the pages that have all of them in any case form,
-  then the pages that have some of them.
+  then the pages that have some of them: as written first, then in any case form.
 - A query of more than 40 words is cut down to the 40 words that are on the
   fewest pages; a word with a hyphen counts as several there. Every hit then has
   the number of the other words in `words_left_out` (else it is 0), and the text
