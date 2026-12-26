@@ -13,6 +13,7 @@ from pathlib import Path
 from openkb.cli import AddFileResult, _add_for_api, _is_registered_raw_artifact
 from openkb.converter import _registry_path
 from openkb.locks import kb_ingest_lock
+from openkb.removed_text import own_upload_folder, release_upload_folder
 from openkb.state import HashRegistry
 
 _REPLACEMENT_PREFIX = "upload-"
@@ -43,7 +44,8 @@ def reserve_replacement(kb_dir: Path, filename: str) -> Path | None:
     if not any(meta.get("name") == filename for meta in entries):
         return None
     folder = kb_dir / ".openkb" / "staging" / f"{_REPLACEMENT_PREFIX}{uuid.uuid4().hex}"
-    folder.mkdir(parents=True)
+    own_upload_folder(folder)  # first: a folder without an owner is removed
+    folder.mkdir()
     path = folder / filename
     path.touch()
     return path
@@ -58,6 +60,7 @@ def discard_upload(saved_path: Path, kb_dir: Path) -> None:
     """Delete an upload that will not be added."""
     if _is_replacement(saved_path):
         shutil.rmtree(saved_path.parent, ignore_errors=True)
+        release_upload_folder(saved_path.parent)
     elif not _is_registered_raw_artifact(saved_path, kb_dir):
         # Registered: the same file was uploaded twice at the same time, and the
         # other upload has already added it under this name.

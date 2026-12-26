@@ -147,7 +147,7 @@ def _drain_pending_journals(openkb_dir: Path) -> None:
     never on a read lock, so queries pay nothing.
     """
     from openkb.mutation import recover_pending_journals, remove_stale_staging
-    from openkb.removed_text import remove_orphaned_pageindex_files
+    from openkb.removed_text import remove_abandoned_uploads, remove_orphaned_pageindex_files
 
     log = logging.getLogger(__name__)
     interrupted = any((openkb_dir / "journal").glob("*.json"))
@@ -157,6 +157,8 @@ def _drain_pending_journals(openkb_dir: Path) -> None:
         log.warning("Removed leftover staging folder %s.", name)
     for name in remove_orphaned_pageindex_files(openkb_dir.parent, interrupted=interrupted):
         log.warning("Removed leftover PageIndex file %s.", name)
+    for name in remove_abandoned_uploads(openkb_dir.parent):
+        log.warning("Removed abandoned upload %s.", name)
 
 
 @contextlib.contextmanager

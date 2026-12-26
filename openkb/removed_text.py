@@ -1,7 +1,8 @@
 """Leave no text on disk of a document that is not in the KB any more.
 
 What ``openkb remove`` leaves in the SQLite files is overwritten (#780), and
-the copies that a killed add left in ``.openkb/files`` are removed (#790).
+the copies that a killed add left in ``.openkb/files`` (#790) and the uploads
+of a killed server (#794) are removed.
 
 A deleted row stays in the bytes of its database until that space is written
 again. ``VACUUM`` builds the file anew from the live rows only. The full-text
@@ -15,13 +16,61 @@ import shutil
 import sqlite3
 import uuid
 from pathlib import Path
+from typing import TextIO
 
 import click
+import portalocker
 
 from openkb import fts
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
+
+# The upload folders of this process, each with the lock file it holds open.
+_OWNED: dict[Path, TextIO] = {}
+
+
+def _owner_file(folder: Path) -> Path:
+    return folder.with_name(folder.name + ".lock")
+
+
+def own_upload_folder(folder: Path) -> None:
+    """Say that a request of this process uses *folder*, until it is released.
+
+    Call it before the folder is made, so that no folder is ever without its
+    owner. The operating system frees the lock when the process dies.
+    """
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    handle = _owner_file(folder).open("a")
+    portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+    _OWNED[folder] = handle
+
+
+def release_upload_folder(folder: Path) -> None:
+    """Give up *folder*; does nothing for a folder that is not owned."""
+    handle = _OWNED.pop(folder, None)
+    if handle is None:
+        return
+    handle.close()
+    if not folder.exists():
+        _owner_file(folder).unlink(missing_ok=True)
+
+
+def remove_abandoned_uploads(kb_dir: Path) -> list[str]:
+    """Remove the upload folders that no running request owns, in any process."""
+    removed = []
+    for folder in sorted((kb_dir / ".openkb" / "staging").glob("upload-*")):
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        try:
+            with _owner_file(folder).open("a") as handle:
+                portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+                shutil.rmtree(folder, ignore_errors=True)
+            _owner_file(folder).unlink(missing_ok=True)
+        except (OSError, portalocker.LockException):
+            continue  # in use
+        removed.append(folder.name)
+    return removed
 
 
 def _warn(name: str) -> None:

@@ -59,6 +59,7 @@ from openkb.config import (
     resolve_kb_alias,
 )
 from openkb.log import append_log
+from openkb.removed_text import release_upload_folder
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -323,11 +324,17 @@ async def _write_add_uploads(
     try:
         for (saved_path, _original), upload in zip(reserved, files):
             request_bytes += await _write_upload(saved_path, upload, request_bytes)
-    except Exception:
+    except BaseException:
         for saved_path, _ in reserved:
             discard_upload(saved_path, kb_dir)
         raise
     return reserved
+
+
+def _release_uploads(saved_uploads: list[tuple[Path, str]]) -> None:
+    """The request is over: what it did not add is not in use any more (#794)."""
+    for saved_path, _ in saved_uploads:
+        release_upload_folder(saved_path.parent)
 
 
 async def _run_add_uploads(
@@ -338,8 +345,11 @@ async def _run_add_uploads(
     bundle=None,
 ) -> AddResponse:
     results = []
-    for saved_path, original_name in saved_uploads:
-        results.append(await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle))
+    try:
+        for saved_path, original_name in saved_uploads:
+            results.append(await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle))
+    finally:
+        _release_uploads(saved_uploads)
     return _summarize_add_results(kb, results)
 
 
@@ -375,6 +385,8 @@ async def _stream_add_uploads(
         yield _sse("error", {"message": exc.detail})
     except Exception as exc:
         yield _sse("error", {"message": error_text("Add", exc)})
+    finally:
+        _release_uploads(saved_uploads)
     yield _sse("done", {})
 
 
