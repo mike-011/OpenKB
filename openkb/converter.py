@@ -17,6 +17,7 @@ import pymupdf
 from openkb.config import resolve_effective_config
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
 from openkb.locks import atomic_write_text, kb_ingest_lock
+from openkb.script_pages import is_long_script
 from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
 
@@ -275,7 +276,7 @@ def convert_document(
     2. Copy source to ``raw/``.
     3. If PDF and page count >= threshold → return :attr:`ConvertResult.is_long_doc`.
     4. If ``.md`` — read, process relative images, save to ``wiki/sources/``.
-    5. If a shell or batch script — decode it and wrap the code in a code block.
+    5. If a script — decode it and wrap the code in a code block.
     6. Otherwise — run MarkItDown, extract base64 images, save to ``wiki/sources/``.
     7. Register hash in the registry.
     """
@@ -347,6 +348,11 @@ def convert_document(
                     file_hash=file_hash,
                     doc_name=doc_name,
                 )
+
+        if src.suffix.lower() in SCRIPT_LANGUAGES and is_long_script(src):
+            return ConvertResult(
+                raw_path=raw_dest, is_long_doc=True, file_hash=file_hash, doc_name=doc_name
+            )
 
         # ------------------------------------------------------------------
         # 4/5. Convert to Markdown

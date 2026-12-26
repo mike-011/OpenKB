@@ -1,0 +1,34 @@
+language: English
+documents:
+  service-owl-post: |
+    # Service passport: Owl Post
+
+    Owl Post delivers notifications of the Marauder project. The owner is
+    Ronald Zidane. Access follows the project's access policy.
+
+    ## Settings
+
+    | Setting | Value |
+    | --- | --- |
+    | Port | 8461 |
+    | Address | owl-post.noname099.xyz |
+    | Queue limit | 3700 messages |
+
+    ## Incident of 9 April 2026
+
+    The queue overflowed and delivery stopped for 25 minutes. The log said:
+
+        ERROR queue_full: limit reached, consumer=mailer
+
+    The limit was raised, and the consumer `mailer` was restarted.
+questions:
+  - kind: fact
+    q: Which port does Owl Post use, and who owns it?
+    document: service-owl-post
+    expect: ["8461", "Zidane"]
+  - kind: cross-document
+    q: After how many days does the policy in force today close an idle session?
+    document: access-policy-2026
+    expect: ["14"]
+  - kind: unanswerable
+    q: What is the monthly cost of running Owl Post?
