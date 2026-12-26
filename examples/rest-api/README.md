@@ -530,7 +530,9 @@ A start also looks through `raw/` and adds the files that are new, for example
 files copied while watching was off. A file whose content was already added is
 left alone, also under another name. A changed file updates its document.
 `my paper.md` and its renamed copy `my-paper.md` are one document: a change of
-either updates it, and a removal deletes both and lists them. A file
+either updates it, and a removal deletes both and lists them. If `my-paper.md` is
+another file, it stays as it is: the copy gets a longer name, and the message of
+the add names both. A file
 kept with `remove --keep-raw` is no longer in the list of documents, so the next
 start adds it again.
 

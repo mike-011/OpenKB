@@ -672,6 +672,16 @@ def add_single_file(
         )
 
 
+def _raw_name_note(name: str, doc_name: str, raw_file: Path | None) -> str | None:
+    """Say which file in raw/ kept its name, so that the copy got another one (#709)."""
+    if raw_file is None:
+        return None
+    other = raw_file.with_name(f"{doc_name}{raw_file.suffix}")
+    if other == raw_file or not os.path.lexists(other):
+        return None
+    return f"raw/{other.name} stays as it is; the copy of {name} is raw/{raw_file.name}."
+
+
 def _is_registered_raw_artifact(file_path: Path, kb_dir: Path) -> bool:
     """True when a registry entry records ``file_path`` as its raw artifact (#192).
 
@@ -1046,6 +1056,8 @@ def _add_single_file_locked_impl(
     )
     if not run_add_mutation(kb_dir, plan):
         return "failed"
+    if note := _raw_name_note(file_path.name, doc_name, final_raw):
+        click.echo(f"  [NOTE] {note}")
     if compile_outcome.complete:
         click.echo(f"  [OK] {file_path.name} added to knowledge base.")
         return "added"
@@ -1074,6 +1086,19 @@ class AddFileResult:
     message: str
 
 
+def _raw_name_note_of(file_path: Path, kb_dir: Path) -> str | None:
+    """:func:`_raw_name_note` for a file that has just been added."""
+    from openkb.state import HashRegistry
+
+    if not file_path.is_file():
+        return None
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    meta = registry.get(HashRegistry.hash_file(file_path)) or {}
+    if not meta.get("raw_path"):
+        return None
+    return _raw_name_note(file_path.name, meta["doc_name"], kb_dir / meta["raw_path"])
+
+
 def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult:
     """Run the locked add pipeline and return a structured result for the API.
 
@@ -1095,6 +1120,8 @@ def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult
         )
     else:
         message = f"Added: {file_path.name}"
+    if status_str in ("added", "added_partial"):
+        message = " ".join(filter(None, [message, _raw_name_note_of(file_path, kb_dir)]))
     return AddFileResult(
         original_name=file_path.name,
         saved_path=str(file_path) if status_str in ("added", "added_partial") else None,

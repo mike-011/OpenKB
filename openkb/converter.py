@@ -8,6 +8,7 @@ import re
 import shutil
 import unicodedata
 from dataclasses import dataclass
+from itertools import chain, count
 from pathlib import Path
 
 import pymupdf
@@ -71,11 +72,11 @@ def _sanitize_stem(stem: str) -> str:
 def _name_taken(candidate: str, registry: HashRegistry) -> bool:
     """True when ``candidate`` is claimed by another registered document.
 
-    The registry is the single authority on ownership: artifacts on disk
-    without a registry entry are either leftovers of a failed ingest of
-    this same source (must be adoptable so a retry keeps its clean name)
-    or out-of-contract manual drops — both are overwritten, matching
-    pre-collision-fix behaviour for unclaimed files.
+    The registry is the single authority on ownership: pages in wiki/
+    without a registry entry are leftovers of a failed ingest of this same
+    source (must be adoptable so a retry keeps its clean name) or
+    out-of-contract manual drops — both are overwritten. Files in raw/ are
+    not: see :func:`_raw_file_name`.
     """
     for meta in registry.all_entries().values():
         entry_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
@@ -152,6 +153,38 @@ def resolve_doc_name_from_key(stem: str, path_key: str, registry: HashRegistry) 
     return candidate
 
 
+def _raw_file_name(
+    doc_name: str, suffix: str, file_hash: str, path_key: str, kb_dir: Path, registry: HashRegistry
+) -> str:
+    """Name of the document's file in raw/, never one that would destroy another file.
+
+    A document keeps the file it has. A new one gets ``{doc_name}{suffix}``, with
+    a hash suffix when that is a link, belongs to another document or has other
+    content: it may be a file the user has put there and not added yet (#709).
+    """
+    raw_dir = kb_dir / "raw"
+    for meta in registry.all_entries().values():
+        if (meta.get("doc_name") or Path(meta.get("name", "")).stem) != doc_name:
+            continue
+        # Entries from before the path index have the file under its own name.
+        own = meta.get("raw_path") or ("" if meta.get("path") else f"raw/{meta.get('name')}")
+        own_file = kb_dir / own
+        if own_file.suffix == suffix and own_file.parent.resolve() == raw_dir.resolve():
+            return own_file.name
+
+    digest = hashlib.sha256(path_key.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
+    numbered = (f"{doc_name}-{digest}-{n}" for n in count(2))
+    for stem in chain([doc_name, f"{doc_name}-{digest}"], numbered):
+        target = raw_dir / f"{stem}{suffix}"
+        if target.is_symlink() or registry.get_by_path(_registry_path(target, kb_dir)):
+            continue
+        if not target.exists():
+            return target.name
+        if target.is_file() and HashRegistry.hash_file(target) == file_hash:
+            return target.name
+    raise AssertionError("unreachable: the names never end")  # pragma: no cover
+
+
 def get_pdf_page_count(path: Path) -> int:
     """Return the number of pages in the PDF at *path* using pymupdf."""
     with pymupdf.open(str(path)) as doc:
@@ -217,7 +250,9 @@ def convert_document(
             # Watch mode: the file already lives in raw/ — don't copy/rename.
             raw_dest = src
         else:
-            raw_dest = raw_dir / f"{doc_name}{src.suffix.lower()}"
+            raw_dest = raw_dir / _raw_file_name(
+                doc_name, src.suffix.lower(), file_hash, identity or src_key, kb_dir, registry
+            )
             shutil.copy2(src, raw_dest)
 
         # ------------------------------------------------------------------
