@@ -146,11 +146,13 @@ def _drain_pending_journals(openkb_dir: Path) -> None:
     on first OS-lock acquisition (the reentrant branch above returns early),
     never on a read lock, so queries pay nothing.
     """
-    from openkb.mutation import recover_pending_journals
+    from openkb.mutation import recover_pending_journals, remove_stale_staging
 
     log = logging.getLogger(__name__)
     for message in recover_pending_journals(openkb_dir.parent):
         log.warning(message)
+    for name in remove_stale_staging(openkb_dir.parent):
+        log.warning("Removed leftover staging folder %s.", name)
 
 
 @contextlib.contextmanager
