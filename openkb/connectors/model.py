@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -48,6 +49,33 @@ class S3Binding:
     def page_prefix(self) -> str:
         """Registry prefix for pages compiled from this binding."""
         return f"s3://{self.bucket}/{self.prefix}"
+
+
+def colliding_binding(binding: object, others: Iterable[object]) -> S3Binding | None:
+    """The first of ``others`` that names its pages like ``binding`` for other objects.
+
+    A page is named after bucket and key, without the endpoint. Two buckets of
+    one name at different endpoints with overlapping prefixes would replace and
+    delete each other's documents.
+    """
+    if not isinstance(binding, S3Binding):
+        return None
+    mine = binding.page_prefix()
+    for other in others:
+        if not isinstance(other, S3Binding) or other.endpoint_url == binding.endpoint_url:
+            continue
+        theirs = other.page_prefix()
+        if mine.startswith(theirs) or theirs.startswith(mine):
+            return other
+    return None
+
+
+def collision_message(binding: S3Binding, other: S3Binding) -> str:
+    return (
+        f"Bindings `{binding.name}` ({binding.describe()}) and `{other.name}` "
+        f"({other.describe()}) read buckets of the same name at different endpoints with "
+        "overlapping prefixes, so their documents would replace each other."
+    )
 
 
 def s3_object_identity(bucket: str, key: str) -> str:

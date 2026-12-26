@@ -1,0 +1,169 @@
+"""An S3 sync never mixes or deletes documents of another place (Refs #742, #743, #749)."""
+
+from __future__ import annotations
+
+import pytest
+import yaml
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
+from s3_test_server import S3TestServer, add_document, documents, make_kb, remove_document
+
+from openkb.api import create_app
+from openkb.cli import cli
+from openkb.connectors.model import parse_s3_binding
+from openkb.connectors.state import read_state
+from openkb.connectors.store import config_path, load_bindings, remove_binding, upsert_binding
+from openkb.connectors.sync import sync_bindings
+
+pytest.importorskip("boto3")
+
+
+@pytest.fixture(autouse=True)
+def _clean_environment(monkeypatch):
+    import os
+
+    for name in list(os.environ):
+        if name.startswith(("AWS_", "OPENKB_S3_")) or name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def server():
+    made: list[S3TestServer] = []
+
+    def start(objects=None) -> S3TestServer:
+        made.append(S3TestServer(objects))
+        return made[-1]
+
+    yield start
+    for item in made:
+        item.close()
+
+
+def _binding(name, endpoint="", *, bucket="docs", prefix="", region="us-east-1"):
+    return parse_s3_binding(
+        name=name, region=region, bucket=bucket, prefix=prefix, endpoint_url=endpoint
+    )
+
+
+def _sync(kb, name=None):
+    return sync_bindings(kb, name=name, add=add_document, remove=remove_document).reports
+
+
+def _cli_add(kb, *args):
+    return CliRunner().invoke(cli, ["--kb-dir", str(kb), "source", "add", "s3", *args])
+
+
+def _rest(monkeypatch, kb, path, **body):
+    monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
+    monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda _: kb)
+    client = TestClient(create_app(), base_url="http://localhost")
+    headers = {"Authorization": "Bearer secret"}
+    return client.post(path, headers=headers, json={"kb": "test-kb", **body})
+
+
+# --- #742: the same bucket name at two endpoints ----------------------------
+
+R2 = "https://s3.noname099.xyz"
+MINIO = "http://127.0.0.1:9000"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param((R2, ""), (MINIO, ""), id="two-endpoints"),
+        pytest.param(("", ""), (MINIO, ""), id="amazon-and-an-endpoint"),
+        pytest.param((R2, "a/"), (MINIO, "a/b/"), id="nested-prefix"),
+        pytest.param((R2, "a/b/"), (MINIO, "a/"), id="nested-prefix-other-way"),
+        pytest.param((R2, "a"), (MINIO, "a/b"), id="prefix-is-text-not-a-folder"),
+    ],
+)
+def test_a_second_place_with_the_same_page_names_is_refused(tmp_path, first, second):
+    kb = make_kb(tmp_path)
+    upsert_binding(kb, _binding("one", first[0], prefix=first[1]))
+    before = config_path(kb).read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="`one`"):
+        upsert_binding(kb, _binding("two", second[0], prefix=second[1]))
+    assert config_path(kb).read_text(encoding="utf-8") == before
+
+
+def test_bindings_that_cannot_collide_are_saved(tmp_path):
+    kb = make_kb(tmp_path)
+    for item in (
+        _binding("one", R2, prefix="a/"),
+        _binding("same-endpoint", R2, prefix="b/"),
+        _binding("same-endpoint-inside", R2, prefix="a/x/"),
+        _binding("other-prefix", MINIO, prefix="c/"),
+        _binding("other-bucket", MINIO, bucket="docs2", prefix="a/"),
+    ):
+        upsert_binding(kb, item)
+    # The same name is a replacement, not a second binding.
+    upsert_binding(kb, _binding("one", MINIO, prefix="c/d/"))
+    assert len(load_bindings(kb)) == 5
+
+
+def test_the_refusal_on_the_command_line_and_over_rest(tmp_path, monkeypatch):
+    kb = make_kb(tmp_path)
+    assert _cli_add(kb, "--name", "a", "--endpoint-url", R2, "--bucket", "docs").exit_code == 0
+    refused = _cli_add(kb, "--name", "b", "--endpoint-url", MINIO, "--bucket", "docs")
+    assert refused.exit_code == 1
+    assert "`a`" in refused.output and "Traceback" not in refused.output
+    answer = _rest(
+        monkeypatch, kb, "/api/v1/connectors", name="b", bucket="docs", endpoint_url=MINIO
+    )
+    assert answer.status_code == 400
+    assert "`a`" in answer.json()["detail"]
+    assert [item.name for item in load_bindings(kb)] == ["a"]
+
+
+def _two_places(tmp_path, server):
+    """A knowledge base that an older version filled from both places."""
+    kb = make_kb(tmp_path)
+    one = server({"same.md": b"of one", "one.md": b"1"})
+    two = server({"same.md": b"of two", "two.md": b"2"})
+    upsert_binding(kb, _binding("one", one.url))
+    assert _sync(kb)[0].added == 2
+    raw = yaml.safe_load(config_path(kb).read_text(encoding="utf-8"))
+    raw["connectors"].append({"name": "two", "provider": "s3", **_binding("x", two.url).location()})
+    config_path(kb).write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return kb, one, two
+
+
+@pytest.mark.parametrize("name", [None, "two"])
+def test_saved_bindings_that_collide_are_not_synced(tmp_path, server, name):
+    kb, one, two = _two_places(tmp_path, server)
+    kept, versions = documents(kb), read_state(kb)["one"]["versions"]
+    one.objects, one.requests, two.requests = {}, [], []
+    reports = _sync(kb, name)
+    assert [item.ok for item in reports] == [False] * len(reports)
+    assert "`one`" in (reports[-1].error or "")
+    assert "Nothing was removed" in (reports[-1].error or "")
+    assert one.requests == two.requests == []
+    assert documents(kb) == kept
+    state = read_state(kb)
+    assert state["one"]["versions"] == versions
+    assert state["two"]["error"] == reports[-1].error
+
+
+def test_removing_one_of_the_two_lets_the_other_sync_again(tmp_path, server):
+    kb, one, _two = _two_places(tmp_path, server)
+    _sync(kb)
+    remove_binding(kb, "two")
+    one.requests = []
+    (report,) = _sync(kb)
+    assert (report.ok, report.skipped, report.removed) == (True, 2, 0)
+    # No second download of what is already there.
+    assert len(one.requests) == 1
+
+
+def test_adding_a_binding_again_compiles_its_own_version_of_every_document(tmp_path, server):
+    """The documented way back when both places had written the same page."""
+    kb, one, _two = _two_places(tmp_path, server)
+    remove_binding(kb, "two")
+    path = tmp_path / "same.md"
+    path.write_bytes(b"of two")
+    add_document(path, kb, "s3://docs/same.md")
+    upsert_binding(kb, _binding("one", one.url))
+    (report,) = _sync(kb)
+    assert (report.ok, report.removed) == (True, 0)
+    assert documents(kb)["s3://docs/same.md"] == "of one"

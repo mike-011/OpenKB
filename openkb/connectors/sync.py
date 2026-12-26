@@ -23,7 +23,7 @@ from openkb.add_failure import (
 )
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
-from openkb.connectors.model import S3Binding
+from openkb.connectors.model import S3Binding, colliding_binding, collision_message
 from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import (
     KbBusyError,
@@ -425,6 +425,7 @@ def _sync_s3_group(
     add: AddFn | None,
     remove: RemoveFn | None,
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None,
+    saved: Sequence[Binding],
 ) -> list[BindingReport]:
     creds = s3_credentials(kb_dir)
     if creds is None:
@@ -439,6 +440,15 @@ def _sync_s3_group(
     remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
+        # Saved by an older version or by hand; ``upsert_binding`` refuses it now.
+        other = colliding_binding(binding, saved)
+        if other is not None:
+            message = (
+                collision_message(binding, other) + " Nothing was removed and nothing was synced. "
+                "Remove one of the two with `openkb source remove`."
+            )
+            reports.extend(_fail_group(kb_dir, [binding], message))
+            continue
 
         def make_backend(binding: S3Binding = binding) -> ObjectBackend:
             if backend_for is not None:
@@ -531,7 +541,7 @@ def sync_bindings(
     if non_interactive:
         sign_in = None
         announce = None
-    bindings = load_bindings(kb_dir)
+    saved = bindings = load_bindings(kb_dir)
     if name is not None:
         bindings = [item for item in bindings if item.name == name]
         if not bindings:
@@ -556,6 +566,7 @@ def sync_bindings(
                     add=add,
                     remove=remove,
                     backend_for=backend_for,
+                    saved=saved,
                 )
             )
         elif provider in _SIGN_IN_BACKENDS:

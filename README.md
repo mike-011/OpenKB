@@ -169,7 +169,7 @@ A read-only R2 key pair for one bucket ([R2 authentication](https://developers.c
 
 The endpoint must be `http(s)://host[:port]` — no bucket path, query, embedded credentials or link-local address (`169.254.0.0/16`, `fe80::/10`, where cloud metadata answers); anything else is refused when the binding is saved. It is stored in the binding (`.openkb/config.yaml`) together with the bucket and prefix, and is deliberately not read from an environment variable: it says *where* a binding points, so a global setting would silently re-point every S3 binding of the knowledge base. With an endpoint, OpenKB signs with SigV4, uses path-style addressing (`https://host/bucket/key`) and sends checksums only where an operation requires them, so self-hosted servers without per-bucket DNS names work too. Bindings saved before endpoints existed keep pointing at Amazon S3 unchanged.
 
-An empty `--prefix` is the bucket root. `openkb source remove` deletes the binding and leaves compiled pages in place. Pages are identified as `s3://<bucket>/<key>` whatever the endpoint, so do not bind two providers' buckets of the same name and prefix into one knowledge base.
+An empty `--prefix` is the bucket root. `openkb source remove` deletes the binding and leaves compiled pages in place. Pages are identified as `s3://<bucket>/<key>` whatever the endpoint. A second binding with the same bucket name, another endpoint and an overlapping prefix is therefore refused, and two such bindings from an older version are not synced until one is removed ([details](docs/connectors-sync.md#two-buckets-of-the-same-name)).
 
 ### Google Drive
 
