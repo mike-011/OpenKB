@@ -99,6 +99,7 @@ from openkb.api_models import (
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind
+from openkb.api_stream import event_stream
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -271,9 +272,8 @@ def create_app() -> FastAPI:
             )
         saved_uploads = await _write_add_uploads(reserved, files, resolved_kb_dir)
         if _parse_stream_form(stream):
-            return StreamingResponse(
-                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
             )
         return await _run_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
 
@@ -290,9 +290,8 @@ def create_app() -> FastAPI:
         run_config = build_run_config_from_bundle(model, bundle)
 
         if request.stream:
-            return StreamingResponse(
-                _stream_query(request, kb_dir, model, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_query(request, kb_dir, model, fastapi_request, bundle=bundle)
             )
 
         try:
@@ -325,9 +324,8 @@ def create_app() -> FastAPI:
         config = resolve_effective_config(kb_dir)[0]
 
         if request.stream:
-            return StreamingResponse(
-                _stream_chat(request, kb_dir, session, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_chat(request, kb_dir, session, fastapi_request, bundle=bundle)
             )
 
         try:
@@ -446,10 +444,7 @@ def create_app() -> FastAPI:
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
         if request.stream:
-            return StreamingResponse(
-                _stream_remove(request, kb_dir),
-                media_type="text/event-stream",
-            )
+            return event_stream(_stream_remove(request, kb_dir))
         result = await run_for_kb(
             run_remove_for_api,
             kb_dir,
@@ -482,9 +477,8 @@ def create_app() -> FastAPI:
         bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_recompile(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_recompile(request, kb_dir, lock, fastapi_request, bundle=bundle)
             )
         # Aggregate the async generator into a single JSON response. Terminal
         # errors map to HTTP codes; the final event carries the aggregate.
@@ -571,9 +565,8 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         _resolve_kb(kb)
-        return StreamingResponse(
-            _stream_watch_events(registry, kb, max_events, timeout_seconds, request),
-            media_type="text/event-stream",
+        return event_stream(
+            _stream_watch_events(registry, kb, max_events, timeout_seconds, request)
         )
 
     @app.post("/api/v1/deck", response_model=DeckResponse)
@@ -586,10 +579,7 @@ def create_app() -> FastAPI:
         bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_deck(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
-            )
+            return event_stream(_stream_deck(request, kb_dir, lock, fastapi_request, bundle=bundle))
         error_code: int | None = None
         error_message: str | None = None
         result: dict = {}
@@ -654,9 +644,8 @@ def create_app() -> FastAPI:
         bundle = await run_in_threadpool(resolve_credential_bundle, kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_skill(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_skill(request, kb_dir, lock, fastapi_request, bundle=bundle)
             )
         error_code: int | None = None
         error_message: str | None = None
