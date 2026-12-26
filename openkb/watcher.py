@@ -57,7 +57,7 @@ def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
 class DebouncedHandler(FileSystemEventHandler):
     """Debounced file-system event handler.
 
-    Collects file creation/modification events and waits *debounce_seconds*
+    Collects file creation, modification and rename events and waits *debounce_seconds*
     after the last event before calling *callback* with all pending paths.
     Directories and dotfiles (hidden files) are ignored.
 
@@ -120,10 +120,11 @@ class DebouncedHandler(FileSystemEventHandler):
             self._callback(paths)
 
     def _handle_event(self, event) -> None:
-        """Add the event's source path to pending if it's a supported file."""
-        if event.is_directory:
-            return
-        path = Path(event.src_path)
+        """Add the path of a created or modified file to pending."""
+        if not event.is_directory:
+            self._add(Path(event.src_path))
+
+    def _add(self, path: Path) -> None:
         # Ignore hidden/dotfiles
         if path.name.startswith("."):
             return
@@ -138,6 +139,16 @@ class DebouncedHandler(FileSystemEventHandler):
     def on_modified(self, event) -> None:
         """Handle file modification events."""
         self._handle_event(event)
+
+    def on_moved(self, event) -> None:
+        """Handle renames: browsers, rsync and Syncthing write a temporary file
+        and give it the final name when it is complete."""
+        if event.is_directory:
+            return
+        with self._lock:
+            self._pending.discard(str(Path(event.src_path)))
+        if event.dest_path:
+            self._add(Path(event.dest_path))
 
 
 def watch_directory(

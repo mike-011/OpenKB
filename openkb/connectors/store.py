@@ -7,6 +7,7 @@ leave the previous location's counts on the new binding.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,12 @@ from openkb.connectors.model import (
     GDriveBinding,
     OneDriveBinding,
     S3Binding,
+    colliding_binding,
+    collision_message,
     parse_gdrive_binding,
     parse_onedrive_binding,
     parse_s3_binding,
+    plain_http_warning,
 )
 from openkb.connectors.state import (
     BUSY_MESSAGE,
@@ -49,44 +53,73 @@ def _read_raw(path: Path) -> dict[str, Any]:
 Binding = S3Binding | GDriveBinding | OneDriveBinding
 
 
-def _parse_item(item: object) -> Binding | None:
+def _parse_or_raise(item: object) -> Binding:
     if not isinstance(item, dict):
-        return None
+        raise ValueError("The entry is not a mapping.")
     provider = item.get("provider")
+    if provider == "s3":
+        return parse_s3_binding(
+            name=str(item.get("name", "")),
+            region=str(item.get("region", "")),
+            bucket=str(item.get("bucket", "")),
+            prefix=str(item.get("prefix", "") or ""),
+            endpoint_url=str(item.get("endpoint_url", "") or ""),
+        )
+    if provider == "gdrive":
+        return parse_gdrive_binding(
+            name=str(item.get("name", "")),
+            folder=str(item.get("folder_id", "") or ""),
+        )
+    if provider == "onedrive":
+        return parse_onedrive_binding(
+            name=str(item.get("name", "")),
+            path=str(item.get("path", "") or ""),
+        )
+    raise ValueError(f"Unknown provider {provider!r}.")
+
+
+def _parse_item(item: object) -> Binding | None:
     try:
-        if provider == "s3":
-            return parse_s3_binding(
-                name=str(item.get("name", "")),
-                region=str(item.get("region", "")),
-                bucket=str(item.get("bucket", "")),
-                prefix=str(item.get("prefix", "") or ""),
-            )
-        if provider == "gdrive":
-            return parse_gdrive_binding(
-                name=str(item.get("name", "")),
-                folder=str(item.get("folder_id", "") or ""),
-            )
-        if provider == "onedrive":
-            return parse_onedrive_binding(
-                name=str(item.get("name", "")),
-                path=str(item.get("path", "") or ""),
-            )
+        return _parse_or_raise(item)
     except ValueError:
         return None
-    return None
+
+
+def _saved_items(kb_dir: Path) -> list[object]:
+    items = _read_raw(config_path(kb_dir)).get("connectors")
+    return items if isinstance(items, list) else []
 
 
 def load_bindings(kb_dir: Path) -> list[Binding]:
-    raw = _read_raw(config_path(kb_dir))
-    items = raw.get("connectors") or []
-    if not isinstance(items, list):
-        return []
-    bindings: list[Binding] = []
-    for item in items:
-        parsed = _parse_item(item)
-        if parsed is not None:
-            bindings.append(parsed)
-    return bindings
+    """The bindings that can be used; :func:`unusable_bindings` names the others."""
+    parsed = [_parse_item(item) for item in _saved_items(kb_dir)]
+    return [binding for binding in parsed if binding is not None]
+
+
+@dataclass(frozen=True)
+class UnusableBinding:
+    """An entry of ``config.yaml`` that is not valid, and why."""
+
+    name: str
+    provider: str
+    reason: str
+
+
+def unusable_bindings(kb_dir: Path) -> list[UnusableBinding]:
+    found: list[UnusableBinding] = []
+    for item in _saved_items(kb_dir):
+        try:
+            _parse_or_raise(item)
+        except ValueError as exc:
+            row = item if isinstance(item, dict) else {}
+            found.append(
+                UnusableBinding(
+                    name=str(row.get("name") or "(no name)"),
+                    provider=str(row.get("provider") or ""),
+                    reason=f"This entry of .openkb/config.yaml cannot be used: {exc}",
+                )
+            )
+    return found
 
 
 def _count_remote_pages(kb_dir: Path, binding: Binding) -> int:
@@ -103,7 +136,8 @@ def _count_remote_pages(kb_dir: Path, binding: Binding) -> int:
 def upsert_binding(kb_dir: Path, binding: Binding) -> str:
     """Insert or replace ``binding``. Returns ``created`` or ``replaced``.
 
-    A replaced binding's sync status is cleared. Compiled pages stay.
+    A replaced binding's sync status is cleared. Compiled pages stay. A binding
+    whose pages would collide with those of another one is a ``ValueError``.
     """
     message = "created"
     try:
@@ -124,6 +158,12 @@ def upsert_binding(kb_dir: Path, binding: Binding) -> str:
                     previous = parsed
                     continue
                 kept.append(item)
+            other = colliding_binding(binding, map(_parse_item, kept))
+            if isinstance(binding, S3Binding) and other is not None:
+                raise ValueError(
+                    collision_message(binding, other)
+                    + " Nothing was saved. Use another knowledge base for one of them."
+                )
             kept.append({"name": binding.name, "provider": binding.provider, **binding.location()})
             raw["connectors"] = kept
             save_config(path, raw)
@@ -142,7 +182,8 @@ def upsert_binding(kb_dir: Path, binding: Binding) -> str:
         raise KbBusyError(BUSY_MESSAGE) from exc
     except portalocker.exceptions.LockException as exc:
         raise KbBusyError(BUSY_MESSAGE) from exc
-    return message
+    warning = plain_http_warning(binding)
+    return f"{message}\n{warning}" if warning else message
 
 
 def remove_binding(kb_dir: Path, name: str) -> str:

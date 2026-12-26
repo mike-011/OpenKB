@@ -418,6 +418,8 @@ def _validate_skill_name(name: str) -> str | None:
         return "Skill name must not have a trailing dash."
     if "--" in name:
         return "Skill name must not contain consecutive dashes."
+    if name.endswith("-workspace"):
+        return "Skill name must not end in '-workspace': that folder holds the saved versions."
     return None
 
 
@@ -454,15 +456,6 @@ def _preflight_skill_new(kb_dir: Path, name: str) -> str | None:
         )
 
     return None
-
-
-def _clear_existing_skill_dir(kb_dir: Path, name: str) -> None:
-    """Delete an existing ``<kb>/output/skills/<name>/`` directory."""
-    from openkb.skill import skill_dir
-
-    target = skill_dir(kb_dir, name)
-    if target.exists():
-        shutil.rmtree(target)
 
 
 def _staging_dir_for(kb_dir: Path, file_path: Path) -> Path:
@@ -1540,11 +1533,23 @@ def _with_kb_lock(*, exclusive: bool):
     return decorator
 
 
+def _typed_path(raw: str) -> Path:
+    """Return the path the user typed.
+
+    PowerShell 5 hands over a quoted folder with a trailing backslash
+    (``'my docs\\'``, as tab completion writes it) with a quote in its place.
+    """
+    path = Path(raw)
+    if raw.endswith('"') and not path.exists():
+        return Path(raw[:-1])
+    return path
+
+
 @cli.command()
 @click.argument("path", default=".")
 def use(path):
     """Set PATH as the default knowledge base."""
-    target = Path(path).resolve()
+    target = _typed_path(path).resolve()
     if not (target / ".openkb").is_dir():
         click.echo(f"Not a knowledge base: {target}")
         return
@@ -1661,9 +1666,11 @@ def _gitignore_env(kb_dir: Path) -> None:
     callback=_language_option_callback,
     help="Wiki output language (e.g. 'en', 'ko'). Skips the interactive prompt when set.",
 )
-def init(model, language):
-    """Initialise a new knowledge base in the current directory."""
-    openkb_dir = Path(".openkb")
+@click.pass_context
+def init(ctx, model, language):
+    """Initialise a new knowledge base in the current directory, or in --kb-dir."""
+    root = ctx.obj.get("kb_dir_override") or Path.cwd()
+    openkb_dir = root / ".openkb"
     if openkb_dir.exists():
         click.echo("Knowledge base already initialized.")
         return
@@ -1703,16 +1710,16 @@ def init(model, language):
     if not language:
         language = DEFAULT_CONFIG["language"]
     # Create directory structure
-    Path("raw").mkdir(exist_ok=True)
-    Path("wiki/sources/images").mkdir(parents=True, exist_ok=True)
-    Path("wiki/summaries").mkdir(parents=True, exist_ok=True)
-    Path("wiki/concepts").mkdir(parents=True, exist_ok=True)
-    Path("wiki/entities").mkdir(parents=True, exist_ok=True)
+    (root / "raw").mkdir(exist_ok=True)
+    (root / "wiki/sources/images").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/summaries").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/concepts").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/entities").mkdir(parents=True, exist_ok=True)
 
     # Write wiki files
-    atomic_write_text(Path("wiki/AGENTS.md"), AGENTS_MD)
-    atomic_write_text(Path("wiki/index.md"), INDEX_SEED)
-    atomic_write_text(Path("wiki/log.md"), "# Operations Log\n\n")
+    atomic_write_text(root / "wiki/AGENTS.md", AGENTS_MD)
+    atomic_write_text(root / "wiki/index.md", INDEX_SEED)
+    atomic_write_text(root / "wiki/log.md", "# Operations Log\n\n")
 
     # Create .openkb/ state directory
     openkb_dir.mkdir()
@@ -1725,11 +1732,11 @@ def init(model, language):
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Keep .env out of git: API keys and refresh tokens land there
-    _gitignore_env(Path.cwd())
+    _gitignore_env(root)
 
     # Write API key to KB-local .env (0600) if the user provided one
     if api_key:
-        env_path = Path(".env")
+        env_path = root / ".env"
         if env_path.exists():
             click.echo(".env already exists, skipping write. Add LLM_API_KEY manually if needed.")
         else:
@@ -1738,7 +1745,7 @@ def init(model, language):
             click.echo("Saved LLM API key to .env.")
 
     # Register this KB in the global config
-    register_kb(Path.cwd())
+    register_kb(root)
 
     click.echo("Knowledge base initialized.")
 
@@ -1844,7 +1851,7 @@ def add(ctx, path, from_pageindex_cloud):
                 ctx.exit(1)
             return
 
-        target = Path(path)
+        target = _typed_path(path)
         if not target.exists():
             click.echo(f"Path does not exist: {path}")
             ctx.exit(1)
@@ -2081,14 +2088,19 @@ def _resolve_doc_identifier(registry, identifier: str) -> list[tuple[str, dict]]
     """Find registry entries matching ``identifier``.
 
     Match precedence (returns immediately on the first non-empty bucket):
-      1. Exact match on ``metadata['name']`` (the original filename).
-      2. Exact match on ``metadata['doc_name']`` (the slug).
-      3. Case-insensitive substring match on either field.
+      1. The registry hash: exactly this document or nothing, since a hash
+         is not part of a name.
+      2. Exact match on ``metadata['name']`` (the original filename).
+      3. Exact match on ``metadata['doc_name']`` (the slug).
+      4. Case-insensitive substring match on either field.
 
     Returns ``[(file_hash, metadata), ...]``. Callers handle the empty,
     single, and multi-match cases.
     """
     entries = registry.all_entries()
+
+    if identifier in entries:
+        return [(identifier, entries[identifier])]
 
     exact_name = [(h, m) for h, m in entries.items() if m.get("name") == identifier]
     if exact_name:
@@ -3779,31 +3791,21 @@ def skill_new(ctx, name, intent, yes_flag):
     config = resolve_effective_config(kb_dir)[0]
     model = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
 
-    # Overwrite handling (CLI-specific). Done AFTER key/config so a
-    # missing key doesn't wipe the user's existing skill output.
-    #
-    # When overwriting, we don't destroy the old skill — we copy it
-    # into <kb>/output/skills/<name>-workspace/iteration-N/ first, so
-    # the user can roll back via `openkb skill rollback`. See
-    # ``openkb/skill/workspace.py``.
+    # Overwrite handling (CLI-specific): only the question is asked here. The
+    # generator replaces the old skill when the run succeeded, and saves it in
+    # <kb>/output/skills/<name>-workspace/iteration-N/, so the user can roll
+    # back via `openkb skill rollback`. See ``openkb/skill/workspace.py``.
     from openkb.skill import skill_dir
-    from openkb.skill.workspace import save_iteration, write_diff
 
-    target = skill_dir(kb_dir, name)
-    saved_iteration: Path | None = None
-    if target.exists():
-        if yes_flag:
-            saved_iteration = save_iteration(kb_dir, name)
-            _clear_existing_skill_dir(kb_dir, name)
-        elif sys.stdin.isatty():
+    if skill_dir(kb_dir, name).exists() and not yes_flag:
+        if sys.stdin.isatty():
             if not click.confirm(
                 f"output/skills/{name}/ already exists. Overwrite?",
                 default=False,
             ):
                 click.echo("Aborted.")
                 ctx.exit(1)
-            saved_iteration = save_iteration(kb_dir, name)
-            _clear_existing_skill_dir(kb_dir, name)
+            yes_flag = True
         else:
             click.echo(
                 f"[ERROR] output/skills/{name}/ exists. Pass -y to overwrite "
@@ -3823,20 +3825,13 @@ def skill_new(ctx, name, intent, yes_flag):
         intent=intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=yes_flag,
     )
     try:
         asyncio.run(gen.run())
     except RuntimeError as exc:
         click.echo(f"[ERROR] {exc}", err=True)
         ctx.exit(1)
-
-    # Drop a structural diff inside the saved iteration so the user
-    # can see what changed since the previous compile.
-    if saved_iteration is not None:
-        try:
-            write_diff(saved_iteration, target, saved_iteration / "diff.md")
-        except Exception as exc:  # diff is best-effort; never block success
-            logging.getLogger(__name__).debug("diff generation failed: %s", exc, exc_info=True)
 
     # Surface validation issues. Don't block — files are on disk and
     # the user can fix or rollback.
@@ -3853,8 +3848,8 @@ def skill_new(ctx, name, intent, yes_flag):
         )
 
     click.echo(f"\nSaved: output/skills/{name}/")
-    if saved_iteration is not None:
-        rel = saved_iteration.relative_to(kb_dir)
+    if gen.previous_version is not None:
+        rel = gen.previous_version.relative_to(kb_dir)
         click.echo(f"Previous version: {rel}/  (run `openkb skill rollback {name}` to restore)")
     click.echo("Manifest: .claude-plugin/marketplace.json updated")
     click.echo("\nInstall locally:")
@@ -3934,7 +3929,11 @@ def skill_history(ctx, name):
 def skill_rollback(ctx, name, to_n, yes_flag):
     """Restore a previous iteration as the current skill."""
     from openkb.skill.marketplace import regenerate_marketplace
-    from openkb.skill.workspace import list_iterations, restore_iteration
+    from openkb.skill.workspace import (
+        OutputConflictError,
+        list_iterations,
+        restore_iteration,
+    )
 
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
@@ -3985,7 +3984,7 @@ def skill_rollback(ctx, name, to_n, yes_flag):
 
     try:
         restore_iteration(kb_dir, name, n=to_n)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, OutputConflictError) as exc:
         click.echo(f"[ERROR] {exc}", err=True)
         ctx.exit(1)
 
@@ -4019,8 +4018,11 @@ def skill_validate(ctx, name, strict):
         return
 
     if name:
-        target = skill_dir(kb_dir, name)
-        if not target.is_dir():
+        try:
+            target = skill_dir(kb_dir, name)
+        except ValueError:
+            target = None
+        if target is None or not target.is_dir():
             click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
             ctx.exit(1)
         targets = [target]
@@ -4268,27 +4270,19 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
     config = resolve_effective_config(kb_dir)[0]
     model = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
 
-    # Overwrite handling — inline because openkb.skill.workspace.save_iteration
-    # is hard-wired to skill paths (uses skill_dir / skill_workspace_dir from
-    # openkb.skill). Mirror its iteration-N copy-then-rmtree behavior here
-    # using deck_workspace_dir so users keep rollback safety without coupling
-    # deck CLI to skill internals.
+    # Overwrite handling: only the question. The generator replaces the old
+    # deck when the run succeeded, and saves it in the workspace.
     from openkb.deck import deck_dir as _deck_dir
 
-    target = _deck_dir(kb_dir, name)
-    if target.exists():
-        if yes_flag:
-            _save_deck_iteration(kb_dir, name)
-            shutil.rmtree(target)
-        elif sys.stdin.isatty():
+    if _deck_dir(kb_dir, name).exists() and not yes_flag:
+        if sys.stdin.isatty():
             if not click.confirm(
                 f"output/decks/{name}/ already exists. Overwrite?",
                 default=False,
             ):
                 click.echo("Aborted.")
                 ctx.exit(1)
-            _save_deck_iteration(kb_dir, name)
-            shutil.rmtree(target)
+            yes_flag = True
         else:
             click.echo(
                 f"[ERROR] output/decks/{name}/ exists. Pass -y to overwrite "
@@ -4311,6 +4305,7 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
         model=model,
         critique=critique_flag,
         skill_name=skill_name,
+        overwrite=yes_flag,
     )
     try:
         asyncio.run(gen.run())
@@ -4333,38 +4328,8 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
             ctx.exit(1)
 
     click.echo(f"Deck written to {gen.output_dir / 'index.html'}")
-
-
-def _save_deck_iteration(kb_dir: Path, deck_name: str) -> Path | None:
-    """Copy ``<kb>/output/decks/<name>/`` to the next iteration slot.
-
-    Mirrors ``openkb.skill.workspace.save_iteration`` but uses
-    ``deck_workspace_dir`` so deck rollback history stays separate from
-    skill history. Returns the saved iteration path, or ``None`` if there's
-    no current deck to save.
-    """
-    import re
-    from openkb.deck import deck_dir as _deck_dir, deck_workspace_dir as _deck_workspace_dir
-
-    src = _deck_dir(kb_dir, deck_name)
-    if not src.is_dir():
-        return None
-
-    ws = _deck_workspace_dir(kb_dir, deck_name)
-    ws.mkdir(parents=True, exist_ok=True)
-
-    iter_re = re.compile(r"^iteration-(\d+)$")
-    existing_ns: list[int] = []
-    for child in ws.iterdir():
-        if child.is_dir():
-            m = iter_re.match(child.name)
-            if m:
-                existing_ns.append(int(m.group(1)))
-    next_n = (max(existing_ns) if existing_ns else 0) + 1
-
-    dest = ws / f"iteration-{next_n}"
-    shutil.copytree(src, dest)
-    return dest
+    if gen.previous_version is not None:
+        click.echo(f"Previous version: {gen.previous_version}")
 
 
 # ---------------------------------------------------------------------------
