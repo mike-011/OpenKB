@@ -25,6 +25,7 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings
+from openkb.context_length import take_refusals
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
@@ -206,6 +207,7 @@ def _sync_one(
     allowed = _extensions()
     remote_ids: set[str] = set()
     versions: dict[str, str] = {}
+    refused: list[str] = []
     for obj in objects:
         if not isinstance(obj, RemoteObject):
             continue
@@ -248,8 +250,11 @@ def _sync_one(
             added += 1
         # Only full success pins the version: a failed or partial compile
         # must be downloaded and compiled again on the next sync.
+        # So must a document over ``context_length``: the limit can be raised.
         if status in ("added", "skipped"):
-            versions[obj.identity] = obj.version
+            too_long = take_refusals()
+            refused.extend(too_long)
+            versions[obj.identity] = "" if too_long else obj.version
     # Remote deletions propagate: anything the last completed sync compiled
     # and the listing no longer shows is removed from the wiki. Only a full
     # listing reaches this point, and a failed removal stays in the map and
@@ -274,6 +279,8 @@ def _sync_one(
             error = f"Failed to remove {identity}."
             versions[identity] = previous[identity]
     ok = failed == 0
+    if refused:
+        error = " ".join([error, *refused] if error else refused)
     note = _record(
         kb_dir,
         binding,

@@ -318,6 +318,10 @@ spooled in full. The request limit applies to every form body
 (`multipart/form-data` and `application/x-www-form-urlencoded`), on any
 route. The per-file cap is checked once the upload has been received.
 
+A document that does not fit the `context_length` of the knowledge base is
+`skipped`: its `message` starts with `Not processed:` and names its size and the
+limit.
+
 Response (`AddResponse`, `200`): `kb`, `files` (each
 `{original_name, saved_path, status, message}`), `added_count`, `skipped_count`
 (already indexed), `failed_count`.

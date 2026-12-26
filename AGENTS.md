@@ -27,7 +27,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 
 - **CLI & entry:** `cli.py` — Click CLI entry point & command wiring *(large; see tech-debt)*; `__main__.py` — `python -m openkb`.
-- **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `context_length.py` — the `context_length:` option; `entity_types.py` — entity-type vocabulary and its config resolution; `llm_endpoint.py` — the one LLM `api_base` resolver; `envfile.py` — `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
+- **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `context_length.py` — the `context_length:` option and the refusal of documents that do not fit; `entity_types.py` — entity-type vocabulary and its config resolution; `llm_endpoint.py` — the one LLM `api_base` resolver; `envfile.py` — `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
 - **Logging & state:** `log.py` — append-only wiki operation log (log.md); `log_redaction.py` — credential redaction for per-file debug logs; `state.py` — run/session state tracking.
 - **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs.
 - `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.

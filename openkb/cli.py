@@ -65,7 +65,15 @@ from openkb.config import (
     set_timeout,
     resolve_per_request_overrides,
 )
-from openkb.context_length import resolve_context_length, set_context_length
+from openkb.context_length import (
+    refuse_cut_requests,
+    refuse_long_pdf,
+    refusals,
+    resolve_context_length,
+    set_context_length,
+    take_refusals,
+    watch_requests,
+)
 from openkb.debug_log import debug_requested
 from openkb.debug_log import per_file_debug_log as _per_file_debug_log
 from openkb.add_coordinator import _cleanup_staging_dirs
@@ -563,6 +571,28 @@ def _record_compile_outcome(registry, file_hash: str, meta: dict, outcome: Compi
     registry.add(file_hash, meta)
 
 
+def _is_refused(name: str, page: Path, kb_dir: Path, config: dict, model: str) -> bool:
+    """Say so and return True when the document does not fit ``context_length`` (#708).
+
+    *page* is the converted text, the summary page of a long document, or a
+    long PDF itself.
+    """
+    from openkb.agent.compiler import refuse_too_long
+
+    length = resolve_context_length(config)
+    try:
+        if page.suffix.lower() == ".pdf":
+            # With a cloud key PageIndex Cloud reads the PDF, not this model.
+            if not os.environ.get("PAGEINDEX_API_KEY"):
+                refuse_long_pdf(name, page, length, model)
+        else:
+            refuse_too_long(name, page, kb_dir, model, length)
+    except litellm.ContextWindowExceededError as exc:
+        click.echo(f"  [SKIP] {exc.message}")
+        return True
+    return False
+
+
 def _retry_partial_doc(
     kb_dir: Path,
     file_hash: str,
@@ -598,6 +628,10 @@ def _retry_partial_doc(
         f"  [RETRY] {display} is registered as partial — retrying its compile to "
         "recover the missing concept/entity updates."
     )
+
+    page = wiki_dir / ("summaries" if _is_long_doc(meta) else "sources") / f"{doc_name}.md"
+    if page.exists() and _is_refused(display, page, kb_dir, config, model):
+        return "skipped"
 
     if _is_long_doc(meta):
         doc_id = meta.get("doc_id")
@@ -913,6 +947,12 @@ def _add_single_file_locked_impl(
         return "skipped"
 
     doc_name = result.doc_name or file_path.stem
+    context_length = resolve_context_length(config)
+    page = result.raw_path if result.is_long_doc else result.source_path
+    if page is not None and _is_refused(file_path.name, page, kb_dir, config, model):
+        _cleanup_staging_dirs([staging_dir])
+        return "skipped"
+    refused_before = refusals()
     index_result = None  # populated only on the long-doc branch
     # Normalized compile state; .complete is False if any planned
     # concept/entity update is missing.
@@ -940,6 +980,7 @@ def _add_single_file_locked_impl(
             # rollback would delete a prior document's blob.
             files_root = kb_dir / ".openkb" / "files"
             blobs_before = set(files_root.glob("*/*")) if files_root.exists() else set()
+            watch_requests(context_length)
             try:
                 from openkb.indexer import index_long_document
 
@@ -965,6 +1006,7 @@ def _add_single_file_locked_impl(
                     ]
                 )
 
+            refuse_cut_requests(file_path.name, context_length, model)
             summary_path = kb_dir / "wiki" / "summaries" / f"{doc_name}.md"
             compile_outcome = _run_compile_with_retry(
                 lambda: compile_long_doc(
@@ -1048,6 +1090,8 @@ def _add_single_file_locked_impl(
         staging_dirs=[staging_dir],
     )
     if not run_add_mutation(kb_dir, plan):
+        if refusals() != refused_before:
+            return "skipped"  # refused after the indexing, and rolled back
         return "failed"
     if compile_outcome.complete:
         click.echo(f"  [OK] {file_path.name} added to knowledge base.")
@@ -1098,6 +1142,8 @@ def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult
         )
     else:
         message = f"Added: {file_path.name}"
+    # A refused document is not "already in the knowledge base" (#708).
+    message = " ".join(take_refusals()) or message
     return AddFileResult(
         original_name=file_path.name,
         saved_path=str(file_path) if status_str in ("added", "added_partial") else None,
@@ -1256,8 +1302,9 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                     kb_dir / "wiki" / "entities",
                 },
             )
+            refused_before = refusals()
             if not run_add_mutation(kb_dir, plan):
-                return "failed"
+                return "failed" if refusals() == refused_before else "skipped"
     except DirtyRollbackError:
         raise
     except Exception as exc:
@@ -1652,6 +1699,8 @@ def add(ctx, path, from_pageindex_cloud):
         if not files:
             click.echo(f"No supported files found in {target}.")
             return
+        # At the very end, under the summary, also when the exit code is 1.
+        ctx.call_on_close(_list_refused)
         total = len(files)
         added = skipped = failed = deleted = dirs_deleted = 0
         click.echo(f"Found {total} supported file(s) in {target}.")
@@ -1690,6 +1739,15 @@ def add(ctx, path, from_pageindex_cloud):
         _delete_if_auto_cleanup_enabled(target, outcome, config, kb_dir)
         if outcome in ("failed", "added_partial"):
             ctx.exit(1)
+
+
+def _list_refused() -> None:
+    """List the documents of a folder that did not fit ``context_length`` (#708)."""
+    refused = take_refusals()
+    if refused:
+        click.echo(f"Too long for the context, not processed ({len(refused)}):")
+    for text in refused:
+        click.echo(f"  - {text.removeprefix('Not processed: ')}")
 
 
 def _stream_to_tty() -> bool:

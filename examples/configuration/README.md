@@ -74,19 +74,20 @@ model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
 language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
-# Optional: how many tokens OpenKB may send to the model in one request. Set the
-# same length here as on your model server, or a smaller one. This is a limit
-# inside OpenKB only: it is never sent to the server and changes nothing there.
-# Longer documents, questions and chats are refused with a message that names
-# this option. At least 8192, no upper limit. Omit it for no limit; most cloud
-# models do not need it. Tokens are estimated, so leave a little room.
-# context_length: 65536
-
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and
 # concept/entity compilation — they never overlap, so one setting covers
 # both). Lower it if you hit provider rate limits or "too many open files" on
 # large PDFs. Omit to let each stage apply its own default.
 # concurrency: 5
+
+# Optional: the context length of your model, in tokens. Write here the number
+# that you set on your model server, or a smaller one. This is a limit inside
+# OpenKB CE only: it is never sent to the server and changes nothing there.
+# Longer documents, questions and chats are refused with a message that names
+# this option. At least 8192, no upper limit. Omit it for no limit; most cloud
+# models do not need it. See "Context length of a local model" in
+# examples/configuration/README.md.
+# context_length: 65536
 
 # Optional: whether the LLM agents (query, chat, lint, skill) may call tools
 # in parallel. Leave it UNSET (commented out) to keep OpenKB's per-agent
@@ -198,6 +199,59 @@ They differ in scope and destination:
   finishes. The file is created owner-only (`0600`), and credential values
   (API keys, `Authorization` headers) are redacted to `***` before anything
   is written — a kept failure log never persists secrets (#242).
+
+### Context length of a local model
+
+A model server cuts a request that is longer than its context, often without an
+error. The wiki then gets pages made from a piece of the document. To prevent
+this, set the length on the server and write the same number into
+`context_length`. OpenKB CE never sends the number to the server and does not
+set it there.
+
+1. Set the length on the model server:
+
+   | Server | Where to set it | Where to check it |
+   |---|---|---|
+   | Ollama | The context length slider in the settings of the app, or `OLLAMA_CONTEXT_LENGTH=65536 ollama serve` | Column `CONTEXT` of `ollama ps` while the model is loaded |
+   | llama.cpp | `llama-server -c 65536 ...` | `n_ctx` of a slot at `/slots`; with several slots (`-np`) a slot can have less than `-c` |
+   | LM Studio | *Context Length* in the load settings of the model, or `lms load <model> --context-length 65536` | The load settings of the loaded model |
+
+   Ollama uses only 4096 tokens by default on a graphics card with less than
+   24 GiB. That is too little for OpenKB CE.
+
+2. Write the same number into `.openkb/config.yaml`:
+
+   ```yaml
+   context_length: 65536
+   ```
+
+What the number does:
+
+- **A document that does not fit is refused when it is added**, before any
+  request to the model. The message names the size, the limit and the option. The
+  file is counted as `skipped`, and nothing of it is stored. After a folder, the
+  refused files are listed under the summary.
+- **What counts.** The context holds the document, the instructions around it and
+  the answer. OpenKB CE keeps 4096 tokens free for the answer and the steps after
+  the first one. The number of tokens is a rough estimate, because the tokenizer
+  of the model is usually not available, so 10% more is kept free. With 65536 a
+  document may have about 55,000 tokens, with 32768 about 26,000, with 8192 only
+  about 3,700, all with the instructions (`wiki/AGENTS.md` is a part of them).
+- **A long PDF** (`pageindex_threshold`) is not sent as a whole. PageIndex reads it
+  in pieces: groups of pages of up to about 20,000 tokens, and chapters of up to 11
+  pages. The PDF is refused when its largest piece does not fit, so long PDFs need
+  a context of about 27,000 tokens or more. PageIndex may leave a longer chapter in
+  one piece. This is seen only while it works; the PDF is then refused after the
+  indexing and nothing of it is stored. With PageIndex Cloud the pieces do not
+  count, because your model does not read them.
+- **Documents that are already in the knowledge base** stay as they are when you set
+  or lower the number. `openkb recompile` reports an error for one that no longer
+  fits and keeps its pages.
+- **Questions and chats** that become too long are refused with the advice to ask a
+  narrower question or to start a new chat.
+
+To add a refused document, split it, or raise the length on the server and in
+`config.yaml`.
 
 ### The `litellm:` block
 

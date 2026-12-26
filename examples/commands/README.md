@@ -44,6 +44,10 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
+- **Too long for the model:** with `context_length` set, a document that does not
+  fit is skipped before any model call. The message names its size and the limit;
+  after a folder, all such files are listed under the summary. See
+  [`configuration/`](../configuration/README.md#context-length-of-a-local-model).
 - **Exit code:** `0` when every file was added or skipped; `1` when any file
   failed or was left partial (`Failed:` in the batch summary) — and when a URL
   could not be fetched.

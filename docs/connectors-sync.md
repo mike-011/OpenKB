@@ -22,6 +22,10 @@ removed` counters.
    - a failed or *partial* compile is counted `failed` and is retried on the
      next sync — its version is deliberately not pinned;
    - objects with unsupported extensions are counted `skipped`.
+   - a document that does not fit `context_length` is counted `skipped`. The
+     report's `error` names it with its size and the limit. Its version is not
+     pinned, so the next sync tries it again; an older version that is
+     already in the knowledge base stays.
 3. **Propagate deletions.** An identity that the last completed sync
    recorded and the listing no longer shows is removed through the regular
    remove pipeline (summary and source files, concept/entity page pruning,
