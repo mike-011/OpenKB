@@ -18,6 +18,8 @@ This module exists only to:
 
 from __future__ import annotations
 
+import logging
+import shutil
 from pathlib import Path
 
 from openkb.agent.skill_runner import (
@@ -28,9 +30,13 @@ from openkb.agent.skill_runner import (
     run_skill,
 )
 from openkb.config import LlmCredentialBundle
-from openkb.deck import deck_dir
+from openkb.deck import deck_dir, decks_root
 from openkb.deck.external_refs import with_network_policy
-from openkb.locks import atomic_write_text
+from openkb.deck.validator import ValidationResult, count_slides, validate_deck
+from openkb.locks import atomic_write_bytes, atomic_write_text
+from openkb.skill.workspace import new_draft, publish_draft
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DECK_SKILL = "openkb-deck-neon"
 """Skill name routed to when the CLI / chat doesn't pass ``--skill``."""
@@ -50,6 +56,7 @@ async def run_deck_create(
     model: str,
     critique: bool,
     skill_name: str = DEFAULT_DECK_SKILL,
+    deck_root: Path | None = None,
     bundle: LlmCredentialBundle | None = None,
 ) -> SkillRunResult:
     """Compile a single deck from the KB's wiki via the chosen skill.
@@ -59,23 +66,28 @@ async def run_deck_create(
             ``openkb-deck-neon``. Pass ``"deck-guizang-editorial"``
             etc. to route to a third-party skill installed under
             ``~/.openkb/skills/``.
+        deck_root: The folder to write to, inside ``output/decks/``;
+            ``output/decks/<deck_name>`` by default.
 
     Returns the :class:`SkillRunResult` from the producer skill (carries
     ``output_path`` and ``validation`` populated by ``run_skill`` per
     the skill's frontmatter contract).
 
     Raises ``RuntimeError`` if the skill is missing, hits the turn cap,
-    or doesn't write its declared output path.
+    doesn't write its declared output path, or declares another path than
+    ``index.html`` of the deck.
 
     When ``critique=True`` the html-critic skill runs as a second pass
-    on the produced file. Missing critic skill is a soft failure (the
-    deck still ships, just unpatched).
+    on the produced file. Its result is checked like the deck itself. A
+    critic that is missing, fails or makes the deck worse is a soft failure:
+    the deck ships as it was before, with a warning.
     """
     # Ensure the conventional deck dir exists. Skills that use
     # output_path_template = "output/decks/{slug}/index.html" need this;
     # skills that pick their own location won't be hindered.
-    deck_root = deck_dir(kb_dir, deck_name)
+    deck_root = deck_root or deck_dir(kb_dir, deck_name)
     deck_root.mkdir(parents=True, exist_ok=True)
+    index = (deck_root / "index.html").resolve()
 
     try:
         result = await run_skill(
@@ -83,8 +95,9 @@ async def run_deck_create(
             intent=intent,
             kb_dir=kb_dir,
             model=model,
-            slug=deck_name,
+            slug=deck_root.relative_to(decks_root(kb_dir)).as_posix(),
             max_turns=MAX_TURNS_WITH_CRITIQUE if critique else MAX_TURNS,
+            output_file=index,
             bundle=bundle,
         )
     except SkillNotFoundError as exc:
@@ -95,42 +108,88 @@ async def run_deck_create(
         ) from exc
 
     if critique:
-        # The producer's output_path tells the critic which file to patch.
-        # If the producer didn't template a path, fall back to the
-        # conventional location.
-        #
-        # ``result.output_path`` is already ``.resolve()``-d by run_skill;
-        # ``kb_dir`` may still hold an un-resolved form (e.g. ``/tmp/...``
-        # on macOS where ``/tmp`` symlinks to ``/private/tmp``). Resolve
-        # the KB root too so ``relative_to`` doesn't trip on the symlink.
-        target_path = (
-            result.output_path.relative_to(kb_dir.resolve())
-            if result.output_path is not None
-            else (deck_root / "index.html").relative_to(kb_dir)
-        )
-        critic_intent = (
-            f"Critique and patch the HTML deck at: {target_path}\n"
-            f"Original user brief (for context, do NOT change content):\n{intent}"
-        )
         try:
-            await run_skill(
-                skill_name=CRITIC_SKILL,
-                intent=critic_intent,
-                kb_dir=kb_dir,
-                model=model,
-                max_turns=CRITIC_MAX_TURNS,
-                output_file=kb_dir / target_path,
-                bundle=bundle,
-            )
+            await _critique(index, intent, kb_dir, model, result, bundle)
         except SkillNotFoundError:
             # Critic missing is non-fatal — the unpatched deck still ships.
             pass
 
     # Last, so that the critic cannot drop it: a policy inside the file that
     # stops requests the validator cannot see, such as those of a script.
-    index = result.output_path or deck_root / "index.html"
-    if index.is_file():
-        html = index.read_text(encoding="utf-8", errors="replace")
-        atomic_write_text(index, with_network_policy(html))
+    html = index.read_text(encoding="utf-8", errors="replace")
+    atomic_write_text(index, with_network_policy(html))
 
     return result
+
+
+async def critique_deck(*, kb_dir: Path, deck_name: str, model: str) -> Path | None:
+    """Let the critic patch a finished deck, by the rules of a new version of it.
+
+    Returns the folder with the version from before, or ``None`` if the critic
+    changed nothing. Raises ``RuntimeError``, and leaves the deck as it is, when
+    the critic is missing, fails or makes the deck worse, or when another run is
+    writing this deck.
+    """
+    current = deck_dir(kb_dir, deck_name)
+    with new_draft(kb_dir, deck_name, "decks", overwrite=True) as draft:
+        shutil.copytree(current, draft, dirs_exist_ok=True)
+        index = (draft / "index.html").resolve()
+        old = index.read_bytes()
+        result = SkillRunResult(skill_name=CRITIC_SKILL)
+        await _critique(index, "(not known)", kb_dir, model, result, None)
+        if result.validation is not None:
+            raise RuntimeError(" ".join(result.validation.warnings))
+        html = index.read_text(encoding="utf-8", errors="replace")
+        atomic_write_text(index, with_network_policy(html))
+        if index.read_bytes() == old:
+            return None
+        return publish_draft(kb_dir, deck_name, "decks", draft)
+
+
+async def _critique(
+    index: Path,
+    intent: str,
+    kb_dir: Path,
+    model: str,
+    result: SkillRunResult,
+    bundle: LlmCredentialBundle | None,
+) -> None:
+    """Let the critic patch the checked deck; keep the deck if it gets worse."""
+    checked = index.read_bytes()
+    critic_intent = (
+        f"Critique and patch the HTML deck at: {index.relative_to(kb_dir.resolve())}\n"
+        f"Original user brief (for context, do NOT change content):\n{intent}"
+    )
+    grammar = result.metadata.get("deck_grammar")
+    before = result.validation or validate_deck(index.parent, grammar=grammar)
+    old = checked.decode("utf-8", errors="replace")
+    try:
+        await run_skill(
+            skill_name=CRITIC_SKILL,
+            intent=critic_intent,
+            kb_dir=kb_dir,
+            model=model,
+            max_turns=CRITIC_MAX_TURNS,
+            output_file=index,
+            bundle=bundle,
+        )
+        after = validate_deck(index.parent, grammar=grammar)
+        new = index.read_text(encoding="utf-8", errors="replace")
+        cut_off = "</html" in old.lower() and "</html" not in new.lower()
+        if len(after.errors) > len(before.errors):
+            problem = "its result failed the check: " + " ".join(after.errors)
+        elif cut_off or count_slides(new) < count_slides(old):
+            problem = "its result was cut off or had fewer slides"
+        else:
+            if result.validation is not None:
+                result.validation = after
+            return
+    except SkillNotFoundError:
+        raise
+    except Exception as exc:
+        logger.debug("critic failed", exc_info=True)
+        problem = f"it failed: {exc}"
+    atomic_write_bytes(index, checked)
+    if result.validation is None:
+        result.validation = ValidationResult()
+    result.validation.warnings.append(f"The critic changed nothing, {problem}")

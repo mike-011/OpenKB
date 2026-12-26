@@ -14,7 +14,9 @@ import {
 } from "@/components/ui/sheet"
 import { getGraph, getPage } from "@/api/wiki"
 import { listKbs } from "@/api/kb"
-import { runDeckCommand, runSkillCommand } from "@/api/artifacts"
+import OverwriteDialog from "@/components/OverwriteDialog"
+import { useOverwriteQuestion } from "@/hooks/useOverwriteQuestion"
+import { runDeckCommand, runOrOverwrite, runSkillCommand } from "@/api/artifacts"
 import { ApiError, type SseEvent } from "@/api/client"
 import {
   foldSseEvent, initialTurnState, listSessions, loadSession, markToolStepsDone,
@@ -328,6 +330,8 @@ export default function ChatSession() {
   // so a React 18 StrictMode dev remount can cancel it before it fires.
   const pendingUnmountAbort = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const { question: overwriteQuestion, ask: askOverwrite } = useOverwriteQuestion()
+
   /**
    * Run a generator command (`/deck`, `/skill`, `/visualize`) against the real
    * backend and render its result as an {@link ArtifactCard}. Deck/skill stream
@@ -373,9 +377,12 @@ export default function ChatSession() {
         patch((a) => ({ ...a, status: "error", error: usage }))
         return
       }
-      const stream = kind === "deck"
-        ? runDeckCommand(activeKb, name, intent, controller!.signal)
-        : runSkillCommand(activeKb, name, intent, controller!.signal)
+      const run = kind === "deck" ? runDeckCommand : runSkillCommand
+      const stream = runOrOverwrite(
+        (overwrite) => run(activeKb, name, intent, controller!.signal, overwrite),
+        () => askOverwrite(kind, name, controller!.signal),
+        t("chat:overwrite.declined", { name }),
+      )
       for await (const event of stream) {
         patch((a) => foldArtifactEvent(a, event, kind, activeKb, t))
       }
@@ -780,6 +787,7 @@ export default function ChatSession() {
           />
         )}
       </AnimatePresence>
+      <OverwriteDialog question={overwriteQuestion} />
     </div>
   )
 }

@@ -867,12 +867,25 @@ async def _handle_slash(
     return None
 
 
+def _deck_of(path: Path, kb_dir: Path) -> str | None:
+    """The name of the deck whose ``index.html`` is ``path``; not of a saved version."""
+    from openkb.deck import decks_root
+
+    root = decks_root(kb_dir).resolve()
+    if path.name != "index.html" or path.parent.parent != root:
+        return None
+    return None if path.parent.name.endswith("-workspace") else path.parent.name
+
+
 async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     """``/critique <path>`` — run the openkb-html-critic skill on a file.
 
     The skill reads the HTML, fixes CSS specificity bugs / missing nav /
     self-containment violations, and writes the corrected file back. It
     will not touch slide content (numbers, names, quotes).
+
+    A deck of this KB goes through :func:`openkb.deck.creator.critique_deck`:
+    the result is checked and the version from before is saved.
     """
     path = arg.strip()
     if not path:
@@ -892,6 +905,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
         run_skill,
     )
     from openkb.config import DEFAULT_CONFIG, resolve_effective_config
+    from openkb.deck.creator import critique_deck
 
     config = resolve_effective_config(kb_dir)[0]
     model = config.get("model", DEFAULT_CONFIG["model"])
@@ -911,6 +925,13 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     _fmt(style, ("class:slash.ok", f"Critiquing {rel_str}...\n"))
 
     try:
+        if deck_name := _deck_of(target, kb_dir):
+            saved = await critique_deck(kb_dir=kb_dir, deck_name=deck_name, model=model)
+            if saved is None:
+                _fmt(style, ("class:slash.ok", "The critic found nothing to change.\n"))
+            else:
+                _fmt(style, ("class:slash.ok", f"Previous version: {saved.relative_to(kb_dir)}\n"))
+            return
         await run_skill(
             skill_name="openkb-html-critic",
             intent=f"Critique and patch the HTML file at: {rel_str}",

@@ -114,6 +114,12 @@ class _DeckParser(HTMLParser):
                 self.slide_kinds.append((a.get(self.kind_attr) or "").strip())
 
 
+def count_slides(html: str) -> int:
+    parser = _DeckParser()
+    parser.feed(html)
+    return len(parser.slide_kinds)
+
+
 def validate_deck(
     deck_dir: Path,
     grammar: Optional[DeckGrammar] = None,
@@ -135,7 +141,7 @@ def validate_deck(
     index = deck_dir / "index.html"
 
     if not index.is_file():
-        result.errors.append(f"index.html not found at {index}")
+        result.errors.append(f"index.html not found in {deck_dir.name}/")
         return result
 
     size = index.stat().st_size

@@ -40,6 +40,13 @@ drive this from inside [`openkb chat`](../chat/) with `/deck new …`.
 | `--critique` | Run a second-pass critic (`openkb-html-critic`) that reviews and fixes CSS/UX issues before saving. |
 | `-y, --yes` | Overwrite an existing deck without prompting (the old one is backed up to `output/decks/<name>-workspace/iteration-N/`). |
 
+The new deck is built in `output/decks/<name>-workspace/draft/` and takes the place of
+the old one only when the run succeeded. A failed or stopped run leaves the current deck
+as it was. A new deck that fails the check does not replace the current one; it is kept in
+`output/decks/<name>-workspace/failed/`. Only one run per name is possible at a time; a
+second one is refused. A name must not end in `-workspace`. To go back to an old deck, copy
+its `iteration-N/` folder back by hand.
+
 ```bash
 # Warm editorial look, with a quality pass:
 openkb deck new okf-pitch "Pitch OpenKB to a data team" \
@@ -101,3 +108,9 @@ od:
 [`attention-intro.html`](attention-intro.html) satisfies it with 9 slides spanning
 `cover · thesis · quote · compare · data · closing` — which is what stops it from
 collapsing into a wall of identical bullet slides.
+
+A skill for `--skill` must have exactly this `output_path_template`; another one is refused
+before the model is called. The result of `--critique` is checked too: when the critic fails
+or makes the deck worse, the deck stays as it was and a warning says so. The chat command
+`/critique output/decks/<name>/index.html` follows the same rules and saves the version from
+before in `output/decks/<name>-workspace/iteration-N/`.
