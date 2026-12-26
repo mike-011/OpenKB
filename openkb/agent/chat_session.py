@@ -277,6 +277,28 @@ async def keep_unfinished_turn(
             )
 
 
+_UNFINISHED_NOTES = {
+    "stopped": "stopped, the answer is not complete",
+    "failed": "failed, the answer is not complete",
+}
+
+
+def unfinished_note(session: ChatSession, index: int) -> str | None:
+    """What to say about the turn at *index* when it did not finish (#723)."""
+    traces = session.assistant_traces
+    trace = traces[index] if index < len(traces) else []
+    return _UNFINISHED_NOTES.get(trace[-1].get("kind", "")) if trace else None
+
+
+def answers_with_notes(session: ChatSession) -> list[str]:
+    """The answers for a transcript, each unfinished one with its note."""
+    answers = []
+    for index, answer in enumerate(session.assistant_texts):
+        note = unfinished_note(session, index)
+        answers.append(f"{answer}\n\n_({note})_".lstrip() if note else answer)
+    return answers
+
+
 def list_sessions(kb_dir: Path) -> list[dict[str, Any]]:
     """Return session metadata dicts, most recently updated first."""
     d = chats_dir(kb_dir)
