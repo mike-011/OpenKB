@@ -14,15 +14,6 @@ project), so install it from this repository:
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
-OpenKB pins a **pre-release** of its PageIndex dependency
-(`pageindex==0.3.0.dev3`), which some installers skip by default. If an install
-can't resolve `pageindex`, allow pre-releases:
-
-```bash
-uv tool install "openkb @ git+https://github.com/mike-011/OpenKB.git" --prerelease=allow   # uv
-pip install --pre "openkb @ git+https://github.com/mike-011/OpenKB.git"                     # pip
-```
-
 If `openkb` isn't found *after* a successful install, the console-script directory
 isn't on your `PATH` (e.g. `pip --user` installs to `~/.local/bin`) — add it to
 `PATH`.

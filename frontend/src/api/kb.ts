@@ -44,8 +44,14 @@ export function createKb(body: InitRequest): Promise<InitResponse> {
 /** Permanently delete a knowledge base (physical removal + unregister).
  *  `confirmName` must equal `kb` (re-checked server-side); the caller collects
  *  the type-the-name confirmation. */
-export function deleteKb(kb: string, confirmName: string): Promise<{ deleted: boolean; kb: string; path: string }> {
+export function deleteKb(kb: string, confirmName: string): Promise<{ deleted: boolean; kb: string; path: string; kept?: string[]; cloud_failed?: string[] }> {
   return apiFetch("/api/v1/kb/delete", { body: { kb, confirm_name: confirmName } })
+}
+
+/** The uploaded PageIndex Cloud documents that are deleted with the KB.
+ *  `readable` is false when its registry is broken and the ids are unknown. */
+export function getKbCloudDocuments(kb: string): Promise<{ doc_ids: string[]; readable: boolean }> {
+  return apiFetch(`/api/v1/kb/cloud-documents?kb=${encodeURIComponent(kb)}`)
 }
 
 export type ConfigSource = "kb" | "global" | "default"

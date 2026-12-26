@@ -482,6 +482,19 @@ def _final_artifact_paths(result, kb_dir: Path) -> tuple[Path | None, Path | Non
     return final_raw, final_source
 
 
+def _remove_old_version(kb_dir: Path, doc_name: str, is_long_doc: bool, staged: bool) -> None:
+    """Delete what the new version of a document does not overwrite.
+
+    A long document is ``<doc_name>.json``, a short one ``<doc_name>.md``, so the
+    file of the other kind goes. So do the pictures; the new version brings its
+    own. Without staging those are in place already and nothing is removed.
+    """
+    sources = kb_dir / "wiki" / "sources"
+    (sources / f"{doc_name}{'.md' if is_long_doc else '.json'}").unlink(missing_ok=True)
+    if staged and (sources / "images" / doc_name).is_dir():
+        shutil.rmtree(sources / "images" / doc_name)
+
+
 def _snapshot_add_paths(
     kb_dir: Path,
     doc_name: str,
@@ -502,6 +515,7 @@ def _snapshot_add_paths(
         kb_dir / ".openkb" / "pageindex.db-journal",
         kb_dir / "wiki" / "summaries" / f"{doc_name}.md",
         kb_dir / "wiki" / "sources" / f"{doc_name}.json",
+        kb_dir / "wiki" / "sources" / f"{doc_name}.md",
         kb_dir / "wiki" / "sources" / "images" / doc_name,
         kb_dir / "wiki" / "concepts",
         kb_dir / "wiki" / "entities",
@@ -1098,6 +1112,7 @@ def _add_single_file_locked_impl(
 
     def commit_body(snapshot) -> None:
         nonlocal index_result, compile_outcome
+        _remove_old_version(kb_dir, doc_name, result.is_long_doc, staging_dir is not None)
         publish_staged_tree(staging_dir, kb_dir)
         if final_raw is not None:
             result.raw_path = final_raw
@@ -1198,6 +1213,8 @@ def _add_single_file_locked_impl(
             if result.source_path is not None:
                 meta["source_path"] = _registry_path(result.source_path, kb_dir)
             if index_result is not None:
+                if index_result.in_cloud:
+                    meta["pageindex"] = "cloud"
                 meta["doc_id"] = index_result.doc_id
             meta.update(registry.kept_original(meta["path"]))
             _apply_outcome_to_meta(meta, compile_outcome)
@@ -1214,6 +1231,17 @@ def _add_single_file_locked_impl(
     def append_ingest_log() -> None:
         append_log(kb_dir / "wiki", "ingest", file_path.name)
 
+    from openkb.indexer import release_cloud_documents, uploaded_documents
+
+    uploaded_before = uploaded_documents(kb_dir)
+
+    def delete_replaced_cloud_document() -> None:
+        release_cloud_documents(kb_dir, uploaded_before)
+
+    def delete_failed_upload() -> None:
+        if index_result is not None and index_result.in_cloud:
+            release_cloud_documents(kb_dir, {index_result.doc_id})
+
     from openkb.add_coordinator import AddMutationPlan, run_add_mutation
 
     plan = AddMutationPlan(
@@ -1225,7 +1253,8 @@ def _add_single_file_locked_impl(
         },
         touched_paths=_snapshot_add_paths(kb_dir, doc_name, final_raw, final_source),
         body=commit_body,
-        post_commit_hooks=[append_ingest_log],
+        post_commit_hooks=[append_ingest_log, delete_replaced_cloud_document],
+        rollback_hooks=[delete_failed_upload],
         hardlink_dirs={
             kb_dir / "wiki" / "concepts",
             kb_dir / "wiki" / "entities",
@@ -1266,6 +1295,7 @@ class AddFileResult:
     message: str
     reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
     reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
+    cloud_failed: list[str] = field(default_factory=list)  # ids not deleted in the cloud
 
 
 def _add_for_api(
@@ -1280,7 +1310,10 @@ def _add_for_api(
     the freshly uploaded raw copy to avoid orphaning it, unless a running watch
     has registered that file as the document's original.
     """
-    status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
+    from openkb.indexer import failed_cloud_deletes
+
+    with failed_cloud_deletes() as cloud_failed:
+        status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
     not_processed = skip_code() if status_str == "skipped" else None
     if not_processed:
         message = skip_message(file_path.name, not_processed)
@@ -1304,6 +1337,7 @@ def _add_for_api(
         message=message,
         reason_code=failure_code() if status_str == "failed" else not_processed,
         reason_details=reason_details() if status_str in ("failed", "skipped") else None,
+        cloud_failed=cloud_failed,
     )
 
 
@@ -2042,44 +2076,32 @@ def _cleanup_pageindex(
     doc_name: str,
     doc_id: str | None,
 ) -> tuple[bool, str]:
-    """Drop a long-doc entry from PageIndex's local SQLite + remove its
-    managed files. Returns ``(did_cleanup, message)``.
+    """Remove what an older OpenKB kept for a long document.
+
+    Up to PageIndex 0.3 a copy of the PDF and its images stayed under
+    ``.openkb/files/<collection>/`` next to ``pageindex.db``. Since #627
+    nothing is kept there: the wiki holds the result. The files of this
+    document are deleted; the database itself is no longer read or written.
+    Returns ``(did_cleanup, message)``.
 
     No-op (returns ``(False, "no PageIndex state")``) when no
-    ``pageindex.db`` exists — short-doc-only KBs never created any.
-
-    Falls back to matching by ``doc_name`` via ``list_documents()`` when
-    the registry entry pre-dates PR #51's ``doc_id`` field. Ambiguous
-    multi-match cases are skipped with a warning rather than guessed.
+    ``pageindex.db`` exists: the knowledge base never had such files.
     """
     if not (openkb_dir / "pageindex.db").exists():
         return False, "no PageIndex state"
+    if not doc_id:
+        return False, "no PageIndex doc to delete"
 
-    from openkb.config import resolve_credential_bundle
-    from openkb.indexer import PageIndexClient, _build_index_config
+    from glob import escape
 
-    _setup_llm_key(kb_dir)
-    config = resolve_effective_config(kb_dir)[0]
-    model = config.get("model", DEFAULT_CONFIG.get("model", "gpt-5.4"))
-    client = PageIndexClient(
-        model=model,
-        storage_path=str(openkb_dir),
-        index_config=_build_index_config(config, resolve_credential_bundle(kb_dir)),
-    )
-    col = client.collection()
-
-    if doc_id is None:
-        candidates = [d for d in col.list_documents() if d.get("doc_name") == doc_name]
-        if not candidates:
-            return False, "no PageIndex doc to delete"
-        if len(candidates) > 1:
-            return False, (
-                f"{len(candidates)} PageIndex docs match doc_name='{doc_name}'; "
-                "skipping (re-add to refresh)"
-            )
-        doc_id = candidates[0]["doc_id"]
-
-    col.delete_document(doc_id)
+    leftovers = list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*"))
+    for path in leftovers:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    if not leftovers:
+        return False, "no PageIndex doc to delete"
     return True, f"deleted PageIndex doc ({doc_id[:12]}…)"
 
 
@@ -2259,10 +2281,10 @@ def _build_remove_plan(
 
     actions.append(RemoveAction("REGISTRY", f"remove hash entry  ({file_hash[:12]}…)"))
 
-    # Long PDFs leave state in PageIndex's local store (`.openkb/pageindex.db`
-    # row + `.openkb/files/<collection>/<doc_id>.pdf` + extracted images).
-    # Only flag this when both the registry says long_pdf and PageIndex
-    # state exists on disk — short-doc-only KBs never created any.
+    # Up to PageIndex 0.3 a long PDF left state in `.openkb`: a row in
+    # `pageindex.db`, `files/<collection>/<doc_id>.pdf` and extracted images.
+    # Only flag this when both the registry says long_pdf and that old state
+    # exists on disk. Since #627 nothing is kept there.
     pageindex_doc_id = meta.get("doc_id")
     cleanup_pageindex = doc_type == "long_pdf" and (openkb_dir / "pageindex.db").exists()
     if cleanup_pageindex:
@@ -2272,6 +2294,11 @@ def _build_remove_plan(
             actions.append(
                 RemoveAction("PAGEINDEX", "delete document (lookup by doc_name; legacy entry)")
             )
+
+    from openkb.indexer import uploaded_documents
+
+    if pageindex_doc_id in uploaded_documents(kb_dir):
+        actions.append(RemoveAction("CLOUD", f"delete {pageindex_doc_id} from PageIndex Cloud"))
 
     # Raw copies are named by doc_name since the collision fix: use the
     # recorded raw_path when present. Only pre-upgrade entries (no
@@ -2404,10 +2431,14 @@ def _execute_remove_plan(
                 ),
             )
 
+    from openkb.indexer import release_cloud_documents, uploaded_documents
+
+    uploaded_before = uploaded_documents(kb_dir)
     registry.remove_by_hash(plan.file_hash)
     for raw_file in filter(None, [plan.raw_path, *plan.other_raw_files]):
         raw_file.unlink(missing_ok=True)  # of a link only the link, not its target
     append_log(wiki_dir, "remove", name)
+    release_cloud_documents(kb_dir, uploaded_before)
     return RemoveResult(
         status="removed",
         name=name,
@@ -2479,8 +2510,12 @@ def run_remove_for_api(
                 "entities_deleted": plan.entity_deletes,
             }
 
-        result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
+        from openkb.indexer import failed_cloud_deletes
+
+        with failed_cloud_deletes() as cloud_failed:
+            result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
         return {
+            "cloud_failed": cloud_failed,
             "status": result.status,
             "name": result.name,
             "doc_name": result.doc_name,
@@ -2642,12 +2677,12 @@ def _refresh_schema(wiki_dir: Path) -> bool:
 def delete_kb_cmd(name, yes):
     """Permanently delete a knowledge base (physical removal, irreversible).
 
-    NAME is the KB name as addressed by the web UI / registry. Removes the
-    entire KB directory (raw docs + wiki) and unregisters it from the global
-    config. There is no undo.
+    NAME is the KB name as addressed by the web UI / registry. Removes the raw
+    documents, the wiki, skills, decks and settings, and unregisters the KB from
+    the global config. Your other files in the folder stay. There is no undo.
     """
     from openkb.config import _is_kb_dir, registered_kbs, resolve_kb_alias
-    from openkb.kb_admin import delete_kb
+    from openkb.kb_admin import cloud_uploads, delete_kb
 
     try:
         kb_dir = resolve_kb_alias(name)
@@ -2661,15 +2696,23 @@ def delete_kb_cmd(name, yes):
         click.echo(f"No knowledge base named '{name}' found.")
         return
     click.echo(f"About to PERMANENTLY delete knowledge base '{name}':")
+    uploaded, problem = cloud_uploads(kb_dir)
+    if problem:
+        click.echo(f"[WARN] Could not read which documents are in PageIndex Cloud: {problem}")
+    for doc_id in sorted(uploaded):
+        click.echo(f"  {doc_id} in your PageIndex Cloud account")
     click.echo(f"  {kb_dir}")
-    click.echo("This removes the entire directory (raw docs + wiki) and cannot be undone.")
+    click.echo("This removes its raw documents, wiki, skills, decks and settings.")
+    click.echo("Other files in the folder stay. This cannot be undone.")
     if not yes:
         typed = click.prompt("Type the KB name to confirm", default="", show_default=False)
         if typed.strip() != name:
             click.echo("Name did not match — aborted.")
             return
-    delete_kb(kb_dir)
+    left = delete_kb(kb_dir)
     click.echo(f"Deleted knowledge base '{name}'.")
+    if left:
+        click.echo(f"These files stay in {kb_dir}: {', '.join(left)}")
 
 
 @cli.command()
