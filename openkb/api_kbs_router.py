@@ -9,13 +9,13 @@ unregister, so this endpoint needs no create_app closure and extracts cleanly.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from starlette.concurrency import run_in_threadpool
 
 from openkb.api_errors import error_text, refusal_text
 from openkb.api_helpers import _is_kb_dir, require_bearer_token
 from openkb.api_models import KbDeleteRequest, KbDeleteResponse
 from openkb.config import registered_kbs, resolve_kb_alias, validate_kb_name
 from openkb.kb_admin import delete_kb
+from openkb.kb_queue import run_for_kb
 
 kbs_router = APIRouter()
 
@@ -41,7 +41,7 @@ async def delete_kb_endpoint(
     if not _is_kb_dir(kb_dir) and not registered:
         raise HTTPException(status_code=404, detail=f"No knowledge base named {request.kb!r}.")
     try:
-        await run_in_threadpool(delete_kb, kb_dir)
+        await run_for_kb(delete_kb, kb_dir)
     except ValueError as exc:  # resolved to an existing path that is not a KB
         detail = error_text("Delete of the knowledge base", exc)
         raise HTTPException(status_code=400, detail=detail) from exc
