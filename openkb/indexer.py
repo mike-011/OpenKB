@@ -5,37 +5,36 @@ from __future__ import annotations
 import json as json_mod
 import logging
 import os
+import re
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from pageindex import IndexConfig
-from pageindex import PageIndexClient as _PageIndexClient
+import click
+import litellm
+from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalClient
+from pageindex.utils import fallback_summary
 
+from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.llm_endpoint import PROCESS_FIRST, resolve_env_value
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
 logger = logging.getLogger(__name__)
 
-
-class PageIndexClient(_PageIndexClient):
-    """The pinned client, accepting credentials forwarded in ``llm_params``.
-
-    The library checks for a provider key in the environment while it
-    constructs, so a KB with its own ``LLM_API_KEY``, or a gateway that
-    authenticates by header, was rejected before ``llm_params`` were ever used
-    (#201). Exporting the key instead would leak it between KBs served by one
-    process, so the check is skipped for this instance only.
-    """
-
-    def _init_local(
-        self, model=None, retrieve_model=None, storage_path=None, storage=None, index_config=None
-    ) -> None:
-        params = getattr(index_config, "llm_params", None) or {}
-        if params.get("api_key") or params.get("extra_headers"):
-            self._validate_llm_provider = lambda model: None
-        super()._init_local(model, retrieve_model, storage_path, storage, index_config)
+# How a PDF is indexed locally. "flash" reads the chapters from the layout and
+# asks the model only for the summaries. "standard" builds the structure with
+# the model, as PageIndex 0.3 did for every document.
+#
+# Measured on the test PDFs (#590): with an embedded table of contents flash
+# gave the better tree for half the calls; without one it lost chapters that
+# standard found. So the first mode depends on the PDF, and the other one is
+# the fallback when the first fails.
+_LOCAL_MODES = ("flash", "standard")
+_MIN_TOC_ENTRIES = 3
 
 
 @dataclass
@@ -45,6 +44,7 @@ class IndexResult:
     doc_id: str
     description: str
     tree: dict
+    in_cloud: bool = False  # uploaded to PageIndex Cloud, not indexed on this machine
 
 
 @dataclass
@@ -177,248 +177,293 @@ def _write_long_doc_artifacts(
     return summary_path
 
 
-def _build_index_config(config: dict[str, Any], bundle=None) -> IndexConfig:
-    """Build the PageIndex ``IndexConfig`` for local indexing.
+def _index_backend(bundle) -> dict[str, Any] | None:
+    """The connection settings of the knowledge base, for PageIndex's own calls.
 
-    Forwards the KB's ``concurrency`` setting to PageIndex, which caps how many
-    indexing LLM calls run at once (guarding against "too many open files" fd
-    exhaustion on large documents). The value is only passed when set *and* the
-    installed PageIndex's ``IndexConfig`` declares the field, so OpenKB keeps
-    working against a pinned PageIndex that predates it (``IndexConfig``
-    forbids unknown kwargs).
-
-    ``bundle``'s ``api_key``/``base_url``/``extra_headers``/``timeout`` (the
-    same credentials ``compiler.py``'s own LLM calls use — see
-    :func:`openkb.config.resolve_credential_bundle`) are forwarded as
-    PageIndex's own per-call ``llm_params`` (see #219): without this,
-    PageIndex's internal indexing calls (TOC/tree/summary generation) fall
-    back to LiteLLM's default provider-key/env-var lookup, which doesn't know
-    about a KB's custom ``LLM_API_KEY``/gateway ``base_url`` — or, for
-    gateways authenticated purely via a header (e.g. an ``Authorization:
-    Bearer`` proxy token in ``litellm.extra_headers``), has no credentials at
-    all. Guarded by the same ``model_fields`` check as ``max_concurrency``
-    above, so it degrades gracefully against an older pinned PageIndex.
+    Without them PageIndex falls back to LiteLLM's lookup in the environment,
+    which knows nothing about a ``LLM_API_KEY`` or a gateway ``base_url`` of
+    this knowledge base, nor about a gateway that authenticates by a header
+    (#201, #219). The keys are LiteLLM's names.
     """
-    kwargs: dict[str, Any] = {
-        "if_add_node_text": True,
-        "if_add_node_summary": True,
-        "if_add_doc_description": True,
-    }
-    concurrency = resolve_concurrency(config)
-    if concurrency is not None:
-        if "max_concurrency" in IndexConfig.model_fields:
-            kwargs["max_concurrency"] = concurrency
-        else:
-            logger.warning(
-                "config: 'concurrency' is set but the installed PageIndex "
-                "version does not support it yet — ignoring it."
-            )
-    if bundle is not None:
-        llm_params = {
-            key: value
-            for key, value in {
-                "api_key": bundle.api_key,
-                "base_url": bundle.base_url,
-                "extra_headers": bundle.extra_headers,
-                "timeout": bundle.timeout,
-            }.items()
-            if value or (key == "timeout" and value is not None)
-        }
-        if llm_params:
-            if "llm_params" in IndexConfig.model_fields:
-                kwargs["llm_params"] = llm_params
-            else:
-                logger.warning(
-                    "config: a custom LLM_API_KEY/base_url is set but the installed "
-                    "PageIndex version doesn't support forwarding it (llm_params) yet "
-                    "— PageIndex's own LLM calls will use their default credential "
-                    "lookup instead."
-                )
-    return IndexConfig(**kwargs)
-
-
-def _close_pageindex_client(client: PageIndexClient) -> None:
-    """Best-effort close of ``client``'s local SQLite connection(s).
-
-    The pinned ``pageindex`` version has no public ``close()``/context-manager
-    API on ``PageIndexClient``/``Collection`` — only on the low-level
-    ``SQLiteStorage`` its local backend holds internally — so this reaches into
-    that private attribute directly. In *cloud* mode (``client`` built with a
-    ``PAGEINDEX_API_KEY``) there is no local backend/storage at all, so this is
-    a silent no-op. Never raises: called from both the success and the failure
-    path of :func:`index_long_document`, and closing must never mask a real
-    indexing error. Without this, a subsequent mutation rollback can't
-    unlink/rename ``pageindex.db`` on Windows while this process still holds it
-    open (#249).
-    """
-    storage = getattr(getattr(client, "_backend", None), "_storage", None)
-    close = getattr(storage, "close", None)
-    if callable(close):
-        try:
-            close()
-        except Exception:
-            logger.debug("Failed to close PageIndex's local storage", exc_info=True)
-
-
-def _preexisting_doc_ids(col) -> set[str] | None:
-    """The collection's doc ids before this call's ``col.add``.
-
-    PageIndex content-hash dedups — re-adding byte-identical content returns
-    the EXISTING doc_id and writes no new blob — so a returned doc_id is not
-    necessarily a document this call created. ``None`` means the listing
-    failed; the caller then falls back to its delete-on-failure behavior.
-    """
-    try:
-        ids: set[str] = set()
-        for doc in col.list_documents():
-            doc_id = doc.get("doc_id") if isinstance(doc, dict) else getattr(doc, "doc_id", None)
-            if isinstance(doc_id, str) and doc_id:
-                ids.add(doc_id)
-        return ids
-    except Exception:
-        logger.debug("Could not list pre-existing PageIndex docs", exc_info=True)
+    if bundle is None:
         return None
+    backend = {
+        key: value
+        for key, value in {
+            "api_key": bundle.api_key,
+            "api_base": bundle.base_url,
+            "extra_headers": bundle.extra_headers,
+            "timeout": bundle.timeout,
+        }.items()
+        if value or (key == "timeout" and value is not None)
+    }
+    return backend or None
+
+
+def _local_client(
+    config: dict[str, Any], bundle, storage_dir: str | Path, mode: str
+) -> PageIndexLocalClient:
+    """A PageIndex client that indexes on this machine, with this KB's model."""
+    kwargs: dict[str, Any] = {
+        "model": config.get("model", "gpt-5.4"),
+        "storage_path": str(storage_dir),
+    }
+    backend = _index_backend(bundle)
+    if backend:
+        kwargs["index_backend"] = backend
+    concurrency = resolve_concurrency(config)
+    # PageIndex takes the limit in "flash" mode only and refuses it otherwise.
+    if concurrency is not None and mode == "flash":
+        kwargs["summary_concurrency"] = concurrency
+    return PageIndexLocalClient(**kwargs)
+
+
+def _fetch_tree(client, doc_id: str, fallback_name: str) -> dict[str, Any]:
+    """The indexed document as OpenKB keeps it: name, description, chapters."""
+    meta = client.get_document(doc_id)
+    structure = client.get_tree(doc_id, node_summary=True).get("result")
+    if not structure:
+        raise RuntimeError(f"PageIndex returned no structure for doc_id={doc_id}")
+    return {
+        "doc_name": meta.get("name") or fallback_name,
+        "doc_description": meta.get("description") or "",
+        "structure": structure,
+    }
+
+
+def _check_model(model: str, backend: dict[str, Any]) -> None:
+    """Ask the model for one word before a long document is indexed (#589).
+
+    PageIndex tries every failed call ten times and goes on with an empty text,
+    so a wrong key or a missing connection would show only after hundreds of
+    calls. ``backend`` holds the connection settings PageIndex uses.
+    """
+    for attempt in range(1, retry_policy.MAX_LLM_ATTEMPTS + 1):
+        try:
+            litellm.completion(
+                model=model.removeprefix("litellm/"),
+                messages=[{"role": "user", "content": "Reply with the word OK."}],
+                **{"drop_params": True, "num_retries": 0, **backend},
+            )
+            return
+        except Exception as exc:
+            if attempt == retry_policy.MAX_LLM_ATTEMPTS or not retry_policy.is_retryable(exc):
+                raise RuntimeError(f"The model {model} does not answer: {exc}") from exc
+            time.sleep(retry_policy.backoff_seconds(attempt))
+
+
+def _has_summary(node: dict[str, Any]) -> bool:
+    """Whether ``node`` has a summary, and not a stand-in for a failed call.
+
+    When a summary call fails, PageIndex fills in the first characters of the
+    section's text, or the titles of its subsections. A short section that is
+    its own summary in full is no failure: PageIndex asks no model for it.
+    """
+    summary = " ".join(str(node.get("summary") or "").split())
+    if not summary:
+        return False
+    if node.get("nodes"):
+        return summary != " ".join(fallback_summary(node).split())
+    text = " ".join(str(node.get("text") or "").split())
+    return not (len(text) > len(summary) and text.startswith(summary))
+
+
+def _check_summaries(structure: list) -> None:
+    """Notice sections that PageIndex left without a summary (#589).
+
+    The summary page is what search, questions and concepts are built on. When
+    half of it or more is missing, the document is refused; single gaps, which
+    a model can also cause with an empty answer, give a warning.
+    """
+    sections: list[dict[str, Any]] = []
+    todo = list(structure)
+    while todo:
+        node = todo.pop()
+        todo.extend(node.get("nodes") or [])
+        if str(node.get("text") or "").strip():
+            sections.append(node)
+    missing = sum(not _has_summary(node) for node in sections)
+    if not missing:
+        return
+    problem = f"the model gave no summary for {missing} of {len(sections)} sections"
+    if missing * 2 >= len(sections):
+        raise RuntimeError(f"{problem}. Nothing was added; try again when the model answers.")
+    click.echo(
+        f"  [WARN] {problem[0].upper()}{problem[1:]}. To repeat it, remove the document "
+        "and add it again."
+    )
+
+
+def _local_modes(pdf_path: Path) -> tuple[str, ...]:
+    """The modes to try for ``pdf_path``, the better one for it first."""
+    try:
+        import pymupdf
+
+        with pymupdf.open(pdf_path) as pdf:
+            has_toc = len(pdf.get_toc(simple=True)) >= _MIN_TOC_ENTRIES
+    except Exception:
+        logger.debug("Could not read the table of contents of %s", pdf_path.name, exc_info=True)
+        has_toc = False
+    return _LOCAL_MODES if has_toc else _LOCAL_MODES[::-1]
+
+
+def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
+    """Index ``pdf_path`` on this machine; returns ``(doc_id, tree)``.
+
+    PageIndex needs a folder to store the document in. OpenKB keeps the result
+    in the wiki, so the folder is a temporary one and is gone on return, also
+    on an error: there is no PageIndex state to roll back or to clean up.
+    """
+    config = resolve_effective_config(kb_dir)[0]
+    bundle = resolve_credential_bundle(kb_dir)
+    _check_model(config.get("model", "gpt-5.4"), _index_backend(bundle) or {})
+    staging = kb_dir / ".openkb" / "staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    errors: list[tuple[str, Exception]] = []
+    for mode in _local_modes(pdf_path):
+        with tempfile.TemporaryDirectory(prefix="pageindex-", dir=staging) as store:
+            client = _local_client(config, bundle, store, mode)
+            try:
+                doc_id = client.submit_document(str(pdf_path), mode=mode)["doc_id"]
+            except PageIndexAPIError as exc:
+                logger.warning("PageIndex mode %r failed for %s: %s", mode, pdf_path.name, exc)
+                errors.append((mode, exc))
+                continue
+            logger.info("PageIndex indexed %s as %s (mode %s)", pdf_path.name, doc_id, mode)
+            tree = _fetch_tree(client, doc_id, pdf_path.stem)
+            # Only here: the cloud makes its own summaries.
+            _check_summaries(tree["structure"])
+            return doc_id, tree
+    causes = "; ".join(f"mode {mode!r}: {exc}" for mode, exc in errors)
+    raise RuntimeError(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
+
+
+# Ids PageIndex gives on this machine: since 0.8, and before (a plain UUID).
+_LOCAL_DOC_ID = re.compile(r"pi-[0-9a-f]{32}|(?!pi-).*")
+
+
+def uploaded_documents(kb_dir: Path) -> set[str]:
+    """Ids of the cloud documents that adds of this knowledge base uploaded.
+
+    Imported documents (``pageindex_cloud``) belong to the user and are left
+    out, also when an add uploaded them. Entries written before the
+    ``pageindex`` field existed are told by the form of the id.
+    """
+    from openkb.state import HashRegistry
+
+    entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
+    uploaded = {
+        meta["doc_id"]
+        for meta in entries
+        if meta.get("type") == "long_pdf"
+        and meta.get("doc_id")
+        and (meta.get("pageindex") == "cloud" or not _LOCAL_DOC_ID.fullmatch(meta["doc_id"]))
+    }
+    return uploaded - {meta.get("doc_id") for meta in entries if meta.get("origin") == "cloud"}
+
+
+def cloud_api_key(kb_dir: Path) -> str:
+    """The PageIndex Cloud key: from the environment, else from the ``.env`` files."""
+    return resolve_env_value("PAGEINDEX_API_KEY", kb_dir, precedence=PROCESS_FIRST) or ""
+
+
+def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | None = None) -> None:
+    """Delete ``doc_ids`` from PageIndex Cloud, except those still registered.
+
+    Never call it with a document that a later rollback could bring back. A
+    failure is no error of the command: it gives one warning per document.
+    ``api_key`` is for a knowledge base whose ``.env`` is gone already.
+    """
+    from openkb.state import HashRegistry
+
+    entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
+    for doc_id in sorted(doc_ids - {meta.get("doc_id") for meta in entries}):
+        try:
+            # An empty key is refused by the client: that is the warning below.
+            client = PageIndexCloudClient(cloud_api_key(kb_dir) if api_key is None else api_key)
+            client.delete_document(doc_id)
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 404:
+                continue  # gone already
+            cause = " ".join(str(exc).split())[:200].rstrip(".")
+            click.echo(
+                f"  [WARN] The document {doc_id} is no longer used but could not be deleted "
+                f"from PageIndex Cloud: {cause}. Delete it there by hand."
+            )
+
+
+def _index_in_cloud(
+    pdf_path: Path, client: PageIndexCloudClient, doc_id: str
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Wait for the uploaded ``pdf_path``; returns ``(tree, pages)``.
+
+    ``pages`` is empty when the cloud gave no page text; the caller then reads
+    the pages from the PDF itself.
+    """
+    client.wait_document(doc_id)
+    logger.info("PageIndex Cloud indexed %s as %s", pdf_path.name, doc_id)
+    tree = _fetch_tree(client, doc_id, pdf_path.stem)
+    try:
+        # get_page_content needs a page range, so pass "1-N".
+        pages = _normalize_page_content(
+            client.get_page_content(doc_id, f"1-{_get_pdf_page_count(pdf_path)}")
+        )
+    except Exception as exc:
+        logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
+        pages = []
+    if not pages:
+        logger.warning(
+            "Cloud returned no pages for %s; falling back to local pymupdf", pdf_path.name
+        )
+    return tree, pages
 
 
 def index_long_document(pdf_path: Path, kb_dir: Path, doc_name: str | None = None) -> IndexResult:
     """Index a long PDF document using PageIndex and write wiki pages.
 
     ``doc_name`` is the collision-resistant wiki name used for all written
-    artifacts; defaults to the PDF's stem for backward compatibility.
+    artifacts; defaults to the PDF's stem for backward compatibility. If
+    anything fails after an upload to PageIndex Cloud, the upload is deleted.
     """
     source_name = doc_name or pdf_path.stem
-    openkb_dir = kb_dir / ".openkb"
-    config = resolve_effective_config(kb_dir)[0]
-
-    model: str = config.get("model", "gpt-5.4")
     pageindex_api_key = os.environ.get("PAGEINDEX_API_KEY", "")
-    bundle = resolve_credential_bundle(kb_dir)
+    if not pageindex_api_key:
+        doc_id, tree = _index_locally(pdf_path, kb_dir)
+        return _store_index(pdf_path, kb_dir, source_name, doc_id, tree, [])
 
-    index_config = _build_index_config(config, bundle)
-
-    client = PageIndexClient(
-        api_key=pageindex_api_key or None,
-        model=model,
-        storage_path=str(openkb_dir),
-        index_config=index_config,
-    )
-    # Closed in `finally` (both success and failure) so a subsequent mutation
-    # rollback can always unlink/rename pageindex.db on Windows — see #249.
+    client = PageIndexCloudClient(pageindex_api_key)
+    # Not wait=True: when the wait fails, its error does not give the id.
+    doc_id = client.submit_document(str(pdf_path))["doc_id"]
     try:
-        col = client.collection()
+        tree, pages = _index_in_cloud(pdf_path, client, doc_id)
+        result = _store_index(pdf_path, kb_dir, source_name, doc_id, tree, pages)
+    except BaseException:
+        release_cloud_documents(kb_dir, {doc_id})
+        raise
+    result.in_cloud = True
+    return result
 
-        # PageIndex content-dedups: if the same content is already indexed,
-        # col.add() returns the EXISTING doc_id and writes no new blob. Snapshot
-        # the collection's doc ids before the add so the failure cleanup below
-        # only ever deletes a document THIS call created — never an earlier
-        # document's blob (#209).
-        preexisting_doc_ids = _preexisting_doc_ids(col)
 
-        # Add PDF (retry up to 3 times — PageIndex TOC accuracy is stochastic)
-        max_retries = 3
-        doc_id = None
-        for attempt in range(1, max_retries + 1):
-            try:
-                doc_id = col.add(str(pdf_path))
-                logger.info(
-                    "PageIndex added %s → doc_id=%s (attempt %d)", pdf_path.name, doc_id, attempt
-                )
-                break
-            except Exception as exc:
-                logger.warning(
-                    "PageIndex attempt %d/%d failed for %s: %s",
-                    attempt,
-                    max_retries,
-                    pdf_path.name,
-                    exc,
-                )
-                if attempt == max_retries:
-                    raise RuntimeError(
-                        f"Failed to index {pdf_path.name} after {max_retries} attempts: {exc}"
-                    ) from exc
+def _store_index(
+    pdf_path: Path,
+    kb_dir: Path,
+    source_name: str,
+    doc_id: str,
+    tree: dict[str, Any],
+    all_pages: list[dict[str, Any]],
+) -> IndexResult:
+    """Write the wiki pages of an indexed PDF; without pages, read them from it."""
+    if not all_pages:
+        images_dir = kb_dir / "wiki" / "sources" / "images" / source_name
+        all_pages = _normalize_page_content(
+            _convert_pdf_to_pages(pdf_path, source_name, images_dir)
+        )
+    if not all_pages:
+        raise RuntimeError(f"No page content extracted for {pdf_path.name}")
 
-        # The PageIndex blob for doc_id is now durably on disk. The add mutation no
-        # longer eagerly snapshots .openkb/files — it registers the new blob via
-        # snapshot.track_new() only on a successful return — so if any step below
-        # fails, delete the document we just added. Otherwise the blob leaks as an
-        # orphan that pageindex.db (rolled back by the snapshot) no longer refs and
-        # no reaper reclaims.
-        try:
-            # Fetch complete document (metadata + structure + text)
-            doc = col.get_document(doc_id, include_text=True)
-            indexed_doc_name: str = doc.get("doc_name", pdf_path.stem)
-            description: str = doc.get("doc_description", "")
-            structure: list = doc.get("structure", [])
-
-            # Debug: print doc keys and page_count to diagnose get_page_content range
-            logger.info("Doc keys: %s", list(doc.keys()))
-            logger.info("page_count from doc: %s", doc.get("page_count", "NOT PRESENT"))
-
-            tree = {
-                "doc_name": indexed_doc_name,
-                "doc_description": description,
-                "structure": structure,
-            }
-
-            # Write wiki/sources/ — per-page content
-            sources_dir = kb_dir / "wiki" / "sources"
-            sources_dir.mkdir(parents=True, exist_ok=True)
-            images_dir = sources_dir / "images" / source_name
-
-            all_pages: list[dict[str, Any]] = []
-            if pageindex_api_key:
-                # Cloud mode: fetch OCR'd markdown from PageIndex. get_page_content
-                # requires a page range, so pass "1-N".
-                page_count = _get_pdf_page_count(pdf_path)
-                try:
-                    all_pages = _normalize_page_content(
-                        col.get_page_content(doc_id, f"1-{page_count}")
-                    )
-                except Exception as exc:
-                    logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
-
-            if not all_pages:
-                if pageindex_api_key:
-                    logger.warning(
-                        "Cloud returned no pages for %s; falling back to local pymupdf",
-                        pdf_path.name,
-                    )
-                all_pages = _normalize_page_content(
-                    _convert_pdf_to_pages(pdf_path, source_name, images_dir)
-                )
-
-            if not all_pages:
-                raise RuntimeError(f"No page content extracted for {pdf_path.name}")
-
-            _write_long_doc_artifacts(
-                tree, all_pages, source_name, doc_id, kb_dir, description=description
-            )
-            return IndexResult(doc_id=doc_id, description=description, tree=tree)
-        except BaseException:
-            # Best-effort: remove the blob this add created — but only when it
-            # DID create one. On a content-hash dedup hit doc_id belongs to an
-            # earlier document and deleting it would destroy that document's
-            # blob (#209). When the pre-add doc listing failed (None), fall
-            # back to deleting: a fresh add's orphaned blob is the more likely
-            # case and no reaper reclaims it. A failure here (e.g. a second
-            # interrupt) only means the blob may stay orphaned — the original
-            # error still propagates so the caller (mutation coordinator) rolls
-            # back everything else it snapshotted.
-            try:
-                if preexisting_doc_ids is not None and doc_id in preexisting_doc_ids:
-                    logger.warning(
-                        "PageIndex doc %s already existed (content dedup); keeping it",
-                        doc_id,
-                    )
-                else:
-                    col.delete_document(doc_id)
-            except Exception:
-                logger.warning(
-                    "PageIndex cleanup of %s failed after error; blob may be orphaned", doc_id
-                )
-            raise
-    finally:
-        _close_pageindex_client(client)
+    description: str = tree["doc_description"]
+    _write_long_doc_artifacts(tree, all_pages, source_name, doc_id, kb_dir, description=description)
+    return IndexResult(doc_id=doc_id, description=description, tree=tree)
 
 
 # PageIndex's get_page_content rejects a single page range covering more than
@@ -475,25 +520,16 @@ def prepare_cloud_import(doc_id: str, kb_dir: Path, path_key: str) -> CloudImpor
             "Importing from PageIndex Cloud requires the PAGEINDEX_API_KEY environment variable."
         )
 
-    client = PageIndexClient(api_key=pageindex_api_key)
-    col = client.collection()
-
-    doc = col.get_document(doc_id, include_text=True)
-    cloud_name: str = doc.get("doc_name") or doc_id
-    description: str = doc.get("doc_description", "")
-    structure: list = doc.get("structure", [])
+    client = PageIndexCloudClient(pageindex_api_key)
+    tree = _fetch_tree(client, doc_id, doc_id)
+    cloud_name: str = tree["doc_name"]
+    description: str = tree["doc_description"]
 
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
     stem = _cloud_display_stem(cloud_name, doc_id)
     doc_name = resolve_doc_name_from_key(stem, path_key, registry)
 
-    tree = {
-        "doc_name": cloud_name,
-        "doc_description": description,
-        "structure": structure,
-    }
-
-    all_pages = _fetch_cloud_pages(col, doc_id)
+    all_pages = _fetch_cloud_pages(client, doc_id)
     if not all_pages:
         raise RuntimeError(f"No page content returned from PageIndex Cloud for doc_id={doc_id}")
 
