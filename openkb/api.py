@@ -27,7 +27,12 @@ from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
-from openkb.agent.chat_session import delete_session, list_sessions, load_session
+from openkb.agent.chat_session import (
+    delete_session,
+    keep_unfinished_turn,
+    list_sessions,
+    load_session,
+)
 from openkb.agent.query import build_run_config_from_bundle, run_query
 from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
@@ -99,6 +104,7 @@ from openkb.api_models import (
 from openkb.api_output import output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind
+from openkb.api_stream import event_stream
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -272,9 +278,8 @@ def create_app() -> FastAPI:
             reserved = _reserve_add_uploads(resolved_kb_dir, files, on_conflict)
         saved_uploads = await _write_add_uploads(reserved, files, resolved_kb_dir)
         if _parse_stream_form(stream):
-            return StreamingResponse(
-                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
             )
         return await _run_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
 
@@ -291,9 +296,8 @@ def create_app() -> FastAPI:
         run_config = build_run_config_from_bundle(model, bundle)
 
         if request.stream:
-            return StreamingResponse(
-                _stream_query(request, kb_dir, model, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_query(request, kb_dir, model, fastapi_request, bundle=bundle)
             )
 
         try:
@@ -329,18 +333,22 @@ def create_app() -> FastAPI:
         config = resolve_effective_config(kb_dir)[0]
 
         if request.stream:
-            return StreamingResponse(
-                _stream_chat(request, kb_dir, session, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_chat(request, kb_dir, session, fastapi_request, bundle=bundle)
             )
 
         try:
             answer = ""
             append_log(kb_dir / "wiki", "query", request.message)
-            agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
-            async for event in iter_chat_turn_events(
-                agent, session, request.message, run_config=run_config, config=config
-            ):
+
+            def turn() -> Any:
+                agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
+                return iter_chat_turn_events(
+                    agent, session, request.message, run_config=run_config, config=config
+                )
+
+            # Like a streamed turn, one that fails is saved (#723).
+            async for event in keep_unfinished_turn(turn, session, request.message):
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:
@@ -450,10 +458,7 @@ def create_app() -> FastAPI:
     ) -> Any:
         kb_dir = _resolve_kb(request.kb)
         if request.stream:
-            return StreamingResponse(
-                _stream_remove(request, kb_dir),
-                media_type="text/event-stream",
-            )
+            return event_stream(_stream_remove(request, kb_dir))
         result = await run_in_threadpool(
             run_remove_for_api,
             kb_dir,
@@ -487,9 +492,8 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_recompile(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_recompile(request, kb_dir, lock, fastapi_request, bundle=bundle)
             )
         # Aggregate the async generator into a single JSON response. Terminal
         # errors map to HTTP codes; the final event carries the aggregate.
@@ -575,9 +579,8 @@ def create_app() -> FastAPI:
         _: None = Depends(require_bearer_token),
     ) -> Any:
         _resolve_kb(kb)
-        return StreamingResponse(
-            _stream_watch_events(registry, kb, max_events, timeout_seconds, request),
-            media_type="text/event-stream",
+        return event_stream(
+            _stream_watch_events(registry, kb, max_events, timeout_seconds, request)
         )
 
     @app.post("/api/v1/deck", response_model=DeckResponse)
@@ -590,10 +593,7 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_deck(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
-            )
+            return event_stream(_stream_deck(request, kb_dir, lock, fastapi_request, bundle=bundle))
         error_code: int | None = None
         error_message: str | None = None
         result: dict = {}
@@ -658,9 +658,8 @@ def create_app() -> FastAPI:
         bundle = resolve_credential_bundle(kb_dir)
         if request.stream:
             lock = _kb_mutation_lock(request.kb)
-            return StreamingResponse(
-                _stream_skill(request, kb_dir, lock, fastapi_request, bundle=bundle),
-                media_type="text/event-stream",
+            return event_stream(
+                _stream_skill(request, kb_dir, lock, fastapi_request, bundle=bundle)
             )
         error_code: int | None = None
         error_message: str | None = None

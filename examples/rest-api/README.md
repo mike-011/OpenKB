@@ -43,6 +43,8 @@ missing asset URL (a final path segment with a file extension) returns `404`
 and `/api` paths never resolve to the shell — a broken build or a missing
 endpoint surfaces as an error, not an HTML 200.
 
+In OpenKB CE, **Recompile all** asks first and names the number of documents. A recompile and an upload go on when you close the settings panel or open another page, and their progress is there when you come back. A reload or a closed tab loses the progress and stops the recompile, so the browser asks first.
+
 
 ## REST API
 
@@ -118,7 +120,11 @@ Common status codes across all endpoints:
 - `403` — state-changing request carrying a foreign `Origin` header (see
   [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
-- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`.
+- `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`;
+  for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
+  run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
+  current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
+  A run that fails changes nothing.
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
@@ -216,6 +222,10 @@ Server-Sent Events (`Content-Type: text/event-stream`). Each frame is:
 event: <name>
 data: <json-object>
 ```
+
+While the server is working and has nothing to report, it sends the comment line
+`: ping` every 15 seconds, so that a proxy does not close the connection. Clients
+skip it, as the SSE standard asks.
 
 SSE event names:
 
@@ -347,6 +357,10 @@ one request), `limit` (what fits) and `context_length`. It is not a failure. Wit
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
 
+A file of a type that cannot be added is `skipped` with the reason `unsupported`;
+the other files of the request are added. A request with only such files answers
+`400`.
+
 Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
 skill) are relative to the knowledge base. An error of the server answers with a
 fixed text such as `Query failed: see server logs`, or one of the reasons above;
@@ -396,6 +410,12 @@ continue), `answer`, `turn_count` (total turns in the session). Stream events:
 `start` (includes `session_id`), `delta`, `tool_call`, `reset`, `final`, `error`,
 `done`.
 
+A turn is saved also when the client closes the stream or the turn fails (with
+`stream: false` too), with the question and the part of the answer that was there. The last
+step of its `assistant_traces` entry is then `{"kind": "stopped"}` or
+`{"kind": "failed"}`. So the `session_id` of `start` can be used for the next
+message at once.
+
 #### Chat Sessions
 
 List, load, or delete persisted multi-turn sessions for a KB. These power the
@@ -444,6 +464,17 @@ missing_entities}]` — `status` is `complete` or `partial`, the registered
 compile state of the document; a `partial` document carries the slugs of the
 concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
+
+#### Document picture
+
+```http
+GET /api/v1/document/image?kb=my-kb&path=sources/images/my-doc/p1_img1.png
+Authorization: Bearer test-token
+```
+
+Returns one picture that OpenKB CE took out of a document. `path` is relative to
+`wiki/`. Only PNG, JPEG, GIF, WebP and BMP files below `wiki/sources/images/` are
+given out: any other path or file type is `400`, a missing picture is `404`.
 
 #### Status
 
@@ -568,6 +599,11 @@ content and lists them. Of a link in `raw/` it deletes the link, never the file
 the link points to. A file
 kept with `remove --keep-raw` is no longer in the list of documents, so the next
 start adds it again.
+
+While watching runs, a file is added when it is new or its content changed. A
+file whose content was already added gives no event, so a document that ended as
+partial is not compiled again by itself: run `openkb recompile` or add the file
+again. A failed file is tried again when it is copied again or at the next start.
 
 ```http
 POST /api/v1/watch/start

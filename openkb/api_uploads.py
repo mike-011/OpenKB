@@ -10,12 +10,21 @@ from collections.abc import Iterator
 from itertools import count
 from pathlib import Path
 
-from openkb.cli import AddFileResult, _add_for_api, _is_registered_raw_artifact
+from fastapi import HTTPException
+
+from openkb.add_failure import skip_message
+from openkb.cli import (
+    SUPPORTED_EXTENSIONS,
+    AddFileResult,
+    _add_for_api,
+    _is_registered_raw_artifact,
+)
 from openkb.converter import _registry_path
 from openkb.locks import kb_ingest_lock
 from openkb.state import HashRegistry
 
 _REPLACEMENT_PREFIX = "upload-"
+_UNSUPPORTED_PREFIX = "unsupported-"
 # "s3://bucket/key", "pageindex-cloud:id"; two letters or more, so not "C:/".
 _REMOTE_IDENTITY_RE = re.compile(r"[a-z][a-z0-9-]+:")
 
@@ -49,14 +58,50 @@ def reserve_replacement(kb_dir: Path, filename: str) -> Path | None:
     return path
 
 
-def _is_replacement(saved_path: Path) -> bool:
+def _is_staged(saved_path: Path, prefix: str) -> bool:
     folder = saved_path.parent
-    return folder.parent.name == "staging" and folder.name.startswith(_REPLACEMENT_PREFIX)
+    return folder.parent.name == "staging" and folder.name.startswith(prefix)
+
+
+def _is_replacement(saved_path: Path) -> bool:
+    return _is_staged(saved_path, _REPLACEMENT_PREFIX)
+
+
+def _is_unsupported(saved_path: Path) -> bool:
+    return _is_staged(saved_path, _UNSUPPORTED_PREFIX)
+
+
+def reserve_unsupported(kb_dir: Path, filename: str) -> Path:
+    """Reserve a path for a file of a type that cannot be added.
+
+    It keeps its place among the uploads, so the answer can name it. It is never
+    written to ``raw/``.
+    """
+    folder = kb_dir / ".openkb" / "staging" / f"{_UNSUPPORTED_PREFIX}{uuid.uuid4().hex}"
+    folder.mkdir(parents=True)
+    path = folder / filename
+    path.touch()
+    return path
+
+
+def refuse_if_nothing_supported(reserved: list[tuple[Path, str]], kb_dir: Path) -> None:
+    """Refuse a request that has only files of unsupported types."""
+    if not all(_is_unsupported(path) for path, _ in reserved):
+        return
+    for path, _ in reserved:
+        discard_upload(path, kb_dir)
+    suffix = Path(reserved[0][1]).suffix.lower()
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"Unsupported file type: {suffix}. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+        ),
+    )
 
 
 def discard_upload(saved_path: Path, kb_dir: Path) -> None:
     """Delete an upload that will not be added."""
-    if _is_replacement(saved_path):
+    if _is_replacement(saved_path) or _is_unsupported(saved_path):
         shutil.rmtree(saved_path.parent, ignore_errors=True)
     elif not _is_registered_raw_artifact(saved_path, kb_dir):
         # Registered: the same file was uploaded twice at the same time, and the
@@ -100,10 +145,15 @@ def settle_upload(saved_path: Path, original_name: str, kb_dir: Path) -> Path:
 def replace_document(saved_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult | None:
     """Add a file from :func:`reserve_replacement` as the new version.
 
+    A file from :func:`reserve_unsupported` is only reported as skipped.
     ``None`` when *saved_path* is an ordinary upload. The file is added under
     the identity of the old version, the way ``openkb add`` updates a changed
     file. If that fails, the add is rolled back and the old version stays.
     """
+    if _is_unsupported(saved_path):
+        discard_upload(saved_path, kb_dir)
+        message = skip_message(saved_path.name, "unsupported")
+        return AddFileResult(saved_path.name, None, "skipped", message, "unsupported")
     if not _is_replacement(saved_path):
         return None
     try:

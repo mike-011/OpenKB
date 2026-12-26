@@ -57,7 +57,7 @@ def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
 class DebouncedHandler(FileSystemEventHandler):
     """Debounced file-system event handler.
 
-    Collects file creation/modification events and waits *debounce_seconds*
+    Collects file creation, modification and rename events and waits *debounce_seconds*
     after the last event before calling *callback* with all pending paths.
     Directories and dotfiles (hidden files) are ignored.
 
@@ -75,8 +75,6 @@ class DebouncedHandler(FileSystemEventHandler):
         self._callback = callback
         self._debounce_seconds = debounce_seconds
         self._pending: set[str] = set()
-        # Files that were in raw/ before the start: only the new ones are reported.
-        self._found_at_start: set[str] = set()
         self._kb_dir: Path | None = None
         self._timer: threading.Timer | None = None
         self._lock = threading.Lock()
@@ -87,12 +85,12 @@ class DebouncedHandler(FileSystemEventHandler):
         They wait for the debounce like any other file, so a file that is still
         being copied is not read half-written.
         """
+        if (raw_dir.parent / ".openkb").is_dir():
+            self._kb_dir = raw_dir.parent
         found = _files_in(raw_dir)
         if not found:
             return
         with self._lock:
-            self._kb_dir = raw_dir.parent
-            self._found_at_start |= found
             self._pending |= found
         self._schedule_flush()
 
@@ -106,24 +104,27 @@ class DebouncedHandler(FileSystemEventHandler):
             self._timer.start()
 
     def _flush(self) -> None:
-        """Call the callback with all collected pending paths, then clear."""
+        """Call the callback with all collected pending paths, then clear.
+
+        Without the files whose content is already added and without files that
+        are gone: an add writes to raw/ too, and must not start another one (#687).
+        """
         with self._lock:
             paths = sorted(self._pending)
             self._pending.clear()
-            existing = [path for path in paths if path in self._found_at_start]
-            self._found_at_start.clear()
             self._timer = None
-        if existing and self._kb_dir is not None:
-            known = _already_added(existing, self._kb_dir)
-            paths = [path for path in paths if path not in known]
+        if paths and self._kb_dir is not None:
+            known = _already_added(paths, self._kb_dir)
+            paths = [path for path in paths if path not in known and Path(path).exists()]
         if paths:
             self._callback(paths)
 
     def _handle_event(self, event) -> None:
-        """Add the event's source path to pending if it's a supported file."""
-        if event.is_directory:
-            return
-        path = Path(event.src_path)
+        """Add the path of a created or modified file to pending."""
+        if not event.is_directory:
+            self._add(Path(event.src_path))
+
+    def _add(self, path: Path) -> None:
         # Ignore hidden/dotfiles
         if path.name.startswith("."):
             return
@@ -138,6 +139,16 @@ class DebouncedHandler(FileSystemEventHandler):
     def on_modified(self, event) -> None:
         """Handle file modification events."""
         self._handle_event(event)
+
+    def on_moved(self, event) -> None:
+        """Handle renames: browsers, rsync and Syncthing write a temporary file
+        and give it the final name when it is complete."""
+        if event.is_directory:
+            return
+        with self._lock:
+            self._pending.discard(str(Path(event.src_path)))
+        if event.dest_path:
+            self._add(Path(event.dest_path))
 
 
 def watch_directory(

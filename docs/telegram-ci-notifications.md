@@ -200,6 +200,22 @@ at the same revision as the script:
 Before this, a CI alert got one attempt — a merge-result alert answered with
 429 while the bot was rate limited was simply lost.
 
+## Failed lookups (#775)
+
+The script asks the GitHub API for the run, its pull requests, the branch and
+the tag. These requests go through `scripts/github_api.py`, which the board
+alerts use too:
+
+- a read timeout, a dropped connection, HTTP 429 and HTTP 5xx are tried up to
+  **3 times**, one second apart, with 10 s per request;
+- after that, and at once for any other error, the alert goes out **without the
+  part that was looked up**. The log has one `::warning::` line with the kind of
+  error;
+- all failed attempts of one run together may cost about 40 s. After that no
+  lookup is tried again, so that the job still has time to send.
+
+Before this, a read timeout stopped the script and the alert was lost.
+
 ## Configuration
 
 - Bot: `@sysadminodua_bot`. Token is **only** in the repository secret

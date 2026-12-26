@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import time
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -16,7 +17,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
-from openkb.agent.chat_session import ChatSession, load_session
+from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
     build_query_agent,
     build_run_config_from_bundle,
@@ -38,8 +39,10 @@ from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
     raw_candidates,
+    refuse_if_nothing_supported,
     replace_document,
     reserve_replacement,
+    reserve_unsupported,
     settle_upload,
 )
 from openkb.cli import (
@@ -213,15 +216,8 @@ def _reserve_upload_path(
     (potentially slow) body transfer in :func:`_write_upload`.
     """
     original_name = _safe_upload_name(upload.filename)
-    suffix = Path(original_name).suffix.lower()
-    if suffix not in SUPPORTED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Unsupported file type: {suffix}. "
-                f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
-            ),
-        )
+    if Path(original_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return reserve_unsupported(raw_dir.parent, original_name), original_name
     if replace and (new_version := reserve_replacement(raw_dir.parent, original_name)):
         return new_version, original_name
     saved_path = _unique_raw_path(raw_dir, original_name)
@@ -312,6 +308,7 @@ def _reserve_add_uploads(
         for saved_path, _ in reserved:
             discard_upload(saved_path, kb_dir)
         raise
+    refuse_if_nothing_supported(reserved, kb_dir)
     return reserved
 
 
@@ -489,13 +486,18 @@ async def _stream_chat(
     config = resolve_effective_config(kb_dir)[0]
     try:
         append_log(kb_dir / "wiki", "query", request.message)
-        agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
-        async for event in iter_chat_turn_events(
-            agent, session, request.message, run_config=run_config, config=config
-        ):
-            if await fastapi_request.is_disconnected():
-                break
-            yield _sse(event["event"], event["data"])
+
+        def turn() -> AsyncIterator[dict[str, Any]]:
+            agent = build_chat_session_agent(kb_dir, session, bundle=bundle)
+            return iter_chat_turn_events(
+                agent, session, request.message, run_config=run_config, config=config
+            )
+
+        async with aclosing(keep_unfinished_turn(turn, session, request.message)) as events:
+            async for event in events:
+                if await fastapi_request.is_disconnected():
+                    break
+                yield _sse(event["event"], event["data"])
     except Exception as exc:
         yield _sse("error", {"message": error_text("Chat", exc)})
     yield _sse("done", {})
@@ -624,6 +626,7 @@ async def _iter_deck(
     """
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
+    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "deck"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -638,10 +641,14 @@ async def _iter_deck(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
+    except OutputConflictError as exc:
+        yield {"event": "error", "code": 409, "message": str(exc)}
+        return
     except Exception as exc:
         yield {"event": "error", "code": 500, "message": error_text("Deck generation", exc)}
         return
@@ -662,6 +669,7 @@ async def _iter_skill(
     """Raw event generator for skill generation — same shape as ``_iter_deck``."""
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
+    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "skill"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -676,10 +684,14 @@ async def _iter_skill(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
+    except OutputConflictError as exc:
+        yield {"event": "error", "code": 409, "message": str(exc)}
+        return
     except Exception as exc:
         yield {"event": "error", "code": 500, "message": error_text("Skill generation", exc)}
         return
