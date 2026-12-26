@@ -23,6 +23,7 @@ from openkb.agent.tools import (
     write_kb_file,
 )
 from openkb.config import LlmCredentialBundle, resolve_model_settings
+from openkb.context_length import context_guard
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
@@ -285,6 +286,7 @@ def build_query_agent(
 
     return Agent(
         name="wiki-query",
+        hooks=context_guard(model, bundle),
         instructions=instructions,
         tools=[search, read_file, read_files, list_directory, get_page_content, get_image],
         model=f"litellm/{rewrite_ollama_model(model)}",
