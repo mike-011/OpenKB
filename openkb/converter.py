@@ -189,9 +189,12 @@ def convert_document(
         # 1. Hash check + identity resolution
         # ------------------------------------------------------------------
         file_hash = HashRegistry.hash_file(src)
-        if registry.is_known(file_hash):
+        src_key = _registry_path(src, kb_dir)
+        if registry.is_known(file_hash) or (
+            identity is None and registry.is_old_original(src_key, file_hash)
+        ):
             logger.info("Skipping already-known file: %s", src.name)
-            stored = registry.get(file_hash) or {}
+            stored = registry.get(file_hash) or registry.get_by_path(src_key) or {}
             return ConvertResult(
                 skipped=True,
                 file_hash=file_hash,

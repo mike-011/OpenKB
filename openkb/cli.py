@@ -1011,6 +1011,7 @@ def _add_single_file_locked_impl(
                 meta["source_path"] = _registry_path(result.source_path, kb_dir)
             if index_result is not None:
                 meta["doc_id"] = index_result.doc_id
+            meta.update(registry.kept_original(meta["path"]))
             _apply_outcome_to_meta(meta, compile_outcome)
             registry.remove_by_doc_name(doc_name)
             for existing_hash, existing_meta in list(registry.all_entries().items()):
@@ -1938,6 +1939,7 @@ class RemovePlan:
     concept_deletes: list[str]
     entity_deletes: list[str]
     raw_path: Path | None
+    original_path: Path | None
     cleanup_pageindex: bool
     pageindex_doc_id: str | None
     summary_path: Path
@@ -1981,6 +1983,7 @@ def _build_remove_plan(
     classification so the plan reflects what the executor will actually do.
     """
     from openkb.agent.compiler import scan_affected_pages
+    from openkb.state import HashRegistry
 
     name = meta.get("name", "?")
     doc_name = meta.get("doc_name") or Path(name).stem
@@ -2066,6 +2069,18 @@ def _build_remove_plan(
             raw_path = candidate
             actions.append(RemoveAction("DELETE", str(candidate.relative_to(kb_dir))))
 
+    # The user's own file next to a renamed raw copy: left behind, it would be
+    # added again as a new document (#686). A version that was never added stays.
+    original_path = None
+    original = None if keep_raw else HashRegistry.original_in_raw(meta)
+    if original and (kb_dir / original).is_file():
+        known_hashes = (file_hash, meta.get("original_hash"))
+        if HashRegistry.hash_file(kb_dir / original) in known_hashes:
+            original_path = kb_dir / original
+            actions.append(RemoveAction("DELETE", original))
+        else:
+            actions.append(RemoveAction("KEEP", f"{original}  (changed, not added yet)"))
+
     return RemovePlan(
         name=name,
         doc_name=doc_name,
@@ -2075,6 +2090,7 @@ def _build_remove_plan(
         concept_deletes=concept_deletes,
         entity_deletes=entity_deletes,
         raw_path=raw_path,
+        original_path=original_path,
         cleanup_pageindex=cleanup_pageindex,
         pageindex_doc_id=pageindex_doc_id,
         summary_path=summary_path,
@@ -2163,8 +2179,9 @@ def _execute_remove_plan(
             )
 
     registry.remove_by_hash(plan.file_hash)
-    if plan.raw_path is not None:
-        plan.raw_path.unlink(missing_ok=True)
+    for raw_file in (plan.raw_path, plan.original_path):
+        if raw_file is not None:
+            raw_file.unlink(missing_ok=True)
     append_log(wiki_dir, "remove", name)
     return RemoveResult(
         status="removed",

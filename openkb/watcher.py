@@ -32,6 +32,8 @@ def _files_in(raw_dir: Path) -> set[str]:
 
 def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
     """Those of *paths* whose content is in the registry or earlier in *paths*."""
+    from openkb.converter import _registry_path
+
     hashes: dict[str, str] = {}
     for path in paths:
         try:
@@ -40,10 +42,13 @@ def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
             continue  # not known as added: the add reports what is wrong
     # The lock waits for a document that is being added right now.
     with kb_read_lock(kb_dir / ".openkb"):
-        seen = set(HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries())
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    seen = set(registry.all_entries())
     known = set()
     for path, file_hash in hashes.items():
-        if file_hash in seen:
+        if file_hash in seen or registry.is_old_original(
+            _registry_path(Path(path), kb_dir), file_hash
+        ):
             known.add(path)
         seen.add(file_hash)
     return known
