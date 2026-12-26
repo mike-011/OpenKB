@@ -1921,8 +1921,8 @@ def _update_index(
 
     When ``doc_brief`` or entries in ``concept_briefs`` are provided, entries
     are written as ``- [[link]] (type) — brief text``. Existing entries are
-    detected within their own section by exact entry prefix and skipped to
-    avoid duplicates.
+    detected within their own section by exact entry prefix and replaced in
+    their place.
     ``doc_type`` is ``"short"`` or ``"pageindex"`` — shown in the entry so the
     query agent knows how to access detailed content.
     """
@@ -1940,10 +1940,15 @@ def _update_index(
         _ensure_h2_section(lines, "## Concepts")
 
     doc_link = f"[[summaries/{doc_name}]]"
-    if not _section_contains_link(lines, "## Documents", doc_link):
-        doc_entry = f"- {doc_link} ({doc_type})"
-        if doc_brief:
-            doc_entry += f" — {doc_brief}"
+    if not doc_brief:
+        # A compile without a description keeps the one from before.
+        start, end = _get_section_bounds(lines, "## Documents") or (0, 0)
+        old = next((x for x in lines[start:end] if x.startswith(f"- {doc_link}")), "")
+        doc_brief = old.partition(" — ")[2]
+    doc_entry = f"- {doc_link} ({doc_type})"
+    if doc_brief:
+        doc_entry += f" — {doc_brief}"
+    if not _replace_section_entry(lines, "## Documents", doc_link, doc_entry):
         _insert_section_entry(lines, "## Documents", doc_entry)
 
     for name in concept_names:
