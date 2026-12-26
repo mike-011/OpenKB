@@ -46,6 +46,81 @@ const distanceToEnd = (page: Page) =>
     return el.scrollHeight - el.scrollTop - el.clientHeight;
   });
 
+/** The distance to the end, once the view has stopped moving. */
+const restingDistance = async (page: Page) => {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const el = document.querySelector("main .overflow-y-auto")!;
+        let top = el.scrollTop;
+        let still = 0;
+        const frame = () => {
+          still = el.scrollTop === top ? still + 1 : 0;
+          top = el.scrollTop;
+          if (still < 20) requestAnimationFrame(frame);
+          else resolve();
+        };
+        requestAnimationFrame(frame);
+      }),
+  );
+  return distanceToEnd(page);
+};
+
+// #810: the text is there before the box has moved and said so.
+for (const [how, wheel] of [["far", -900], ["a little", -30]] as const) {
+  test(`text that arrives with the wheel does not pull the reader back (${how})`, async ({ page }) => {
+    await openChat(page);
+    await feedSse(page, "delta", { text: "Line\n\n".repeat(60) });
+    await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
+    expect(await restingDistance(page)).toBeLessThan(5);
+    await page.evaluate(() => {
+      const chat = (window as unknown as {
+        __openkbChatStream: { current: { send: (event: string, data: unknown) => void } };
+      }).__openkbChatStream;
+      document.querySelector("main .overflow-y-auto")!.addEventListener(
+        "wheel",
+        () => chat.current.send("delta", { text: `${"More\n\n".repeat(30)}The last line.` }),
+        { once: true },
+      );
+    });
+
+    await page.mouse.move(600, 300);
+    await page.mouse.wheel(0, wheel);
+    await expect(page.getByText("The last line.")).toBeAttached();
+    expect(await restingDistance(page)).toBeGreaterThan(1000);
+  });
+}
+
+// The same for the other ways to scroll: the next text comes in the same task.
+for (const how of ["a key", "a finger", "the scrollbar"] as const) {
+  test(`text that arrives with ${how} does not pull the reader back`, async ({ page }) => {
+    await openChat(page);
+    await feedSse(page, "delta", { text: "Line\n\n".repeat(60) });
+    await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
+    expect(await restingDistance(page)).toBeLessThan(5);
+    await page.evaluate((how) => {
+      const chat = (window as unknown as {
+        __openkbChatStream: { current: { send: (event: string, data: unknown) => void } };
+      }).__openkbChatStream;
+      const el = document.querySelector("main .overflow-y-auto")!;
+      if (how === "a key") {
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+      } else if (how === "a finger") {
+        for (const [type, clientY] of [["touchstart", 100], ["touchmove", 130]] as const) {
+          const touch = new Touch({ identifier: 1, target: el, clientY });
+          el.dispatchEvent(new TouchEvent(type, { touches: [touch], bubbles: true }));
+        }
+      } else {
+        el.scrollTop -= 30; // its scroll event is not here yet
+      }
+      chat.current.send("delta", { text: `${"More\n\n".repeat(30)}The last line.` });
+    }, how);
+
+    await expect(page.getByText("The last line.")).toBeAttached();
+    expect(await restingDistance(page)).toBeGreaterThan(1000);
+  });
+}
+
 test("the reader of a long answer can scroll up while it is written", async ({ page }) => {
   await openChat(page);
   const more = (from: number) =>
@@ -60,8 +135,7 @@ test("the reader of a long answer can scroll up while it is written", async ({ p
   await expect.poll(() => distanceToEnd(page)).toBeGreaterThan(500);
   await more(60);
   await expect(page.getByText("Line 119", { exact: true })).toBeAttached();
-  await page.waitForTimeout(800);
-  expect(await distanceToEnd(page)).toBeGreaterThan(1000);
+  expect(await restingDistance(page)).toBeGreaterThan(1000);
 
   // Back at the end, the view follows again.
   await page.mouse.wheel(0, 100_000);
