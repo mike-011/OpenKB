@@ -97,6 +97,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -156,6 +157,11 @@ IDLE_WARNING_REENABLE = (
 # "idle_day + 15 days from today" warning window at the threshold. The stop
 # date is the auto-disable day itself, computed from the last activity
 # (#205), so later warnings promise only the days that remain.
+# Pacing (#419): consecutive messages of one run are sent this many seconds
+# apart, below Telegram's per-chat flood limit (about 20 messages a minute in
+# a group), so a large batch does not run into HTTP 429 in the first place.
+SEND_PACE_SECONDS = 3.0
+
 IDLE_THRESHOLD_DAYS = 45
 IDLE_STOP_OFFSET_DAYS = 15
 IDLE_DISABLE_DAYS = IDLE_THRESHOLD_DAYS + IDLE_STOP_OFFSET_DAYS
@@ -685,7 +691,7 @@ def _report(body: Mapping | None, chat_id: str, thread_id: str) -> None:
         print(f"message_id={result.get('message_id')} chat={chat_id} thread={thread_id or '-'}")
 
 
-def deliver_messages(steps: list[dict], send, save) -> None:
+def deliver_messages(steps: list[dict], send, save, pause=None) -> None:
     """Deliver every planned step, persisting per-message progress (fixes #204).
 
     ``send(text)`` delivers one message (reporting included) and ``save(state)``
@@ -693,8 +699,12 @@ def deliver_messages(steps: list[dict], send, save) -> None:
     failure inside ``send`` (after send_message's bounded retries) propagates
     with every earlier message already recorded, so the next run resumes at
     the first undelivered message instead of re-sending 1..k-1.
+
+    ``pause()`` runs between two messages, never before the first (#419).
     """
-    for step in steps:
+    for index, step in enumerate(steps):
+        if index and pause is not None:
+            pause()
         send(step["text"])
         save(step["state"])
 
@@ -771,7 +781,11 @@ def main(argv: list[str] | None = None) -> int:
         if not dry_run:  # dry runs leave state untouched, by design
             save_state(state_path, step_state)
 
-    deliver_messages(steps, send_one, persist_step)
+    def pace() -> None:
+        if not dry_run:  # a dry run sends nothing, so it has nothing to pace
+            time.sleep(SEND_PACE_SECONDS)
+
+    deliver_messages(steps, send_one, persist_step, pace)
     if dry_run:
         print("dry-run: nothing sent, state untouched")
         return 0
