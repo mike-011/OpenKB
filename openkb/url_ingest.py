@@ -28,6 +28,8 @@ from urllib.parse import unquote, urlparse
 
 import click
 
+from openkb.url_guard import open_url, trafilatura_options
+
 _USER_AGENT = "openkb/url-fetcher (+https://github.com/VectifyAI/OpenKB)"
 _TIMEOUT_SECONDS = 30
 _CHUNK_BYTES = 64 * 1024
@@ -173,7 +175,7 @@ def _extract_html(url: str, raw_dir: Path) -> Path | None:
     """
     import trafilatura
 
-    raw_html = trafilatura.fetch_url(url)
+    raw_html = trafilatura.fetch_url(url, **trafilatura_options())
     if not raw_html:
         click.echo(f"  [ERROR] Could not fetch URL: {url}", err=True)
         return None
@@ -237,7 +239,7 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
         headers={"User-Agent": _USER_AGENT, "Accept": "*/*"},
     )
     try:
-        response = urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS)
+        response = open_url(request, timeout=_TIMEOUT_SECONDS)
     except urllib.error.HTTPError as exc:
         click.echo(f"  [ERROR] HTTP {exc.code} {exc.reason}", err=True)
         return None
