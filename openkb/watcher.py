@@ -13,6 +13,46 @@ from typing import Callable
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from openkb.locks import kb_read_lock
+from openkb.state import HashRegistry
+
+
+def _files_in(raw_dir: Path) -> set[str]:
+    """Supported files that are in *raw_dir* now, without hidden files and folders."""
+    from openkb.cli import SUPPORTED_EXTENSIONS
+
+    return {
+        str(path)
+        for path in raw_dir.rglob("*")
+        if path.suffix.lower() in SUPPORTED_EXTENSIONS
+        and not any(part.startswith(".") for part in path.relative_to(raw_dir).parts)
+        and path.is_file()
+    }
+
+
+def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
+    """Those of *paths* whose content is in the registry or earlier in *paths*."""
+    from openkb.converter import _registry_path
+
+    hashes: dict[str, str] = {}
+    for path in paths:
+        try:
+            hashes[path] = HashRegistry.hash_file(Path(path))
+        except OSError:
+            continue  # not known as added: the add reports what is wrong
+    # The lock waits for a document that is being added right now.
+    with kb_read_lock(kb_dir / ".openkb"):
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    seen = set(registry.all_entries())
+    known = set()
+    for path, file_hash in hashes.items():
+        if file_hash in seen or registry.is_old_original(
+            _registry_path(Path(path), kb_dir), file_hash
+        ):
+            known.add(path)
+        seen.add(file_hash)
+    return known
+
 
 class DebouncedHandler(FileSystemEventHandler):
     """Debounced file-system event handler.
@@ -35,8 +75,26 @@ class DebouncedHandler(FileSystemEventHandler):
         self._callback = callback
         self._debounce_seconds = debounce_seconds
         self._pending: set[str] = set()
+        # Files that were in raw/ before the start: only the new ones are reported.
+        self._found_at_start: set[str] = set()
+        self._kb_dir: Path | None = None
         self._timer: threading.Timer | None = None
         self._lock = threading.Lock()
+
+    def add_existing(self, raw_dir: Path) -> None:
+        """Report the files already in *raw_dir* that were never added (#654).
+
+        They wait for the debounce like any other file, so a file that is still
+        being copied is not read half-written.
+        """
+        found = _files_in(raw_dir)
+        if not found:
+            return
+        with self._lock:
+            self._kb_dir = raw_dir.parent
+            self._found_at_start |= found
+            self._pending |= found
+        self._schedule_flush()
 
     def _schedule_flush(self) -> None:
         """Cancel any existing timer and start a fresh debounce timer."""
@@ -52,7 +110,12 @@ class DebouncedHandler(FileSystemEventHandler):
         with self._lock:
             paths = sorted(self._pending)
             self._pending.clear()
+            existing = [path for path in paths if path in self._found_at_start]
+            self._found_at_start.clear()
             self._timer = None
+        if existing and self._kb_dir is not None:
+            known = _already_added(existing, self._kb_dir)
+            paths = [path for path in paths if path not in known]
         if paths:
             self._callback(paths)
 
@@ -111,7 +174,8 @@ def start_watch(
 
     The caller owns the Observer's lifecycle: call ``observer.stop()`` then
     ``observer.join()`` to tear it down. Debounce/filter behavior is identical
-    to :func:`watch_directory`.
+    to :func:`watch_directory`. Files that are already in *raw_dir* and were
+    never added are reported too, after the first debounce.
 
     Args:
         raw_dir: Directory to watch for file changes.
@@ -125,4 +189,6 @@ def start_watch(
     observer = Observer()
     observer.schedule(handler, str(raw_dir), recursive=True)
     observer.start()
+    # After the start of the observer, so no file falls between the two.
+    handler.add_existing(raw_dir)
     return observer

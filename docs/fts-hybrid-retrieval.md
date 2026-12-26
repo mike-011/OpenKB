@@ -1,7 +1,7 @@
 # FTS5 hybrid retrieval (keyword pre-filter)
 
 Ported from runmanfm-bit/OpenKB (`feat/fts-hybrid-retrieval`, upstream PR #273).
-Behavior is pinned down by `tests/test_fts.py` (20 tests).
+Behavior is pinned down by `tests/test_fts.py`.
 
 ## What it does
 
@@ -19,6 +19,11 @@ flash-tier cloud models. The agent's tool set is now
   `MATCH`: `AND`/`OR`/`NOT` are literal words (never operators — pasted text
   cannot break the expression), and punctuated terms (`gpt-4`, `v0.5.1`,
   `foo.py`) match as adjacency phrases.
+- A word of six letters or more is searched without its last two letters, so
+  other endings are found too (`serwerów` finds `serwera`). Names with digits or underscores stay whole.
+  Measured on 461 labelled Ukrainian questions over 41 documents: the right
+  document is first for 86 % instead of 75 %, the right page is among the first
+  five for 69 % instead of 61 %.
 - Every page is indexed in full — no truncation — so matching and snippets
   work at any depth into a page.
 

@@ -1,0 +1,39 @@
+              Van der Berg ICT B.V.FACTUUR
+Factuurnummer 000632                                                                                                                 Larkhorstlaan 284
+03-01-2017                                                                                                             3511 EP Utrecht
+                                                                                                                                                            Tel. +31 20 555 2955
+                                                                                                                          E-mail accounts@vdberg-ict.example
+
+Factuuradres                                                       Factuurnummer            000632
+Van Der Meer Brandstoffen B.V.                                   Factuurdatum               03-01-2017
+Fennvalstraat 234                                                     Leveringsdatum             30-12-2016
+3011 Rotterdam                                                 Rekeningnummer          VA30091
+                                                 Uw referentie              88945
+                                                                      Vervaldatum                13-01-2017
+                                                                      Opgesteld door              Levi Brouwer
+
+Geachte klant,
+Hierbij factureren wij u voor de volgende goederen en diensten:
+
+ Omschrijving                                        Hoeveelheid Eenheid           Per stuk  Belastingtarief            Bedrag
+ VoltPro 42U Server Rack Kast (600x800mm)               4  st.        EUR 498,57        21 %    EUR 1.994,28
+ VoltPro Gestructureerde Bekabeling                      1 bezoek     EUR 238,87        21 %     EUR 238,87
+ Ontwerpservice
+ VoltPro 8-Port Gigabit Niet-Managed Switch               44  st.         EUR 38,41         6 %    EUR 1.690,04
+
+                                                                            Totaal excl. belasting         EUR 3.923,19
+                                                       BTW 6 %           EUR 101,40
+                                                      BTW 21 %           EUR 468,96
+                                                            Totaal te betalen      EUR 4.493,55
+
+Netto 10
+Wij waarderen uw vertrouwen.
+
+Hoe te Betalen
+Bank                   Merrby Bank
+IBAN                NL00 CQRY 9537 8165 85
+SWIFT/BIC          HCZWNLE6
+
+                                                                                           QR
+
+                                                                                                                                             1 / 1
