@@ -8,7 +8,7 @@ import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
 import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
-import { uploadReason } from '@/lib/uploadReason'
+import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
@@ -34,6 +34,7 @@ interface UploadFileState {
   status: UploadStatus
   message?: string
   reason_code?: string | null
+  reason_details?: ReasonDetails | null
 }
 const NO_UPLOADS: UploadFileState[] = []
 
@@ -270,7 +271,7 @@ export default function KbDetail() {
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
-                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code }
+                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code, reason_details: ev.file.reason_details }
                     : f,
                 ),
               )

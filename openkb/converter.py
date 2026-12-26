@@ -9,6 +9,7 @@ import re
 import shutil
 import unicodedata
 from dataclasses import dataclass
+from itertools import chain, count
 from pathlib import Path
 
 import pymupdf
@@ -16,6 +17,8 @@ import pymupdf
 from openkb.config import resolve_effective_config
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
 from openkb.locks import atomic_write_text, kb_ingest_lock
+from openkb.script_pages import is_long_script
+from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
@@ -38,10 +41,14 @@ def _registry_path(path: Path, kb_dir: Path) -> str:
 
     Relative-to-KB posix when the file lives inside the KB (stable across
     machines/checkouts), absolute posix otherwise. Both paths are fully
-    resolved (symlinks followed) before comparison.
+    resolved (symlinks followed) before comparison. Only a link that lies
+    inside the KB is named by its own place, not by its target (#710): the
+    link belongs to the KB, the target may be any file of the user.
     """
     resolved_path = path.resolve()
     resolved_kb = kb_dir.resolve()
+    if path.is_symlink() and path.parent.resolve().is_relative_to(resolved_kb):
+        resolved_path = path.parent.resolve() / path.name
     if resolved_path.is_relative_to(resolved_kb):
         return resolved_path.relative_to(resolved_kb).as_posix()
     return resolved_path.as_posix()
@@ -76,13 +83,57 @@ def _name_taken(candidate: str, registry: HashRegistry) -> bool:
     without a registry entry are either leftovers of a failed ingest of
     this same source (must be adoptable so a retry keeps its clean name)
     or out-of-contract manual drops — both are overwritten, matching
-    pre-collision-fix behaviour for unclaimed files.
+    pre-collision-fix behaviour for unclaimed files. Not in raw/, see below.
     """
     for meta in registry.all_entries().values():
         entry_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
         if unicodedata.normalize("NFKC", entry_name) == candidate:
             return True
     return False
+
+
+def source_key(src: Path, kb_dir: Path, registry: HashRegistry) -> str:
+    """Registry path of ``src``; for a link, its target's if only that one is known.
+
+    Older releases registered a link in raw/ under its target.
+    """
+    key = _registry_path(src, kb_dir)
+    if src.is_symlink() and registry.get_by_path(key) is None:
+        target_key = _registry_path(src.resolve(), kb_dir)
+        if registry.get_by_path(target_key) is not None:
+            return target_key
+    return key
+
+
+def _raw_file_name(
+    doc_name: str, suffix: str, file_hash: str, path_key: str, kb_dir: Path, registry: HashRegistry
+) -> str:
+    """Name of the document's file in raw/, never one that would destroy another file.
+
+    A document keeps the file it has. A new one gets ``{doc_name}{suffix}``, with
+    a hash suffix when that is a link, belongs to another document or has other
+    content: it may be a file the user has put there and not added yet (#709).
+    """
+    raw_dir = kb_dir / "raw"
+    for meta in registry.all_entries().values():
+        if (meta.get("doc_name") or Path(meta.get("name", "")).stem) != doc_name:
+            continue
+        # Entries of older releases have no raw_path: the file has its own name.
+        own_file = kb_dir / (meta.get("raw_path") or f"raw/{meta.get('name')}")
+        if own_file.suffix == suffix and own_file.parent.resolve() == raw_dir.resolve():
+            return own_file.name
+
+    digest = hashlib.sha256(path_key.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
+    numbered = (f"{doc_name}-{digest}-{n}" for n in count(2))
+    for stem in chain([doc_name, f"{doc_name}-{digest}"], numbered):
+        target = raw_dir / f"{stem}{suffix}"
+        if target.is_symlink() or registry.get_by_path(_registry_path(target, kb_dir)):
+            continue
+        if not target.exists():
+            return target.name
+        if target.is_file() and HashRegistry.hash_file(target) == file_hash:
+            return target.name
+    raise AssertionError("unreachable: the names never end")  # pragma: no cover
 
 
 def resolve_doc_name(
@@ -104,7 +155,7 @@ def resolve_doc_name(
     """
     explicit_identity = path_key is not None
     if path_key is None:
-        path_key = _registry_path(src, kb_dir)
+        path_key = source_key(src, kb_dir, registry)
     if explicit_identity:
         # Remote objects have no filesystem path. Skip the legacy stem backfill
         # so a cloud file cannot attach itself to an unrelated local document.
@@ -225,8 +276,9 @@ def convert_document(
     2. Copy source to ``raw/``.
     3. If PDF and page count >= threshold → return :attr:`ConvertResult.is_long_doc`.
     4. If ``.md`` — read, process relative images, save to ``wiki/sources/``.
-    5. Otherwise — run MarkItDown, extract base64 images, save to ``wiki/sources/``.
-    6. Register hash in the registry.
+    5. If a script — decode it and wrap the code in a code block.
+    6. Otherwise — run MarkItDown, extract base64 images, save to ``wiki/sources/``.
+    7. Register hash in the registry.
     """
     with kb_ingest_lock(kb_dir / ".openkb"):
         # ------------------------------------------------------------------
@@ -242,9 +294,12 @@ def convert_document(
         # 1. Hash check + identity resolution
         # ------------------------------------------------------------------
         file_hash = HashRegistry.hash_file(src)
-        if registry.is_known(file_hash):
+        src_key = source_key(src, kb_dir, registry)
+        if registry.is_known(file_hash) or (
+            identity is None and registry.is_old_original(src_key, file_hash)
+        ):
             logger.info("Skipping already-known file: %s", src.name)
-            stored = registry.get(file_hash) or {}
+            stored = registry.get(file_hash) or registry.get_by_path(src_key) or {}
             return ConvertResult(
                 skipped=True,
                 file_hash=file_hash,
@@ -267,7 +322,9 @@ def convert_document(
             # Watch mode: the file already lives in raw/ — don't copy/rename.
             raw_dest = src
         else:
-            raw_dest = raw_dir / f"{doc_name}{src.suffix.lower()}"
+            raw_dest = raw_dir / _raw_file_name(
+                doc_name, src.suffix.lower(), file_hash, identity or src_key, kb_dir, registry
+            )
             shutil.copy2(src, raw_dest)
 
         # ------------------------------------------------------------------
@@ -292,6 +349,11 @@ def convert_document(
                     doc_name=doc_name,
                 )
 
+        if src.suffix.lower() in SCRIPT_LANGUAGES and is_long_script(src):
+            return ConvertResult(
+                raw_path=raw_dest, is_long_doc=True, file_hash=file_hash, doc_name=doc_name
+            )
+
         # ------------------------------------------------------------------
         # 4/5. Convert to Markdown
         # ------------------------------------------------------------------
@@ -301,11 +363,15 @@ def convert_document(
         images_dir.mkdir(parents=True, exist_ok=True)
 
         if src.suffix.lower() == ".md":
-            markdown = src.read_text(encoding="utf-8")
+            markdown = decode_if_cyrillic(src.read_bytes()) or src.read_text(encoding="utf-8")
             markdown = copy_relative_images(markdown, src.parent, doc_name, images_dir)
         elif src.suffix.lower() == ".pdf":
             # Use pymupdf dict-mode for PDFs: text + images inline at correct positions
             markdown = convert_pdf_with_images(src, doc_name, images_dir)
+        elif src.suffix.lower() in SCRIPT_LANGUAGES:
+            markdown = script_to_markdown(src)
+        elif src.suffix.lower() == ".txt" and (text := decode_if_cyrillic(src.read_bytes())):
+            markdown = text
         else:
             # Non-PDF, non-MD: use markitdown (docx, pptx, html, etc.).
             # Imported lazily: markitdown pulls in magika → onnxruntime (tens
