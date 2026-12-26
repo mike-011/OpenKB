@@ -201,11 +201,6 @@ class MutationSnapshot:
             self.write_journal("active")
 
     def rollback(self) -> None:
-        # First of all: a child restored below would create an empty parent in
-        # the place of a folder that a stopped swap has moved away.
-        for target, backup in self.entries.items():
-            if backup is not None and backup.is_dir():
-                _finish_stopped_swap(target)
         # Restore children before parents so directory deletes cannot remove
         # paths that still need to be restored from a more specific backup.
         for target, backup in sorted(
@@ -293,7 +288,7 @@ def _restore_dir_by_swap(backup: Path, target: Path) -> None:
     The copy is built next to ``target`` and renamed into place. If the copy
     fails (a full disk), ``target`` is left as it was. A process killed at any
     step leaves the live content in ``target`` or in ``restore-old-<tag>``;
-    :func:`_finish_stopped_swap` repairs that at the start of the next rollback.
+    :func:`_finish_stopped_swap` repairs that before the next try.
     """
     tag = uuid.uuid4().hex[:8]
     fresh = target.with_name(f".{target.name}.restore-new-{tag}")
@@ -461,6 +456,11 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
                 snapshot.discard()
                 messages.append(f"Cleaned terminal mutation journal {journal_path.name}.")
                 continue
+            # Before the rollback: a page restored first would create an empty
+            # folder in the place of one that a stopped swap has moved away.
+            for target, backup in snapshot.entries.items():
+                if backup is not None and backup.is_dir():
+                    _finish_stopped_swap(target)
             snapshot.rollback()
             snapshot.discard()
             messages.append(
