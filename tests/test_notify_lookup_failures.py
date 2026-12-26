@@ -67,7 +67,7 @@ class Network:
         self.waits: list[float] = []
 
     def __call__(self, request, timeout=None):
-        if "api.telegram.org" in request.full_url:
+        if request.full_url.startswith("https://api.telegram.org/"):
             self.sent.append(json.loads(request.data)["text"])
             return io.BytesIO(b'{"ok": true, "result": {"message_id": 1}}')
         self.asked.append(request.full_url)
@@ -152,7 +152,7 @@ def test_failing_lookups_leave_the_job_time_to_send(network, monkeypatch):
     hang = net.__call__
 
     def slow(request, timeout=None):
-        if "api.telegram.org" not in request.full_url:
+        if not request.full_url.startswith("https://api.telegram.org/"):
             now[0] += timeout
         return hang(request, timeout)
 
