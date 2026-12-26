@@ -14,6 +14,14 @@ Design notes:
   into overlapping bigrams ("川普 普政 政府") before indexing and apply the
   same transform to query terms (classic CJK bigram trick, no external
   segmenter dependency).
+- Spelling: the index and the query go through the same ``_normalize``, so one
+  word written in two ways (е/ё, the kinds of apostrophe) is one term. The page
+  text for the snippet is stored as it was written.
+- Case endings: pages that have a Russian or Ukrainian word in another form
+  come after the pages that match the query as before. The forms are put into
+  the query, so the index does not change.
+- Long queries: of more than ``_MAX_WORDS`` words only the rarest are searched,
+  and every hit says how many were left out (``words_left_out``).
 - Query terms are split on punctuation and quoted into FTS5 phrases, so
   AND/OR/NOT stay literal words and pasted punctuation can never break the
   MATCH expression ("gpt-4" matches as the phrase "gpt 4").
@@ -32,6 +40,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 
 # CJK Unified Ideographs (+ ext A, compat). Runs of these get bigram-ised.
@@ -39,6 +48,36 @@ _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff〇]+")
 
 # Punctuation runs split query tokens (FTS5 syntax chars, quotes, parens...).
 _PUNCT_RE = re.compile(r"[^\w一-鿿豈-﫿]+")
+
+# The characters used as an apostrophe inside Ukrainian words. FTS5 takes the
+# letter-like one as a part of the word and cuts the word at the others.
+_APOSTROPHES = "'\u2019\u2018\u02bc`\u00b4"
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+_APOSTROPHE_RE = re.compile(
+    rf"(?<={_CYRILLIC_RE.pattern})[{_APOSTROPHES}](?={_CYRILLIC_RE.pattern})"
+)
+_SOFT_HYPHEN = "\u00ad"
+_STRESS_MARKS = "\u0300\u0301"
+_STRESS_RE = re.compile(rf"(?<={_CYRILLIC_RE.pattern})[{_STRESS_MARKS}]")
+
+# Case endings of Russian and Ukrainian words, the longest first.
+_ENDINGS = (
+    *("ами", "ями", "ові", "еві", "єві"),
+    *("ой", "ей", "ою", "ею", "єю", "ом", "ем", "єм", "ам", "ям", "ах", "ях"),
+    *("ов", "ев", "ів", "їв", "ью"),
+    *("а", "я", "у", "ю", "е", "є", "и", "ы", "і", "ї", "о", "ь", "й"),
+)
+# The last vowel of a stem that ends in a consonant: Ukrainian "дім", "дому".
+_LAST_VOWEL_RE = re.compile(r"([оеі])(?=[^аеиоуыэюяєії]$)")
+
+# Increase it when the text that goes into the index changes: an index with
+# another number is thrown away and built again on the next search.
+_INDEX_VERSION = 1
+
+# A longer query is cut down to its rarest words, measured in #722.
+_MAX_WORDS = 40
+# So many different words of it are looked up to find the rarest ones.
+_MAX_WORDS_LOOKED_UP = 3000
 
 _INDEX_DIRS = ("summaries", "concepts", "entities", "sources", "explorations")
 _KIND = {
@@ -67,8 +106,71 @@ def _bigramize(text: str) -> str:
     return _CJK_RE.sub(repl, text)
 
 
+def _clean(text: str) -> str:
+    """Join letters with their marks (PDF text often has them apart), drop soft hyphens."""
+    return unicodedata.normalize("NFC", text).replace(_SOFT_HYPHEN, "")
+
+
+def _normalize(text: str) -> str:
+    """Write a word in one way, for the index and for the query alike."""
+    text = _STRESS_RE.sub("", _clean(text)).replace("ё", "е").replace("Ё", "Е")
+    return _APOSTROPHE_RE.sub("", text)
+
+
+def _without_ending(word: str) -> str:
+    """Cut two letters off a long word, so that other forms of it match."""
+    return word[:-2] if len(word) >= 6 and word.isalpha() else word
+
+
+def _other_forms(word: str) -> list[str]:
+    """Return the forms that a Russian or Ukrainian word may have in other cases."""
+    if not all(_CYRILLIC_RE.match(c) for c in word):
+        return []
+    word = word.lower()
+    # Three letters have to stay, less is not enough to tell words apart.
+    stem = next((word[: -len(e)] for e in _ENDINGS if word[3:].endswith(e)), word)
+    stems = [stem]
+    if vowel := _LAST_VOWEL_RE.search(stem):
+        others = "і" if vowel[1] in "ое" else "ое"
+        stems += [_LAST_VOWEL_RE.sub(other, stem) for other in others]
+    return [s + ending for s in stems for ending in ("", *_ENDINGS)]
+
+
+def _find_spelling(word: str, raw: str) -> str | None:
+    """Return how *raw* spells a normalized Cyrillic *word*, None if it is not there."""
+    letters = ("[её]" if c in "еЕ" else re.escape(c) for c in word)
+    found = re.search(f"[{_APOSTROPHES}{_STRESS_MARKS}]?".join(letters), raw, re.IGNORECASE)
+    return found.group(0) if found else None
+
+
+def _as_written(term: str, raw: str) -> str:
+    """Return how *raw* spells the normalized *term*, for the snippet."""
+    # No real word has 100 letters, and the patterns below get slow with them.
+    if not _CYRILLIC_RE.search(term) or len(term) > 100:
+        return term
+    found = _find_spelling(term, raw) or _find_spelling(_without_ending(term), raw)
+    if not found and (forms := "|".join(_other_forms(term))):
+        form = re.search(rf"\b(?:{forms})\b", _normalize(raw), re.IGNORECASE)
+        found = _find_spelling(form.group(0), raw) if form else None
+    return found or term
+
+
+def _drop_old_index(con: sqlite3.Connection) -> None:
+    """Drop the tables of an index that another version of the code has built."""
+    if con.execute("PRAGMA user_version").fetchone()[0] == _INDEX_VERSION:
+        return
+    con.execute("BEGIN IMMEDIATE")
+    # Asked again under the lock: another search may have done it by now.
+    if con.execute("PRAGMA user_version").fetchone()[0] != _INDEX_VERSION:
+        con.execute("DROP TABLE IF EXISTS fts")
+        con.execute("DROP TABLE IF EXISTS files")
+        con.execute(f"PRAGMA user_version = {_INDEX_VERSION}")
+    con.commit()
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(str(db_path))
+    _drop_old_index(con)
     con.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("
         "content, raw UNINDEXED, kind UNINDEXED, path UNINDEXED, page UNINDEXED,"
@@ -113,7 +215,9 @@ def _iter_targets(wiki_root: Path):
 
 
 def _row_for(rel: str, kind: str, page, text: str):
-    return (_bigramize(text), text, kind, rel, page)
+    # Spaces around Chinese text: the query is cut there too ("ETA公司").
+    content = _bigramize(_CJK_RE.sub(r" \g<0> ", _normalize(text)))
+    return (content, _clean(text), kind, rel, page)
 
 
 def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
@@ -214,12 +318,15 @@ def _word_start(word: str) -> str:
     return word[:-2] if len(word) >= 6 and word.isalpha() else word
 
 
-def _fts_expr(query: str) -> tuple[str, str, list[str]]:
-    """Build (AND_expr, OR_expr, raw_terms) from a free-text query."""
+def _fts_expr(query: str, *, other_forms: bool = False) -> tuple[str, str, list[str]]:
+    """Build (AND_expr, OR_expr, raw_terms) from a free-text query.
+
+    With *other_forms* a Russian or Ukrainian word also matches its other forms.
+    """
     clauses_and: list[str] = []
     clauses_or: list[str] = []
     raw_terms: list[str] = []
-    for tok in query.split():
+    for tok in _normalize(query).split():
         # Split on punctuation (quotes, parens, stars, dots...): pasted
         # punctuation can never break the MATCH expression, and punctuated
         # terms ("gpt-4", "foo.py") survive as adjacency phrases instead of
@@ -250,10 +357,16 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
         if len(parts) == 1:
             # Quoting keeps FTS5 keywords (AND/OR/NOT) as literal words.
             expr = f'"{parts[0]}"' if n_cjk else f'"{_word_start(parts[0])}"*'
+            if other_forms and (forms := _other_forms(parts[0])):
+                # Whole words only: "ключа" finds "ключ", but not "ключица".
+                expr = f"({expr} OR " + " OR ".join(f'"{form}"' for form in forms) + ")"
         else:
             # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
             # adjacency phrase, no prefix star.
             expr = '"' + " ".join(parts) + '"'
+            if not n_cjk and len(parts[-1]) >= 4 and parts[-1].isalpha():
+                # Ends in a word ("VPN-сервера"): find its other forms too.
+                expr = '"' + " ".join([*parts[:-1], _without_ending(parts[-1])]) + '"*'
         clauses_and.append(expr)
         clauses_or.append(expr)
     return " AND ".join(clauses_and), " OR ".join(clauses_or), raw_terms
@@ -274,25 +387,55 @@ def _snippet(raw: str, terms: list[str], width: int = 90) -> str:
     return ("…" if start > 0 else "") + flat[start:end] + ("…" if end < len(flat) else "")
 
 
+def _match(con: sqlite3.Connection, expr: str, limit: int) -> list[tuple]:
+    """Return the best rows for one MATCH expression."""
+    return con.execute(
+        "SELECT rowid, kind, path, page, raw, bm25(fts) FROM fts"
+        " WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?",
+        (expr, limit),
+    ).fetchall()
+
+
+def _shorten(con: sqlite3.Connection, query: str) -> tuple[str, int]:
+    """Keep the rarest words of a very long query, so that its time has a limit.
+
+    Returns the query to search for and the number of different words left out.
+    """
+    words = [word for word in _PUNCT_RE.split(_normalize(query).lower()) if word]
+    if len(words) <= _MAX_WORDS:
+        return query, 0
+    words = list(dict.fromkeys(words))
+    pages = {}
+    for word in words[:_MAX_WORDS_LOOKED_UP]:
+        expr = _fts_expr(word)[0]
+        pages[word] = con.execute("SELECT count(*) FROM fts WHERE fts MATCH ?", (expr,)).fetchone()[
+            0
+        ]
+    # A word that is on no page cannot find one: it goes last.
+    kept = sorted(pages, key=lambda word: pages[word] or float("inf"))[:_MAX_WORDS]
+    return " ".join(kept), len(words) - len(kept)
+
+
 def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
-    """BM25-ranked keyword search. Returns [{kind, path, page, snippet, score}]."""
+    """BM25-ranked keyword search.
+
+    Returns [{kind, path, page, snippet, score, words_left_out}]. The last one is
+    the number of words of a very long query that were not searched for, else 0.
+    """
     db_path = ensure_index(kb_dir)
-    and_expr, or_expr, terms = _fts_expr(query)
-    if not and_expr:
-        return []
     con = sqlite3.connect(str(db_path))
     try:
-        rows = con.execute(
-            "SELECT kind, path, page, raw, bm25(fts) FROM fts"
-            " WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?",
-            (and_expr, limit),
-        ).fetchall()
-        if not rows and or_expr and or_expr != and_expr:
-            rows = con.execute(
-                "SELECT kind, path, page, raw, bm25(fts) FROM fts"
-                " WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?",
-                (or_expr, limit),
-            ).fetchall()
+        query, words_left_out = _shorten(con, query)
+        and_expr, or_expr, terms = _fts_expr(query)
+        if not and_expr:
+            return []
+        forms_expr = _fts_expr(query, other_forms=True)[0]
+        rows = _match(con, and_expr, limit)
+        # Then pages that have all the words in any form, then pages with some of them.
+        for expr in (forms_expr, or_expr):
+            if len(rows) < limit and expr != and_expr:
+                found = {row[0] for row in rows}
+                rows += [row for row in _match(con, expr, limit) if row[0] not in found]
     finally:
         con.close()
     return [
@@ -300,10 +443,11 @@ def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
             "kind": k,
             "path": p,
             "page": pg,
-            "snippet": _snippet(raw or "", terms),
+            "snippet": _snippet(raw or "", [_as_written(t, raw or "") for t in terms]),
             "score": round(score, 3),
+            "words_left_out": words_left_out,
         }
-        for k, p, pg, raw, score in rows
+        for _, k, p, pg, raw, score in rows[:limit]
     ]
 
 
@@ -318,6 +462,12 @@ def format_hits(hits: list[dict]) -> str:
     for i, h in enumerate(hits, 1):
         loc = h["path"] + (f" (page {h['page']})" if h["page"] is not None else "")
         lines.append(f"[{i}] {h['kind']} | {loc}\n    {h['snippet']}")
+    if left_out := hits[0]["words_left_out"]:
+        lines.append(
+            f"\nThe query was too long: only its {_MAX_WORDS} rarest words were searched,"
+            f" {left_out} other words were left out. Search again with fewer words if"
+            " something is missing."
+        )
     lines.append(
         "\nNext: read_file() the .md hits; for 'page' hits call "
         "get_page_content(doc_name, pages) with doc_name = path minus "
