@@ -131,6 +131,8 @@ class LiveRun:
 def live_run(r2: R2Settings, tmp_path_factory: pytest.TempPathFactory) -> LiveRun:
     kb = tmp_path_factory.mktemp("r2-live-kb")
     (kb / ".openkb").mkdir()
+    # A knowledge base is a folder with this file (#638).
+    (kb / ".openkb" / "config.yaml").touch()
     (kb / "wiki").mkdir()
     (kb / ".openkb" / "hashes.json").write_text("{}", encoding="utf-8")
     added = CliRunner().invoke(
