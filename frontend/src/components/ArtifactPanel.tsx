@@ -72,11 +72,14 @@ function showSandboxed(tab: Window, url: string): void {
 export default function ArtifactPanel({
   artifacts,
   active,
+  revision,
   onSwitch,
   onClose,
 }: {
   artifacts: Artifact[]
   active: Artifact
+  /** Grows when `active` is produced again. */
+  revision: number
   onSwitch: (a: Artifact) => void
   onClose: () => void
 }) {
@@ -111,7 +114,7 @@ export default function ArtifactPanel({
   }, [])
 
   // (Re)load the active artifact's HTML blob whenever the active identity
-  // changes; revoke the blob it replaces.
+  // changes or it is produced again; revoke the blob it replaces.
   useEffect(() => {
     let cancelled = false
     setLoading(true)
@@ -136,7 +139,7 @@ export default function ArtifactPanel({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey])
+  }, [activeKey, revision])
 
   // Revoke the last blob on unmount.
   useEffect(
