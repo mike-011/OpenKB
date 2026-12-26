@@ -1,4 +1,7 @@
-"""Overwrite what ``openkb remove`` leaves in the SQLite files of a KB (#780).
+"""Leave no text on disk of a document that is not in the KB any more.
+
+What ``openkb remove`` leaves in the SQLite files is overwritten (#780), and
+the copies that a killed add left in ``.openkb/files`` are removed (#790).
 
 A deleted row stays in the bytes of its database until that space is written
 again. ``VACUUM`` builds the file anew from the live rows only. The full-text
@@ -8,12 +11,15 @@ index needs ``optimize`` before that: a delete there only marks the words.
 from __future__ import annotations
 
 import logging
+import shutil
 import sqlite3
+import uuid
 from pathlib import Path
 
 import click
 
 from openkb import fts
+from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +49,60 @@ def purge_search_index(kb_dir: Path) -> None:
             con.close()
     except sqlite3.Error:
         _warn(db_path.name)
+
+
+def _is_doc_id(name: str) -> bool:
+    try:
+        return str(uuid.UUID(name)) == name
+    except ValueError:
+        return False
+
+
+def _known_doc_ids(openkb_dir: Path) -> set[str]:
+    """The documents of the registry and of ``pageindex.db``."""
+    entries = HashRegistry(openkb_dir / "hashes.json").all_entries()
+    known = {meta["doc_id"] for meta in entries.values() if meta.get("doc_id")}
+    db_path = openkb_dir / "pageindex.db"
+    if db_path.exists():
+        con = sqlite3.connect(db_path)
+        try:
+            known.update(row[0] for row in con.execute("SELECT doc_id FROM documents"))
+        finally:
+            con.close()
+    return known
+
+
+def remove_orphaned_pageindex_files(kb_dir: Path, *, interrupted: bool) -> list[str]:
+    """Remove the copies in ``.openkb/files`` that belong to no document.
+
+    PageIndex 0.3 copies a PDF to ``files/<collection>/<doc_id>.pdf`` before it
+    indexes it. An add that is killed meanwhile leaves the copy, and nothing
+    else knows its name. Call it with the exclusive lock held and after the
+    journals are recovered: then no add is running.
+
+    Without ``pageindex.db`` nothing is removed, unless a journal was left
+    (``interrupted``): rolling back the first long document removes the database.
+    """
+    openkb_dir = kb_dir / ".openkb"
+    # Only names that PageIndex gives: a doc_id, with or without an ending.
+    made = [p for p in (openkb_dir / "files").glob("*/*") if _is_doc_id(p.name.split(".")[0])]
+    if not made or not (interrupted or (openkb_dir / "pageindex.db").exists()):
+        return []
+    try:
+        known = _known_doc_ids(openkb_dir)
+    except (OSError, ValueError, sqlite3.Error):
+        logger.debug("Could not list the documents; %s is kept", openkb_dir, exc_info=True)
+        return []
+    removed = []
+    for path in sorted(made):
+        if path.name.split(".")[0] in known or path.is_symlink():
+            continue
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        removed.append(path.name)
+    return removed
 
 
 def scrub_pageindex_db(openkb_dir: Path, doc_id: str | None) -> None:

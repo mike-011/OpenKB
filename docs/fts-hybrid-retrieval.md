@@ -184,6 +184,12 @@ A knowledge base that had documents removed by an earlier version may still hold
 their text. The next `remove` clears it; deleting `.openkb/fts.db` does too, the
 index is built again on the next search.
 
+## Leftovers of a killed add
+
+The next command that takes the KB lock for writing rolls a killed `openkb add`
+back and removes what it left: folders in `.openkb/staging` (#607, also the ones
+of PageIndex 0.8), and the copies in `.openkb/files` that belong to no document.
+
 ## Rollback
 
 Revert the squash commit for this change; the `fts.db` file is inert
