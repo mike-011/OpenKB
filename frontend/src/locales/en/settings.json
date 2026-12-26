@@ -40,6 +40,7 @@
     },
     "blurb": "Compile raw documents into a structured, cross-linked wiki-style knowledge base, powered by PageIndex's vectorless, reasoning-based long-document retrieval.",
     "byline": "Built by Vectify AI · part of the PageIndex product line",
+    "origin": "Started from the upstream project, with thanks to its authors:",
     "latestRelease": "See the latest release →"
   }
 }

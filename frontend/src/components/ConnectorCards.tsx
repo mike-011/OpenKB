@@ -3,6 +3,7 @@ import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { ApiError, apiFetch } from "@/api/client"
+import { REPO_URL } from "@/lib/repo"
 
 /**
  * Remote document-source connectors.
@@ -19,7 +20,7 @@ export interface Connector {
   voteUrl: string
 }
 
-const REPO = "https://github.com/VectifyAI/OpenKB"
+const REPO = REPO_URL
 const voteSearch = (label: string) =>
   `${REPO}/issues?q=${encodeURIComponent(`is:issue label:connector:${label}`)}`
 
