@@ -22,7 +22,7 @@
 
 The idea is based on a [concept](https://x.com/karpathy/status/2039805659525644595) described by Andrej Karpathy: LLMs generate summaries, concept pages, and cross-references, all maintained automatically. Knowledge compounds over time instead of being re-derived on every query.
 
-This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
+This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026 — thank you to its authors for the origin of this project; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
 
 ### Why not traditional RAG?
 
@@ -269,7 +269,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, files in `raw/`, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
 | <code>openkb&nbsp;recompile&nbsp;[&lt;doc&gt;]&nbsp;[--all]</code> | Re-run the compile pipeline on already-indexed docs without re-indexing. Regenerates summaries and rewrites concept pages; manual edits are overwritten (`--dry-run` to preview, `--refresh-schema` to also update `wiki/AGENTS.md`) |
-| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to tag it)                                                                                                                                          |
+| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to mark it)                                                                                                                                          |
 
 </details>
 

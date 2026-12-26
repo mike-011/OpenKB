@@ -177,7 +177,10 @@ openkb feedback "add support for EPUB" --type feature
 openkb feedback                      # interactive
 ```
 
-Opens a **prefilled** GitHub issue (title, body, non-sensitive diagnostics like
-OpenKB/Python version and platform) in your browser — you file it with your own
-account. `--type` is one of `bug`, `feature`, `question`, `other`. Safe in
+Opens a **prefilled** issue in the [OpenKB CE tracker](https://github.com/mike-011/OpenKB/issues)
+(title, body, non-sensitive diagnostics like OpenKB CE/Python version and
+platform) in your browser — you file it with your own account. OpenKB CE started
+from [VectifyAI/OpenKB](https://github.com/VectifyAI/OpenKB), with thanks to its
+authors; send reports about OpenKB CE here, not there. `--type` is one of `bug`, `feature`, `question`, `other`, and is written in front
+of the title. Safe in
 non-interactive shells (it won't hang on the type prompt).

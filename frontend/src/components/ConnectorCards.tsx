@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { REPO_URL } from "@/lib/repo"
 import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -20,7 +21,7 @@ export interface Connector {
   voteUrl: string
 }
 
-const REPO = "https://github.com/VectifyAI/OpenKB"
+const REPO = REPO_URL
 const voteSearch = (label: string) =>
   `${REPO}/issues?q=${encodeURIComponent(`is:issue label:connector:${label}`)}`
 
