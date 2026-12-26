@@ -22,6 +22,10 @@ _RELATIVE_RE = re.compile(r"!\[([^\]]*)\]\((?!https?://|data:)([^)]+)\)")
 # Minimum pixel dimension — skip icons, bullets, and tiny artifacts
 _MIN_IMAGE_DIM = 32
 
+# Letters joined into one character (U+FB01 for "fi") come out as plain letters,
+# otherwise a search does not find the word.
+_TEXT_FLAGS = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_LIGATURES
+
 
 def md_image_ref(alt: str, doc_name: str, filename: str) -> str:
     """Markdown image reference as written into ``wiki/sources/<doc>.md``.
@@ -108,7 +112,7 @@ def convert_pdf_to_pages(pdf_path: Path, doc_name: str, images_dir: Path) -> lis
             parts: list[str] = []
             page_images: list[dict] = []
 
-            for block in page.get_text("dict")["blocks"]:
+            for block in page.get_text("dict", flags=_TEXT_FLAGS)["blocks"]:
                 if block["type"] == 0:  # text block
                     lines = []
                     for line in block["lines"]:
@@ -168,7 +172,7 @@ def convert_pdf_with_images(pdf_path: Path, doc_name: str, images_dir: Path) -> 
             page_num = page_idx + 1
             parts.append("\n\n")
 
-            for block in page.get_text("dict")["blocks"]:
+            for block in page.get_text("dict", flags=_TEXT_FLAGS)["blocks"]:
                 if block["type"] == 0:  # text block
                     lines = []
                     for line in block["lines"]:
