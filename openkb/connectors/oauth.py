@@ -26,7 +26,9 @@ from typing import Any
 import portalocker
 
 from openkb.connectors.backend import ProviderError, TransientError
+from openkb.connectors.credentials import resolve_connector_credential
 from openkb.connectors.state import BUSY_MESSAGE, LOCK_TIMEOUT_SECONDS, KbBusyError
+from openkb.connectors.sync import SignInFn, recover_auth
 from openkb.envfile import merge_env_file
 from openkb.locks import kb_lock
 
@@ -39,6 +41,7 @@ GDRIVE_REDIRECT_URI = "http://127.0.0.1:7567/callback"
 
 _AUTH_LOCK = threading.Lock()
 Announce = Callable[[str], None]
+RefreshFn = Callable[[str], tuple[str, str | None]]
 
 
 class AuthRejected(ProviderError):
@@ -282,3 +285,47 @@ def _sign_in_locked(
     if not isinstance(refresh, str) or not refresh:
         raise ProviderError("The provider did not return a refresh token.")
     return refresh
+
+
+def token_from_sign_in(
+    kb_dir: Path,
+    *,
+    token_key: str,
+    refresh: RefreshFn,
+    sign_in: SignInFn,
+    non_interactive: bool,
+) -> str:
+    """Return an access token, signing in when the refresh token is missing or rejected.
+
+    The refresh token is read from and saved under ``token_key``.
+    ``non_interactive`` never calls ``sign_in``.
+    """
+
+    def use(token: str) -> str:
+        last: TransientError | None = None
+        for _attempt in range(3):
+            try:
+                access, rotated = refresh(token)
+            except TransientError as exc:
+                last = exc
+                continue
+            if rotated and rotated != token:
+                save_refresh_token(kb_dir, token_key, rotated)
+            return access
+        assert last is not None
+        raise ProviderError(str(last)) from last
+
+    stored = resolve_connector_credential(kb_dir, token_key)
+    if stored:
+        try:
+            return use(stored)
+        except AuthRejected:
+            if non_interactive:
+                raise ProviderError(
+                    "Sign-in is required. Re-run without --non-interactive to open a browser."
+                ) from None
+    token = recover_auth(non_interactive=non_interactive, sign_in=sign_in)
+    if not isinstance(token, str) or not token:
+        raise ProviderError("Sign-in did not return a refresh token.")
+    save_refresh_token(kb_dir, token_key, token)
+    return use(token)

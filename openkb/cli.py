@@ -12,7 +12,7 @@ warnings.filterwarnings("ignore")
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import shutil
 import sys
 import time
@@ -48,9 +48,20 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
+from openkb.add_failure import (
+    failure_code,
+    failure_message,
+    forget_failure,
+    note_failure,
+    reason_details,
+    skip_code,
+    skip_message,
+    too_long_text,
+)
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
+from openkb.add_failure import error_text
 from openkb.config import (
     DEFAULT_CONFIG,
     resolve_effective_config,
@@ -65,14 +76,24 @@ from openkb.config import (
     set_timeout,
     resolve_per_request_overrides,
 )
+from openkb.context_length import (
+    refuse_cut_requests,
+    refuse_long_pdf,
+    resolve_context_length,
+    set_context_length,
+    watch_requests,
+)
 from openkb.debug_log import debug_requested
 from openkb.debug_log import per_file_debug_log as _per_file_debug_log
 from openkb.add_coordinator import _cleanup_staging_dirs
 from openkb.converter import (
+    NoTextError,
     _registry_path,
     _sanitize_stem,
     convert_document,
+    is_empty_file,
     resolve_doc_name_from_key,
+    source_key,
 )
 from openkb.indexer import (
     _cloud_display_stem,
@@ -211,6 +232,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     timeout: float | None = None
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit = False
+    context_length: int | None = None
     litellm_settings: dict = {}
     if kb_dir is not None:
         # Resolve model the same way the command bodies do (DEFAULT -> global.yaml
@@ -224,8 +246,10 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         provider = _extract_provider(str(model))
         extra_headers, timeout, litellm_settings = resolve_per_request_overrides(config)
         parallel_tool_calls, parallel_tool_calls_explicit = resolve_parallel_tool_calls(config)
+        context_length = resolve_context_length(config)
     set_extra_headers(extra_headers)
     set_timeout(timeout)
+    set_context_length(context_length)
     set_parallel_tool_calls(parallel_tool_calls, parallel_tool_calls_explicit)
     _apply_litellm_settings(litellm_settings)
 
@@ -567,6 +591,29 @@ def _record_compile_outcome(registry, file_hash: str, meta: dict, outcome: Compi
     registry.add(file_hash, meta)
 
 
+def _is_refused(name: str, page: Path, kb_dir: Path, config: dict, model: str) -> bool:
+    """Say so and return True when the document does not fit ``context_length`` (#708).
+
+    *page* is the converted text, the summary page of a long document, or a
+    long PDF itself.
+    """
+    from openkb.agent.compiler import refuse_too_long
+
+    length = resolve_context_length(config)
+    try:
+        if page.suffix.lower() == ".pdf":
+            # With a cloud key PageIndex Cloud reads the PDF, not this model.
+            if not os.environ.get("PAGEINDEX_API_KEY"):
+                refuse_long_pdf(name, page, length, model)
+        else:
+            refuse_too_long(name, page, kb_dir, model, length)
+    except litellm.ContextWindowExceededError as exc:
+        click.echo(f"  [SKIP] {exc.message}")
+        note_failure(exc)
+        return True
+    return False
+
+
 def _retry_partial_doc(
     kb_dir: Path,
     file_hash: str,
@@ -602,6 +649,10 @@ def _retry_partial_doc(
         f"  [RETRY] {display} is registered as partial — retrying its compile to "
         "recover the missing concept/entity updates."
     )
+
+    page = wiki_dir / ("summaries" if _is_long_doc(meta) else "sources") / f"{doc_name}.md"
+    if page.exists() and _is_refused(display, page, kb_dir, config, model):
+        return "skipped"
 
     if _is_long_doc(meta):
         doc_id = meta.get("doc_id")
@@ -680,6 +731,29 @@ def add_single_file(
         )
 
 
+def _raw_name_note(name: str, doc_name: str, raw_file: Path | None) -> str | None:
+    """Say which file in raw/ kept its name, so that the copy got another one (#709)."""
+    if raw_file is None:
+        return None
+    other = raw_file.with_name(f"{doc_name}{raw_file.suffix}")
+    if other == raw_file or not os.path.lexists(other):
+        return None
+    return f"raw/{other.name} stays as it is; the copy of {name} is raw/{raw_file.name}."
+
+
+def _raw_name_note_of(file_path: Path, kb_dir: Path) -> str | None:
+    """:func:`_raw_name_note` for a file that has just been added."""
+    from openkb.state import HashRegistry
+
+    if not file_path.is_file():
+        return None
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    meta = registry.get(HashRegistry.hash_file(file_path)) or {}
+    if not meta.get("raw_path"):
+        return None
+    return _raw_name_note(file_path.name, meta["doc_name"], kb_dir / meta["raw_path"])
+
+
 def _is_registered_raw_artifact(file_path: Path, kb_dir: Path) -> bool:
     """True when a registry entry records ``file_path`` as its raw artifact (#192).
 
@@ -712,14 +786,15 @@ def _is_registered_raw_artifact(file_path: Path, kb_dir: Path) -> bool:
 
 
 def _is_kb_internal_path(file_path: Path, kb_dir: Path) -> bool:
-    """True for paths inside the KB's own ``wiki/`` or ``.openkb/`` trees (#192).
+    """True for paths inside the KB's own ``wiki/``, ``.openkb/`` or ``output/`` (#192, #670).
 
     A directory ingest that covers the KB itself (``openkb add <kb_dir>``)
-    must never treat wiki/ pages or .openkb/ internals as source documents.
+    must never treat wiki/ pages, .openkb/ internals or the generated skills
+    and decks in output/ as source documents.
     """
     try:
         resolved = file_path.resolve()
-        roots = [(kb_dir / name).resolve() for name in ("wiki", ".openkb")]
+        roots = [(kb_dir / name).resolve() for name in ("wiki", ".openkb", "output")]
     except OSError:
         return False
     return any(resolved == root or resolved.is_relative_to(root) for root in roots)
@@ -766,14 +841,83 @@ def _delete_if_auto_cleanup_enabled(
         return False
     if not resolved.is_relative_to(raw_dir):
         return False
-    if _is_registered_raw_artifact(file_path, kb_dir):
-        return False
-    try:
-        file_path.unlink(missing_ok=True)
-        return True
-    except Exception as exc:
-        logger.warning(f"Failed to delete {file_path.name}: {exc}")
-        return False
+    # `openkb add` already holds this lock; the chat does not. The file must not
+    # become a registered artifact between the check and the delete.
+    with kb_ingest_lock(kb_dir / ".openkb"):
+        if _is_registered_raw_artifact(file_path, kb_dir):
+            return False
+        try:
+            file_path.unlink(missing_ok=True)
+            return True
+        except Exception as exc:
+            logger.warning(f"Failed to delete {file_path.name}: {exc}")
+            return False
+
+
+def _files_to_add(folder: Path, kb_dir: Path) -> list[Path]:
+    """Return the documents that an add of ``folder`` takes, sorted.
+
+    Never the KB's own wiki/ pages, .openkb/ internals or output/ (#192, #561, #670).
+    """
+    return [
+        f
+        for f in sorted(folder.rglob("*"))
+        if f.is_file()
+        and f.suffix.lower() in SUPPORTED_EXTENSIONS
+        and not _is_kb_internal_path(f, kb_dir)
+    ]
+
+
+@dataclass
+class _FolderAdd:
+    """Counts and clean-up of one folder add, for ``openkb add`` and ``/add`` (#561)."""
+
+    kb_dir: Path
+    config: dict
+    added: int = 0
+    skipped: int = 0
+    failed: int = 0
+    deleted: int = 0
+    empty: list[Path] = field(default_factory=list)
+    too_long: list[str] = field(default_factory=list)
+
+    def record(self, file_path: Path, outcome: AddStatus, too_long: str | None = None) -> None:
+        """Count one outcome and delete the file if ``auto_delete_added_files`` says so.
+
+        ``too_long`` is ``too_long_text()`` of the thread that ran the add.
+        """
+        if outcome == "added":
+            self.added += 1
+        elif outcome == "skipped":
+            self.skipped += 1
+            # Not skip_code(): the chat runs the add in another thread.
+            if is_empty_file(file_path):
+                self.empty.append(file_path)
+            elif too_long:
+                self.too_long.append(f"{file_path}: {too_long}")
+        else:
+            self.failed += 1
+        if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
+            self.deleted += 1
+
+    def finish(self) -> str:
+        """Clean up empty folders under raw/ if enabled, and return the summary."""
+        summary = (
+            f"Added: {self.added}, Skipped: {self.skipped}, "
+            f"Failed: {self.failed}, Deleted: {self.deleted}"
+        )
+        if resolve_auto_delete_added_files(self.config):
+            with kb_ingest_lock(self.kb_dir / ".openkb"):
+                dirs_deleted = _cleanup_empty_directories(self.kb_dir / "raw")
+            if dirs_deleted > 0:
+                summary += f", Empty dirs cleaned: {dirs_deleted}"
+        if self.empty:
+            summary += f"\nEmpty files, not processed ({len(self.empty)}):"
+            summary += "".join(f"\n  - {path}" for path in self.empty)
+        if self.too_long:
+            summary += f"\nToo long for the model, not processed ({len(self.too_long)}):"
+            summary += "".join(f"\n  - {line}" for line in self.too_long)
+        return f"Summary: {summary}"
 
 
 def _cleanup_empty_directories(start_dir: Path) -> int:
@@ -871,7 +1015,8 @@ def _add_single_file_locked_impl(
         missing (the hash is registered with the ``partial`` state and the
         missing slugs — #224 — so a re-add of this file runs a targeted retry
         and ``openkb recompile`` can converge it), ``"skipped"`` when the
-        file's hash is already in the registry (dedup of a complete entry),
+        file's hash is already in the registry (dedup of a complete entry) or
+        the file is empty, has no text or is too long (``skip_code()`` says which, #680),
         or ``"failed"`` when any pipeline stage raised. URL-ingest
         distinguishes these so it can unlink the just-downloaded raw file on
         dedup (it would otherwise be an orphan) while preserving it on
@@ -881,6 +1026,7 @@ def _add_single_file_locked_impl(
     from openkb.state import HashRegistry
 
     openkb_dir = kb_dir / ".openkb"
+    forget_failure()
     # The REST API passes a per-KB credential bundle so it never pollutes
     # process-wide state; only the CLI path needs the legacy global setup.
     if bundle is None:
@@ -892,13 +1038,24 @@ def _add_single_file_locked_impl(
     # 2. Convert document into staging when possible.
     click.echo(f"Adding: {file_path.name}")
     try:
+        if is_empty_file(file_path):
+            click.echo(f"  [SKIP] {file_path.name} is empty and will not be processed.")
+            note_failure("empty")
+            _cleanup_staging_dirs([staging_dir])
+            return "skipped"
         # Omit the keyword when unset so local adds keep the historical call.
         if identity is None:
             result = convert_document(file_path, kb_dir, staging_dir=staging_dir)
         else:
             result = convert_document(file_path, kb_dir, staging_dir=staging_dir, identity=identity)
+    except NoTextError as exc:
+        click.echo(f"  [SKIP] {exc}")
+        note_failure("no_text")
+        _cleanup_staging_dirs([staging_dir])
+        return "skipped"
     except Exception as exc:
         click.echo(f"  [ERROR] Conversion failed: {exc}")
+        note_failure(exc, reading=True)
         logger.debug("Conversion traceback:", exc_info=True)
         _cleanup_staging_dirs([staging_dir])
         return "failed"
@@ -911,12 +1068,25 @@ def _add_single_file_locked_impl(
             # Targeted retry (#224): this content is already ingested, only
             # its compile is partial — converge it instead of a blind skip.
             _cleanup_staging_dirs([staging_dir])
-            return _retry_partial_doc(kb_dir, file_hash, stored, config, model)
+            try:
+                outcome = _retry_partial_doc(kb_dir, file_hash, stored, config, model)
+            except Exception as exc:
+                logger.debug("Retry traceback:", exc_info=True)
+                note_failure(exc)
+                return "failed"
+            if outcome == "failed":
+                note_failure("partial")
+            return outcome
         click.echo(f"  [SKIP] Already in knowledge base: {file_path.name}")
         _cleanup_staging_dirs([staging_dir])
         return "skipped"
 
     doc_name = result.doc_name or file_path.stem
+    context_length = resolve_context_length(config)
+    page = result.raw_path if result.is_long_doc else result.source_path
+    if page is not None and _is_refused(file_path.name, page, kb_dir, config, model):
+        _cleanup_staging_dirs([staging_dir])
+        return "skipped"
     index_result = None  # populated only on the long-doc branch
     # Normalized compile state; .complete is False if any planned
     # concept/entity update is missing.
@@ -947,6 +1117,7 @@ def _add_single_file_locked_impl(
             # rollback would delete a prior document's blob.
             files_root = kb_dir / ".openkb" / "files"
             blobs_before = set(files_root.glob("*/*")) if files_root.exists() else set()
+            watch_requests(context_length)
             try:
                 if is_script:
                     index_result = index_long_script(result.raw_path, kb_dir, doc_name)
@@ -975,6 +1146,7 @@ def _add_single_file_locked_impl(
                     ]
                 )
 
+            refuse_cut_requests(file_path.name, context_length, model)
             summary_path = kb_dir / "wiki" / "summaries" / f"{doc_name}.md"
             compile_outcome = _run_compile_with_retry(
                 lambda: compile_long_doc(
@@ -1019,7 +1191,7 @@ def _add_single_file_locked_impl(
                 "name": file_path.name,
                 "doc_name": doc_name,
                 "type": doc_type,
-                "path": identity if identity else _registry_path(file_path, kb_dir),
+                "path": identity if identity else source_key(file_path, kb_dir, registry),
             }
             if result.raw_path is not None:
                 meta["raw_path"] = _registry_path(result.raw_path, kb_dir)
@@ -1027,6 +1199,7 @@ def _add_single_file_locked_impl(
                 meta["source_path"] = _registry_path(result.source_path, kb_dir)
             if index_result is not None:
                 meta["doc_id"] = index_result.doc_id
+            meta.update(registry.kept_original(meta["path"]))
             _apply_outcome_to_meta(meta, compile_outcome)
             registry.remove_by_doc_name(doc_name)
             for existing_hash, existing_meta in list(registry.all_entries().items()):
@@ -1060,7 +1233,11 @@ def _add_single_file_locked_impl(
         staging_dirs=[staging_dir],
     )
     if not run_add_mutation(kb_dir, plan):
+        if too_long_text():
+            return "skipped"  # refused after the indexing, and rolled back
         return "failed"
+    if note := _raw_name_note(file_path.name, doc_name, final_raw):
+        click.echo(f"  [NOTE] {note}")
     if compile_outcome.complete:
         click.echo(f"  [OK] {file_path.name} added to knowledge base.")
         return "added"
@@ -1087,22 +1264,30 @@ class AddFileResult:
     saved_path: str | None
     status: str
     message: str
+    reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
+    reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
 
 
-def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult:
+def _add_for_api(
+    file_path: Path, kb_dir: Path, *, bundle=None, identity: str | None = None
+) -> AddFileResult:
     """Run the locked add pipeline and return a structured result for the API.
 
     Reuses the upstream ``add_single_file`` (which already holds the ingest
     lock and handles cloud import / registry dedup) so the API and CLI share a
     single ingest code path. Maps the ``Literal`` status to a message-bearing
     ``AddFileResult``; on ``skipped`` the caller (api._add_saved_file) deletes
-    the freshly uploaded raw copy to avoid orphaning it.
+    the freshly uploaded raw copy to avoid orphaning it, unless a running watch
+    has registered that file as the document's original.
     """
-    status_str = add_single_file(file_path, kb_dir, bundle=bundle)
-    if status_str == "skipped":
+    status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
+    not_processed = skip_code() if status_str == "skipped" else None
+    if not_processed:
+        message = skip_message(file_path.name, not_processed)
+    elif status_str == "skipped":
         message = f"Already in knowledge base: {file_path.name}"
     elif status_str == "failed":
-        message = f"Failed to add: {file_path.name} (see server logs)"
+        message = failure_message(file_path.name)
     elif status_str == "added_partial":
         message = (
             f"Added with some concept/entity updates missing: {file_path.name} "
@@ -1110,11 +1295,15 @@ def _add_for_api(file_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult
         )
     else:
         message = f"Added: {file_path.name}"
+    if status_str in ("added", "added_partial"):
+        message = " ".join(filter(None, [message, _raw_name_note_of(file_path, kb_dir)]))
     return AddFileResult(
         original_name=file_path.name,
         saved_path=str(file_path) if status_str in ("added", "added_partial") else None,
         status=status_str,
         message=message,
+        reason_code=failure_code() if status_str == "failed" else not_processed,
+        reason_details=reason_details() if status_str in ("failed", "skipped") else None,
     )
 
 
@@ -1269,7 +1458,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                 },
             )
             if not run_add_mutation(kb_dir, plan):
-                return "failed"
+                return "skipped" if too_long_text() else "failed"
     except DirtyRollbackError:
         raise
     except Exception as exc:
@@ -1343,11 +1532,23 @@ def _with_kb_lock(*, exclusive: bool):
     return decorator
 
 
+def _typed_path(raw: str) -> Path:
+    """Return the path the user typed.
+
+    PowerShell 5 hands over a quoted folder with a trailing backslash
+    (``'my docs\\'``, as tab completion writes it) with a quote in its place.
+    """
+    path = Path(raw)
+    if raw.endswith('"') and not path.exists():
+        return Path(raw[:-1])
+    return path
+
+
 @cli.command()
 @click.argument("path", default=".")
 def use(path):
     """Set PATH as the default knowledge base."""
-    target = Path(path).resolve()
+    target = _typed_path(path).resolve()
     if not (target / ".openkb").is_dir():
         click.echo(f"Not a knowledge base: {target}")
         return
@@ -1464,9 +1665,11 @@ def _gitignore_env(kb_dir: Path) -> None:
     callback=_language_option_callback,
     help="Wiki output language (e.g. 'en', 'ko'). Skips the interactive prompt when set.",
 )
-def init(model, language):
-    """Initialise a new knowledge base in the current directory."""
-    openkb_dir = Path(".openkb")
+@click.pass_context
+def init(ctx, model, language):
+    """Initialise a new knowledge base in the current directory, or in --kb-dir."""
+    root = ctx.obj.get("kb_dir_override") or Path.cwd()
+    openkb_dir = root / ".openkb"
     if openkb_dir.exists():
         click.echo("Knowledge base already initialized.")
         return
@@ -1506,16 +1709,16 @@ def init(model, language):
     if not language:
         language = DEFAULT_CONFIG["language"]
     # Create directory structure
-    Path("raw").mkdir(exist_ok=True)
-    Path("wiki/sources/images").mkdir(parents=True, exist_ok=True)
-    Path("wiki/summaries").mkdir(parents=True, exist_ok=True)
-    Path("wiki/concepts").mkdir(parents=True, exist_ok=True)
-    Path("wiki/entities").mkdir(parents=True, exist_ok=True)
+    (root / "raw").mkdir(exist_ok=True)
+    (root / "wiki/sources/images").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/summaries").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/concepts").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/entities").mkdir(parents=True, exist_ok=True)
 
     # Write wiki files
-    atomic_write_text(Path("wiki/AGENTS.md"), AGENTS_MD)
-    atomic_write_text(Path("wiki/index.md"), INDEX_SEED)
-    atomic_write_text(Path("wiki/log.md"), "# Operations Log\n\n")
+    atomic_write_text(root / "wiki/AGENTS.md", AGENTS_MD)
+    atomic_write_text(root / "wiki/index.md", INDEX_SEED)
+    atomic_write_text(root / "wiki/log.md", "# Operations Log\n\n")
 
     # Create .openkb/ state directory
     openkb_dir.mkdir()
@@ -1528,11 +1731,11 @@ def init(model, language):
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Keep .env out of git: API keys and refresh tokens land there
-    _gitignore_env(Path.cwd())
+    _gitignore_env(root)
 
     # Write API key to KB-local .env (0600) if the user provided one
     if api_key:
-        env_path = Path(".env")
+        env_path = root / ".env"
         if env_path.exists():
             click.echo(".env already exists, skipping write. Add LLM_API_KEY manually if needed.")
         else:
@@ -1541,7 +1744,7 @@ def init(model, language):
             click.echo("Saved LLM API key to .env.")
 
     # Register this KB in the global config
-    register_kb(Path.cwd())
+    register_kb(root)
 
     click.echo("Knowledge base initialized.")
 
@@ -1573,7 +1776,7 @@ def add(ctx, path, from_pageindex_cloud):
     failed/deleted counts) is printed at the end, and — if
     ``auto_delete_added_files`` is enabled — now-empty subdirectories under
     ``raw/`` are cleaned up. Directory ingestion always skips the KB's own
-    ``wiki/`` and ``.openkb/`` trees (#192).
+    ``wiki/``, ``.openkb/`` and ``output/`` trees (#192, #670).
 
     Alternatively, pass --from-pageindex-cloud <DOC_ID> to import a document
     that is already indexed in PageIndex Cloud, with no local file. Requires
@@ -1647,49 +1850,29 @@ def add(ctx, path, from_pageindex_cloud):
                 ctx.exit(1)
             return
 
-        target = Path(path)
+        target = _typed_path(path)
         if not target.exists():
             click.echo(f"Path does not exist: {path}")
             ctx.exit(1)
 
     if target.is_dir():
-        # Never ingest the KB's own wiki/ pages or .openkb/ internals (#192).
-        files = [
-            f
-            for f in sorted(target.rglob("*"))
-            if f.is_file()
-            and f.suffix.lower() in SUPPORTED_EXTENSIONS
-            and not _is_kb_internal_path(f, kb_dir)
-        ]
+        files = _files_to_add(target, kb_dir)
         if not files:
             click.echo(f"No supported files found in {target}.")
             return
         total = len(files)
-        added = skipped = failed = deleted = dirs_deleted = 0
+        folder_add = _FolderAdd(kb_dir, config)
         click.echo(f"Found {total} supported file(s) in {target}.")
         for i, f in enumerate(files, 1):
             click.echo(f"\n[{i}/{total}] ", nl=False)
             outcome = add_single_file(f, kb_dir)
-            if outcome == "added":
-                added += 1
-            elif outcome == "skipped":
-                skipped += 1
-            else:
-                failed += 1
-            if _delete_if_auto_cleanup_enabled(f, outcome, config, kb_dir):
-                deleted += 1
+            folder_add.record(f, outcome, too_long_text())
 
-        if resolve_auto_delete_added_files(config):
-            dirs_deleted = _cleanup_empty_directories(kb_dir / "raw")
-
-        summary = f"Added: {added}, Skipped: {skipped}, Failed: {failed}, Deleted: {deleted}"
-        if dirs_deleted > 0:
-            summary += f", Empty dirs cleaned: {dirs_deleted}"
-        click.echo(f"\n\nSummary: {summary}")
+        click.echo(f"\n\n{folder_add.finish()}")
         # The exit code must agree with the printed summary: anything counted
         # under "Failed:" (hard failures and added_partial leftovers) is a
         # non-zero run.
-        if failed:
+        if folder_add.failed:
             ctx.exit(1)
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
@@ -1954,6 +2137,7 @@ class RemovePlan:
     concept_deletes: list[str]
     entity_deletes: list[str]
     raw_path: Path | None
+    other_raw_files: list[Path]
     cleanup_pageindex: bool
     pageindex_doc_id: str | None
     summary_path: Path
@@ -1983,6 +2167,28 @@ class RemoveResult:
     message: str
 
 
+def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> list[str]:
+    """Files in raw/ with the content ``file_hash``, without ``known`` ones.
+
+    A file of another document is not one, also when it now has this content.
+    """
+    from openkb.state import HashRegistry
+    from openkb.watcher import _files_in
+
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    found = []
+    for path in sorted(_files_in(kb_dir / "raw")):
+        key = _registry_path(Path(path), kb_dir)
+        if key in known or registry.get_by_path(key) is not None:
+            continue
+        try:
+            if HashRegistry.hash_file(Path(path)) == file_hash:
+                found.append(Path(path).relative_to(kb_dir).as_posix())
+        except OSError:
+            continue  # not readable: not known as the same content
+    return found
+
+
 def _build_remove_plan(
     kb_dir: Path,
     file_hash: str,
@@ -1997,6 +2203,7 @@ def _build_remove_plan(
     classification so the plan reflects what the executor will actually do.
     """
     from openkb.agent.compiler import scan_affected_pages
+    from openkb.state import HashRegistry
 
     name = meta.get("name", "?")
     doc_name = meta.get("doc_name") or Path(name).stem
@@ -2082,6 +2289,24 @@ def _build_remove_plan(
             raw_path = candidate
             actions.append(RemoveAction("DELETE", str(candidate.relative_to(kb_dir))))
 
+    # The user's own file next to a renamed raw copy: left behind, it would be
+    # added again as a new document (#686). A version that was never added stays.
+    other_raw_files: list[Path] = []
+    original = None if keep_raw else HashRegistry.original_in_raw(meta)
+    if original and (kb_dir / original).is_file():
+        known_hashes = (file_hash, meta.get("original_hash"))
+        if HashRegistry.hash_file(kb_dir / original) in known_hashes:
+            other_raw_files.append(kb_dir / original)
+            actions.append(RemoveAction("DELETE", original))
+        else:
+            actions.append(RemoveAction("KEEP", f"{original}  (changed, not added yet)"))
+    if not keep_raw:
+        # Further files with the same content would bring it back as well (#710).
+        known = {original, _registry_path(raw_path, kb_dir) if raw_path else None}
+        for duplicate in _duplicates_in_raw(kb_dir, file_hash, known):
+            other_raw_files.append(kb_dir / duplicate)
+            actions.append(RemoveAction("DELETE", f"{duplicate}  (same content)"))
+
     return RemovePlan(
         name=name,
         doc_name=doc_name,
@@ -2091,6 +2316,7 @@ def _build_remove_plan(
         concept_deletes=concept_deletes,
         entity_deletes=entity_deletes,
         raw_path=raw_path,
+        other_raw_files=other_raw_files,
         cleanup_pageindex=cleanup_pageindex,
         pageindex_doc_id=pageindex_doc_id,
         summary_path=summary_path,
@@ -2160,7 +2386,7 @@ def _execute_remove_plan(
                 plan.pageindex_doc_id,
             )
         except Exception as exc:
-            logging.getLogger(__name__).debug("PageIndex cleanup traceback:", exc_info=True)
+            logging.getLogger(__name__).warning("PageIndex cleanup failed", exc_info=True)
             return RemoveResult(
                 status="partial",
                 name=name,
@@ -2179,8 +2405,8 @@ def _execute_remove_plan(
             )
 
     registry.remove_by_hash(plan.file_hash)
-    if plan.raw_path is not None:
-        plan.raw_path.unlink(missing_ok=True)
+    for raw_file in filter(None, [plan.raw_path, *plan.other_raw_files]):
+        raw_file.unlink(missing_ok=True)  # of a link only the link, not its target
     append_log(wiki_dir, "remove", name)
     return RemoveResult(
         status="removed",
@@ -2195,6 +2421,9 @@ def _execute_remove_plan(
         pageindex_error=None,
         message=f"{name} removed from knowledge base.",
     )
+
+
+PARTIAL_REMOVE = "PageIndex cleanup failed (see server logs); remove the document again to retry"
 
 
 def run_remove_for_api(
@@ -2261,8 +2490,8 @@ def run_remove_for_api(
             "lint_files_changed": result.lint_files_changed,
             "lint_ghosts_removed": result.lint_ghosts_removed,
             "pageindex_message": result.pageindex_message,
-            "pageindex_error": result.pageindex_error,
-            "message": result.message,
+            "pageindex_error": "see server logs" if result.pageindex_error else None,
+            "message": PARTIAL_REMOVE if result.pageindex_error else result.message,
         }
 
 
@@ -2837,7 +3066,7 @@ async def iter_recompile(
                             "type": "long",
                             "status": "error",
                             "elapsed": round(time.time() - start, 1),
-                            "message": f"Compilation failed: {exc}",
+                            "message": error_text("Compilation", exc),
                         }
                     else:
                         outcome = _normalize_compile_outcome(compile_result)
@@ -2878,7 +3107,7 @@ async def iter_recompile(
                             "type": "short",
                             "status": "error",
                             "elapsed": round(time.time() - start, 1),
-                            "message": f"Compilation failed: {exc}",
+                            "message": error_text("Compilation", exc),
                         }
                     else:
                         outcome = _normalize_compile_outcome(compile_result)
@@ -4417,7 +4646,7 @@ async def run_lint_report(
             kb_dir, model, bundle=bundle, run_config=run_config
         )
     except Exception as exc:
-        knowledge_report = f"Knowledge lint failed: {exc}"
+        knowledge_report = error_text("Knowledge lint", exc)
     if echo:
         click.echo(knowledge_report)
 
@@ -4450,7 +4679,7 @@ async def run_lint_report(
         "message": message,
         "structural_report": structural_report,
         "knowledge_report": knowledge_report,
-        "report_path": str(report_path),
+        "report_path": report_path.relative_to(kb_dir).as_posix(),
         "lint_files_changed": lint_files_changed,
         "lint_ghosts_removed": lint_ghosts_removed,
     }

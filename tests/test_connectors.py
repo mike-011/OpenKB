@@ -447,6 +447,37 @@ def test_remote_deletion_removes_the_compiled_document(tmp_path, monkeypatch):
     assert read_state(kb)["papers"]["versions"] == {}
 
 
+@pytest.mark.parametrize("second", ["failed", "added_partial", "error"])
+def test_a_deletion_after_an_unfinished_update_removes_the_document(tmp_path, monkeypatch, second):
+    kb = _kb(tmp_path)
+    _creds(kb)
+    identity = s3_object_identity("acme", "docs/a.txt")
+    _seeded(kb, monkeypatch, identity)
+    backend = _Backend([RemoteObject(identity=identity, name="a.txt", version="etag-1")])
+    removed: list[str] = []
+    status = "added"
+
+    def add(path: Path, kb_dir: Path, identity: str) -> str:
+        if status == "error":
+            raise RuntimeError("model not available")
+        return status
+
+    def remove(kb_dir: Path, doc_id: str) -> str:
+        removed.append(doc_id)
+        return "removed"
+
+    def sync():
+        return sync_bindings(kb, add=add, remove=remove, backend_for=lambda *_args: backend)
+
+    sync()
+    status = second
+    backend.objects = [RemoteObject(identity=identity, name="a.txt", version="etag-2")]
+    sync()
+    backend.objects = []
+    assert sync().reports[0].removed == 1
+    assert removed == ["a"]
+
+
 def test_deletion_runs_the_real_remove_pipeline_by_default(tmp_path, monkeypatch):
     kb = _kb(tmp_path)
     _creds(kb)
