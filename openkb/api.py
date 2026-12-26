@@ -33,6 +33,7 @@ from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
 from openkb.api_documents_router import documents_router
+from openkb.api_generate import _stream_deck, _stream_skill
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
@@ -49,11 +50,9 @@ from openkb.api_helpers import (
     _save_query_answer,
     _stream_add_uploads,
     _stream_chat,
-    _stream_deck,
     _stream_query,
     _stream_recompile,
     _stream_remove,
-    _stream_skill,
     _stream_watch_events,
     _write_add_uploads,
     require_bearer_token,

@@ -635,30 +635,6 @@ async def _iter_deck(
     }
 
 
-async def _stream_deck(
-    request: DeckRequest,
-    kb_dir: Path,
-    mutation_lock: asyncio.Lock,
-    fastapi_request: Request,
-    *,
-    bundle=None,
-) -> AsyncIterator[str]:
-    """SSE-formatted view of ``_iter_deck``, for the ``stream=true`` branch."""
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB deck generations are serialized (mirrors ``_stream_recompile``);
-    # ``_preflight_skill_new`` does not gate overwrite, so unlocked concurrent
-    # streams would race on the same ``output_dir`` bytes.
-    async with mutation_lock:
-        async for event in _iter_deck(request, kb_dir, bundle=bundle):
-            # Cooperative stop on client abort so the lock is released rather
-            # than held for the whole unwatched generation (see recompile).
-            if await fastapi_request.is_disconnected():
-                break
-            name = event.pop("event")
-            yield _sse(name, event)
-    yield _sse("done", {})
-
-
 async def _iter_skill(
     request: SkillRequest,
     kb_dir: Path,
@@ -695,30 +671,6 @@ async def _iter_skill(
         "status": "done",
         "path": str(gen.output_dir),
     }
-
-
-async def _stream_skill(
-    request: SkillRequest,
-    kb_dir: Path,
-    mutation_lock: asyncio.Lock,
-    fastapi_request: Request,
-    *,
-    bundle=None,
-) -> AsyncIterator[str]:
-    """SSE-formatted view of ``_iter_skill``, for the ``stream=true`` branch."""
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB skill generations are serialized (mirrors ``_stream_recompile``);
-    # ``_preflight_skill_new`` does not gate overwrite, so unlocked concurrent
-    # streams would race on the same ``output_dir`` bytes.
-    async with mutation_lock:
-        async for event in _iter_skill(request, kb_dir, bundle=bundle):
-            # Cooperative stop on client abort so the lock is released rather
-            # than held for the whole unwatched generation (see recompile).
-            if await fastapi_request.is_disconnected():
-                break
-            name = event.pop("event")
-            yield _sse(name, event)
-    yield _sse("done", {})
 
 
 # Default cap for /watch/events SSE so abandoned clients do not poll forever.
