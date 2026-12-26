@@ -267,10 +267,12 @@ produce a grounded answer. This requires **instruction-following** and
   than code-focused models (e.g. qwen2.5-coder) for tool-use tasks.
 - **For slow hardware:** set `ollama.timeout: 600` or higher. Local 12B
   models can take 60-730s per request depending on GPU and model size.
+- **Context length:** OpenKB CE does not set `num_ctx`. Set it on the
+  Ollama server (`OLLAMA_CONTEXT_LENGTH`, or a Modelfile `PARAMETER num_ctx`).
 - **Instability:** 12B models may produce different results between runs
   (grounded answer on one run, "could not retrieve" on the next). This is
-  model-level variance, not an adapter issue. Consider fixing
-  temperature/seed if reproducibility is needed.
+  model-level variance, not an adapter issue. If you need reproducibility,
+  set temperature and seed on the model server (a Modelfile `PARAMETER`).
 
 ## Live Test Results
 

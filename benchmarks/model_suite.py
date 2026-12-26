@@ -19,8 +19,7 @@ canary   -- hallucination canaries (#79): fictional entities (mixed
 ``--ctx`` is a REQUESTED context (#219): it is applied only to the tools
 group's Ollama ``/api/chat`` calls (``options.num_ctx``). The pipeline
 group runs the real ``openkb`` CLI and the suite does not pass ``--ctx``
-to it (the only request options the suite hands the CLI are the sampling
-pins below, and only on the query step), and OpenAI-compatible requests
+to it, and OpenAI-compatible requests
 carry no ctx knob — so every group the flag did not reach says "not
 applied" in the report, and the auto label marks the value
 ``-reqctx{N}`` instead of claiming a run-wide ``ctx{N}``.
@@ -36,13 +35,9 @@ Sampling protocol (#220, scoped per group since #389): temperature 0 and
 a fixed ``--seed`` are sent
 
 * tools -- on every request (the suite builds the payload itself);
-* pipeline, canary -- on the query step only: the suite writes a
-  ``generation:`` block into the fixture KB config and ``openkb query``
-  forwards it as request-body extras. They are not sent to ``openkb add``:
-  the compiler reads no such block, so the wiki every answer is drawn from
-  is built at provider defaults;
-* context-recall -- not at all: the group is produced entirely by
-  ``openkb add``.
+* pipeline, canary, context-recall -- not at all: these groups run the real
+  ``openkb`` CLI, which adds no sampling parameter to a request (#668), so
+  the model server's defaults apply.
 
 The report prints one ``sampling:`` line per group saying exactly that.
 "Sent" is what the suite controls; whether the server honours a seed is up
@@ -67,8 +62,6 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 try:  # package import (tests: `from benchmarks import model_suite`)
     from benchmarks.canary import (
@@ -111,10 +104,9 @@ REPEAT_MIN = 3
 
 # Where the temperature/seed pins reach, recorded per group as
 # ``sampling_applied`` and rendered by ``_sampling_scope_line`` (#389): a
-# run-wide "Sampling:" line claimed pins that ``openkb add`` never gets.
+# run-wide "Sampling:" line claimed pins that the ``openkb`` CLI never gets.
 SAMPLING_EVERY_REQUEST = "every-request"  # tools: the suite builds each payload
-SAMPLING_QUERY_ONLY = "query-only"  # pipeline, canary: `openkb query` yes, `openkb add` no
-SAMPLING_NOT_APPLIED = "not-applied"  # context-recall: produced by `openkb add` alone
+SAMPLING_NOT_APPLIED = "not-applied"  # the other groups: they run the `openkb` CLI
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -996,54 +988,21 @@ def repeat_count(text: str) -> int:
     return count
 
 
-def sampling_config(provider: str, seed: int) -> dict[str, Any]:
-    """Sampling pins for the fixture KB's ``generation:`` passthrough (#220).
-
-    The KB config's ``generation:`` block is forwarded as request-body
-    extras (``extra_body``) on the query path. Ollama's /api/chat keeps
-    sampling in ``options`` and LiteLLM merges extras at the top level, so
-    the ollama block carries the whole options mapping.
-    """
-    if provider == "ollama_chat":
-        return {"options": {"temperature": TEMPERATURE, "seed": seed}}
-    return {"temperature": TEMPERATURE, "seed": seed}
-
-
-def apply_sampling_config(kb: Path, provider: str, seed: int) -> None:
-    """Pin temperature 0 + seed on the fixture KB's query path (#220).
-
-    Only ``openkb query`` / ``openkb chat`` read the ``generation:`` block;
-    ``openkb add`` (the compiler) does not, so wiki generation stays unpinned
-    and the report says so per group (``sampling_applied``, #389).
-    """
-    config_path = kb / ".openkb" / "config.yaml"
-    config: dict[str, Any] = {}
-    if config_path.exists():
-        loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            config = loaded
-    config["generation"] = sampling_config(provider, seed)
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
-
-
 def _run_pipeline_once(
     api_base: str,
     provider: str,
     model: str,
     *,
     with_queries: bool = True,
-    seed: int = 0,
     with_canary: bool = False,
 ) -> dict[str, Any]:
     """One independent init -> add -> query pass over a fresh fixture KB.
 
-    The switches are keyword-only: passed positionally, a ``seed`` once
+    The switches are keyword-only: passed positionally, a value once
     landed on ``with_canary`` without any error (#387).
     """
     # --ctx is deliberately NOT a parameter here (#219): this pass drives the
-    # real ``openkb`` CLI and the suite hands it no num_ctx — only the sampling
-    # pins, through the KB config, and only the query step reads those.
+    # real ``openkb`` CLI and the suite hands it no num_ctx and no sampling pins.
     with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
         kb = Path(tmp) / "kb"
         kb.mkdir()
@@ -1058,7 +1017,6 @@ def _run_pipeline_once(
             litellm_model = f"openai/{model}"
 
         _, _, _ = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
-        apply_sampling_config(kb, provider, seed)
         raw = kb / "raw"
         raw.mkdir(exist_ok=True)
         for name, text in FIXTURES.items():
@@ -1275,12 +1233,11 @@ def aggregate_pipeline_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
     for group in (result, result["context_recall"], result.get("canary")):
         if group is not None:
             group["ctx_applied"] = False
-    # Temperature/seed reach `openkb query` only (#389): answers are pinned,
-    # the wiki they are drawn from is not, and context recall is all `add`.
-    result["sampling_applied"] = SAMPLING_QUERY_ONLY
+    # No sampling pins reach the `openkb` CLI (#389, #668).
+    result["sampling_applied"] = SAMPLING_NOT_APPLIED
     result["context_recall"]["sampling_applied"] = SAMPLING_NOT_APPLIED
     if "canary" in result:
-        result["canary"]["sampling_applied"] = SAMPLING_QUERY_ONLY
+        result["canary"]["sampling_applied"] = SAMPLING_NOT_APPLIED
     return result
 
 
@@ -1292,7 +1249,6 @@ def run_pipeline_group(
     with_canary: bool = False,
     *,
     repeat: int = REPEAT_MIN,
-    seed: int = 0,
 ) -> dict[str, Any]:
     """Build + query the fixture KB in ``repeat`` independent passes (#220)."""
     runs = [
@@ -1301,7 +1257,6 @@ def run_pipeline_group(
             provider,
             model,
             with_queries=with_queries,
-            seed=seed,
             with_canary=with_canary,
         )
         for _ in range(repeat)
@@ -1335,19 +1290,14 @@ def _sampling_scope_line(group: dict[str, Any], results: dict[str, Any]) -> str:
     scope = group.get("sampling_applied")
     if scope == SAMPLING_NOT_APPLIED:
         return (
-            "- sampling: not applied (this group is produced by `openkb add`, "
-            "which is sent no sampling pins)"
+            "- sampling: not applied (this group runs the `openkb` CLI, "
+            "which sends no sampling parameters)"
         )
     if "temperature" not in results or "seed" not in results:
         return "- sampling: not recorded"
     pins = f"temperature {results['temperature']} · seed {results['seed']}"
     if scope == SAMPLING_EVERY_REQUEST:
         return f"- sampling: {pins} sent on every request"
-    if scope == SAMPLING_QUERY_ONLY:
-        return (
-            f"- sampling: {pins} sent on the query step only; not sent to `openkb add`, "
-            "so the wiki these answers are drawn from was built at provider defaults"
-        )
     return "- sampling: not recorded"
 
 
@@ -1526,8 +1476,8 @@ def main() -> None:
         "--seed",
         type=int,
         default=0,
-        help="sampling seed: sent on every tools request and on the pipeline/canary "
-        "query step; not sent to `openkb add` (the report scopes it per group)",
+        help="sampling seed: sent on every tools request; not sent to the `openkb` "
+        "CLI of the other groups (the report scopes it per group)",
     )
     parser.add_argument(
         "--api-key-env",
@@ -1560,7 +1510,6 @@ def main() -> None:
             with_queries="pipeline" in wanted,
             with_canary="canary" in wanted,
             repeat=args.repeat,
-            seed=args.seed,
         )
         if "pipeline" in wanted:
             groups["pipeline"] = pipe

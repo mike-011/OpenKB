@@ -114,12 +114,14 @@ fixed `--seed` (default 0) are **sent** as follows, and the report prints one
 | Group | temperature / seed |
 |---|---|
 | tools | sent on every request (the suite builds each payload) |
-| pipeline, canary | sent on the query step only — the suite writes a `generation:` block into the fixture KB config and `openkb query` forwards it as request-body extras; not sent to `openkb add` |
-| context-recall | not applied — the group is produced entirely by `openkb add` |
+| pipeline, canary, context-recall | not applied — these groups run the `openkb` CLI, which adds no sampling parameter to a request (#668) |
 
-`openkb add` (the compiler) reads no `generation:` block, so the wiki that
-every pipeline and canary answer is drawn from is built at the provider's
-default sampling. "Sent" is what the suite controls; whether a server honours
+The wiki and the answers of these groups come from the model server's default
+sampling. To fix it for a run, set it on the model server (an Ollama Modelfile
+with `PARAMETER temperature 0`, or `llama-server --temp 0 --seed 42`). Pipeline
+and canary runs published before #668 sent temperature 0 and the seed on the
+query step; keep that in mind when you compare them with newer runs. "Sent" is
+what the suite controls; whether a server honours
 a seed is up to the provider. `--repeat` is the run-wide part: every measured
 item is scored N times (min 3 — `--repeat <3` is rejected), the report shows
 per-item `passed/runs` cells next to the stable-pass score, and that repeat —
@@ -130,8 +132,7 @@ recorded` instead of omitting the line.
 `--ctx N` is the **requested** context (directory suffix `-reqctx{N}`): it is
 applied only to the tools group's Ollama `/api/chat` calls (`options.num_ctx`).
 The pipeline group runs the real `openkb` CLI and the suite does not pass
-`--ctx` to it (the only request options it hands the CLI are the sampling
-pins above, on the query step), and OpenAI-compatible requests carry no ctx
+`--ctx` to it, and OpenAI-compatible requests carry no ctx
 knob — so every
 group the flag did not reach says **"not applied"** in the report (per-group
 `ctx:` line, and the header value is marked `(requested)`). Contexts of runs

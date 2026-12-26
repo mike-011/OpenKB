@@ -975,10 +975,7 @@ async def run_chat(
 
     config = resolve_effective_config(kb_dir)[0]
     language = session.language or config.get("language", "en")
-    generation_params: dict | None = config.get("generation") or None
-    agent = build_chat_agent(
-        kb_dir, session.model, language=language, generation_params=generation_params
-    )
+    agent = build_chat_agent(kb_dir, session.model, language=language)
 
     _print_header(session, kb_dir, style)
     if session.turn_count > 0:
@@ -1018,17 +1015,13 @@ async def run_chat(
                 return
             if action == "new_session":
                 session = ChatSession.new(kb_dir, session.model, session.language)
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
                 prompt_session = _make_prompt_session(session, style, use_color, kb_dir)
             elif action == "rebuild_agent":
                 # /add changed the wiki: rebuild so the pre-loaded catalog in
                 # the system prompt is not stale (#199). Session history lives
                 # in ``session``, so the conversation continues seamlessly.
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
             continue
 
         from openkb.locks import kb_ingest_lock

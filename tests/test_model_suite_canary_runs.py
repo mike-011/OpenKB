@@ -157,9 +157,9 @@ class TestAggregateCanaryRuns:
 
 class TestCanaryWiring:
     def test_pass_runner_takes_its_switches_by_keyword_only(self):
-        # A positional `seed` once landed on `with_canary` silently (#387).
+        # A positional value once landed on `with_canary` silently (#387).
         params = inspect.signature(ms._run_pipeline_once).parameters
-        for name in ("seed", "with_canary"):
+        for name in ("with_queries", "with_canary"):
             assert params[name].kind is inspect.Parameter.KEYWORD_ONLY, name
 
     @pytest.mark.parametrize("with_canary", [True, False])
@@ -188,13 +188,12 @@ class TestCanaryWiring:
             with_queries=False,
             with_canary=with_canary,
             repeat=4,
-            seed=11,
         )
         assert canned is ms.aggregate_pipeline_runs
         assert len(seen) == 4
         for args, kwargs in seen:
             assert args == ("http://localhost:9", "openai", "m")
-            assert kwargs == {"with_queries": False, "seed": 11, "with_canary": with_canary}
+            assert kwargs == {"with_queries": False, "with_canary": with_canary}
 
     def _count_cli(self, monkeypatch, *, with_canary: bool, repeat: int = 3):
         asked: list[str] = []
