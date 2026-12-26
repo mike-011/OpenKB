@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import socket
 from pathlib import Path
 
 from openkb.connectors.backend import (
@@ -15,6 +17,8 @@ from openkb.connectors.model import S3Binding, s3_object_identity
 
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _TRANSIENT_CODES = {"SlowDown", "RequestTimeout", "Throttling", "RequestTimeoutException"}
+# The server chooses the code, so only a plain word of it is shown.
+_CODE_RE = re.compile(r"[A-Za-z0-9]{1,64}")
 # The connection broke in the middle of a file.
 _BROKEN_BODY = {"IncompleteReadError", "ResponseStreamingError"}
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
@@ -84,6 +88,8 @@ def _raise_translated(exc: Exception) -> None:
         meta = exc.response.get("ResponseMetadata", {}) if isinstance(exc.response, dict) else {}
         status = meta.get("HTTPStatusCode")
         code = str(error.get("Code", ""))
+        if not _CODE_RE.fullmatch(code):
+            code = ""
         if status in _TRANSIENT_STATUS or code in _TRANSIENT_CODES:
             raise TransientError(f"S3 transient error ({code or status})") from exc
         raise ProviderError(f"S3 error ({code or status})") from exc
@@ -92,6 +98,13 @@ def _raise_translated(exc: Exception) -> None:
         inner = getattr(exc, "kwargs", {}).get("error")
         if isinstance(inner, ProviderError):
             raise inner from exc
+        if type(exc).__name__ == "EndpointConnectionError":
+            unknown = isinstance(getattr(inner, "__cause__", None), socket.gaierror)
+            raise TransientError(
+                "S3 endpoint host name could not be resolved. Check the name and the DNS."
+                if unknown
+                else "S3 endpoint refused or cannot be reached. Check the host and the port."
+            ) from exc
         name = type(exc).__name__
         if "Timeout" in name or "Connection" in name or name in _BROKEN_BODY:
             raise TransientError(f"S3 transient error ({name})") from exc
@@ -120,7 +133,9 @@ def _check_listing_page(page: object) -> None:
     answer that only looks like an empty or short listing must fail instead:
     a body that is no listing at all (an HTML maintenance page, an empty body)
     has no ``IsTruncated``, and a server without ListObjectsV2 can say
-    ``IsTruncated=true`` without the token for the next page.
+    ``IsTruncated=true`` without the token for the next page. A page that
+    contradicts itself fails too: botocore reads any ``IsTruncated`` but
+    ``true`` as the end, also ``True`` and ``1``.
     """
     if not isinstance(page, dict) or "IsTruncated" not in page:
         raise ProviderError(
@@ -131,6 +146,14 @@ def _check_listing_page(page: object) -> None:
         raise ProviderError(
             "S3 listing failed: the endpoint returned a partial listing without a "
             "continuation token (ListObjectsV2 is not supported). Nothing was removed."
+        )
+    count = page.get("KeyCount")
+    if (page.get("NextContinuationToken") and not page.get("IsTruncated")) or (
+        count is not None and count != len(page.get("Contents") or [])
+    ):
+        raise ProviderError(
+            "S3 listing failed: the endpoint returned a listing that contradicts itself. "
+            "Nothing was removed."
         )
 
 
@@ -154,12 +177,18 @@ class S3Backend:
         if self._client is not None:
             return self._client
         boto3 = _load_boto3()
-        client = boto3.client(
-            "s3",
-            aws_access_key_id=self._access_key,
-            aws_secret_access_key=self._secret_key,
-            **client_kwargs(self._binding),
-        )
+        try:
+            client = boto3.client(
+                "s3",
+                aws_access_key_id=self._access_key,
+                aws_secret_access_key=self._secret_key,
+                **client_kwargs(self._binding),
+            )
+        except ValueError as exc:
+            raise ProviderError(
+                "S3 client could not be set up: check the endpoint host and the region of the "
+                "binding."
+            ) from exc
         if self._binding.endpoint_url:
             connect_to_checked_addresses(client)
             client.meta.events.register("before-parse.s3", _refuse_redirect)

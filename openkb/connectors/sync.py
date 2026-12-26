@@ -384,12 +384,12 @@ def _sync_binding(
     try:
         return _sync_one(kb_dir, binding, backend_factory(), add, remove)
     except Exception as exc:
-        return BindingReport(
-            name=binding.name,
-            provider=binding.provider,
-            ok=False,
-            error=_safe_error(f"Sync of {binding.name}", exc),
-        )
+        message = _safe_error(f"Sync of {binding.name}", exc)
+        try:
+            return _fail_group(kb_dir, [binding], message)[0]
+        except Exception as unsaved:  # a full disk must not stop the other bindings
+            _safe_error(f"Saving the status of {binding.name}", unsaved)
+            return BindingReport(binding.name, binding.provider, ok=False, error=message)
 
 
 def _fail_group(kb_dir: Path, bindings: Sequence[Binding], message: str) -> list[BindingReport]:

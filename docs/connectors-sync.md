@@ -16,8 +16,12 @@ removed` counters.
    An S3 answer that is not a complete listing fails the row the same way:
    a page without `IsTruncated` (an HTML maintenance page or an empty body
    from a proxy) or with `IsTruncated` true and no continuation token (a
-   server without ListObjectsV2). Such an answer never counts as an empty or
-   short bucket, so it cannot remove documents.
+   server without ListObjectsV2), or one that contradicts itself (a token
+   although `IsTruncated` is not true, or a `KeyCount` that differs from the
+   number of keys). Such an answer never counts as an empty or short bucket,
+   so it cannot remove documents. Not covered: a wrong answer that looks
+   complete, for example `IsTruncated` written as `True` with neither a token
+   nor a `KeyCount`, or another S3 document type with `IsTruncated` false.
 2. **Compile what changed.** For every object with a supported extension:
    - *unchanged* — the provider version matches the one recorded by the last
      completed sync **and** the document is still in the registry — is

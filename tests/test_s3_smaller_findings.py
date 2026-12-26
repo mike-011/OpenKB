@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import socket
+from pathlib import Path
 
 import pytest
 import yaml
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
-from s3_test_server import S3TestServer, add_document, documents, make_kb, remove_document
+from s3_test_server import S3TestServer, add_document, documents, listing, make_kb, remove_document
 
 from openkb.api import create_app
 from openkb.cli import cli
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.s3 import S3Backend
+from openkb.connectors.state import read_state
 from openkb.connectors.store import config_path, load_bindings, upsert_binding
 from openkb.connectors.sync import sync_bindings
 
@@ -208,3 +212,130 @@ def test_a_saved_binding_that_cannot_be_used_is_reported(tmp_path, server, monke
     assert listed.status_code == 200
     assert [row["name"] for row in listed.json()["connectors"]] == ["n", "bad", "odd"]
     assert _cli(kb, "remove", "bad").exit_code == 0
+
+
+# --- #750: smaller findings of the second review ------------------------------
+
+_KEY = "<Contents><Key>a.md</Key><ETag>e</ETag></Contents>"
+_TOKEN = "<NextContinuationToken>z</NextContinuationToken>"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param(f"<IsTruncated>false</IsTruncated>{_TOKEN}{_KEY}", id="false-and-token"),
+        pytest.param(f"<IsTruncated>True</IsTruncated>{_TOKEN}{_KEY}", id="capital-True"),
+        pytest.param(f"<IsTruncated>1</IsTruncated>{_TOKEN}{_KEY}", id="number-1"),
+        pytest.param(f"<IsTruncated/>{_TOKEN}{_KEY}", id="empty-tag"),
+        pytest.param("<IsTruncated>false</IsTruncated><KeyCount>2</KeyCount>", id="no-keys"),
+        pytest.param(
+            f"<IsTruncated>false</IsTruncated><KeyCount>2</KeyCount>{_KEY}", id="key-missing"
+        ),
+    ],
+)
+def test_a_listing_that_contradicts_itself_removes_nothing(tmp_path, server, fields):
+    one = server({"a.md": b"a", "b.md": b"b"})
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    assert _sync(kb)[0].added == 2
+    one.answer = lambda *_: listing(fields)
+    (report,) = _sync(kb)
+    assert (report.ok, report.removed) == (False, 0)
+    assert "Nothing was removed" in (report.error or "")
+    assert len(documents(kb)) == 2
+
+
+def test_a_listing_with_a_right_key_count_is_accepted(tmp_path, server):
+    one = server({"a.md": b"a"})
+    folder = "<Contents><Key>sub/</Key><ETag>e</ETag></Contents>"
+    one.answer = lambda srv, parts, query: (
+        listing(f"<IsTruncated>false</IsTruncated><KeyCount>2</KeyCount>{_KEY}{folder}")
+        if "list-type" in query
+        else None
+    )
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    (report,) = _sync(kb)
+    assert (report.ok, report.added) == (True, 1)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("AccessDenied", "S3 error (AccessDenied)"),
+        ("/srv/secret path and AKIATEST", "S3 error (403)"),
+        ("a" * 65, "S3 error (403)"),
+    ],
+)
+def test_only_an_error_code_is_taken_from_the_remote_answer(tmp_path, server, code, expected):
+    one = server()
+    one.answer = lambda *_: (403, f"<Error><Code>{code}</Code></Error>".encode(), {})
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    assert _sync(kb)[0].error == expected
+
+
+def test_an_unexpected_error_is_saved(tmp_path, server, monkeypatch):
+    one = server({"a.md": b"a"})
+    kb = make_kb(tmp_path)
+    _bind(kb, one.url)
+    _sync(kb)
+    versions = read_state(kb)["n"]["versions"]
+
+    def broken(*_):
+        raise RuntimeError("/srv/secret path")
+
+    (report,) = sync_bindings(kb, backend_for=broken).reports
+    assert report.ok is False and report.error
+    saved = read_state(kb)["n"]
+    assert saved["error"] == report.error
+    assert "secret" not in saved["error"]
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("openkb.connectors.sync.update_state", full_disk)
+    assert sync_bindings(kb, backend_for=broken).reports[0].error == report.error
+    assert saved["versions"] == versions
+
+
+def test_a_client_that_cannot_be_built_is_a_short_error(tmp_path, caplog):
+    kb = make_kb(tmp_path)
+    upsert_binding(kb, parse_s3_binding(name="n", region="us east", bucket="docs"))
+    result = _cli(kb, "sync")
+    assert result.exit_code == 1
+    assert "check the endpoint host and the region" in result.output
+    assert "Traceback" not in result.output + caplog.text
+    assert read_state(kb)["n"]["error"]
+
+
+def test_a_dead_port_and_an_unknown_name_have_different_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        dead = probe.getsockname()[1]
+    kb = make_kb(tmp_path)
+    _bind(kb, f"http://127.0.0.1:{dead}")
+    assert "refused or cannot be reached" in (_sync(kb)[0].error or "")
+
+    def unknown(*args, **kwargs):
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
+    _bind(kb, "https://s3.noname099.xyz")
+    assert "name could not be resolved" in (_sync(kb)[0].error or "")
+
+
+def test_the_live_run_masks_the_normalized_endpoint(monkeypatch, capsys):
+    path = Path(__file__).parent / "live" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("live_conftest", path)
+    assert spec is not None and spec.loader is not None
+    live = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(live)
+    monkeypatch.setenv("OPENKB_S3_ENDPOINT_URL", "https://s3.noname099.xyz/")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    live.pytest_configure()
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    live.pytest_configure()
+    assert capsys.readouterr().out == "::add-mask::https://s3.noname099.xyz\n"
