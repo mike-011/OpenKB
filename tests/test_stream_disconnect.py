@@ -22,8 +22,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from openkb import api_helpers
 from openkb.api_helpers import _stream_recompile
-from openkb.api_sse_generate import _stream_deck, _stream_skill
 from openkb.api_models import DeckRequest, RecompileRequest, SkillRequest
+from openkb.api_sse_generate import _stream_deck, _stream_skill
 
 
 def _fake_request(disconnected: bool) -> MagicMock:
