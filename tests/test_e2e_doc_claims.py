@@ -10,9 +10,8 @@ rules (failure messages carry remediation, pattern: tests/test_file_size.py):
    documented instead of hidden.
 3. Every test count the doc states matches `frontend/e2e/functional.spec.ts`.
 
-The upload entry additionally carries a two-way drift guard: the moment a spec
-drives `setInputFiles`, the "Not covered" claim goes stale and the doc must be
-updated in the same change.
+The upload entry additionally carries a two-way drift guard: it is in "Not
+covered" exactly while no spec drives `setInputFiles`.
 """
 
 from __future__ import annotations
@@ -31,10 +30,8 @@ _BLANKET_CLAIM = "every page and flow"
 # Every undriven flow the "## Not covered" section must name (matched
 # case-insensitively against the section text).
 _NOT_COVERED_KEYWORDS = (
-    "upload",
     "document delete",
     "kb delete",
-    "recompile",
     "structure check",
     "connector",
     "credential save",
@@ -68,7 +65,7 @@ def test_not_covered_section_names_every_undriven_flow():
     section = _not_covered_section(_doc_text())
     assert section is not None, (
         "docs/e2e-functional.md has no '## Not covered' section. Add one naming "
-        "every flow no test drives: upload, document/KB/page delete, recompile, "
+        "every flow no test drives: document/KB/page delete, "
         "lint (Structure check), connector bind/sync/remove, credential save, "
         "page save, document source, watch stop and the chat slash-command "
         "artifacts (see #213)."
@@ -86,10 +83,11 @@ def test_upload_gap_claim_matches_the_specs():
     specs = sorted(_E2E_DIR.glob("*.spec.ts"))
     assert specs, f"no Playwright specs found under {_E2E_DIR} — the check is vacuous"
     driving = [p.name for p in specs if "setInputFiles" in p.read_text(encoding="utf-8")]
-    assert not driving, (
-        f"{driving} now drive an upload (setInputFiles), so the upload entry in "
-        "the '## Not covered' section of docs/e2e-functional.md is stale. Move "
-        "upload into '## What it asserts' in the same change."
+    claimed_gap = "**upload**" in (_not_covered_section(_doc_text()) or "")
+    assert claimed_gap != bool(driving), (
+        f"Specs that drive an upload (setInputFiles): {driving}. The '## Not covered' "
+        "section of docs/e2e-functional.md must list **upload** exactly when there "
+        "are none. Update the doc in the same change."
     )
 
 

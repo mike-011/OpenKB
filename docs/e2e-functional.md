@@ -48,18 +48,24 @@ test drives yet are named under "Not covered". Source:
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 
+## Long work (`long-work.spec.ts`, #585)
+
+A second spec drives upload (`POST /api/v1/add`) and "Recompile all"
+(`POST /api/v1/recompile`) of OpenKB CE, with streams that the test feeds by
+hand: the confirmation and its document count, closing the settings panel,
+leaving the page and coming back, the reload of the document list after the
+run, and the browser's question before a reload.
+
 ## Not covered (#213)
 
 No test drives these flows yet — all of them are mockable through this
 harness; they are simply never clicked or submitted. Grep signature in
 parentheses against `frontend/e2e/`:
 
-- **upload** (`POST /api/v1/add`) — no `setInputFiles` in any spec.
 - **document delete** (`POST /api/v1/remove`) and **page delete**
   (`POST /api/v1/page/delete`) — the Delete buttons are only counted.
 - **KB delete execution** (`POST /api/v1/kb/delete`) — "Delete this knowledge
   base" arms the prompt; "Delete permanently" only gets `toHaveCount(1)`.
-- **recompile** (`POST /api/v1/recompile`) — "Recompile all" is only counted.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
 - **connector bind / sync / remove** (`POST /api/v1/connectors`,
@@ -73,10 +79,8 @@ parentheses against `frontend/e2e/`:
 - **chat slash-command artifacts** (`POST /api/v1/deck`, `POST /api/v1/skill`,
   `POST /api/v1/query`, `GET /api/v1/graph`) — no slash command is ever sent.
 
-Harness gaps to close before these can be added: `mockApi` parses
-`request.postDataJSON()` unconditionally (a multipart `POST /api/v1/add`
-throws before any route matches) and has no route for `POST /api/v1/kb/delete`,
-`POST /api/v1/recompile` or the `/api/v1/connectors*` endpoints — those fall
+Harness gaps to close before these can be added: `mockApi` has no route for
+`POST /api/v1/kb/delete` or the `/api/v1/connectors*` endpoints — those fall
 through to the JSON 404. The other endpoints above are modeled already and
 need only new tests.
 

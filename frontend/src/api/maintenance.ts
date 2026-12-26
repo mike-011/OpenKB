@@ -189,11 +189,9 @@ export function watchStatus(kb: string): Promise<WatchStatus> {
  * `start` / `doc` / `final` / `error` / `done` (see `_stream_recompile`).
  * With no `docName` it recompiles every indexed doc (`all_docs: true`).
  *
- * Pass an optional `signal` to make the stream cancellable — the caller aborts
- * it to stop the SSE (e.g. when the settings sheet closes) without leaving the
- * recompile running headless. Backward-compatible: omit it and nothing changes.
+ * The server stops the recompile when the request is cancelled.
  */
-export function runRecompile(kb: string, docName?: string, signal?: AbortSignal) {
+export function runRecompile(kb: string, docName?: string) {
   return apiStream(
     "/api/v1/recompile",
     {
@@ -202,7 +200,6 @@ export function runRecompile(kb: string, docName?: string, signal?: AbortSignal)
       all_docs: !docName,
       stream: true,
     },
-    signal,
   )
 }
 

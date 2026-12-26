@@ -14,6 +14,7 @@ import ConnectorCards from '@/components/ConnectorCards'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
+import { forgetKbState, useKbState, useWhenDone } from '@/hooks/useKbState'
 import { cn } from '@/lib/utils'
 
 /** True when `line` looks like a line of a YAML frontmatter block: a blank line,
@@ -70,6 +71,7 @@ interface UploadFileState {
   status: UploadStatus
   message?: string
 }
+const NO_UPLOADS: UploadFileState[] = []
 
 /** One selected wiki page, derived from its `<type>/<name>` path. */
 interface SelectedPage {
@@ -129,15 +131,12 @@ export default function KbDetail() {
   // for the current/most-recent streaming upload; it is reset at the start of
   // each upload and kept afterwards so final per-file statuses stay visible.
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [uploadFiles, setUploadFiles] = useState<UploadFileState[]>([])
+  const [uploading, setUploading] = useKbState<boolean>(id, 'upload:running', false)
+  const [uploadFiles, setUploadFiles] = useKbState(id, 'upload:files', NO_UPLOADS)
+  const [recompiling] = useKbState<boolean>(id, 'recompile:running', false)
   const [dragActive, setDragActive] = useState(false)
-  // Monotonic counter for per-row ids (React keys), and the AbortController for
-  // the in-flight upload — aborted on unmount so navigating away mid-upload
-  // cancels the request (mirrors the recompile/chat abort discipline).
+  // Monotonic counter for per-row ids (React keys).
   const rowIdSeq = useRef(0)
-  const uploadAbortRef = useRef<AbortController | null>(null)
-  useEffect(() => () => uploadAbortRef.current?.abort(), [])
 
   const selected = useMemo(() => parseSelected(selectedPath), [selectedPath])
   const openPath = useCallback((path: string) => setSelectedPath(path), [])
@@ -210,6 +209,9 @@ export default function KbDetail() {
     }
   }, [id])
 
+  useWhenDone(uploading, refreshInventory)
+  useWhenDone(recompiling, refreshInventory)
+
   /** The open page was deleted (F2): close the now-gone page and refresh the
    *  inventory — backlink pages changed on disk too (their [[links]] were
    *  demoted to plain text). */
@@ -247,9 +249,6 @@ export default function KbDetail() {
       // events by array index (event order == files order), NOT by basename, so
       // two same-basename files from different folders no longer collide.
       setUploadFiles(files.map((f) => ({ id: String(rowIdSeq.current++), name: f.name, status: 'pending' as const })))
-      // Fresh controller for this upload — aborted on unmount.
-      const controller = new AbortController()
-      uploadAbortRef.current = controller
       let summary: AddResult | null = null
       let streamError: string | null = null
       try {
@@ -275,7 +274,6 @@ export default function KbDetail() {
               streamError = ev.message
             }
           },
-          controller.signal,
         )
         // A stream-level `error` frame, or a stream that ends WITHOUT a `final`
         // summary, must not leave rows spinning forever — settle any still-
@@ -319,20 +317,13 @@ export default function KbDetail() {
           // isn't left with a silent no-op.
           toast.error(t('kb:upload.incompleteToast'))
         }
-        // Refresh regardless of outcome: a failed compile may still have
-        // written a raw file, and the user needs to see current state.
-        await refreshInventory()
       } catch (e) {
-        // An abort (component unmounted / navigated away mid-upload) is a clean
-        // cancel: no toast, no refresh — the component is gone. Real failures
-        // still surface.
-        const aborted = controller.signal.aborted || (e as { name?: string })?.name === 'AbortError'
-        if (!aborted) toast.error(errMsg(e))
+        toast.error(errMsg(e))
       } finally {
         setUploading(false)
       }
     },
-    [id, uploading, refreshInventory, t],
+    [id, uploading, setUploading, setUploadFiles, t],
   )
 
   /** Remove one document via `/api/v1/remove`, then refresh + toast. The
@@ -496,9 +487,9 @@ export default function KbDetail() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         docCount={docCount}
-        onChanged={refreshInventory}
         onDeleted={() => {
           setSettingsOpen(false)
+          forgetKbState(id)
           // Refresh the sidebar's KB list (same event CreateKbDialog fires) so
           // the just-deleted KB disappears without a manual reload.
           window.dispatchEvent(new CustomEvent('openkb:reload-kbs'))
