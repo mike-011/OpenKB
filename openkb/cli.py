@@ -758,14 +758,67 @@ def _delete_if_auto_cleanup_enabled(
         return False
     if not resolved.is_relative_to(raw_dir):
         return False
-    if _is_registered_raw_artifact(file_path, kb_dir):
-        return False
-    try:
-        file_path.unlink(missing_ok=True)
-        return True
-    except Exception as exc:
-        logger.warning(f"Failed to delete {file_path.name}: {exc}")
-        return False
+    # `openkb add` already holds this lock; the chat does not. The file must not
+    # become a registered artifact between the check and the delete.
+    with kb_ingest_lock(kb_dir / ".openkb"):
+        if _is_registered_raw_artifact(file_path, kb_dir):
+            return False
+        try:
+            file_path.unlink(missing_ok=True)
+            return True
+        except Exception as exc:
+            logger.warning(f"Failed to delete {file_path.name}: {exc}")
+            return False
+
+
+def _files_to_add(folder: Path, kb_dir: Path) -> list[Path]:
+    """Return the documents that an add of ``folder`` takes, sorted.
+
+    Never the KB's own wiki/ pages or .openkb/ internals (#192, #561).
+    """
+    return [
+        f
+        for f in sorted(folder.rglob("*"))
+        if f.is_file()
+        and f.suffix.lower() in SUPPORTED_EXTENSIONS
+        and not _is_kb_internal_path(f, kb_dir)
+    ]
+
+
+@dataclass
+class _FolderAdd:
+    """Counts and clean-up of one folder add, for ``openkb add`` and ``/add`` (#561)."""
+
+    kb_dir: Path
+    config: dict
+    added: int = 0
+    skipped: int = 0
+    failed: int = 0
+    deleted: int = 0
+
+    def record(self, file_path: Path, outcome: AddStatus) -> None:
+        """Count one outcome and delete the file if ``auto_delete_added_files`` says so."""
+        if outcome == "added":
+            self.added += 1
+        elif outcome == "skipped":
+            self.skipped += 1
+        else:
+            self.failed += 1
+        if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
+            self.deleted += 1
+
+    def finish(self) -> str:
+        """Clean up empty folders under raw/ if enabled, and return the summary."""
+        summary = (
+            f"Added: {self.added}, Skipped: {self.skipped}, "
+            f"Failed: {self.failed}, Deleted: {self.deleted}"
+        )
+        if resolve_auto_delete_added_files(self.config):
+            with kb_ingest_lock(self.kb_dir / ".openkb"):
+                dirs_deleted = _cleanup_empty_directories(self.kb_dir / "raw")
+            if dirs_deleted > 0:
+                summary += f", Empty dirs cleaned: {dirs_deleted}"
+        return f"Summary: {summary}"
 
 
 def _cleanup_empty_directories(start_dir: Path) -> int:
@@ -1637,43 +1690,22 @@ def add(ctx, path, from_pageindex_cloud):
             ctx.exit(1)
 
     if target.is_dir():
-        # Never ingest the KB's own wiki/ pages or .openkb/ internals (#192).
-        files = [
-            f
-            for f in sorted(target.rglob("*"))
-            if f.is_file()
-            and f.suffix.lower() in SUPPORTED_EXTENSIONS
-            and not _is_kb_internal_path(f, kb_dir)
-        ]
+        files = _files_to_add(target, kb_dir)
         if not files:
             click.echo(f"No supported files found in {target}.")
             return
         total = len(files)
-        added = skipped = failed = deleted = dirs_deleted = 0
+        folder_add = _FolderAdd(kb_dir, config)
         click.echo(f"Found {total} supported file(s) in {target}.")
         for i, f in enumerate(files, 1):
             click.echo(f"\n[{i}/{total}] ", nl=False)
-            outcome = add_single_file(f, kb_dir)
-            if outcome == "added":
-                added += 1
-            elif outcome == "skipped":
-                skipped += 1
-            else:
-                failed += 1
-            if _delete_if_auto_cleanup_enabled(f, outcome, config, kb_dir):
-                deleted += 1
+            folder_add.record(f, add_single_file(f, kb_dir))
 
-        if resolve_auto_delete_added_files(config):
-            dirs_deleted = _cleanup_empty_directories(kb_dir / "raw")
-
-        summary = f"Added: {added}, Skipped: {skipped}, Failed: {failed}, Deleted: {deleted}"
-        if dirs_deleted > 0:
-            summary += f", Empty dirs cleaned: {dirs_deleted}"
-        click.echo(f"\n\nSummary: {summary}")
+        click.echo(f"\n\n{folder_add.finish()}")
         # The exit code must agree with the printed summary: anything counted
         # under "Failed:" (hard failures and added_partial leftovers) is a
         # non-zero run.
-        if failed:
+        if folder_add.failed:
             ctx.exit(1)
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:

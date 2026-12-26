@@ -442,7 +442,14 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
     Returns True when at least one document was ingested (the KB catalog
     changed and the caller should rebuild the agent).
     """
-    from openkb.cli import SUPPORTED_EXTENSIONS, add_single_file
+    from openkb.cli import (
+        SUPPORTED_EXTENSIONS,
+        _delete_if_auto_cleanup_enabled,
+        _files_to_add,
+        _FolderAdd,
+        add_single_file,
+    )
+    from openkb.config import resolve_effective_config
 
     target = Path(arg).expanduser()
     if not target.is_absolute():
@@ -453,26 +460,28 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _fmt(style, ("class:error", f"Path does not exist: {arg}\n"))
         return False
 
+    config = resolve_effective_config(kb_dir)[0]
     if target.is_dir():
-        files = [
-            f
-            for f in sorted(target.rglob("*"))
-            if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
-        ]
+        files = _files_to_add(target, kb_dir)
         if not files:
             _fmt(style, ("class:error", f"No supported files found in {arg}.\n"))
             return False
         total = len(files)
         _fmt(style, ("class:slash.help", f"Found {total} supported file(s) in {arg}.\n"))
+        folder_add = _FolderAdd(kb_dir, config)
         for i, f in enumerate(files, 1):
             _fmt(style, ("class:slash.help", f"\n[{i}/{total}] "))
-            await asyncio.to_thread(add_single_file, f, kb_dir)
+            outcome = await asyncio.to_thread(add_single_file, f, kb_dir)
+            await asyncio.to_thread(folder_add.record, f, outcome)
+        summary = await asyncio.to_thread(folder_add.finish)
+        _fmt(style, ("class:slash.help", f"\n\n{summary}\n"))
         return True
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             _fmt(style, ("class:error", f"Unsupported file type: {target.suffix}\n"))
             return False
-        await asyncio.to_thread(add_single_file, target, kb_dir)
+        outcome = await asyncio.to_thread(add_single_file, target, kb_dir)
+        await asyncio.to_thread(_delete_if_auto_cleanup_enabled, target, outcome, config, kb_dir)
         return True
 
 
