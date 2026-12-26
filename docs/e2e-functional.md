@@ -40,6 +40,11 @@ test drives yet are named under "Not covered". Source:
   half is driven (`watch/start` asserted) and the delete-arming prompt (the
   type-the-name confirmation appears; deletion itself is never executed —
   see Not covered).
+- **Small findings (#586)** — `frontend/e2e/web-small-findings.spec.ts`: the
+  chat (scrolling, line breaks, typing and focus during an answer, the session
+  of a stopped or failed first answer, the source panel, a result made again),
+  errors of the knowledge base pages, the page in the address, a typed API key
+  and the local time of a session.
 - **Settings tabs** — Model (fields, inline threshold validation, minimal
   RFC-7386 save patch asserted exactly), General (language combobox, entity
   vocabulary chips, KB root), Data sources (honest "connect from a KB" note +
@@ -54,11 +59,6 @@ test drives yet are named under "Not covered". Source:
   shows why next to its name, in English and in Russian.
   `frontend/e2e/upload-empty-files.spec.ts` (#680): empty files are named as
   not processed after an upload and after a cloud sync.
-- **Small findings (#586)** — `frontend/e2e/web-small-findings.spec.ts`: the
-  chat (scrolling, line breaks, typing and focus during an answer, the session
-  of a stopped or failed first answer, the source panel, a result made again),
-  errors of the knowledge base pages, the page in the address, a typed API key
-  and the local time of a session.
 - **English UI sweep** — every page renders English copy only (no Cyrillic)
   with the shared nav chrome present.
 
