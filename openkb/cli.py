@@ -48,7 +48,13 @@ import litellm
 litellm.suppress_debug_info = True
 from dotenv import load_dotenv
 
-from openkb.add_failure import failure_code, failure_message, forget_failure, note_failure
+from openkb.add_failure import (
+    error_text,
+    failure_code,
+    failure_message,
+    forget_failure,
+    note_failure,
+)
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
@@ -2160,7 +2166,7 @@ def _execute_remove_plan(
                 plan.pageindex_doc_id,
             )
         except Exception as exc:
-            logging.getLogger(__name__).debug("PageIndex cleanup traceback:", exc_info=True)
+            logging.getLogger(__name__).warning("PageIndex cleanup failed", exc_info=True)
             return RemoveResult(
                 status="partial",
                 name=name,
@@ -2195,6 +2201,9 @@ def _execute_remove_plan(
         pageindex_error=None,
         message=f"{name} removed from knowledge base.",
     )
+
+
+PARTIAL_REMOVE = "PageIndex cleanup failed (see server logs); remove the document again to retry"
 
 
 def run_remove_for_api(
@@ -2261,8 +2270,8 @@ def run_remove_for_api(
             "lint_files_changed": result.lint_files_changed,
             "lint_ghosts_removed": result.lint_ghosts_removed,
             "pageindex_message": result.pageindex_message,
-            "pageindex_error": result.pageindex_error,
-            "message": result.message,
+            "pageindex_error": "see server logs" if result.pageindex_error else None,
+            "message": PARTIAL_REMOVE if result.pageindex_error else result.message,
         }
 
 
@@ -2837,7 +2846,7 @@ async def iter_recompile(
                             "type": "long",
                             "status": "error",
                             "elapsed": round(time.time() - start, 1),
-                            "message": f"Compilation failed: {exc}",
+                            "message": error_text("Compilation", exc),
                         }
                     else:
                         outcome = _normalize_compile_outcome(compile_result)
@@ -2878,7 +2887,7 @@ async def iter_recompile(
                             "type": "short",
                             "status": "error",
                             "elapsed": round(time.time() - start, 1),
-                            "message": f"Compilation failed: {exc}",
+                            "message": error_text("Compilation", exc),
                         }
                     else:
                         outcome = _normalize_compile_outcome(compile_result)
@@ -4417,7 +4426,7 @@ async def run_lint_report(
             kb_dir, model, bundle=bundle, run_config=run_config
         )
     except Exception as exc:
-        knowledge_report = f"Knowledge lint failed: {exc}"
+        knowledge_report = error_text("Knowledge lint", exc)
     if echo:
         click.echo(knowledge_report)
 
@@ -4450,7 +4459,7 @@ async def run_lint_report(
         "message": message,
         "structural_report": structural_report,
         "knowledge_report": knowledge_report,
-        "report_path": str(report_path),
+        "report_path": report_path.relative_to(kb_dir).as_posix(),
         "lint_files_changed": lint_files_changed,
         "lint_ghosts_removed": lint_ghosts_removed,
     }

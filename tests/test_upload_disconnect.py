@@ -103,6 +103,7 @@ def test_an_add_that_breaks_is_logged(monkeypatch, kb_dir, caplog):
         return [frame async for frame in frames]
 
     frames = asyncio.run(scenario())
-    assert "Add failed: disk is full" in frames[-2]
+    assert "Add failed: see server logs" in frames[-2]  # fixed text (#689)
+    assert "disk is full" not in frames[-2]
     assert frames[-1].startswith("event: done")
     assert "disk is full" in caplog.text

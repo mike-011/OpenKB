@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
-import logging
 import os
 import time
 from pathlib import Path
@@ -25,6 +24,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.api_detached import detached_stream
+from openkb.api_errors import error_text, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -256,10 +256,7 @@ async def _write_upload(
         saved_path.unlink(missing_ok=True)
         if isinstance(exc, HTTPException):
             raise
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Upload save failed: {exc}",
-        ) from exc
+        raise server_error("Upload save", exc) from exc
     finally:
         await upload.close()
     return file_bytes
@@ -363,11 +360,11 @@ async def _stream_add_uploads(
         for saved_path, original_name in saved_uploads:
             yield _sse(
                 "uploaded",
-                {"original_name": original_name, "saved_path": str(saved_path)},
+                {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
             yield _sse(
                 "file_start",
-                {"original_name": original_name, "saved_path": str(saved_path)},
+                {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
             item = await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle)
             results.append(item)
@@ -377,8 +374,7 @@ async def _stream_add_uploads(
     except HTTPException as exc:
         yield _sse("error", {"message": exc.detail})
     except Exception as exc:
-        logging.getLogger(__name__).exception("Adding uploaded files failed")
-        yield _sse("error", {"message": f"Add failed: {exc}"})
+        yield _sse("error", {"message": error_text("Add", exc)})
     yield _sse("done", {})
 
 
@@ -399,6 +395,7 @@ async def _add_saved_file(
         else:
             saved_path.unlink(missing_ok=True)
             item.saved_path = None
+    item.saved_path = relative_path(item.saved_path, kb_dir)
     return item
 
 
@@ -460,7 +457,7 @@ async def _stream_query(
                     "final",
                     {
                         "answer": final_answer,
-                        "saved_path": str(saved_path) if saved_path else None,
+                        "saved_path": relative_path(saved_path, kb_dir),
                     },
                 )
             else:
@@ -468,7 +465,7 @@ async def _stream_query(
                     break
                 yield _sse(event["event"], data)
     except Exception as exc:
-        yield _sse("error", {"message": f"Query failed: {exc}"})
+        yield _sse("error", {"message": error_text("Query", exc)})
     yield _sse("done", {})
 
 
@@ -493,7 +490,7 @@ async def _stream_chat(
                 break
             yield _sse(event["event"], event["data"])
     except Exception as exc:
-        yield _sse("error", {"message": f"Chat failed: {exc}"})
+        yield _sse("error", {"message": error_text("Chat", exc)})
     yield _sse("done", {})
 
 
@@ -544,7 +541,7 @@ async def _stream_remove(
                 yield _sse("progress", {"stage": "wiki_cleanup"})
                 yield _sse("final", {"status": status_value, **result})
     except Exception as exc:
-        yield _sse("error", {"message": f"Remove failed: {exc}"})
+        yield _sse("error", {"message": error_text("Remove", exc)})
     yield _sse("done", {})
 
 
@@ -601,7 +598,7 @@ async def _stream_recompile(
                 elif name == "final":
                     yield _sse("final", {k: v for k, v in event.items() if k != "event"})
         except Exception as exc:
-            yield _sse("error", {"message": f"Recompile failed: {exc}"})
+            yield _sse("error", {"message": error_text("Recompile", exc)})
     yield _sse("done", {})
 
 
@@ -639,13 +636,13 @@ async def _iter_deck(
     try:
         await gen.run()
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": f"Deck generation failed: {exc}"}
+        yield {"event": "error", "code": 500, "message": error_text("Deck generation", exc)}
         return
     yield {
         "event": "final",
         "name": request.name,
         "status": "done",
-        "path": str(gen.output_dir),
+        "path": relative_path(gen.output_dir, kb_dir),
     }
 
 
@@ -701,13 +698,13 @@ async def _iter_skill(
     try:
         await gen.run()
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": f"Skill generation failed: {exc}"}
+        yield {"event": "error", "code": 500, "message": error_text("Skill generation", exc)}
         return
     yield {
         "event": "final",
         "name": request.name,
         "status": "done",
-        "path": str(gen.output_dir),
+        "path": relative_path(gen.output_dir, kb_dir),
     }
 
 
@@ -785,5 +782,5 @@ async def _stream_watch_events(
                 return
             await asyncio.sleep(0.5)
     except Exception as exc:
-        yield _sse("error", {"message": f"Watch events stream failed: {exc}"})
+        yield _sse("error", {"message": error_text("Watch events stream", exc)})
     yield _sse("done", {})

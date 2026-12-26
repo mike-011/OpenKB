@@ -33,6 +33,7 @@ from openkb.api_config import apply_kb_config_patch, read_kb_config
 from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
 from openkb.api_documents_router import documents_router
+from openkb.api_errors import relative_path, server_error
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
@@ -241,10 +242,7 @@ def create_app() -> FastAPI:
                 detail=str(exc),
             ) from exc
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Init failed: {exc}",
-            ) from exc
+            raise server_error("Init", exc) from exc
 
         return InitResponse(
             kb=kb_name,
@@ -313,13 +311,10 @@ def create_app() -> FastAPI:
                 _save_query_answer(kb_dir, request.question, answer) if request.save else None
             )
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Query failed: {exc}",
-            ) from exc
+            raise server_error("Query", exc) from exc
         return QueryResponse(
             answer=answer,
-            saved_path=str(saved_path) if saved_path else None,
+            saved_path=relative_path(saved_path, kb_dir),
         )
 
     @app.post("/api/v1/chat", response_model=ChatResponse)
@@ -350,10 +345,7 @@ def create_app() -> FastAPI:
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Chat failed: {exc}",
-            ) from exc
+            raise server_error("Chat", exc) from exc
         return ChatResponse(
             session_id=session.id,
             answer=answer,
@@ -369,10 +361,7 @@ def create_app() -> FastAPI:
         try:
             sessions = list_sessions(kb_dir)
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"List sessions failed: {exc}",
-            ) from exc
+            raise server_error("List sessions", exc) from exc
         return ChatSessionListResponse(kb=request.kb, sessions=sessions)
 
     @app.post("/api/v1/chat/sessions/load", response_model=ChatSessionLoadResponse)
@@ -389,10 +378,7 @@ def create_app() -> FastAPI:
                 detail=f"Chat session not found: {request.session_id}",
             ) from exc
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Load session failed: {exc}",
-            ) from exc
+            raise server_error("Load session", exc) from exc
         return ChatSessionLoadResponse(
             session_id=session.id,
             title=session.title,
@@ -411,10 +397,7 @@ def create_app() -> FastAPI:
         try:
             deleted = delete_session(kb_dir, request.session_id)
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Delete session failed: {exc}",
-            ) from exc
+            raise server_error("Delete session", exc) from exc
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -431,10 +414,7 @@ def create_app() -> FastAPI:
         try:
             return ListResponse(**get_kb_list(kb_dir))
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"List failed: {exc}",
-            ) from exc
+            raise server_error("List", exc) from exc
 
     @app.post("/api/v1/status", response_model=StatusResponse)
     async def status_endpoint(
@@ -445,10 +425,7 @@ def create_app() -> FastAPI:
         try:
             return StatusResponse(**get_kb_status(kb_dir))
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Status failed: {exc}",
-            ) from exc
+            raise server_error("Status", exc) from exc
 
     @app.post("/api/v1/lint", response_model=LintResponse)
     async def lint_endpoint(
@@ -465,10 +442,7 @@ def create_app() -> FastAPI:
                     return LintResponse(**await run_lint_report(kb_dir, fix=True, bundle=bundle))
             return LintResponse(**await run_lint_report(kb_dir, fix=False, bundle=bundle))
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Lint failed: {exc}",
-            ) from exc
+            raise server_error("Lint", exc) from exc
 
     @app.post("/api/v1/remove", response_model=RemoveResponse)
     async def remove_endpoint(
@@ -569,10 +543,7 @@ def create_app() -> FastAPI:
         try:
             registry.start(request.kb, kb_dir, debounce=request.debounce)
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Watch start failed: {exc}",
-            ) from exc
+            raise server_error("Watch start", exc) from exc
         return WatchStatusResponse(**registry.status(request.kb))
 
     @app.post("/api/v1/watch/stop", response_model=WatchStatusResponse)

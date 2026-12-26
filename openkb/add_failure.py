@@ -7,6 +7,7 @@ exception is only used to pick one of the fixed texts below.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextvars import ContextVar
 
@@ -55,6 +56,12 @@ def failure_message(name: str) -> str:
     if code == "internal":
         return f"Failed to add: {name} ({REASONS[code]})"
     return f"Failed to add: {name}: {REASONS[code]}"
+
+
+def error_text(action: str, exc: BaseException) -> str:
+    """Log ``exc`` in full and return the fixed text for an API client (#689)."""
+    logging.getLogger(__name__).error("%s failed", action, exc_info=exc)
+    return f"{action} failed: {REASONS[_classify(exc, reading=False)]}"
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:

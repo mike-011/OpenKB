@@ -337,6 +337,11 @@ A file with status `failed` says why in `message`, and names the reason in
 hold no server path, key or answer of a provider. The details are in the server
 log. The other statuses have no `reason_code`.
 
+Paths in answers and events (`saved_path`, `report_path`, the `path` of a deck or
+skill) are relative to the knowledge base. An error of the server answers with a
+fixed text such as `Query failed: see server logs`, or one of the reasons above;
+the full error is in the server log only.
+
 #### Query
 
 ```http
