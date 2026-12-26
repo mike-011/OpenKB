@@ -1,4 +1,4 @@
-"""No run of ``skill new`` / ``deck new`` loses the user's work (#753, #757).
+"""No run of ``skill new`` / ``deck new`` loses the user's work (#752, #753, #757).
 
 A stand-in for the model calls the real write tools of the agent; everything
 around it is the real code.
@@ -19,7 +19,9 @@ from unittest.mock import patch
 import pytest
 from agents.tool_context import ToolContext
 from click.testing import CliRunner
+from fastapi.testclient import TestClient
 
+from openkb.api import create_app
 from openkb.cli import cli
 from openkb.locks import kb_ingest_lock
 from openkb.skill.generator import Generator
@@ -352,3 +354,62 @@ async def test_two_runs_in_one_process(kb: Path):
 
     assert results[0] == kb / "output" / "skills" / "one"
     assert isinstance(results[1], OutputConflictError)
+
+
+# ─── the REST API (#752) ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def client(kb: Path, monkeypatch) -> TestClient:
+    monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
+    monkeypatch.setattr("openkb.api._resolve_kb", lambda name: kb)
+    return TestClient(create_app(), base_url="http://localhost")
+
+
+def _post(client: TestClient, kind: str, **more):
+    body = {"kb": "kb", "name": "one", "intent": "i", "stream": False, **more}
+    return client.post(f"/api/v1/{kind}", json=body)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_api_refuses_an_existing_name(client: TestClient, kb: Path, kind: str):
+    _new(kb, kind, "first")
+    before = _output(kb)
+
+    with _model(kind, "second"):
+        answer = _post(client, kind)
+        stream = _post(client, kind, stream=True)
+
+    assert answer.status_code == 409
+    assert f"output/{kind}s/one/ already exists" in answer.json()["detail"]
+    assert "event: error" in stream.text and "already exists" in stream.text
+    assert "event: final" not in stream.text
+    assert _output(kb) == before
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_api_overwrites_on_request_and_saves_the_old_version(
+    client: TestClient, kb: Path, kind: str
+):
+    _new(kb, kind, "first")
+    old = _output(kb)[MAIN[kind]]
+
+    with _model(kind, "second"):
+        assert _post(client, kind, overwrite=True).status_code == 200
+
+    after = _output(kb)
+    assert "second" in after[MAIN[kind]]
+    saved = MAIN[kind].replace("one/", "one-workspace/iteration-1/")
+    assert after[saved] == old
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_api_reports_a_run_that_wrote_nothing(client: TestClient, kb: Path, kind: str):
+    _new(kb, kind, "first")
+    before = _output(kb)
+
+    with _model(kind, None):
+        answer = _post(client, kind, overwrite=True)
+
+    assert answer.status_code == 500
+    assert _output(kb) == before

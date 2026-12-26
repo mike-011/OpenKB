@@ -24,7 +24,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.api_detached import detached_stream
-from openkb.api_errors import error_text, relative_path, server_error
+from openkb.api_errors import error_text, generation_error, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -631,12 +631,13 @@ async def _iter_deck(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": error_text("Deck generation", exc)}
+        yield generation_error("Deck generation", exc)
         return
     yield {
         "event": "final",
@@ -693,12 +694,13 @@ async def _iter_skill(
         intent=request.intent,
         kb_dir=kb_dir,
         model=model,
+        overwrite=request.overwrite,
         bundle=bundle,
     )
     try:
         await gen.run()
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": error_text("Skill generation", exc)}
+        yield generation_error("Skill generation", exc)
         return
     yield {
         "event": "final",
