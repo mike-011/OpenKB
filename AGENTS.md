@@ -13,7 +13,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - `main` is stable and moves only at a release; `dev` is the integration branch. Feature work branches off `dev` and returns to `dev`.
 - Both branches are protected: no direct pushes, a pull request is mandatory, the `check` and `web` checks must be green on the same revision, the branch must not be behind its target, and history stays linear.
 - The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
-- Only the owner merges. Green CI is not permission. Auto-merge is disabled.
+- Who merges depends on the change class (`docs/golden-principles.md`, "Who merges"); when in doubt, only the owner. Auto-merge is disabled.
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
 
@@ -29,7 +29,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **CLI & entry:** `cli.py` — Click CLI entry point & command wiring *(large; see tech-debt)*; `__main__.py` — `python -m openkb`.
 - **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `entity_types.py` — entity-type vocabulary and its config resolution; `llm_endpoint.py` — the one LLM `api_base` resolver; `envfile.py` — `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
 - **Logging & state:** `log.py` — append-only wiki operation log (log.md); `log_redaction.py` — credential redaction for per-file debug logs; `state.py` — run/session state tracking.
-- **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs.
+- **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `script_pages.py` — long scripts split at their functions; `script_text.py` — scripts → markdown, Cyrillic encodings; `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs.
 - `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.
 - **KB core:** `mutation.py` — crash-safe, serial KB mutations; `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers.
 - **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
@@ -46,6 +46,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
 ## Hard invariants
+- Do the simplest thing that closes the ticket; nothing "for later" (`docs/golden-principles.md#keep-it-simple`).
 - Deps are pinned **exactly** (supply-chain caution). Vet before bumping.
 - Wiki writes go through `locks.py` / `mutation.py` (never ad-hoc).
 - Modules stay < 800 lines (`tests/test_file_size.py`); grandfathered files are in tech-debt.
