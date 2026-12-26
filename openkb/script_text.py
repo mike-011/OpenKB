@@ -94,13 +94,18 @@ def _starts_command(code: str, position: int) -> bool:
     return code[max(0, before - 3) : before + 1].endswith(("then", "do", "else"))
 
 
-def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Match[str]]]:
-    """Return the spans of the comments and strings in *code*, and its block comments."""
+def _hidden(
+    code: str, suffix: str
+) -> tuple[list[tuple[int, int]], list[re.Match[str]], list[tuple[int, int]]]:
+    """Return the spans of the comments and strings in *code*, its block comments,
+    and the spans of the strings alone.
+    """
     tokens = _TOKENS.get(suffix)
     spans: list[tuple[int, int]] = []
     blocks: list[re.Match[str]] = []
+    strings: list[tuple[int, int]] = []
     if tokens is None:  # batch files have neither block comments nor long strings
-        return spans, blocks
+        return spans, blocks, strings
     lines: dict[str, list[int]] = {}  # where each line is, to find the end of a here-document
     offset = 0
     for line in code.split("\n") if suffix == ".sh" else ():
@@ -118,6 +123,7 @@ def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Matc
         if quoted:
             if kind in ("end", "code"):
                 spans.append((start, match.start()))
+                strings.append(spans[-1])
                 quoted = False
             if kind == "code":
                 stack.append((depth, cases))
@@ -141,6 +147,8 @@ def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Matc
             blocks.append(match)
         elif kind == "hide" or (kind == "ansi" and match["closed"]):
             spans.append(match.span())
+            if not match[0].startswith("#"):
+                strings.append(match.span())
         elif kind == "word":
             pending.append(("\t" if match["dash"] else "") + match["word"])
         elif kind == "newline" and pending:
@@ -152,16 +160,17 @@ def _hidden(code: str, suffix: str) -> tuple[list[tuple[int, int]], list[re.Matc
                 end = code.find("\n", found[index])
                 end = len(code) if end < 0 else end
                 spans.append((position, end))
+                strings.append(spans[-1])
                 position = end + 1
             pending = []
-    return spans, blocks
+    return spans, blocks, strings
 
 
-def _blank(code: str, spans: list[tuple[int, int]]) -> str:
-    """Return *code* with the *spans* turned into spaces; the lines stay."""
+def _blank(code: str, spans: list[tuple[int, int]], fill: str = " ") -> str:
+    """Return *code* with the *spans* filled with *fill*; the lines stay."""
     parts, done = [], 0
     for start, end in spans:
-        parts += [code[done:start], re.sub(r"[^\n]", " ", code[start:end])]
+        parts += [code[done:start], re.sub(r"[^\n]", fill, code[start:end])]
         done = end
     return "".join([*parts, code[done:]])
 
@@ -268,10 +277,14 @@ class Comment(NamedTuple):
     owner: str  # the function or class it belongs to, or ""
 
 
-def _line_comments(code: str, suffix: str, blocks: list[re.Match[str]]) -> list[tuple[int, str]]:
+def _line_comments(
+    code: str, suffix: str, blocks: list[re.Match[str]], strings: list[tuple[int, int]]
+) -> list[tuple[int, str]]:
     """Return ``(line number, text)`` for every block of whole-line comments."""
     pattern = _BATCH_COMMENT if suffix in (".bat", ".cmd") else _SHELL_COMMENT
     comments = [(first, text) for first, _, text in _help_blocks(code, blocks) if text]
+    # Not spaces for a string: a comment after its last line is not a whole line.
+    code = _blank(code, strings, "_")
     code = _blank(code, [block.span() for block in blocks if block[0].endswith("#>")])
     line_blocks: list[tuple[int, list[str]]] = []
     open_block = False
@@ -333,8 +346,8 @@ def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int,
 
 def scan(code: str, suffix: str) -> tuple[list[Definition], list[Comment]]:
     """Return the definitions and the comments in *code*, both in file order."""
-    spans, blocks = _hidden(code, suffix)
-    comments = _line_comments(code, suffix, blocks)
+    spans, blocks, strings = _hidden(code, suffix)
+    comments = _line_comments(code, suffix, blocks, strings)
     # Definitions are looked for, and their ends judged, outside comments and strings.
     bare = _blank(code, spans)
     found: list[tuple[int, int, str]] | None = None

@@ -191,3 +191,22 @@ def test_very_many_functions_and_comments_are_read_in_one_pass(suffix, code):
 )
 def test_case_inside_a_substitution_in_quotes(code):
     assert _scan(code, ".sh")[0] == ["F"]
+
+
+@pytest.mark.parametrize(
+    ("suffix", "code"),
+    [
+        (".py", 'x = """\n# text\n"""\n# mine\n'),
+        (".py", "x = '''\n# text\n'''\n# mine\nprint 'a\n"),
+        (".sh", "cat <<EOF\n# text\n  # text\nEOF\n# mine\n"),
+        (".sh", 'x="a\n# text\n"\n# mine\n'),
+        (".sh", "x='\n# text'\n# mine\n"),
+        (".ps1", '$x = @"\n# text\n<# text #>\n"@\n# mine\n'),
+    ],
+)
+def test_a_line_inside_a_string_is_not_a_comment(suffix, code):
+    assert [c.text for c in scan(code, suffix)[1]] == ["mine"]
+
+
+def test_a_comment_after_the_end_of_a_string_is_not_a_line_of_its_own():
+    assert scan('x = """\ntext\n""" # trailing\n', ".py")[1] == []
