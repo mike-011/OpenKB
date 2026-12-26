@@ -10,7 +10,9 @@ from s3_test_server import S3TestServer, add_document, documents, make_kb, remov
 
 from openkb.api import create_app
 from openkb.cli import cli
+from openkb.connectors.backend import RemoteObject
 from openkb.connectors.model import parse_s3_binding
+from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import read_state
 from openkb.connectors.store import config_path, load_bindings, remove_binding, upsert_binding
 from openkb.connectors.sync import sync_bindings
@@ -25,6 +27,8 @@ def _clean_environment(monkeypatch):
     for name in list(os.environ):
         if name.startswith(("AWS_", "OPENKB_S3_")) or name.lower().endswith("_proxy"):
             monkeypatch.delenv(name)
+    # boto3 keeps one session, and with it the config file it read first.
+    monkeypatch.setattr("boto3.DEFAULT_SESSION", None)
 
 
 @pytest.fixture
@@ -167,3 +171,69 @@ def test_adding_a_binding_again_compiles_its_own_version_of_every_document(tmp_p
     (report,) = _sync(kb)
     assert (report.ok, report.removed) == (True, 0)
     assert documents(kb)["s3://docs/same.md"] == "of one"
+
+
+# --- #743: AWS settings outside the binding ----------------------------------
+
+
+@pytest.fixture(params=["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "config-file", "services"])
+def redirect_amazon(request, tmp_path, monkeypatch):
+    """Point botocore's own settings at another server."""
+
+    def apply(url: str) -> None:
+        if request.param.startswith("AWS_"):
+            monkeypatch.setenv(request.param, url)
+            return
+        text = f"[default]\nendpoint_url = {url}\n"
+        if request.param == "services":
+            text = f"[default]\nservices = mine\n[services mine]\ns3 =\n  endpoint_url = {url}\n"
+        path = tmp_path / "aws-config"
+        path.write_text(text, encoding="utf-8")
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(path))
+
+    return apply
+
+
+def test_aws_settings_do_not_move_a_binding(redirect_amazon):
+    redirect_amazon("http://127.0.0.1:9")
+    amazon = S3Backend(_binding("a", region="eu-central-1"), "AKIA_TEST", "secret-test")._s3()
+    assert amazon.meta.endpoint_url == "https://s3.eu-central-1.amazonaws.com"
+    minio = S3Backend(_binding("m", MINIO), "AKIA_TEST", "secret-test")._s3()
+    assert minio.meta.endpoint_url == MINIO
+
+
+def test_a_server_in_the_aws_settings_cannot_empty_an_amazon_binding(
+    tmp_path, server, redirect_amazon, monkeypatch
+):
+    from botocore.httpsession import URLLib3Session
+
+    kb = make_kb(tmp_path)
+    upsert_binding(kb, _binding("papers"))
+
+    class _Amazon:
+        def list_objects(self):
+            return [RemoteObject(f"s3://docs/{n}.md", f"{n}.md", version="1") for n in "ab"]
+
+        def download(self, obj, dest):
+            dest.write_text(obj.name, encoding="utf-8")
+
+    sync_bindings(kb, add=add_document, backend_for=lambda *_: _Amazon())
+    assert len(documents(kb)) == 2
+
+    empty = server()
+    redirect_amazon(empty.url)
+    hosts: list[str] = []
+    send = URLLib3Session.send
+
+    def only_loopback(self, request):
+        hosts.append(request.url)
+        if request.url.startswith(empty.url):
+            return send(self, request)
+        raise RuntimeError("no network in tests")
+
+    monkeypatch.setattr(URLLib3Session, "send", only_loopback)
+    (report,) = _sync(kb)
+    assert (report.ok, report.removed) == (False, 0)
+    assert len(documents(kb)) == 2
+    assert empty.requests == []
+    assert hosts and all("amazonaws.com/" in url for url in hosts)
