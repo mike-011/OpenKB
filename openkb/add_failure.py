@@ -33,6 +33,12 @@ REASONS = {
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 
 
+def error_text(action: str, exc: BaseException) -> str:
+    """Log ``exc`` in full and return the fixed text for an API client (#689)."""
+    logging.getLogger(__name__).error("%s failed", action, exc_info=exc)
+    return f"{action} failed: {REASONS[_classify(exc, reading=False)]}"
+
+
 def forget_failure() -> None:
     """Drop the reason of an earlier add; call it when an add starts."""
     _code.set(None)
@@ -56,12 +62,6 @@ def failure_message(name: str) -> str:
     if code == "internal":
         return f"Failed to add: {name} ({REASONS[code]})"
     return f"Failed to add: {name}: {REASONS[code]}"
-
-
-def error_text(action: str, exc: BaseException) -> str:
-    """Log ``exc`` in full and return the fixed text for an API client (#689)."""
-    logging.getLogger(__name__).error("%s failed", action, exc_info=exc)
-    return f"{action} failed: {REASONS[_classify(exc, reading=False)]}"
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
