@@ -24,7 +24,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.api_detached import detached_stream
-from openkb.api_errors import error_text, generation_error, relative_path, server_error
+from openkb.api_errors import error_text, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -617,6 +617,7 @@ async def _iter_deck(
     """
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
+    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "deck"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -636,8 +637,11 @@ async def _iter_deck(
     )
     try:
         await gen.run()
+    except OutputConflictError as exc:
+        yield {"event": "error", "code": 409, "message": str(exc)}
+        return
     except Exception as exc:
-        yield generation_error("Deck generation", exc)
+        yield {"event": "error", "code": 500, "message": error_text("Deck generation", exc)}
         return
     yield {
         "event": "final",
@@ -680,6 +684,7 @@ async def _iter_skill(
     """Raw event generator for skill generation — same shape as ``_iter_deck``."""
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
+    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "skill"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -699,8 +704,11 @@ async def _iter_skill(
     )
     try:
         await gen.run()
+    except OutputConflictError as exc:
+        yield {"event": "error", "code": 409, "message": str(exc)}
+        return
     except Exception as exc:
-        yield generation_error("Skill generation", exc)
+        yield {"event": "error", "code": 500, "message": error_text("Skill generation", exc)}
         return
     yield {
         "event": "final",
