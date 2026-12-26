@@ -28,6 +28,7 @@ from prompt_toolkit.styles import Style
 from openkb.agent.chat_session import ChatSession
 from openkb.agent.query import (
     MAX_TURNS,
+    STREAM_RETRY_NOTICE,
     build_chat_agent,
     iter_agent_response_events,
 )
@@ -379,56 +380,40 @@ async def _run_turn(
     style: Style,
     *,
     use_color: bool = True,
+    config: dict | None = None,
 ) -> None:
-    """Run one agent turn with streaming output and persist the new history."""
-    from agents import (
-        RawResponsesStreamEvent,
-        RunItemStreamEvent,
-        Runner,
-    )
-    from openai.types.responses import ResponseTextDeltaEvent
+    """Run one agent turn with streaming output and persist the new history.
 
-    new_input = session.history + [{"role": "user", "content": user_input}]
-
-    result = Runner.run_streamed(agent, new_input, max_turns=MAX_TURNS)
-
+    Takes the same way to the model as the web chat, which knows how to deal
+    with Ollama (#558).
+    """
     print()
-    collected: list[str] = []
     last_was_text = False
     need_blank_before_text = False
-
     try:
-        async for event in result.stream_events():
-            if isinstance(event, RawResponsesStreamEvent):
-                if isinstance(event.data, ResponseTextDeltaEvent):
-                    text = event.data.delta
-                    if text:
-                        if need_blank_before_text:
-                            sys.stdout.write("\n")
-                            need_blank_before_text = False
-                        collected.append(text)
-                        last_was_text = True
-                        sys.stdout.write(text)
-                        sys.stdout.flush()
-            elif isinstance(event, RunItemStreamEvent):
-                item = event.item
-                if item.type == "tool_call_item":
-                    if last_was_text:
-                        sys.stdout.write("\n")
-                        sys.stdout.flush()
-                        last_was_text = False
-                    raw_item = item.raw_item
-                    name = getattr(raw_item, "name", "?")
-                    args = getattr(raw_item, "arguments", "") or ""
-                    _fmt(style, ("class:tool", _format_tool_line(name, args) + "\n"))
-                    need_blank_before_text = True
+        async for event in iter_chat_turn_events(agent, session, user_input, config=config):
+            kind, data = event["event"], event["data"]
+            if kind == "delta":
+                if need_blank_before_text:
+                    sys.stdout.write("\n")
+                    need_blank_before_text = False
+                last_was_text = True
+                sys.stdout.write(data["text"])
+                sys.stdout.flush()
+            elif kind in ("tool_call", "reset"):
+                if last_was_text:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    last_was_text = False
+                line = (
+                    _format_tool_line(data["name"], data["arguments"])
+                    if kind == "tool_call"
+                    else STREAM_RETRY_NOTICE
+                )
+                _fmt(style, ("class:tool", line + "\n"))
+                need_blank_before_text = kind == "tool_call"
     finally:
         print()
-
-    answer = "".join(collected).strip()
-    if not answer:
-        answer = (result.final_output or "").strip()
-    session.record_turn(user_input, answer, result.to_input_list())
 
 
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
@@ -1104,7 +1089,7 @@ async def run_chat(
         with kb_ingest_lock(kb_dir / ".openkb"):
             append_log(kb_dir / "wiki", "query", user_input)
         try:
-            await _run_turn(agent, session, user_input, style, use_color=use_color)
+            await _run_turn(agent, session, user_input, style, use_color=use_color, config=config)
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:
