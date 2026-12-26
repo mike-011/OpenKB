@@ -21,6 +21,10 @@ WORD = "zyqorvantex"
 _KILLED_ADD = """
 import os, signal, sys
 
+import openkb.indexer
+
+openkb.indexer._check_model = lambda *args, **kwargs: None
+
 def die(*args, **kwargs):
     os.kill(os.getpid(), signal.SIGKILL)
 
