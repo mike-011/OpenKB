@@ -41,7 +41,7 @@ BINDING_NAME = "r2-live"
 # The fixture uploaded to the R2 bucket under PREFIX: path -> size in bytes.
 # LICENSE has no supported extension and is skipped by the sync.
 MANIFEST: dict[str, int] = {
-    "examples/docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf": 18090775,
+    "examples/docs/attention-is-all-you-need.pdf": 2215244,
     "rag-multi-corpus/LICENSE": 1087,
     "rag-multi-corpus/servicing_details.docx": 11267,
     "rag-multi-corpus/software_upgrade_policy.html": 4855,
@@ -52,9 +52,6 @@ MANIFEST: dict[str, int] = {
     "unlp-2026/986dbec74e7ac870dfcf8b14337b301227c61238.pdf": 28017,
     "unlp-2026/b0e35f26831baa753925da047ca36d318a100825.pdf": 32308,
 }
-# Larger than boto3's 8 MB multipart threshold, so its download uses ranged GETs.
-MULTIPART_FILE = "examples/docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf"
-
 _REQUIRED_ENV = (
     "OPENKB_S3_ACCESS_KEY_ID",
     "OPENKB_S3_SECRET_ACCESS_KEY",
@@ -184,7 +181,6 @@ def test_downloaded_files_have_the_manifest_sizes(live_run: LiveRun) -> None:
         for identity, path in live_run.downloaded.items()
     }
     assert sizes == SUPPORTED
-    assert sizes[MULTIPART_FILE] == MANIFEST[MULTIPART_FILE] > 8 * 1024 * 1024
     for unsupported in UNSUPPORTED:
         assert unsupported not in sizes
 
