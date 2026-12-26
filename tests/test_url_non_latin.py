@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from openkb.url_ingest import fetch_url_to_raw
+from openkb.url_ingest import _ascii_url, fetch_url_to_raw
 
 
 def _response(body: bytes, content_type: str) -> MagicMock:
@@ -67,14 +67,8 @@ def test_link_is_requested_as_ascii(typed, sent, tmp_path):
         "https://User@NoName099.xyz:8080/100%?",
     ],
 )
-def test_ascii_link_is_not_changed(url, tmp_path):
-    response = _response(b"%PDF-1.4 x", "application/pdf")
-    with (
-        patch("urllib.request.Request") as request,
-        patch("urllib.request.urlopen", return_value=response),
-    ):
-        fetch_url_to_raw(url, tmp_path)
-    assert request.call_args.args[0] == url
+def test_ascii_link_is_not_changed(url):
+    assert _ascii_url(url) == url
 
 
 def test_web_page_is_downloaded_once_from_the_ascii_address(tmp_path):
