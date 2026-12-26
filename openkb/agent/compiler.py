@@ -32,6 +32,7 @@ import litellm
 
 from openkb import frontmatter
 from openkb.agent import retry_policy
+from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
@@ -883,7 +884,7 @@ async def _close_async_llm_clients() -> None:
     mask a real compilation error or break ingest.
     """
     try:
-        await litellm.close_litellm_async_clients()
+        await close_clients_of_this_loop()
     except Exception:
         logger.debug("litellm async client cleanup failed", exc_info=True)
 
