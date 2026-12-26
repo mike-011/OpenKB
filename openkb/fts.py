@@ -14,6 +14,9 @@ Design notes:
   into overlapping bigrams ("川普 普政 政府") before indexing and apply the
   same transform to query terms (classic CJK bigram trick, no external
   segmenter dependency).
+- Spelling: the index and the query go through the same ``_normalize``, so one
+  word written in two ways (е/ё, the kinds of apostrophe) is one term. The page
+  text for the snippet is stored as it was written.
 - Query terms are split on punctuation and quoted into FTS5 phrases, so
   AND/OR/NOT stay literal words and pasted punctuation can never break the
   MATCH expression ("gpt-4" matches as the phrase "gpt 4").
@@ -32,6 +35,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 
 # CJK Unified Ideographs (+ ext A, compat). Runs of these get bigram-ised.
@@ -39,6 +43,21 @@ _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff〇]+")
 
 # Punctuation runs split query tokens (FTS5 syntax chars, quotes, parens...).
 _PUNCT_RE = re.compile(r"[^\w一-鿿豈-﫿]+")
+
+# The characters used as an apostrophe inside Ukrainian words. FTS5 takes the
+# letter-like one as a part of the word and cuts the word at the others.
+_APOSTROPHES = "'\u2019\u2018\u02bc`\u00b4"
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+_APOSTROPHE_RE = re.compile(
+    rf"(?<={_CYRILLIC_RE.pattern})[{_APOSTROPHES}](?={_CYRILLIC_RE.pattern})"
+)
+_SOFT_HYPHEN = "\u00ad"
+_STRESS_MARKS = "\u0300\u0301"
+_STRESS_RE = re.compile(rf"(?<={_CYRILLIC_RE.pattern})[{_STRESS_MARKS}]")
+
+# Increase it when the text that goes into the index changes: an index with
+# another number is thrown away and built again on the next search.
+_INDEX_VERSION = 1
 
 _INDEX_DIRS = ("summaries", "concepts", "entities", "sources", "explorations")
 _KIND = {
@@ -67,8 +86,50 @@ def _bigramize(text: str) -> str:
     return _CJK_RE.sub(repl, text)
 
 
+def _clean(text: str) -> str:
+    """Join letters with their marks (PDF text often has them apart), drop soft hyphens."""
+    return unicodedata.normalize("NFC", text).replace(_SOFT_HYPHEN, "")
+
+
+def _normalize(text: str) -> str:
+    """Write a word in one way, for the index and for the query alike."""
+    text = _STRESS_RE.sub("", _clean(text)).replace("ё", "е").replace("Ё", "Е")
+    return _APOSTROPHE_RE.sub("", text)
+
+
+def _without_ending(word: str) -> str:
+    """Cut two letters off a long word, so that other forms of it match."""
+    return word[:-2] if len(word) >= 6 and word.isalpha() else word
+
+
+def _as_written(term: str, raw: str) -> str:
+    """Return how *raw* spells the normalized *term*, for the snippet."""
+    if not _CYRILLIC_RE.search(term):
+        return term
+    for word in (term, _without_ending(term)):
+        letters = ("[её]" if c in "еЕ" else re.escape(c) for c in word)
+        found = re.search(f"[{_APOSTROPHES}{_STRESS_MARKS}]?".join(letters), raw, re.IGNORECASE)
+        if found:
+            return found.group(0)
+    return term
+
+
+def _drop_old_index(con: sqlite3.Connection) -> None:
+    """Drop the tables of an index that another version of the code has built."""
+    if con.execute("PRAGMA user_version").fetchone()[0] == _INDEX_VERSION:
+        return
+    con.execute("BEGIN IMMEDIATE")
+    # Asked again under the lock: another search may have done it by now.
+    if con.execute("PRAGMA user_version").fetchone()[0] != _INDEX_VERSION:
+        con.execute("DROP TABLE IF EXISTS fts")
+        con.execute("DROP TABLE IF EXISTS files")
+        con.execute(f"PRAGMA user_version = {_INDEX_VERSION}")
+    con.commit()
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(str(db_path))
+    _drop_old_index(con)
     con.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("
         "content, raw UNINDEXED, kind UNINDEXED, path UNINDEXED, page UNINDEXED,"
@@ -113,7 +174,9 @@ def _iter_targets(wiki_root: Path):
 
 
 def _row_for(rel: str, kind: str, page, text: str):
-    return (_bigramize(text), text, kind, rel, page)
+    # Spaces around Chinese text: the query is cut there too ("ETA公司").
+    content = _bigramize(_CJK_RE.sub(r" \g<0> ", _normalize(text)))
+    return (content, _clean(text), kind, rel, page)
 
 
 def _sync(con: sqlite3.Connection, wiki_root: Path) -> tuple[int, int]:
@@ -219,7 +282,7 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
     clauses_and: list[str] = []
     clauses_or: list[str] = []
     raw_terms: list[str] = []
-    for tok in query.split():
+    for tok in _normalize(query).split():
         # Split on punctuation (quotes, parens, stars, dots...): pasted
         # punctuation can never break the MATCH expression, and punctuated
         # terms ("gpt-4", "foo.py") survive as adjacency phrases instead of
@@ -254,6 +317,9 @@ def _fts_expr(query: str) -> tuple[str, str, list[str]]:
             # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
             # adjacency phrase, no prefix star.
             expr = '"' + " ".join(parts) + '"'
+            if not n_cjk and len(parts[-1]) >= 4 and parts[-1].isalpha():
+                # Ends in a word ("VPN-сервера"): find its other forms too.
+                expr = '"' + " ".join([*parts[:-1], _without_ending(parts[-1])]) + '"*'
         clauses_and.append(expr)
         clauses_or.append(expr)
     return " AND ".join(clauses_and), " OR ".join(clauses_or), raw_terms
@@ -300,7 +366,7 @@ def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
             "kind": k,
             "path": p,
             "page": pg,
-            "snippet": _snippet(raw or "", terms),
+            "snippet": _snippet(raw or "", [_as_written(t, raw or "") for t in terms]),
             "score": round(score, 3),
         }
         for k, p, pg, raw, score in rows
