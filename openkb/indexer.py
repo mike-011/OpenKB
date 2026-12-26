@@ -448,11 +448,11 @@ def _fetch_cloud_pages(col, doc_id: str) -> list[dict[str, Any]]:
     pages: list[dict[str, Any]] = []
     start = 1
     while start <= _CLOUD_PAGE_MAX:
-        window = _normalize_page_content(
-            col.get_page_content(doc_id, f"{start}-{start + _CLOUD_PAGE_WINDOW - 1}")
-        )
-        pages.extend(window)
-        if len(window) < _CLOUD_PAGE_WINDOW:
+        window = col.get_page_content(doc_id, f"{start}-{start + _CLOUD_PAGE_WINDOW - 1}")
+        pages.extend(_normalize_page_content(window))
+        # Count before blank pages are dropped: one of them made a full window
+        # look like the last one (#557).
+        if not isinstance(window, list) or len(window) < _CLOUD_PAGE_WINDOW:
             break
         start += _CLOUD_PAGE_WINDOW
     return pages

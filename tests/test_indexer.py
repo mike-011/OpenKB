@@ -741,6 +741,23 @@ def test_fetch_cloud_pages_full_window_triggers_next_fetch():
     assert [p["page"] for p in pages] == list(range(1, 1002))  # page 1001 NOT dropped
 
 
+def test_fetch_cloud_pages_blank_page_does_not_end_the_import():
+    """(#557) 2,500 pages, page 7 blank: everything after page 1,000 was lost."""
+    from openkb.indexer import _fetch_cloud_pages
+
+    def fake_get(doc_id, rng):
+        start, end = (int(x) for x in rng.split("-"))
+        return [
+            {"page": p, "content": "" if p == 7 else "x"} for p in range(start, min(end, 2500) + 1)
+        ]
+
+    col = MagicMock()
+    col.get_page_content.side_effect = fake_get
+
+    pages = _fetch_cloud_pages(col, "doc")
+    assert [p["page"] for p in pages] == [p for p in range(1, 2501) if p != 7]
+
+
 def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeypatch):
     """A cloud tree with no integer page indices must NOT request a 100000-page
     range (parse_pages rejects >1000); it windows from page 1 instead.
