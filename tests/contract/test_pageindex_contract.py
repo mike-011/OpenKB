@@ -1,110 +1,150 @@
-"""Contract tests against the real pinned ``pageindex`` (0.3.0.dev3).
+"""Contract tests against the real pinned ``pageindex`` (0.8.13).
 
-The mock-based suite patches ``PageIndexClient`` wholesale (16x), so a call
-kwarg the pinned version does not declare survives every test — QA proved this
-with mutation P1 on ``origin/dev`` = ``a9c87bc`` (#227). These tests build the
-real client offline (a dummy ``OPENAI_API_KEY`` plus ``tmp_path`` storage are
-enough — no network) and pin the call contract ``openkb/indexer.py`` relies on.
+The other tests replace the PageIndex clients by mocks, so a keyword or a
+result key that the pinned version does not have would pass all of them
+(#227). These tests build the real clients offline and pin what
+``openkb/indexer.py`` relies on. No network, no model call.
 """
 
 from __future__ import annotations
 
 import inspect
 from pathlib import Path
-from types import SimpleNamespace
 
-import pageindex
-import pydantic
+import litellm
 import pytest
 from contract_utils import assert_call_kwargs_match
-from pageindex import IndexConfig, PageIndexClient
+from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalClient
+
+from openkb.config import LlmCredentialBundle
+from openkb.indexer import _LOCAL_MODES, _fetch_tree, _local_client
 
 pytestmark = pytest.mark.contract
 
-_MODEL = "gpt-4o-mini"
+_CONFIG = {"model": "gpt-4o-mini", "concurrency": 2}
 
 
 @pytest.fixture(autouse=True)
-def _dummy_llm_key(monkeypatch):
-    """The real local-mode client resolves an LLM key from the environment."""
-    monkeypatch.setenv("OPENAI_API_KEY", "dummy" + chr(45) + "contract" + chr(45) + "key")
+def _no_ambient_key(monkeypatch):
+    """No provider key anywhere: the KB's own settings must be enough (#201)."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("PAGEINDEX_API_KEY", raising=False)
+    monkeypatch.setattr(litellm, "api_key", None)
+    monkeypatch.setattr(litellm, "openai_key", None)
 
 
-def _production_index_config() -> IndexConfig:
-    """The IndexConfig production builds at indexer.py:156-213 (concurrency on)."""
-    from openkb.indexer import _build_index_config
+@pytest.mark.parametrize("mode", _LOCAL_MODES)
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        LlmCredentialBundle("dummy-kb-key", base_url="https://gateway.invalid/v1", timeout=30),
+        LlmCredentialBundle(None, extra_headers={"Authorization": "Bearer dummy"}),
+        LlmCredentialBundle(None),
+        None,
+    ],
+    ids=["kb-api-key", "header-only-gateway", "empty", "none"],
+)
+def test_the_real_local_client_takes_what_the_indexer_passes(tmp_path, mode, bundle):
+    client = _local_client(_CONFIG, bundle, tmp_path, mode)
 
-    bundle = SimpleNamespace(
-        api_key="dummy" + chr(45) + "key",
-        base_url=None,
-        extra_headers=None,
-        timeout=None,
+    assert isinstance(client, PageIndexLocalClient)
+    # Nothing is written before a document is indexed, and never a database.
+    assert not (tmp_path / "pageindex.db").exists()
+
+
+def test_the_classic_mode_refuses_a_summary_concurrency(tmp_path):
+    """Why ``_local_client`` leaves the setting out for mode "standard"."""
+    client = PageIndexLocalClient(
+        model="gpt-4o-mini", storage_path=str(tmp_path), summary_concurrency=2
     )
-    return _build_index_config({"concurrency": 2}, bundle)
+
+    with pytest.raises(PageIndexAPIError, match="flash-only"):
+        client.submit_document(str(tmp_path / "absent.pdf"), mode="standard")
 
 
-@pytest.fixture
-def real_client(tmp_path):
-    client = PageIndexClient(
-        api_key=None,
-        model=_MODEL,
-        storage_path=str(tmp_path),
-        index_config=_production_index_config(),
-    )
-    yield client
-    from openkb.indexer import _close_pageindex_client
+def test_both_modes_are_known_to_the_real_client(tmp_path):
+    client = PageIndexLocalClient(model="gpt-4o-mini", storage_path=str(tmp_path))
 
-    _close_pageindex_client(client)
+    for mode in _LOCAL_MODES:
+        # A known mode gets as far as looking for the file.
+        with pytest.raises(FileNotFoundError):
+            client.submit_document(str(tmp_path / "absent.pdf"), mode=mode)
+    with pytest.raises(PageIndexAPIError, match="unknown local processing mode"):
+        client.submit_document(str(tmp_path / "absent.pdf"), mode="no-such-mode")
 
 
-def test_real_client_accepts_the_production_constructor_kwargs(real_client, tmp_path):
-    """indexer.py:255-260 passes exactly these keywords to PageIndexClient.
+def test_a_missing_document_raises_the_error_the_indexer_catches(tmp_path):
+    client = PageIndexLocalClient(model="gpt-4o-mini", storage_path=str(tmp_path))
 
-    The construction is the contract: a pinned pageindex that stops declaring
-    one of ``api_key``/``model``/``storage_path``/``index_config`` must fail
-    here (the AST audit below guards the source side of the same contract).
+    with pytest.raises(PageIndexAPIError):
+        client.get_document("missing")
+    with pytest.raises(PageIndexAPIError):
+        client.get_tree("missing", node_summary=True)
+    with pytest.raises(PageIndexAPIError):
+        client.get_page_content("missing", "1-3")
+    with pytest.raises(PageIndexAPIError):
+        client.delete_document("missing")
+
+
+def test_a_stored_document_reads_back_in_the_shape_openkb_keeps(tmp_path):
+    """Name, description and the node keys the summary renderer reads.
+
+    The document is put into the real store directly (indexing needs a model);
+    ``_store`` is private, so a change there fails here first, on purpose.
     """
-    assert isinstance(real_client, PageIndexClient)
-    assert (tmp_path / "pageindex.db").exists()
+    client = PageIndexLocalClient(model="gpt-4o-mini", storage_path=str(tmp_path))
+    doc_id = "pi-" + "0" * 32
+    meta = {
+        "id": doc_id,
+        "name": "paper.pdf",
+        "description": "What the paper is about.",
+        "status": "completed",
+        "createdAt": "2026-12-26T00:00:00Z",
+        "pageNum": 2,
+        "folderId": None,
+        "metadata": None,
+    }
+    node = {
+        "title": "Introduction",
+        "node_id": "0000",
+        "start_index": 1,
+        "end_index": 2,
+        "summary": "Overview.",
+        "nodes": [],
+    }
+    pages = [{"page_index": 1, "markdown": "First."}, {"page_index": 2, "markdown": "Second."}]
+    client._api._store.save_document(doc_id, meta, [node], pages)
+
+    tree = _fetch_tree(client, doc_id, "fallback")
+
+    assert tree["doc_name"] == "paper.pdf"
+    assert tree["doc_description"] == "What the paper is about."
+    (read,) = tree["structure"]
+    assert read["title"] == "Introduction"
+    assert (read["start_index"], read["end_index"]) == (1, 2)
+    assert read["summary"] == "Overview."
+    assert "First." in read["text"] and "Second." in read["text"]
+    assert [p["page"] for p in client.get_page_content(doc_id, "1-2")] == [1, 2]
+    client.delete_document(doc_id)
+    with pytest.raises(PageIndexAPIError):
+        client.get_document(doc_id)
 
 
-def test_collection_is_real_and_missing_doc_raises_document_not_found(real_client):
-    col = real_client.collection()
-    assert isinstance(col, pageindex.Collection)
-    # ``include_text=True`` is a real kwarg of the pinned get_document — the
-    # call must reach the lookup and raise the real not-found error (mutation
-    # P1's ``include_text_flag`` raises TypeError before any lookup).
-    with pytest.raises(pageindex.errors.DocumentNotFoundError):
-        col.get_document("missing", include_text=True)
-
-
-def test_get_page_content_accepts_a_page_range_string(real_client):
-    col = real_client.collection()
-    # indexer.py:324,390 pass "1-N"-style range strings (the pinned signature is
-    # get_page_content(doc_id, pages: str)); a missing doc must reach the lookup
-    # instead of dying on the call contract.
-    with pytest.raises(pageindex.errors.DocumentNotFoundError):
-        col.get_page_content("missing", "1-3")
-
-
-def test_index_config_gates_on_real_field_names_and_rejects_unknown_ones():
-    # _build_index_config (indexer.py:185,204) gates behaviour on exactly these
-    # two IndexConfig field names; a pinned rename would silently degrade the
-    # gates, so pin the names. Unknown fields must still raise (production
-    # relies on IndexConfig forbidding them).
-    assert {"max_concurrency", "llm_params"} <= set(IndexConfig.model_fields)
-    with pytest.raises(pydantic.ValidationError):
-        IndexConfig(max_parallel=2)
+def test_the_cloud_client_is_built_from_a_key_without_a_request():
+    assert isinstance(PageIndexCloudClient("dummy-cloud-key"), PageIndexCloudClient)
 
 
 def test_indexer_call_kwargs_match_the_real_pageindex_signatures():
-    """Machine-checkable mirror of mutation P1 (QA probe pageindex_probe)."""
     import openkb.indexer as indexer_mod
 
     targets = {
-        "PageIndexClient": inspect.signature(PageIndexClient.__init__),
-        "get_document": inspect.signature(pageindex.Collection.get_document),
-        "get_page_content": inspect.signature(pageindex.Collection.get_page_content),
-        "add": inspect.signature(pageindex.Collection.add),
+        "PageIndexLocalClient": inspect.signature(PageIndexLocalClient.__init__),
+        "PageIndexCloudClient": inspect.signature(PageIndexCloudClient.__init__),
+        "submit_document": inspect.signature(PageIndexLocalClient.submit_document),
+        "wait_document": inspect.signature(PageIndexCloudClient.wait_document),
+        "get_document": inspect.signature(PageIndexLocalClient.get_document),
+        "get_tree": inspect.signature(PageIndexLocalClient.get_tree),
+        "get_page_content": inspect.signature(PageIndexLocalClient.get_page_content),
+        "delete_document": inspect.signature(PageIndexLocalClient.delete_document),
     }
     assert_call_kwargs_match(Path(indexer_mod.__file__), targets)

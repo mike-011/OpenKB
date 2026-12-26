@@ -5,6 +5,20 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _temporary_global_settings(monkeypatch, tmp_path_factory):
+    """Keep every test away from the developer's global settings (#649)."""
+    home = tmp_path_factory.mktemp("home")
+    folder = home / ".config" / "openkb"
+    # HOME covers child processes; the paths below are fixed at import time.
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", folder)
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_PATH", folder / "global.yaml")
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_LOCK_PATH", folder / "global.lock")
+    monkeypatch.setattr("openkb.connectors.credentials.GLOBAL_CONFIG_DIR", folder)
+
+
+@pytest.fixture(autouse=True)
 def _reset_extra_headers():
     """Keep the process-wide LLM extra-headers / timeout / parallel-tool-calls
     stashes from leaking across tests."""
@@ -14,6 +28,18 @@ def _reset_extra_headers():
     set_extra_headers({})
     set_timeout(None)
     set_parallel_tool_calls(None, False)
+
+
+@pytest.fixture(autouse=True)
+def _model_answers(request, monkeypatch):
+    """Tests replace PageIndex and its model; skip the question asked before."""
+    if "real_model_check" not in request.fixturenames:
+        monkeypatch.setattr("openkb.indexer._check_model", lambda *args: None)
+
+
+@pytest.fixture
+def real_model_check():
+    """Ask for this fixture to test the check itself."""
 
 
 @pytest.fixture
