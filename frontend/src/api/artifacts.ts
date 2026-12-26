@@ -66,3 +66,14 @@ export function getOutputBlobUrl(kb: string, path: string): Promise<string> {
     `/api/v1/output?kb=${encodeURIComponent(kb)}&path=${encodeURIComponent(path)}`,
   )
 }
+
+/**
+ * Fetch a picture of a document with the bearer token attached CLIENT-SIDE and
+ * return a `blob:` URL for `<img src>`. `path` is relative to `wiki/`. Caller
+ * MUST `URL.revokeObjectURL`.
+ */
+export function getPictureBlobUrl(kb: string, path: string): Promise<string> {
+  return fetchAsBlobUrl(
+    `/api/v1/document/image?kb=${encodeURIComponent(kb)}&path=${encodeURIComponent(path)}`,
+  )
+}

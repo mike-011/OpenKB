@@ -276,6 +276,17 @@ def test_resolve_identifier_exact_name_wins(tmp_path):
     assert [h for h, _ in matches] == ["h1"]
 
 
+def test_resolve_identifier_by_hash_tells_same_names_apart(tmp_path):
+    reg = _make_registry(
+        tmp_path,
+        {
+            "h1": {"name": "same.md", "doc_name": "same"},
+            "h2": {"name": "same.md", "doc_name": "same-h2"},
+        },
+    )
+    assert [h for h, _ in _resolve_doc_identifier(reg, "h2")] == ["h2"]
+
+
 def test_resolve_identifier_exact_doc_name(tmp_path):
     reg = _make_registry(
         tmp_path,

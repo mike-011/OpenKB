@@ -35,7 +35,7 @@ export default function Settings() {
   // this to build a minimal merge-patch on save.
   const [config, setConfig] = useState<GlobalConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   // Editable form state.
   const [model, setModel] = useState('')
@@ -79,8 +79,6 @@ export default function Settings() {
   // Fetch the global defaults once on mount.
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
-    setLoadError(null)
     getGlobalConfig()
       .then((c) => !cancelled && applyConfig(c))
       .catch((e) => !cancelled && setLoadError(errMsg(e)))

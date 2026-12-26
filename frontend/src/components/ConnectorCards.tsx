@@ -79,24 +79,30 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
   const [values, setValues] = useState<Record<string, string>>({})
   const [notProcessed, setNotProcessed] = useState<NotProcessed[]>([])
 
-  const reload = useCallback(async () => {
-    if (!kb) return
+  const load = useCallback(async () => {
+    if (!kb) return []
     const body = await apiFetch<{ connectors: BindingView[] }>(
       `/api/v1/connectors?kb=${encodeURIComponent(kb)}`,
     )
-    setBindings(body.connectors.filter((item) => item.provider === connector.id))
+    return body.connectors.filter((item) => item.provider === connector.id)
   }, [kb, connector.id])
+
+  const reload = useCallback(async () => {
+    if (kb) setBindings(await load())
+  }, [kb, load])
 
   useEffect(() => {
     if (!kb) return
     let cancelled = false
-    reload().catch((exc: unknown) => {
-      if (!cancelled) setError(exc instanceof Error ? exc.message : String(exc))
-    })
+    load()
+      .then(setBindings)
+      .catch((exc: unknown) => {
+        if (!cancelled) setError(exc instanceof Error ? exc.message : String(exc))
+      })
     return () => {
       cancelled = true
     }
-  }, [kb, reload])
+  }, [kb, load])
 
   const save = async () => {
     if (!kb) return
@@ -287,7 +293,7 @@ export default function ConnectorCards({ kb }: { kb?: string }) {
   )
 }
 
-export const CONNECTORS: Connector[] = [
+const CONNECTORS: Connector[] = [
   { id: "gdrive", label: "Google Drive", icon: Cloud, voteUrl: voteSearch("gdrive") },
   { id: "s3", label: "Amazon S3", icon: HardDrive, voteUrl: voteSearch("s3") },
   { id: "onedrive", label: "OneDrive", icon: Cloud, voteUrl: voteSearch("onedrive") },

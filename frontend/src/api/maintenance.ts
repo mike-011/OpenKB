@@ -131,7 +131,7 @@ export async function streamUpload(
       const dataLine = lines.find((l) => l.startsWith("data: "))
       if (!eventLine || !dataLine) continue
       const event = eventLine.slice("event: ".length)
-      let data: any
+      let data: Record<string, unknown>
       try {
         data = JSON.parse(dataLine.slice("data: ".length))
       } catch {
@@ -142,13 +142,13 @@ export async function streamUpload(
       switch (event) {
         case "file_start":
           fileCursor += 1
-          onEvent({ type: "file_start", index: fileCursor, original_name: data.original_name })
+          onEvent({ type: "file_start", index: fileCursor, original_name: data.original_name as string })
           break
         case "file_done":
-          onEvent({ type: "file_done", index: fileCursor, file: data as AddFileItem })
+          onEvent({ type: "file_done", index: fileCursor, file: data as unknown as AddFileItem })
           break
         case "final":
-          onEvent({ type: "final", result: data as AddResult })
+          onEvent({ type: "final", result: data as unknown as AddResult })
           break
         case "error":
           onEvent({ type: "error", message: String(data.message ?? "") })
@@ -174,15 +174,12 @@ export interface RemoveResult {
 /**
  * Remove one document from a KB via `POST /api/v1/remove`.
  *
- * `identifier` is resolved by the backend (`_resolve_doc_identifier`) against
- * the original filename first (`metadata['name']`), then the slug
- * (`doc_name`), then a case-insensitive substring — so passing a document's
- * exact original `name` gives a deterministic single hit. A 404 means no
- * match; a 409 means the identifier matched multiple documents. Both surface
- * as an `ApiError` from `apiFetch`.
+ * `hash` is the one from `/list`. A name would not do: the backend falls back to
+ * a match by a part of the name, and two documents can have the same name. A 404
+ * (`ApiError`) means the document is already gone.
  */
-export function removeDocument(kb: string, identifier: string): Promise<RemoveResult> {
-  return apiFetch<RemoveResult>("/api/v1/remove", { body: { kb, identifier } })
+export function removeDocument(kb: string, hash: string): Promise<RemoveResult> {
+  return apiFetch<RemoveResult>("/api/v1/remove", { body: { kb, identifier: hash } })
 }
 
 export function watchStart(kb: string, debounce?: number): Promise<WatchStatus> {
@@ -200,11 +197,9 @@ export function watchStatus(kb: string): Promise<WatchStatus> {
  * `start` / `doc` / `final` / `error` / `done` (see `_stream_recompile`).
  * With no `docName` it recompiles every indexed doc (`all_docs: true`).
  *
- * Pass an optional `signal` to make the stream cancellable — the caller aborts
- * it to stop the SSE (e.g. when the settings sheet closes) without leaving the
- * recompile running headless. Backward-compatible: omit it and nothing changes.
+ * The server stops the recompile when the request is cancelled.
  */
-export function runRecompile(kb: string, docName?: string, signal?: AbortSignal) {
+export function runRecompile(kb: string, docName?: string) {
   return apiStream(
     "/api/v1/recompile",
     {
@@ -213,7 +208,6 @@ export function runRecompile(kb: string, docName?: string, signal?: AbortSignal)
       all_docs: !docName,
       stream: true,
     },
-    signal,
   )
 }
 
