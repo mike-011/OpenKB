@@ -2682,6 +2682,31 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     return True
 
 
+def _cloud_documents_to_delete(kb_dir: Path) -> set[str]:
+    """The cloud documents ``delete-kb`` deletes when the command ends.
+
+    They go only if the knowledge base is gone then: not when the user said no
+    and not when its deletion failed. The key is read now, because the ``.env``
+    of the knowledge base goes with it.
+    """
+    from openkb.indexer import cloud_api_key, release_cloud_documents, uploaded_documents
+
+    try:
+        uploaded = uploaded_documents(kb_dir)
+    except Exception as exc:  # a broken knowledge base can still be deleted
+        click.echo(f"[WARN] Could not read which documents are in PageIndex Cloud: {exc}")
+        return set()
+    if uploaded:
+        api_key = cloud_api_key(kb_dir)
+
+        def delete_them() -> None:
+            if not (kb_dir / ".openkb").exists():
+                release_cloud_documents(kb_dir, uploaded, api_key=api_key)
+
+        click.get_current_context().call_on_close(delete_them)
+    return uploaded
+
+
 @cli.command(name="delete-kb")
 @click.argument("name")
 @click.option(
