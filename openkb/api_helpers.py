@@ -39,6 +39,8 @@ from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
     raw_candidates,
+    releases_uploads,
+    releases_uploads_after_stream,
     replace_document,
     reserve_replacement,
     settle_upload,
@@ -59,7 +61,6 @@ from openkb.config import (
     resolve_kb_alias,
 )
 from openkb.log import append_log
-from openkb.removed_text import release_upload_folder
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -331,12 +332,7 @@ async def _write_add_uploads(
     return reserved
 
 
-def _release_uploads(saved_uploads: list[tuple[Path, str]]) -> None:
-    """The request is over: what it did not add is not in use any more (#794)."""
-    for saved_path, _ in saved_uploads:
-        release_upload_folder(saved_path.parent)
-
-
+@releases_uploads
 async def _run_add_uploads(
     kb: str,
     kb_dir: Path,
@@ -345,15 +341,13 @@ async def _run_add_uploads(
     bundle=None,
 ) -> AddResponse:
     results = []
-    try:
-        for saved_path, original_name in saved_uploads:
-            results.append(await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle))
-    finally:
-        _release_uploads(saved_uploads)
+    for saved_path, original_name in saved_uploads:
+        results.append(await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle))
     return _summarize_add_results(kb, results)
 
 
 @detached_stream
+@releases_uploads_after_stream
 async def _stream_add_uploads(
     kb: str,
     kb_dir: Path,
@@ -385,8 +379,6 @@ async def _stream_add_uploads(
         yield _sse("error", {"message": exc.detail})
     except Exception as exc:
         yield _sse("error", {"message": error_text("Add", exc)})
-    finally:
-        _release_uploads(saved_uploads)
     yield _sse("done", {})
 
 
