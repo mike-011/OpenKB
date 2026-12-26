@@ -73,7 +73,13 @@ openkb-api = "openkb.api:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["contract: exercises the real pinned dependencies, offline"]
+markers = [
+    "contract: exercises the real pinned dependencies, offline",
+    "live: talks to a real external service; deselected by default, run with -m live",
+]
+# Live tests need real credentials and network access, so the default run
+# (CI included) leaves them out; the live workflow selects them with -m live.
+addopts = "-m 'not live'"
 
 [project.optional-dependencies]
 dev = [

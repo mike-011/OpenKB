@@ -15,6 +15,7 @@ from pathlib import Path
 
 from openkb.add_failure import (
     REASONS,
+    error_text,
     forget_failure,
     reason_details,
     skip_code,
@@ -22,7 +23,7 @@ from openkb.add_failure import (
 )
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
-from openkb.connectors.model import S3Binding
+from openkb.connectors.model import S3Binding, colliding_binding, collision_message
 from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import (
     KbBusyError,
@@ -120,6 +121,18 @@ def _remove_file(kb_dir: Path, doc_id: str) -> str:
     if result.get("status") == "removed":
         return "removed"
     raise ProviderError(str(result.get("message") or f"remove failed ({result.get('status')})"))
+
+
+def _safe_error(action: str, exc: BaseException) -> str:
+    """The text of a sync error for the report, the state file and the REST API.
+
+    Provider errors carry fixed texts of their own. Any other exception may
+    hold a server path or a raw library message (#703), so it is logged in
+    full and the report gets a fixed reason.
+    """
+    if isinstance(exc, (ProviderError, TransientError)):
+        return str(exc)
+    return error_text(action, exc)
 
 
 def _retry(action: Callable[[], object]) -> object:
@@ -285,7 +298,7 @@ def _sync_one(
             continue
         except Exception as exc:
             failed += 1
-            error = str(exc)
+            error = _safe_error(f"Sync of {obj.name}", exc)
             continue
         if status == "skipped":
             skipped += 1
@@ -321,7 +334,7 @@ def _sync_one(
             outcome = remove(kb_dir, doc_id)
         except Exception as exc:
             failed += 1
-            error = str(exc)
+            error = _safe_error(f"Removal of {identity}", exc)
             versions[identity] = previous[identity]
             continue
         if outcome == "removed":
@@ -375,7 +388,7 @@ def _sync_binding(
             name=binding.name,
             provider=binding.provider,
             ok=False,
-            error=str(exc),
+            error=_safe_error(f"Sync of {binding.name}", exc),
         )
 
 
@@ -412,6 +425,7 @@ def _sync_s3_group(
     add: AddFn | None,
     remove: RemoveFn | None,
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None,
+    saved: Sequence[Binding],
 ) -> list[BindingReport]:
     creds = s3_credentials(kb_dir)
     if creds is None:
@@ -426,6 +440,15 @@ def _sync_s3_group(
     remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
+        # Saved by an older version or by hand; ``upsert_binding`` refuses it now.
+        other = colliding_binding(binding, saved)
+        if other is not None:
+            message = (
+                collision_message(binding, other) + " Nothing was removed and nothing was synced. "
+                "Remove one of the two with `openkb source remove`."
+            )
+            reports.extend(_fail_group(kb_dir, [binding], message))
+            continue
 
         def make_backend(binding: S3Binding = binding) -> ObjectBackend:
             if backend_for is not None:
@@ -463,7 +486,7 @@ def _sync_sign_in_group(
     try:
         token = renew()
     except Exception as exc:
-        return _fail_group(kb_dir, bindings, str(exc))
+        return _fail_group(kb_dir, bindings, _safe_error("Sign-in", exc))
     reports: list[BindingReport] = []
     for binding in bindings:
 
@@ -518,7 +541,7 @@ def sync_bindings(
     if non_interactive:
         sign_in = None
         announce = None
-    bindings = load_bindings(kb_dir)
+    saved = bindings = load_bindings(kb_dir)
     if name is not None:
         bindings = [item for item in bindings if item.name == name]
         if not bindings:
@@ -543,6 +566,7 @@ def sync_bindings(
                     add=add,
                     remove=remove,
                     backend_for=backend_for,
+                    saved=saved,
                 )
             )
         elif provider in _SIGN_IN_BACKENDS:
