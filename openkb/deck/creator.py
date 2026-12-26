@@ -28,7 +28,7 @@ from openkb.agent.skill_runner import (
     run_skill,
 )
 from openkb.config import LlmCredentialBundle
-from openkb.deck import deck_dir
+from openkb.deck import deck_dir, decks_root
 from openkb.deck.external_refs import with_network_policy
 from openkb.locks import atomic_write_text
 
@@ -50,6 +50,7 @@ async def run_deck_create(
     model: str,
     critique: bool,
     skill_name: str = DEFAULT_DECK_SKILL,
+    deck_root: Path | None = None,
     bundle: LlmCredentialBundle | None = None,
 ) -> SkillRunResult:
     """Compile a single deck from the KB's wiki via the chosen skill.
@@ -59,6 +60,8 @@ async def run_deck_create(
             ``openkb-deck-neon``. Pass ``"deck-guizang-editorial"``
             etc. to route to a third-party skill installed under
             ``~/.openkb/skills/``.
+        deck_root: The folder to write to, inside ``output/decks/``;
+            ``output/decks/<deck_name>`` by default.
 
     Returns the :class:`SkillRunResult` from the producer skill (carries
     ``output_path`` and ``validation`` populated by ``run_skill`` per
@@ -74,7 +77,7 @@ async def run_deck_create(
     # Ensure the conventional deck dir exists. Skills that use
     # output_path_template = "output/decks/{slug}/index.html" need this;
     # skills that pick their own location won't be hindered.
-    deck_root = deck_dir(kb_dir, deck_name)
+    deck_root = deck_root or deck_dir(kb_dir, deck_name)
     deck_root.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -83,7 +86,7 @@ async def run_deck_create(
             intent=intent,
             kb_dir=kb_dir,
             model=model,
-            slug=deck_name,
+            slug=deck_root.relative_to(decks_root(kb_dir)).as_posix(),
             max_turns=MAX_TURNS_WITH_CRITIQUE if critique else MAX_TURNS,
             bundle=bundle,
         )
