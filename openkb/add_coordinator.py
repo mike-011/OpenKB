@@ -8,7 +8,7 @@ from pathlib import Path
 
 import click
 
-from openkb.add_failure import note_failure
+from openkb.add_failure import note_failure, note_kept
 from openkb.locks import kb_ingest_lock_held
 from openkb.mutation import MutationSnapshot, snapshot_paths
 
@@ -70,6 +70,9 @@ def _rollback_snapshot(plan: AddMutationPlan, snapshot) -> Path | None:
         _cleanup_staging_dirs(plan.staging_dirs)
         return None
     rollback_error = snapshot.rollback_best_effort()
+    if kept := snapshot.kept_note():
+        note_kept(kept)
+        click.echo(f"  [NOTE] {kept}")
     if rollback_error is None:
         snapshot.discard_best_effort()
     else:

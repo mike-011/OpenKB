@@ -144,9 +144,14 @@ def _new_raw_name(
 
 
 def publish_raw_copy(
-    staged: Path, doc_name: str, src: Path, identity: str | None, kb_dir: Path
+    staged: Path,
+    file_hash: str,
+    doc_name: str,
+    src: Path,
+    identity: str | None,
+    kb_dir: Path,
 ) -> tuple[Path, bool]:
-    """Move the staged copy of ``src`` into raw/ without replacing any file (#712).
+    """Move ``staged``, the copy of ``src``, into raw/ without replacing any file (#712).
 
     The name was chosen before the conversion. If a file has appeared there
     since, the copy gets the next free name; a file with the same content is
@@ -159,7 +164,7 @@ def publish_raw_copy(
             publish_new_file(staged, target)
             return target, True
         except FileExistsError:
-            file_hash = HashRegistry.hash_file(staged)
+            pass
         if (
             target.is_file()
             and not target.is_symlink()

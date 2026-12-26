@@ -209,6 +209,23 @@ def test_link_that_appears_is_not_followed(kb_dir, monkeypatch, tmp_path_factory
     assert entry["raw_path"] != "raw/my-paper.md"
 
 
+def test_edit_of_the_own_copy_during_an_update_is_overwritten(kb_dir, drop):
+    """PRESENT BEHAVIOUR, NOT A REQUIREMENT: the owner has not decided yet.
+
+    The user edits the copy that belongs to the document while a new version of
+    the first file is converted. The edit is lost without a word. Change this
+    test when the decision is made, see pull request #740.
+    """
+    source = _source(kb_dir, "my paper.md", "first")
+    assert add_single_file(source, kb_dir) == "added"
+    source.write_text("second version", encoding="utf-8")
+    drop(kb_dir / "raw" / "my-paper.md", "EDIT OF THE USER")
+
+    assert add_single_file(source, kb_dir) == "added"
+
+    assert _raw_files(kb_dir) == {"my paper.md": "second version", "my-paper.md": "second version"}
+
+
 def test_publish_new_file(tmp_path, hard_links):
     staged, dest = tmp_path / "staged.md", tmp_path / "raw" / "paper.md"
     staged.write_text("first", encoding="utf-8")
