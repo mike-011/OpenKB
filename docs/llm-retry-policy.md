@@ -70,14 +70,29 @@ MAX_LLM_ATTEMPTS = 3` bounds one LLM call. The full pipeline budget:
 | Unit | Max provider calls | Why |
 | --- | --- | --- |
 | one LLM call (`_llm_call` / `_llm_call_async`) | 3 | `MAX_LLM_ATTEMPTS` (1 + 2 retries); a permanent error costs exactly 1 |
-| summary call | 3 | one LLM call |
-| concepts plan | 6 | 3 + 3 for one summary-as-source shrink (see below) |
+| summary call, long-document overview | 6 | 3 + 3 for one fresh try after a cut-off answer (see below) |
+| concepts plan | 12 | (3 + 3 for one fresh try after a cut-off answer) × 2 for one summary-as-source shrink (see below) |
 | summary rewrite | 6 | 3 + 3 for one summary-as-source shrink |
 | one concept/entity page | 6 | 3 for the generation + 3 for the regeneration sweep; 1 when the provider rejects the request (401/403/404/400) |
-| one short-doc compile with *k* planned pages | 30 + 12·*k* | (3 + 6 + 6 + 6·*k*) × 2 — the wholesale compile retry doubles the worst case |
+| one short-doc compile with *k* planned pages | 48 + 12·*k* | (6 + 12 + 6 + 6·*k*) × 2 — the wholesale compile retry doubles the worst case |
 
 The long-doc path follows the same per-call and per-page rows, multiplied by
 its section count instead of *k*.
+
+**Cut-off answers (#609).** An answer that stops at the length limit
+(`finish_reason == "length"`) is never used as if it were whole:
+
+- summary, long-document overview and concepts plan get one fresh try
+  (`_llm_call_whole`). If the second answer is cut off too, the summary or
+  overview call raises `TruncatedResponseError` and the document is not added;
+  a cut-off plan generates no pages and the document is registered as partial.
+- a cut-off summary rewrite is dropped and the first version of the summary
+  is kept;
+- a cut-off concept or entity page is not written; the regeneration sweep
+  tries it once more (#148).
+
+The usual cause is a small output limit of the model (`max_tokens`, or
+`num_predict` for Ollama).
 
 The tiers multiply — 3 per call × 2 for the sweep × 2 for the wholesale
 retry — and the budget is that product of fixed tiers: there is no counter
