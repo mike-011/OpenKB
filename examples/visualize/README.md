@@ -36,8 +36,8 @@ openkb visualize --no-open
   `wiki/entities/`. Each carries its label, type, description, sources, and
   in/out degree (used to size it).
 - **Edges** — directed `[[wikilink]]` references between pages. A short link such as
-  `[[attention]]` counts when one page has this name. Self-loops are dropped and
-  duplicates collapsed.
+  `[[attention]]` counts when one page has this name; the name of a document means its
+  summary. Self-loops are dropped and duplicates collapsed.
 - **Types** — taken from a page's frontmatter or its directory, and used to color
   nodes and drive the legend filter.
 

@@ -27,6 +27,9 @@ _WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
 # Files to exclude from lint scanning (schema, logs, etc.)
 _EXCLUDED_FILES = {"AGENTS.md", "SCHEMA.md", "log.md"}
 
+# Folders with generated files, not wiki pages: document text and lint reports.
+_GENERATED_DIRS = ("sources/", "reports/")
+
 
 def _normalize_target(target: str) -> str:
     """Normalize a wikilink target for fuzzy comparison.
@@ -196,6 +199,8 @@ class WikiLinks:
 
     A full path (``concepts/attention``) names its page. A short link
     (``attention``) names a page when exactly one page has this file name.
+    Files in ``sources/`` and ``reports/`` count only when no wiki page has the
+    name: the text and the summary of a document share it, and the summary is meant.
     Upper and lower case, ``_`` and ``-``, and the Unicode form do not matter.
 
     ``planned`` are pages that are not on disk yet but count as existing.
@@ -212,6 +217,9 @@ class WikiLinks:
             if f"{page}.md" not in _EXCLUDED_FILES:
                 name = _normalize_target(page.rsplit("/", 1)[-1])
                 self._names.setdefault(name, []).append(page)
+        for name, found in self._names.items():
+            wiki_pages = [page for page in found if not page.startswith(_GENERATED_DIRS)]
+            self._names[name] = wiki_pages or found
         # Normalized link -> the one page it is written out as.
         self._canonical = {name: found[0] for name, found in self._names.items() if len(found) == 1}
         self._canonical.update(
