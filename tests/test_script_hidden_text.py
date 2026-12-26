@@ -157,3 +157,22 @@ def test_a_python_file_cannot_hold_the_reader(code):
     started = time.monotonic()
     scan(code, ".py")
     assert time.monotonic() - started < 20
+
+
+@pytest.mark.parametrize(
+    ("suffix", "code"),
+    [
+        (".ps1", "function f {\n" * 40_000),  # no function ends
+        (".sh", "f() {\n" * 40_000),
+        (".py", "def f(\n" * 40_000),
+        (".bat", ":f\n" * 40_000),
+        (".ps1", "function f {}\n" * 30_000 + "x\n# c\n" * 30_000),  # comments after them
+        (".sh", "::()\n" * 30_000),  # names that look like comments
+        (".sh", "# a line of one long comment block\n" * 200_000),
+    ],
+    ids=["ps1", "sh", "py", "bat", "owners", "walk-up", "comment-block"],
+)
+def test_very_many_functions_and_comments_are_read_in_one_pass(suffix, code):
+    started = time.monotonic()
+    scan(code, suffix)
+    assert time.monotonic() - started < 20

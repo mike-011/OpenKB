@@ -10,7 +10,8 @@ import codecs
 import io
 import re
 import tokenize
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
+from heapq import heappop, heappush
 from pathlib import Path
 from typing import NamedTuple
 
@@ -252,7 +253,7 @@ def _line_comments(code: str, suffix: str, blocks: list[re.Match[str]]) -> list[
     pattern = _BATCH_COMMENT if suffix in (".bat", ".cmd") else _SHELL_COMMENT
     comments = [(first, text) for first, _, text in _help_blocks(code, blocks) if text]
     code = _blank(code, [block.span() for block in blocks if block[0].endswith("#>")])
-    line_blocks: list[tuple[int, str]] = []
+    line_blocks: list[tuple[int, list[str]]] = []
     open_block = False
     for number, line in enumerate(code.split("\n"), start=1):
         match = pattern.fullmatch(line)
@@ -260,11 +261,11 @@ def _line_comments(code: str, suffix: str, blocks: list[re.Match[str]]) -> list[
         if not any(c.isalnum() for c in text):
             open_block = False  # code, an empty comment or a ruler
         elif open_block:
-            line_blocks[-1] = (line_blocks[-1][0], f"{line_blocks[-1][1]} {text}")
+            line_blocks[-1][1].append(text)
         else:
-            line_blocks.append((number, text))
+            line_blocks.append((number, [text]))
             open_block = True
-    return sorted(comments + line_blocks)
+    return sorted(comments + [(number, " ".join(texts)) for number, texts in line_blocks])
 
 
 def _scan_python(code: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, str]]]:
@@ -324,58 +325,72 @@ def scan(code: str, suffix: str) -> tuple[list[Definition], list[Comment]]:
         except (tokenize.TokenError, SyntaxError, ValueError):
             pass  # not valid Python 3: comments and definitions are found by line
     if found is None:
-        found = [
-            (
-                bare.count("\n", 0, match.end()) + 1,
-                len(match[0]) - len(match[0].lstrip()),
-                next(name for name in match.groups() if name),
-            )
-            for match in _DEFINITION[suffix].finditer(bare)
-        ]
+        found = []
+        number, counted = 1, 0
+        for match in _DEFINITION[suffix].finditer(bare):
+            number += bare.count("\n", counted, match.end())
+            counted = match.end()
+            indent = len(match[0]) - len(match[0].lstrip())
+            found.append((number, indent, next(name for name in match.groups() if name)))
 
     lines = code.split("\n")
     bare_lines = bare.split("\n")
     help_above = {last: first for first, last, _ in _help_blocks(code, blocks) if last}
-    definitions = []
-    for number, (line, indent, name) in enumerate(found):
+    if suffix in (".bat", ".cmd"):  # a label reaches to the next one
+        ends = [line - 1 for line, _, _ in found[1:]] + [len(lines)] * bool(found)
+    else:
+        ends = _last_lines(bare_lines, found, suffix)
+    definitions: list[Definition] = []
+    for (line, _, name), end in zip(found, ends, strict=True):
+        previous = definitions[-1] if definitions else None
         start = line
         while start > 1:
+            # Where the walk up from the definition before has already been.
+            if previous and start == previous.line:
+                start = previous.start
+                break
             if start - 1 in help_above:
                 start = help_above[start - 1]
             elif re.match(r"\s*(#|@|rem\b|::)", lines[start - 2], re.IGNORECASE):
                 start -= 1
             else:
                 break
-        if suffix in (".bat", ".cmd"):  # a label reaches to the next one
-            end = found[number + 1][0] - 1 if number + 1 < len(found) else len(lines)
-        else:
-            end = _last_line(bare_lines, line, indent, suffix)
         definitions.append(Definition(start, line, end, name))
 
-    starts = [d.start for d in definitions]
     owned = []
+    enclosing: list[Definition] = []  # started above the comment, the innermost last
+    started = 0
     for line, text in comments:
-        index = bisect_right(starts, line) - 1
-        while index >= 0 and definitions[index].end < line:
-            index -= 1
-        owned.append(Comment(line, text, definitions[index].name if index >= 0 else ""))
+        while started < len(definitions) and definitions[started].start <= line:
+            enclosing.append(definitions[started])
+            started += 1
+        while enclosing and enclosing[-1].end < line:  # comments only go down
+            enclosing.pop()
+        owned.append(Comment(line, text, enclosing[-1].name if enclosing else ""))
     return definitions, owned
 
 
-def _last_line(lines: list[str], line: int, indent: int, suffix: str) -> int:
-    """Return where the function that starts at *line* ends, judged by indentation."""
-    if suffix != ".py" and lines[line - 1].rstrip().endswith("}"):
-        return line
-    for number in range(line + 1, len(lines) + 1):
-        text = lines[number - 1].lstrip()
-        if not text or len(lines[number - 1]) - len(text) > indent:
-            continue
-        if suffix != ".py":
-            if text.startswith("}"):
-                return number
-        elif not text.startswith((")", "]", "#")):
-            return number - 1
-    return len(lines)
+def _last_lines(lines: list[str], found: list[tuple[int, int, str]], suffix: str) -> list[int]:
+    """Return where each function of *found* ends, judged by indentation, in one pass."""
+    ends = [len(lines)] * len(found)
+    unfinished: list[tuple[int, int]] = []  # (-indentation, index): the deepest first
+    index = 0
+    for number, line in enumerate(lines, start=1):
+        text = line.lstrip()
+        if suffix == ".py":
+            closes = bool(text) and not text.startswith((")", "]", "#"))
+        else:
+            closes = text.startswith("}")
+        if closes:
+            while unfinished and -unfinished[0][0] >= len(line) - len(text):
+                ends[heappop(unfinished)[1]] = number - 1 if suffix == ".py" else number
+        while index < len(found) and found[index][0] == number:
+            if suffix != ".py" and line.rstrip().endswith("}"):
+                ends[index] = number
+            else:
+                heappush(unfinished, (-found[index][1], index))
+            index += 1
+    return ends
 
 
 def fenced(code: str, suffix: str) -> str:
