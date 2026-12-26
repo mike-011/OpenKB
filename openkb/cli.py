@@ -2682,7 +2682,7 @@ def delete_kb_cmd(name, yes):
     the global config. Your other files in the folder stay. There is no undo.
     """
     from openkb.config import _is_kb_dir, registered_kbs, resolve_kb_alias
-    from openkb.kb_admin import cloud_uploads, delete_kb_and_uploads
+    from openkb.kb_admin import cloud_uploads, delete_kb
 
     try:
         kb_dir = resolve_kb_alias(name)
@@ -2709,7 +2709,7 @@ def delete_kb_cmd(name, yes):
         if typed.strip() != name:
             click.echo("Name did not match — aborted.")
             return
-    left, _ = delete_kb_and_uploads(kb_dir)  # a failed cloud delete is printed
+    left = delete_kb(kb_dir)
     click.echo(f"Deleted knowledge base '{name}'.")
     if left:
         click.echo(f"These files stay in {kb_dir}: {', '.join(left)}")
