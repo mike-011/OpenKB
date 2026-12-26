@@ -63,16 +63,6 @@ _REFERENCE_USE_RE = re.compile(
     _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
-# The picture types that are saved, and the file suffix of each. The type comes
-# from the document, so it is never used as a suffix by itself.
-_TYPE_SUFFIXES = {
-    **{name: name for name in ("png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tiff")},
-    **{name: name for name in ("emf", "wmf")},
-    "svg+xml": "svg",
-    "x-emf": "emf",
-    "x-wmf": "wmf",
-}
-
 # Matches: ![alt](path), ![alt](<path>), both with an optional title. A bare path
 # may hold spaces and one pair of nested parentheses. A run of spaces is taken
 # whole, so that a broken link cannot make the search slow. Embedded pictures are
@@ -85,10 +75,24 @@ _RELATIVE_RE = re.compile(
     r"\s*\)"
 )
 
-# Only files with these suffixes are copied.
-_PICTURE_SUFFIXES = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".ico"}
-)
+# The kinds of pictures. Only linked files with these suffixes are copied, and
+# only embedded pictures of these types are saved.
+_PICTURE_KINDS = "png apng jpg jpeg jfif gif svg webp bmp tif tiff avif heic heif jp2 ico emf wmf"
+_PICTURE_SUFFIXES = frozenset("." + kind for kind in _PICTURE_KINDS.split())
+# The file suffix for the type of an embedded picture. The type comes from the
+# document, so it is never used as a suffix by itself.
+_TYPE_SUFFIXES = {
+    **{suffix[1:]: suffix[1:] for suffix in _PICTURE_SUFFIXES},
+    "svg+xml": "svg",
+    "pjpeg": "jpg",
+    "x-png": "png",
+    "x-ms-bmp": "bmp",
+    "x-tiff": "tiff",
+    "x-icon": "ico",
+    "vnd.microsoft.icon": "ico",
+    "x-emf": "emf",
+    "x-wmf": "wmf",
+}
 
 
 # Minimum pixel dimension — skip icons, bullets, and tiny artifacts

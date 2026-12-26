@@ -53,3 +53,20 @@ def test_picture_link_copies_only_picture_files(tmp_path, name):
     result = copy_relative_images(f"![x]({name}) ![p](pic.PNG)", tmp_path, "doc", out)
     assert result == f"![x]({name}) ![p](images/doc/pic.PNG)"
     assert [p.name for p in out.iterdir()] == ["pic.PNG"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "suffix"),
+    [("x-icon", "ico"), ("vnd.microsoft.icon", "ico"), ("x-ms-bmp", "bmp"), ("heic", "heic")],
+)
+def test_embedded_picture_kind_is_kept(tmp_path, kind, suffix):
+    markdown = f"![a](data:image/{kind};base64,{B64})"
+    result = extract_base64_images(markdown, "doc", tmp_path / "images")
+    assert result == f"![a](images/doc/img_001.{suffix})"
+
+
+@pytest.mark.parametrize("name", ["a.emf", "a.WMF", "a.ico", "a.jfif", "a.heic"])
+def test_linked_picture_kind_is_copied(tmp_path, name):
+    (tmp_path / name).write_bytes(PNG)
+    result = copy_relative_images(f"![a]({name})", tmp_path, "doc", tmp_path / "out")
+    assert result == f"![a](images/doc/{name})"
