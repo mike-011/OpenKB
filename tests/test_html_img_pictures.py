@@ -62,10 +62,13 @@ def test_alt_and_title_are_kept(tmp_path):
 
 def test_markdown_file_with_img_tags(kb_dir, tmp_path):
     src = tmp_path / "note.md"
-    src.write_text(f'![a]({URI})\n<p align="center"><img src="{URI}"></p>\n', encoding="utf-8")
+    src.write_text(
+        f'Two pictures.\n![a]({URI})\n<p align="center"><img src="{URI}"></p>\n', encoding="utf-8"
+    )
     result = convert_document(src, kb_dir)
     assert result.source_path.read_text(encoding="utf-8") == (
-        '![a](images/note/img_001.png)\n<p align="center">![](images/note/img_002.png)</p>\n'
+        "Two pictures.\n![a](images/note/img_001.png)\n"
+        '<p align="center">![](images/note/img_002.png)</p>\n'
     )
 
 
