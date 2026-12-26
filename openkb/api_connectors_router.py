@@ -49,6 +49,7 @@ class ConnectorAddRequest(BaseModel):
     region: str = ""
     bucket: str = ""
     prefix: str = ""
+    endpoint_url: str = ""
     folder: str = ""
     path: str = ""
 
@@ -63,6 +64,13 @@ class ConnectorSyncRequest(BaseModel):
     name: str | None = None
 
 
+class NotProcessedView(BaseModel):
+    name: str
+    reason_code: str
+    message: str
+    reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
+
+
 class BindingSyncView(BaseModel):
     name: str
     provider: str
@@ -73,6 +81,7 @@ class BindingSyncView(BaseModel):
     failed: int
     removed: int
     error: str | None = None
+    not_processed: list[NotProcessedView] = Field(default_factory=list)
 
 
 class ConnectorSyncResponse(BaseModel):
@@ -111,6 +120,7 @@ def _add(kb_dir, request: ConnectorAddRequest) -> str:
         region=request.region,
         bucket=request.bucket,
         prefix=request.prefix,
+        endpoint_url=request.endpoint_url,
     )
     return upsert_binding(kb_dir, binding)
 
@@ -192,6 +202,7 @@ async def sync_connectors_endpoint(
                 failed=item.failed,
                 removed=item.removed,
                 error=item.error,
+                not_processed=[NotProcessedView(**vars(entry)) for entry in item.not_processed],
             )
             for item in outcome.reports
         ],

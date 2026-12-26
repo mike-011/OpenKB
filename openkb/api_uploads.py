@@ -1,0 +1,148 @@
+"""Names of uploaded files: repeat a failed upload, replace a document."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import uuid
+from collections.abc import Iterator
+from itertools import count
+from pathlib import Path
+
+from openkb.cli import AddFileResult, _add_for_api, _is_registered_raw_artifact
+from openkb.converter import _registry_path
+from openkb.locks import kb_ingest_lock
+from openkb.state import HashRegistry
+
+_REPLACEMENT_PREFIX = "upload-"
+# "s3://bucket/key", "pageindex-cloud:id"; two letters or more, so not "C:/".
+_REMOTE_IDENTITY_RE = re.compile(r"[a-z][a-z0-9-]+:")
+
+
+def _registry(kb_dir: Path) -> HashRegistry:
+    return HashRegistry(kb_dir / ".openkb" / "hashes.json")
+
+
+def raw_candidates(raw_dir: Path, filename: str) -> Iterator[Path]:
+    """``paper.md``, ``paper-1.md``, ``paper-2.md``, ... in *raw_dir*."""
+    first = raw_dir / filename
+    yield first
+    for number in count(1):
+        yield raw_dir / f"{first.stem}-{number}{first.suffix}"
+
+
+def reserve_replacement(kb_dir: Path, filename: str) -> Path | None:
+    """Reserve a path for a new version of the document *filename*.
+
+    ``None`` when there is no such document. The path is outside ``raw/``: the
+    old version must stay until the new one is added, and a running watch must
+    not add the new one as a document of its own.
+    """
+    entries = _registry(kb_dir).all_entries().values()
+    if not any(meta.get("name") == filename for meta in entries):
+        return None
+    folder = kb_dir / ".openkb" / "staging" / f"{_REPLACEMENT_PREFIX}{uuid.uuid4().hex}"
+    folder.mkdir(parents=True)
+    path = folder / filename
+    path.touch()
+    return path
+
+
+def _is_replacement(saved_path: Path) -> bool:
+    folder = saved_path.parent
+    return folder.parent.name == "staging" and folder.name.startswith(_REPLACEMENT_PREFIX)
+
+
+def discard_upload(saved_path: Path, kb_dir: Path) -> None:
+    """Delete an upload that will not be added."""
+    if _is_replacement(saved_path):
+        shutil.rmtree(saved_path.parent, ignore_errors=True)
+    elif not _is_registered_raw_artifact(saved_path, kb_dir):
+        # Registered: the same file was uploaded twice at the same time, and the
+        # other upload has already added it under this name.
+        saved_path.unlink(missing_ok=True)
+
+
+def settle_upload(saved_path: Path, original_name: str, kb_dir: Path) -> Path:
+    """Let a repeated upload take the place of the copy that failed before.
+
+    The copy is a file in ``raw/`` with the same name and the same content that
+    belongs to no document. A file with other content is never touched: it may
+    be one the user has put there and not added yet.
+    """
+    if _is_replacement(saved_path):
+        return saved_path
+    with kb_ingest_lock(kb_dir / ".openkb"):
+        registry = _registry(kb_dir)
+
+        def unused(path: Path) -> bool:
+            return registry.get_by_path(_registry_path(path, kb_dir)) is None
+
+        if not saved_path.is_file() or not saved_path.stat().st_size or not unused(saved_path):
+            return saved_path
+        size = saved_path.stat().st_size
+        file_hash = HashRegistry.hash_file(saved_path)
+        for path in raw_candidates(saved_path.parent, original_name):
+            if path == saved_path or not path.exists():
+                return saved_path
+            if (
+                path.is_file()
+                and path.stat().st_size == size
+                and unused(path)
+                and HashRegistry.hash_file(path) == file_hash
+            ):
+                os.replace(saved_path, path)
+                return path
+    return saved_path  # pragma: no cover - the names above never end
+
+
+def replace_document(saved_path: Path, kb_dir: Path, *, bundle=None) -> AddFileResult | None:
+    """Add a file from :func:`reserve_replacement` as the new version.
+
+    ``None`` when *saved_path* is an ordinary upload. The file is added under
+    the identity of the old version, the way ``openkb add`` updates a changed
+    file. If that fails, the add is rolled back and the old version stays.
+    """
+    if not _is_replacement(saved_path):
+        return None
+    try:
+        with kb_ingest_lock(kb_dir / ".openkb"):
+            return _replace_locked(saved_path, kb_dir, bundle)
+    finally:
+        discard_upload(saved_path, kb_dir)
+
+
+def _replace_locked(saved_path: Path, kb_dir: Path, bundle) -> AddFileResult:
+    name = saved_path.name
+    registry = _registry(kb_dir)
+    matches = [(h, m) for h, m in registry.all_entries().items() if m.get("name") == name]
+    local = [(h, m) for h, m in matches if not _REMOTE_IDENTITY_RE.match(m.get("path") or "")]
+    if len(local) != 1:
+        if local:
+            reason = f"{len(local)} documents have this name; remove the ones you do not need first"
+        elif matches:
+            reason = "it comes from a connected source; change it there"
+        else:
+            reason = "it was removed in the meantime; upload it again"
+        return AddFileResult(name, None, "failed", f"Not replaced: {name} ({reason})")
+
+    old_hash, meta = local[0]
+    identity = meta.get("path")
+    if not identity:
+        # An entry from before documents were known by path: give it one, or the
+        # new version would not be recognised as the same document.
+        identity = meta.get("raw_path") or f"raw/{name}"
+        doc_name = meta.get("doc_name") or Path(name).stem
+        registry.add(old_hash, {**meta, "doc_name": doc_name, "path": identity})
+
+    result = _add_for_api(saved_path, kb_dir, bundle=bundle, identity=identity)
+    if result.status in ("added", "added_partial"):
+        raw_path = (_registry(kb_dir).get_by_path(identity) or {}).get("raw_path")
+        result.saved_path = str(kb_dir / raw_path) if raw_path else None
+        # "My paper.md" is kept as uploaded and as raw/My-paper.md. The add has
+        # written only the second one.
+        uploaded = kb_dir / identity
+        if identity.startswith("raw/") and identity != raw_path and uploaded.is_file():
+            os.replace(saved_path, uploaded)
+    return result
