@@ -1,4 +1,5 @@
 language: English
+common_words: [the, is, are, of, and, after, by, to, in, it, not, "no", there, this]
 documents:
   service-owl-post: |
     # Service passport: Owl Post

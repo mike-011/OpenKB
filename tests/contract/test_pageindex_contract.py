@@ -141,6 +141,7 @@ def test_indexer_call_kwargs_match_the_real_pageindex_signatures():
         "PageIndexLocalClient": inspect.signature(PageIndexLocalClient.__init__),
         "PageIndexCloudClient": inspect.signature(PageIndexCloudClient.__init__),
         "submit_document": inspect.signature(PageIndexLocalClient.submit_document),
+        "wait_document": inspect.signature(PageIndexCloudClient.wait_document),
         "get_document": inspect.signature(PageIndexLocalClient.get_document),
         "get_tree": inspect.signature(PageIndexLocalClient.get_tree),
         "get_page_content": inspect.signature(PageIndexLocalClient.get_page_content),

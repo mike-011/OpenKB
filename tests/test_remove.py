@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -274,6 +275,17 @@ def test_resolve_identifier_exact_name_wins(tmp_path):
     )
     matches = _resolve_doc_identifier(reg, "attention.pdf")
     assert [h for h, _ in matches] == ["h1"]
+
+
+def test_resolve_identifier_by_hash_tells_same_names_apart(tmp_path):
+    reg = _make_registry(
+        tmp_path,
+        {
+            "h1": {"name": "same.md", "doc_name": "same"},
+            "h2": {"name": "same.md", "doc_name": "same-h2"},
+        },
+    )
+    assert [h for h, _ in _resolve_doc_identifier(reg, "h2")] == ["h2"]
 
 
 def test_resolve_identifier_exact_doc_name(tmp_path):
@@ -1039,7 +1051,9 @@ def test_add_long_pdf_persists_doc_id_to_registry(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _seed_long_pdf_kb(kb_dir: Path, doc_id: str | None = "pi-doc-xyz") -> None:
+def _seed_long_pdf_kb(
+    kb_dir: Path, doc_id: str | None = "pi-0123456789abcdef0123456789abcdef"
+) -> None:
     """Seed a KB with a single long-PDF entry plus a stub pageindex.db
     file so the remove command treats the doc as PageIndex-backed.
     """
@@ -1082,8 +1096,8 @@ def test_cli_remove_deletes_the_files_an_older_version_kept(kb_dir):
     under ``.openkb/files``. Remove deletes them by the stored ``doc_id``;
     the files of other documents and the old database stay as they are.
     """
-    _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
-    mine = _seed_old_pageindex_files(kb_dir, "pi-doc-xyz")
+    _seed_long_pdf_kb(kb_dir, doc_id="pi-0123456789abcdef0123456789abcdef")
+    mine = _seed_old_pageindex_files(kb_dir, "pi-0123456789abcdef0123456789abcdef")
     other = _seed_old_pageindex_files(kb_dir, "other-doc")
     database = (kb_dir / ".openkb" / "pageindex.db").read_bytes()
 
@@ -1113,7 +1127,7 @@ def test_cli_remove_of_an_entry_without_doc_id_deletes_no_old_files(kb_dir):
 def test_cli_remove_of_a_long_document_without_old_state(kb_dir):
     """A knowledge base made since #627 has no ``pageindex.db`` and no
     ``.openkb/files``: remove has nothing to clean up there."""
-    _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
+    _seed_long_pdf_kb(kb_dir, doc_id="pi-0123456789abcdef0123456789abcdef")
     (kb_dir / ".openkb" / "pageindex.db").unlink()
 
     result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
@@ -1129,7 +1143,7 @@ def test_cli_remove_pageindex_failure_preserves_registry_for_retry(kb_dir):
     has the handle needed to retry. Wiki-side cleanup still happens
     because every step is idempotent across retries.
     """
-    _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
+    _seed_long_pdf_kb(kb_dir, doc_id="pi-0123456789abcdef0123456789abcdef")
 
     with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("files are busy")):
         result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
@@ -1143,7 +1157,7 @@ def test_cli_remove_pageindex_failure_preserves_registry_for_retry(kb_dir):
     # Registry entry is intact for retry.
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
     assert "h_paper" in hashes
-    assert hashes["h_paper"]["doc_id"] == "pi-doc-xyz"
+    assert hashes["h_paper"]["doc_id"] == "pi-0123456789abcdef0123456789abcdef"
 
     # Wiki side was cleaned (idempotent on retry).
     assert not (kb_dir / "wiki" / "summaries" / "paper.md").exists()
@@ -1155,9 +1169,9 @@ def test_cli_remove_retry_after_pageindex_failure_completes(kb_dir):
     PageIndex completes the removal. Validates that the post-failure
     state is fully retryable.
     """
-    _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
+    _seed_long_pdf_kb(kb_dir, doc_id="pi-0123456789abcdef0123456789abcdef")
 
-    mine = _seed_old_pageindex_files(kb_dir, "pi-doc-xyz")
+    mine = _seed_old_pageindex_files(kb_dir, "pi-0123456789abcdef0123456789abcdef")
 
     # First attempt: the cleanup raises.
     with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("transient")):
@@ -1331,6 +1345,27 @@ def test_run_remove_for_api_removes_doc(kb_dir):
     assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {}
 
 
+def test_run_remove_for_api_keeps_a_document_added_while_it_waited(kb_dir, monkeypatch):
+    """(#566) Another add may finish while the removal waits for the lock."""
+    _seed_one_doc_kb(kb_dir)
+    from openkb import cli as cli_module
+
+    real_lock = cli_module.kb_ingest_lock
+
+    @contextmanager
+    def lock_after_another_add(openkb_dir):
+        HashRegistry(openkb_dir / "hashes.json").add("h_new", {"name": "new.md"})
+        with real_lock(openkb_dir):
+            yield
+
+    monkeypatch.setattr(cli_module, "kb_ingest_lock", lock_after_another_add)
+
+    assert cli_module.run_remove_for_api(kb_dir, "paper.pdf")["status"] == "removed"
+    assert json.loads((kb_dir / ".openkb" / "hashes.json").read_text()) == {
+        "h_new": {"name": "new.md"}
+    }
+
+
 def test_run_remove_for_api_not_found(kb_dir):
     _seed_one_doc_kb(kb_dir)
     from openkb.cli import run_remove_for_api
@@ -1350,7 +1385,7 @@ def test_run_remove_for_api_keep_raw_preserves_file(kb_dir):
 def test_run_remove_for_api_pageindex_failure_is_partial(kb_dir):
     """PageIndex cleanup raising must leave the registry entry intact for
     retry (status=partial), mirroring the CLI behavior."""
-    _seed_long_pdf_kb(kb_dir, doc_id="pi-doc-xyz")
+    _seed_long_pdf_kb(kb_dir, doc_id="pi-0123456789abcdef0123456789abcdef")
 
     with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("files are busy")):
         from openkb.cli import run_remove_for_api
@@ -1361,7 +1396,7 @@ def test_run_remove_for_api_pageindex_failure_is_partial(kb_dir):
     # Registry entry (with doc_id) survives for retry.
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
     assert "h_paper" in hashes
-    assert hashes["h_paper"]["doc_id"] == "pi-doc-xyz"
+    assert hashes["h_paper"]["doc_id"] == "pi-0123456789abcdef0123456789abcdef"
 
 
 def test_run_remove_for_api_removes_registered_partial_doc(kb_dir):
