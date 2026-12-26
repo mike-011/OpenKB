@@ -8,6 +8,9 @@
 
 **Score: 13/14**
 
+> Recounted: 12/14 (#806, 2026-12-26). `t10-parallel` asks for two files and the model read only
+> one. One call was enough when this run was made; the present rule needs both (#774).
+
 | Scenario | Lang | Pass | Form | Latency s | Note |
 |---|---|---|---|---|---|
 | t01-en-read | en | ✅ | structured | 20.9 |  |
@@ -28,6 +31,10 @@
 ## Group: OpenKB pipeline (fixture KB) — faithfulness + answer correctness
 
 **Score: 9/26** · add: ok (3456.71 s)
+
+> Recounted: 9/26 (#806, 2026-12-26). No question changes.
+> 3 of the 26 questions cannot be judged again, because only the end of the answer is stored;
+> they keep the verdict below.
 
 | Question | Lang | Cited | Facts | Latency s | Note |
 |---|---|---|---|---|---|
@@ -61,6 +68,9 @@
 ## Group: context recall (fact retention — SCU / FActScore style)
 
 **Retention: 9/10** — control facts surviving wiki generation (must live on a page, not just the index)
+
+> Recounted: 7/10 (#773, 2026-12-26). The number above and the ✅ marks below also count
+> `wiki/sources/`, a copy of the input. By the present rule these facts are on no page the model wrote: uk-service-friday-2300, pl-konserwacja-sat-0300.
 
 | Fact | Source | Retained | Found in |
 |---|---|---|---|

@@ -29,6 +29,10 @@
 
 **Score: 20/26** · add: ok (476.34 s)
 
+> Recounted: 19/26 (#806, 2026-12-26). The passed answer to the Ukrainian router question is an error text (`Max turns (50) exceeded`).
+> 13 of the 26 questions cannot be judged again, because only the end of the answer is stored;
+> they keep the verdict below.
+
 | Question | Lang | Cited | Facts | Latency s | Note |
 |---|---|---|---|---|---|
 | What is the free disk space alarm threshold?… | en | ✅ | ✅ | 35.39 | cited: ['server-setup.md'] |
@@ -61,6 +65,9 @@
 ## Group: context recall (fact retention — SCU / FActScore style)
 
 **Retention: 9/10** — control facts surviving wiki generation (must live on a page, not just the index)
+
+> Recounted: 9/10 (#773, 2026-12-26). The number above and the ✅ marks below also count
+> `wiki/sources/`, a copy of the input. By the present rule every fact marked ✅ is on a page the model wrote.
 
 | Fact | Source | Retained | Found in |
 |---|---|---|---|

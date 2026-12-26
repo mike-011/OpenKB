@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import time
@@ -25,6 +24,7 @@ from typing import Any, Callable
 
 import yaml
 
+from benchmarks.cli_run import own_settings_env
 from benchmarks.document_pack import CORE, load_pack, write_documents
 from benchmarks.model_suite import harness_sha
 from benchmarks.refusal import asserts_value, fold_answer, has_refusal
@@ -249,7 +249,7 @@ def render_report(results: dict[str, Any]) -> str:
 
 
 def _cli(kb: Path, provider: str, api_base: str) -> Execute:
-    env = {"LLM_API_KEY": "bench-key", **os.environ}
+    env = own_settings_env(kb.parent / "home")
     base = api_base.rstrip("/")
     if provider == "ollama_chat":
         env["OLLAMA_API_BASE"] = base
