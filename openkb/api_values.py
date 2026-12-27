@@ -1,0 +1,82 @@
+"""Checks of request values that would fail later, in a file or in an answer (#958).
+
+Every function raises ``ValueError`` with a text about the request alone: it holds
+no path of the server and no secret, so it can be the ``detail`` of a refusal.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+from pathlib import Path
+from typing import Annotated
+
+from pydantic import AfterValidator
+
+from openkb.config import resolve_init_kb_dir
+from openkb.envfile import _has_expansion, _has_line_separator
+
+
+def check_text(value: str) -> str:
+    """Refuse half of a surrogate pair: no file and no answer in UTF-8 can hold it."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # its text shows the value, which can be a secret
+        raise ValueError("must not contain half of a character (a lone surrogate)") from None
+    return value
+
+
+# For a field whose value an answer repeats. Not for a secret: a 422 shows the value.
+WritableText = Annotated[str, AfterValidator(check_text)]
+
+
+def _check_characters(name: str, value: str) -> None:
+    if "\0" in value:
+        raise ValueError(f"{name} must not contain a null character")
+    try:
+        check_text(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} {exc}") from None
+
+
+def check_credential(name: str, value: str) -> None:
+    """Refuse what ``.env`` cannot hold or would read back as something else."""
+    if _has_line_separator(value):
+        raise ValueError(f"{name} must not contain newline characters")
+    if _has_expansion(value):
+        raise ValueError(f"{name} must not contain ${{...}}")
+    _check_characters(name, value)
+
+
+def check_dir(name: str, value: str) -> None:
+    """Refuse a ``value`` that cannot name an absolute folder. It need not exist."""
+    _check_characters(name, value)
+    try:
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise ValueError(f"{name} must be an absolute directory")
+        path = path.resolve()
+    except RuntimeError:  # from ``expanduser``, or from links in a circle
+        raise ValueError(
+            f"{name} cannot be used: the home folder after '~' is not known, "
+            "or links lead in a circle"
+        ) from None
+    _check_length(name, path)
+
+
+def init_dir(kb_name: str, path: str | None) -> Path:
+    """The folder of a new knowledge base."""
+    if path is not None:
+        check_dir("KB path", path)
+    kb_dir = resolve_init_kb_dir(kb_name, path)
+    _check_length("KB name", kb_dir)
+    return kb_dir
+
+
+def _check_length(name: str, path: Path) -> None:
+    """Ask the file system. A knowledge base needs some room for its own files."""
+    try:
+        os.lstat(path / ".openkb" / "config.yaml")
+    except OSError as exc:  # the folder need not exist
+        if exc.errno == errno.ENAMETOOLONG:
+            raise ValueError(f"{name} is too long for the file system of the server") from None
