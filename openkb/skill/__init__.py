@@ -10,7 +10,8 @@ This module also owns two single-source-of-truth helpers consumed by
 every submodule:
 
 * path construction — ``skill_dir`` / ``skills_root`` / ``skill_workspace_dir``
-* SKILL.md frontmatter parsing — ``extract_frontmatter`` / ``extract_description``
+* SKILL.md frontmatter parsing — ``extract_frontmatter`` / ``load_frontmatter`` /
+  ``extract_description``
 
 Keeping them at the package root avoids both circular imports and the
 "five files independently hardcode the same path" drift problem.
@@ -22,12 +23,15 @@ import os
 import re
 from pathlib import Path
 
+import yaml
+
 __all__ = [
     "path_inside",
     "skills_root",
     "skill_dir",
     "skill_workspace_dir",
     "extract_frontmatter",
+    "load_frontmatter",
     "extract_body",
     "extract_description",
 ]
@@ -65,6 +69,13 @@ def skill_workspace_dir(kb_dir: Path, skill_name: str) -> Path:
 _DESC_RE = re.compile(r"^description:\s*(.*?)\s*$", re.MULTILINE)
 
 
+def _frontmatter_end(lines: list[str]) -> int | None:
+    """The index of the closing ``---``. Like the opening one it may have spaces after it."""
+    if not lines or lines[0].strip() != "---":
+        return None
+    return next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+
+
 def extract_frontmatter(text: str) -> str | None:
     """Return the YAML body between the first two ``---`` lines, or ``None``.
 
@@ -74,13 +85,22 @@ def extract_frontmatter(text: str) -> str | None:
     evaluator, marketplace, and workspace modules.
     """
     lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
+    end = _frontmatter_end(lines)
+    return None if end is None else "\n".join(lines[1:end])
+
+
+def load_frontmatter(frontmatter: str) -> object:
+    """The value of a YAML frontmatter; ``ValueError`` with the reason if it has none.
+
+    Everything that reads a SKILL.md goes through here. For a wrong value PyYAML
+    raises whatever its constructor hits, not a ``YAMLError``: ``ValueError`` for
+    the date 2026-02-30, ``KeyError`` for ``!!bool x``, ``RecursionError`` for a
+    list that is nested too deep.
+    """
     try:
-        end = lines.index("---", 1)
-    except ValueError:
-        return None
-    return "\n".join(lines[1:end])
+        return yaml.safe_load(frontmatter)
+    except Exception as exc:
+        raise ValueError(f"the frontmatter is not valid YAML: {exc}") from exc
 
 
 def extract_body(text: str) -> str:
@@ -92,13 +112,8 @@ def extract_body(text: str) -> str:
     full text unchanged.
     """
     lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return text
-    try:
-        end = lines.index("---", 1)
-    except ValueError:
-        return text
-    return "\n".join(lines[end + 1 :])
+    end = _frontmatter_end(lines)
+    return text if end is None else "\n".join(lines[end + 1 :])
 
 
 def extract_description(skill_md: Path) -> str:
@@ -114,5 +129,11 @@ def extract_description(skill_md: Path) -> str:
     fm = extract_frontmatter(text)
     if fm is None:
         return ""
-    m = _DESC_RE.search(fm)
+    try:
+        meta = load_frontmatter(fm)
+    except ValueError:
+        meta = None
+    if isinstance(meta, dict) and isinstance(meta.get("description"), str):
+        return meta["description"].strip()
+    m = _DESC_RE.search(fm)  # not valid YAML: take the line as it is
     return m.group(1).strip() if m else ""

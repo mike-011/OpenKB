@@ -177,7 +177,7 @@ export default function Settings() {
         <h1 className="text-[22px] font-extrabold tracking-tight text-foreground anim-fade-up">{t('common:nav.settings')}</h1>
 
         {/* 子页签 */}
-        <div className="mt-5 flex gap-1.5 anim-fade-up anim-d1">
+        <div className="mt-5 flex flex-wrap gap-1.5 anim-fade-up anim-d1">
           {subtabs.map((st) => (
             <button
               key={st.id}
