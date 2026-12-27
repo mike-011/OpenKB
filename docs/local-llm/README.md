@@ -19,6 +19,7 @@ metrics) and `results.json` (raw data).
 - ⚡ mimo-v2.6-9b (llama.cpp) — 13/14 · 19/26\* · 9/10 — leads the local models
 - ⚡ ministral — 14/14 · 10/26\* · 7/10 — flawless tool calls
 - 🟡 gemma4-12b — 12/14 · 9/26\* · 7/10
+- 🟡 ornith-9b — 13/14 · 8/26 · 8/10 (run of 2026-12-24)
 - 🟡 qwen3.5-9b — 13/14 · 6/26\* · 6/10
 
 | Model | Runtime | Tools (14) | Pipeline (26) | Retention (10) | Hallucination (0 best) | Notes | Report |
@@ -30,13 +31,13 @@ metrics) and `results.json` (raw data).
 | gemma4-12b | Ollama | 12 | 9\* | 7 | — | facts are right, skips citations | [report](ollama/gemma4-12b-ctx32768/report.md) |
 | qwen3-14b | Ollama | 13 | 22\* | 9 | — | second only to the cloud model on answers | [report](ollama/qwen3-14b-ctx32768/report.md) |
 | qwen3.5-9b | Ollama | 13 | 6\* | 6 | — | tools fine, answers weak | [report](ollama/qwen3.5-9b-ctx32768/report.md) |
-
-| _матрица v2 (EN/RU/UK/PL) — прогон 2026-12-24, harness `b901265`_ | | | | | | |
-| ornith-9b | Ollama | 13 | 9 | 9 | ctx 262144 ✓ (первый рунг лестницы, 28 ток/с); факты ок, цитаты слабые | [report](ollama/ornith-9b-ctx32768/report.md) |
+| _v2 matrix (EN/RU/UK/PL), run of 2026-12-24, harness `b901265`_ | | | | | | | |
+| ornith-9b | Ollama | 13 | 8 | 8 | — | facts are right, citations weak; context 262144 ✓ (first rung of the ladder, 28 tok/s) | [report](ollama/ornith-9b-ctx32768/report.md) |
 
 **The scores were counted again on 2026-12-26 (#773, #806)** by the present
 rules, as far as the stored `results.json` files allow. No model was run again, and those
-files are unchanged. To repeat it: `python -m benchmarks.recount docs/local-llm`.
+files are unchanged. ornith-9b was counted again by the same rules on 2026-12-27
+(#940). To repeat it: `python -m benchmarks.recount docs/local-llm`.
 Bold: the number changed.
 
 | Model | Tools (14) | Pipeline (26) | Retention (10) | Pipeline questions not decidable (`*`) |
@@ -47,6 +48,7 @@ Bold: the number changed.
 | gemma4-12b | 13 → **12** | 9 | 9 → **7** | 3 |
 | qwen3-14b | 13 | 22 | 9 | 5 |
 | qwen3.5-9b | 13 | 7 → **6** | 9 → **6** | 1 |
+| ornith-9b | 13 | 9 → **8** | 9 → **8** | 0 |
 
 `*` **The pipeline score cannot be counted again in full.** Only the last 600
 characters of an answer are stored. A question that they do not decide keeps its
@@ -62,7 +64,10 @@ Why the numbers changed:
   about the router password is an error text, `Max turns (50) exceeded`.
 - **Pipeline, qwen3.5-9b, 7 → 6:** the answer to the Polish question about the
   router password is empty. An empty answer passed then (#216).
-- **Retention, four models:** the score also counted `wiki/sources/`, a copy of
+- **Pipeline, ornith-9b, 9 → 8:** the answer to the Polish question about access
+  for a new employee names no page. The old check took the word
+  "onboardingowy" for the page `onboarding.md`.
+- **Retention, five models:** the score also counted `wiki/sources/`, a copy of
   the input made without the model, and `wiki/log.md`. Now a fact counts only on
   a page the model wrote (`summaries/`, `concepts/`, `entities/`):
 
@@ -74,19 +79,20 @@ Why the numbers changed:
 | gemma4-12b | uk-service-friday-2300, pl-konserwacja-sat-0300 |
 | qwen3-14b | - |
 | qwen3.5-9b | disk-15, uk-service-friday-2300, pl-konserwacja-sat-0300 |
+| ornith-9b | uk-service-friday-2300 |
 
 The report of qwen3-14b says "add: ok", but its log says `Added: 7` and
 `Failed: 1`: one of the eight documents failed. This is not corrected in its
 scores.
 
-**Harness commits.** The rows above come from four harness versions, recorded
+**Harness commits.** The rows above come from five harness versions, recorded
 as `harness_sha` in each `results.json`, so they are not strictly comparable.
-Three of them (`c3c0a8b`, `9328525`, `a79a414`) are pull request commits that
-a squash merge left out of the branch history. To check one out, fetch those
+Four of them (`c3c0a8b`, `9328525`, `a79a414`, `b901265`) are pull request
+commits that a squash merge left out of the branch history. To check one out, fetch those
 pull requests first:
 
 ```bash
-git fetch origin refs/pull/78/head refs/pull/85/head
+git fetch origin refs/pull/78/head refs/pull/85/head refs/pull/137/head
 ```
 
 The **Hallucination** column (#79): N/M is the share of answers with at least
@@ -99,7 +105,7 @@ rerun for four languages plus context recall (see benchmarks/README.md).
 
 > ⚠️ Note on the Retention column: runs made before the #217 fix were scored by
 > a matcher that split an IP address into four number tokens, so the
-> `ip-monitor` fact could never match. All six rows above are such runs: the
+> `ip-monitor` fact could never match. All seven rows above are such runs: the
 > best possible score in them is 9, so read "8/10" as "8 of 9". This cannot be
 > recounted from the stored files (each rerun is its own ticket); new runs are
 > scored out of 10 again.

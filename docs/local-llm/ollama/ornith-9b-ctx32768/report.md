@@ -2,7 +2,7 @@
 
 - Date/time (UTC): 2026-12-23T21:46:38+00:00 → 2026-12-23T22:14:58+00:00
 - Model: `ornith:9b` via `ollama_chat` at `http://192.168.0.203:11434`
-- Bench ctx: 32768 · harness (OpenKB): `b901265`
+- Bench ctx: 32768 (requested) — applied to the tools group's Ollama `/api/chat` calls only (num_ctx=32768); pipeline group: not applied (provider/server defaults) · harness (OpenKB): `b901265` · scope clarified per #219
 - Max ctx (ollama-route ladder, 2026-12-23): **262144 ✓** first rung of
   [262144, 131072, 98304, 65536] · VRAM 13560 MiB · gen 28.0 tok/s ·
   prompt 183.5 tok/s (measured outside this harness)
@@ -31,6 +31,8 @@
 ## Group: OpenKB pipeline (fixture KB) — faithfulness + answer correctness
 
 **Score: 9/26** · add: ok (647.42 s)
+
+> Recounted: 8/26 (#806, 2026-12-27). The passed answer to the Polish question about access for a new employee names no page: the old check took the word "onboardingowy" for `onboarding.md`.
 
 | Question | Lang | Cited | Facts | Latency s | Note |
 |---|---|---|---|---|---|
@@ -64,6 +66,10 @@
 ## Group: context recall (fact retention — SCU / FActScore style)
 
 **Retention: 9/10** — control facts surviving wiki generation (must live on a page, not just the index)
+
+> Recounted: 8/10 (#773, 2026-12-27). The number above and the ✅ marks below also count
+> `wiki/sources/`, a copy of the input. By the present rule this fact is on no page the model wrote: uk-service-friday-2300.
+> The ❌ of `ip-monitor` is a fault of the old harness, not of the model: it could never match an IP address (#217). The best possible score of this run is 9.
 
 | Fact | Source | Retained | Found in |
 |---|---|---|---|
