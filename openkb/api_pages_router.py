@@ -12,6 +12,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
+from openkb import kb_queue, page_ops
+from openkb.api_errors import refusal_text
 from openkb.api_helpers import _resolve_kb, require_bearer_token
 from openkb.api_models import (
     PageDeleteRequest,
@@ -23,9 +25,16 @@ from openkb.api_models import (
     PageRequest,
     PageResponse,
 )
-from openkb.page_ops import delete_wiki_page, edit_wiki_page, page_link_context
+from openkb.page_ops import delete_wiki_page, edit_wiki_page, page_link_context, page_version
 
 pages_router = APIRouter()
+
+
+def _page_refused(
+    action: str, exc: ValueError, path: str, allowed: tuple[str, ...] = page_ops.EDITABLE_SECTIONS
+) -> HTTPException:
+    detail = refusal_text(action, exc, lambda: page_ops.validate_page_ref(path, allowed=allowed))
+    return HTTPException(status_code=400, detail=detail)
 
 
 @pages_router.post("/api/v1/page", response_model=PageResponse)
@@ -36,13 +45,15 @@ async def page_endpoint(
     kb_dir = _resolve_kb(request.kb)
     wiki_dir = (kb_dir / "wiki").resolve()
     rel = request.path if request.path.endswith(".md") else f"{request.path}.md"
+    if "\0" in rel:
+        raise HTTPException(status_code=400, detail="Invalid page path.")
     target = (wiki_dir / rel).resolve()
     if not target.is_relative_to(wiki_dir):
         raise HTTPException(status_code=400, detail="Invalid page path.")
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
     content = await run_in_threadpool(target.read_text, encoding="utf-8")
-    return PageResponse(path=request.path, content=content)
+    return PageResponse(path=request.path, content=content, version=page_version(content))
 
 
 @pages_router.post("/api/v1/page/delete", response_model=PageDeleteResponse)
@@ -52,11 +63,11 @@ async def delete_page_endpoint(
 ) -> PageDeleteResponse:
     kb_dir = _resolve_kb(request.kb)
     try:
-        result = await run_in_threadpool(
+        result = await kb_queue.run_for_kb(
             delete_wiki_page, kb_dir, request.path, dry_run=request.dry_run
         )
     except ValueError as exc:  # invalid/traversal-unsafe page ref
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _page_refused("Page delete", exc, request.path, page_ops.DELETABLE_SECTIONS) from exc
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
     return PageDeleteResponse(**result)
@@ -71,7 +82,7 @@ async def page_links_endpoint(
     try:
         result = await run_in_threadpool(page_link_context, kb_dir, request.path)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _page_refused("Page links", exc, request.path) from exc
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
     return PageLinksResponse(**result)
@@ -84,9 +95,13 @@ async def edit_page_endpoint(
 ) -> PageEditResponse:
     kb_dir = _resolve_kb(request.kb)
     try:
-        result = await run_in_threadpool(edit_wiki_page, kb_dir, request.path, request.content)
+        result = await kb_queue.run_for_kb(
+            edit_wiki_page, kb_dir, request.path, request.content, version=request.version
+        )
     except ValueError as exc:  # invalid/traversal-unsafe page ref
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _page_refused("Page save", exc, request.path) from exc
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
+    if result["status"] == "changed":
+        raise HTTPException(status_code=409, detail="The page has changed since it was opened.")
     return PageEditResponse(**result)
