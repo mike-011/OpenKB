@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
 import { Languages } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import i18n, { SUPPORTED_LANGUAGES, type Language } from "@/lib/i18n"
@@ -31,6 +31,11 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     if (i18n.language !== initial) void i18n.changeLanguage(initial)
     return initial
   })
+
+  // Screen readers choose the voice by it, browsers offer a translation.
+  useEffect(() => {
+    document.documentElement.lang = language
+  }, [language])
 
   const setLanguage = (l: Language) => {
     localStorage.setItem(KEY, l)

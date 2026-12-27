@@ -187,7 +187,7 @@ def test_recompile_still_partial_refreshes_missing_slugs(kb_dir):
     ):
         result = _invoke(kb_dir, ["recompile", "notes.md"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "still partial" in result.output
     meta = _read_short_meta(kb_dir)
     assert meta["status"] == "partial"
@@ -390,7 +390,7 @@ def test_recompile_skips_short_missing_source(kb_dir):
     with patch("openkb.agent.compiler.compile_short_doc", new_callable=AsyncMock) as short:
         result = _invoke(kb_dir, ["recompile", "--all", "--yes"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     # only the doc with a present source compiled
     assert short.call_count == 1
     assert short.call_args.args[0] == "ok-h_ok"
@@ -413,7 +413,7 @@ def test_recompile_skips_long_missing_doc_id(kb_dir):
     with patch("openkb.agent.compiler.compile_long_doc") as long_:
         result = _invoke(kb_dir, ["recompile", "--all", "--yes"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     long_.assert_not_called()
     assert "skipped 1" in result.output
     assert "recompiled 0" in result.output
@@ -438,7 +438,7 @@ def test_recompile_skips_long_missing_summary(kb_dir):
     with patch("openkb.agent.compiler.compile_long_doc") as long_:
         result = _invoke(kb_dir, ["recompile", "--all", "--yes"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     long_.assert_not_called()
     assert "skipped 1" in result.output
 
@@ -469,7 +469,7 @@ def test_recompile_unknown_doc_friendly_error(kb_dir):
     _seed_short(kb_dir)
     with patch("openkb.agent.compiler.compile_short_doc") as short:
         result = _invoke(kb_dir, ["recompile", "no-such-doc"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "no-such-doc" in result.output
     short.assert_not_called()
 

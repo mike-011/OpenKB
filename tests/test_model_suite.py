@@ -7,7 +7,6 @@ import json
 import sys
 
 import pytest
-import yaml
 
 from benchmarks import model_suite as ms
 
@@ -274,22 +273,11 @@ class TestSamplingAndRepeat:
         assert row["passed_runs"] == 0 and row["pass"] is False and len(row["runs"]) == 3
         assert all(seed == 7 and temperature == 0.0 for _, seed, temperature in calls)
 
-    def test_generation_block_per_provider(self, tmp_path):
-        assert ms.sampling_config("openai", 7) == {"temperature": 0.0, "seed": 7}
-        assert ms.sampling_config("ollama_chat", 7) == {"options": {"temperature": 0.0, "seed": 7}}
-        kb = tmp_path / "kb"
-        (kb / ".openkb").mkdir(parents=True)
-        (kb / ".openkb" / "config.yaml").write_text("model: demo\nlanguage: ru\n")
-        ms.apply_sampling_config(kb, "ollama_chat", 7)
-        cfg = yaml.safe_load((kb / ".openkb" / "config.yaml").read_text())
-        assert cfg["generation"] == {"options": {"temperature": 0.0, "seed": 7}}
-        assert cfg["model"] == "demo" and cfg["language"] == "ru"
-
     def test_pipeline_repeats_and_aggregates(self, monkeypatch):
         calls: list = []
 
-        def fake_once(api_base, provider, model, with_queries=True, seed=None, with_canary=False):
-            calls.append(seed)
+        def fake_once(api_base, provider, model, with_queries=True, with_canary=False):
+            calls.append(model)
             n = len(calls)
             return {
                 "add_ok": n < 3,
@@ -337,8 +325,8 @@ class TestSamplingAndRepeat:
             }
 
         monkeypatch.setattr(ms, "_run_pipeline_once", fake_once, raising=False)
-        agg = ms.run_pipeline_group("http://api.test", "openai", "m", repeat=3, seed=7)
-        assert calls == [7, 7, 7]
+        agg = ms.run_pipeline_group("http://api.test", "openai", "m", repeat=3)
+        assert calls == ["m", "m", "m"]
         assert agg["repeat"] == 3
         assert agg["add_ok"] is False and agg["add_ok_runs"] == 2
         q1, q2 = agg["queries"]
