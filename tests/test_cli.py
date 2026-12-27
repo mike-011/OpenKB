@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -96,6 +97,38 @@ def test_initialize_kb_writes_gitignore_for_env(tmp_path, monkeypatch):
     assert ".env" in (tmp_path / "kb" / ".gitignore").read_text(encoding="utf-8").splitlines()
 
 
+def _wiki_of_the_user(kb):
+    (kb / "wiki").mkdir(parents=True)
+    texts = {f"wiki/{name}.md": f"my {name}" for name in ("AGENTS", "index")}
+    for name, text in texts.items():
+        (kb / name).write_text(text, encoding="utf-8")
+    return texts
+
+
+def test_init_keeps_an_existing_wiki(tmp_path):
+    """(#568) For example a wiki kept in git without .openkb/."""
+    runner = CliRunner()
+    with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
+        texts = _wiki_of_the_user(Path.cwd())
+        result = runner.invoke(cli, ["init"], input="\n")
+
+        assert result.exit_code == 0, result.output
+        assert {name: Path(name).read_text(encoding="utf-8") for name in texts} == texts
+        assert "kept as they are: wiki/AGENTS.md, wiki/index.md\n" in result.output
+        assert Path("wiki/log.md").is_file()  # was missing
+
+
+def test_initialize_kb_keeps_an_existing_wiki(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    texts = _wiki_of_the_user(tmp_path / "kb")
+    with patch("openkb.cli.register_kb"):
+        from openkb.cli import initialize_kb
+
+        result = initialize_kb(tmp_path / "kb")
+    assert {name: (tmp_path / "kb" / name).read_text("utf-8") for name in texts} == texts
+    assert result["kept"] == list(texts)
+
+
 def test_init_schema_content(tmp_path):
     runner = CliRunner()
     with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
@@ -133,7 +166,7 @@ def test_init_defaults_language_to_en(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["language"] == "en"
+        assert "language" not in config
 
 
 def test_init_empty_language_flag_falls_back_to_default(tmp_path):
@@ -146,7 +179,7 @@ def test_init_empty_language_flag_falls_back_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["language"] == "en"
+        assert "language" not in config
 
 
 def test_init_whitespace_language_flag_falls_back_to_default(tmp_path):
@@ -158,7 +191,7 @@ def test_init_whitespace_language_flag_falls_back_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["language"] == "en"
+        assert "language" not in config
 
 
 def test_init_rejects_language_with_control_chars(tmp_path):
@@ -241,8 +274,6 @@ def test_init_language_prompt_accepts_input(tmp_path):
 
 def test_init_defaults_model_to_default(tmp_path):
     """Non-TTY (CliRunner) skips the model prompt and falls back to default."""
-    from openkb.config import DEFAULT_CONFIG
-
     runner = CliRunner()
     with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
         result = runner.invoke(cli, ["init"], input="\n")
@@ -253,7 +284,7 @@ def test_init_defaults_model_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["model"] == DEFAULT_CONFIG["model"]
+        assert "model" not in config
 
 
 def test_init_model_flag_sets_config(tmp_path):
@@ -289,8 +320,6 @@ def test_init_model_short_flag(tmp_path):
 
 def test_init_empty_model_flag_falls_back_to_default(tmp_path):
     """--model '' must not persist a blank string into config.yaml."""
-    from openkb.config import DEFAULT_CONFIG
-
     runner = CliRunner()
     with runner.isolated_filesystem(temp_dir=tmp_path), patch("openkb.cli.register_kb"):
         result = runner.invoke(cli, ["init", "--model", ""], input="\n")
@@ -299,7 +328,7 @@ def test_init_empty_model_flag_falls_back_to_default(tmp_path):
         from pathlib import Path
 
         config = yaml.safe_load((Path(".openkb") / "config.yaml").read_text())
-        assert config["model"] == DEFAULT_CONFIG["model"]
+        assert "model" not in config
 
 
 def test_init_rejects_model_with_control_chars(tmp_path):
@@ -436,6 +465,24 @@ class TestQuerySaveGhostStrip:
         assert "rnn" in saved
         assert "[[concepts/multi-head-attention]]" not in saved
         assert "multi head attention" in saved
+
+    def test_save_keeps_earlier_answers(self, kb_dir):
+        """(#569) Each question gets its own file with a valid header."""
+        import yaml
+
+        questions = ["Что такое вики?", "Где лежат файлы?", 'say "hi" now', "Say hi now"]
+        with (
+            patch("openkb.cli._stream_to_tty", return_value=False),
+            patch("openkb.agent.query.run_query", return_value="an answer"),
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            for question in questions:
+                args = ["--kb-dir", str(kb_dir), "query", question, "--save"]
+                assert CliRunner().invoke(cli, args).exit_code == 0
+
+        saved = list((kb_dir / "wiki" / "explorations").glob("[!.]*.md"))
+        headers = [yaml.safe_load(p.read_text(encoding="utf-8").split("---")[1]) for p in saved]
+        assert sorted(h["query"] for h in headers) == sorted(questions)
 
 
 class TestQueryUsesGlobalModel:
@@ -649,7 +696,7 @@ class TestVerboseLogging:
         caplog.set_level(logging.DEBUG)
         with patch("openkb.cli._find_kb_dir", return_value=None):
             result = CliRunner().invoke(cli, ["-v", "fts", "search", "zzz"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         self._probe("probe-verbose-42")
         assert "probe-verbose-42" in caplog.text
 
@@ -659,7 +706,7 @@ class TestVerboseLogging:
         caplog.set_level(logging.DEBUG)
         with patch("openkb.cli._find_kb_dir", return_value=None):
             result = CliRunner().invoke(cli, ["fts", "search", "zzz"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         self._probe("probe-quiet-42")
         assert "probe-quiet-42" not in caplog.text
 

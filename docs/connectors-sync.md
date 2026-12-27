@@ -119,6 +119,19 @@ When the ingest lock is held (a concurrent `openkb add` or sync), the sync
 lost, and the report `error` says so. Because the status row also carries the
 version map, the next sync re-checks those objects instead of skipping them.
 
+Over the REST API, syncs of one knowledge base run one after another, beside
+its other changes: a download holds up neither them nor other requests. Adding
+and removing a source wait in line with the other changes of the knowledge
+base and answer 409 when it stays busy.
+
+## Model settings
+
+Over the REST API, a sync uses the key, address, headers, timeout and
+`context_length` of its own knowledge base for this sync only, as an upload
+does. Other knowledge bases of the server are not affected. The `litellm:`
+settings that LiteLLM keeps for the whole process are not applied there. The
+command `openkb source sync` serves one knowledge base and applies all of them.
+
 ## Counters
 
 | Counter | Meaning |

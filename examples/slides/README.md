@@ -82,8 +82,8 @@ instructions for the model. So:
   `@import`, frames and so on. The check covers HTML, CSS and SVG, and reports a
   deck that does. Links for the reader to click are fine.
 - Every new deck carries a content security policy that makes the browser refuse
-  network requests, also those of a script. It does not stop a script that sends
-  the reader to another page.
+  network requests, also those of a script. When OpenKB CE shows a deck, a script
+  also cannot send the reader to another page. A deck opened from the disk can.
 
 ---
 
@@ -108,3 +108,10 @@ od:
 [`attention-intro.html`](attention-intro.html) satisfies it with 9 slides spanning
 `cover · thesis · quote · compare · data · closing` — which is what stops it from
 collapsing into a wall of identical bullet slides.
+
+A skill for `--skill` must have exactly this `output_path_template`; another one is refused
+before the model is called. The result of `--critique` is checked too: when the critic fails
+or makes the deck worse, for example with empty slides, the deck stays as it was and a warning
+says so. The chat command `/critique output/decks/<name>/index.html` follows the same rules and
+saves the version from before in `output/decks/<name>-workspace/iteration-N/`. A `SKILL.md` that
+cannot be read is skipped with a warning that names the file.

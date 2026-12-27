@@ -133,7 +133,7 @@ def _files_over_limit(
     return over
 
 
-def _gate_scan() -> list[tuple[str, int]]:
+def _gate_scan(root: Path = _REPO_ROOT) -> list[tuple[str, int]]:
     """Run the gate's scan over every declared directory — the single entry
     point shared by the gate test and the scope self-tests below.
 
@@ -142,8 +142,8 @@ def _gate_scan() -> list[tuple[str, int]]:
     """
     over: list[tuple[str, int]] = []
     for name in _SCAN_DIRS:
-        files = _source_files(_REPO_ROOT / name)
-        over += _files_over_limit(_REPO_ROOT, files, LIMIT, _GRANDFATHERED)
+        files = _source_files(root / name)
+        over += _files_over_limit(root, files, LIMIT, _GRANDFATHERED)
     return over
 
 
@@ -208,11 +208,13 @@ def test_no_module_exceeds_limit():
         )
 
 
-def _plant_probe(directory: str) -> Path:
-    """Drop an at-limit probe module into a real top-level repo directory."""
-    probe = _REPO_ROOT / directory / _PROBE_NAME
-    probe.write_text("x = 1\n" * LIMIT)
-    return probe
+def _plant_probe(root: Path, directory: str) -> None:
+    """Drop an at-limit probe module into a top-level directory of ``root``.
+
+    Never into the repo itself: tests that run at the same time read it (#796).
+    """
+    (root / directory).mkdir()
+    (root / directory / _PROBE_NAME).write_text("x = 1\n" * LIMIT)
 
 
 def _dir_holds_python(directory: Path) -> bool:
@@ -225,29 +227,22 @@ def _dir_holds_python(directory: Path) -> bool:
 
 
 @pytest.mark.parametrize("directory", _POLICY_SCANNED)
-def test_oversize_module_in_scanned_directory_is_reported(directory):
+def test_oversize_module_in_scanned_directory_is_reported(directory, tmp_path):
     # Coverage pin (Refs #214): an at-limit module must trip the gate in
     # every in-scope directory. Pre-fix, benchmarks/ and scripts/ were
     # invisible to the scan and this test failed for them.
-    probe = _plant_probe(directory)
-    try:
-        reported = {rel for rel, _ in _gate_scan()}
-        assert f"{directory}/{_PROBE_NAME}" in reported
-    finally:
-        probe.unlink()
+    _plant_probe(tmp_path, directory)
+    reported = {rel for rel, _ in _gate_scan(tmp_path)}
+    assert reported == {f"{directory}/{_PROBE_NAME}"}
 
 
 @pytest.mark.parametrize("directory", _POLICY_OUT)
-def test_oversize_module_out_of_scope_is_not_reported(directory):
+def test_oversize_module_out_of_scope_is_not_reported(directory, tmp_path):
     # Exclusion pin (Refs #214): the same at-limit module must NOT trip the
     # gate in an explicitly out-of-scope directory — the exclusion is a
     # decision, and this keeps a refactor from silently changing it.
-    probe = _plant_probe(directory)
-    try:
-        reported = {rel for rel, _ in _gate_scan()}
-        assert f"{directory}/{_PROBE_NAME}" not in reported
-    finally:
-        probe.unlink()
+    _plant_probe(tmp_path, directory)
+    assert _gate_scan(tmp_path) == []
 
 
 def test_scope_constants_match_pinned_policy():

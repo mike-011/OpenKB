@@ -1279,6 +1279,29 @@ class TestCompileShortDoc:
         assert "[[concepts/transformer]]" in index_text
 
     @pytest.mark.asyncio
+    async def test_updates_a_page_with_an_impossible_date(self, tmp_path):
+        """The frontmatter cannot be read; the page keeps it and gets the document (#849)."""
+        wiki, source_path = TestCompileShortDocFallbacks._setup_kb(tmp_path)
+        page = wiki / "concepts" / "date.md"
+        page.write_text(
+            '---\nsources: ["summaries/old.md"]\nназва: Дата\ndate: 2026-02-30\n---\n\nСтарий текст\n',
+            encoding="utf-8",
+        )
+        plan = {"create": [], "update": [{"name": "date", "title": "Дата"}], "related": []}
+        answers = [json.dumps({"description": "D", "content": "S"}), json.dumps(plan), "S"]
+        update = json.dumps({"description": "Опис", "content": "Новий текст"})
+
+        with patch("openkb.agent.compiler.litellm") as mock_litellm:
+            mock_litellm.completion = MagicMock(side_effect=_mock_completion(answers))
+            mock_litellm.acompletion = AsyncMock(side_effect=_mock_acompletion([update]))
+            await compile_short_doc("doc", source_path, tmp_path, "gpt-4o-mini")
+
+        text = page.read_text(encoding="utf-8")
+        assert 'sources: ["summaries/doc.md", "summaries/old.md"]\n' in text
+        assert "назва: Дата\ndate: 2026-02-30\n---\n" in text
+        assert "Новий текст" in text
+
+    @pytest.mark.asyncio
     async def test_handles_bad_json(self, tmp_path):
         wiki = tmp_path / "wiki"
         (wiki / "sources").mkdir(parents=True)
@@ -2148,17 +2171,6 @@ class TestCompileConceptsPlan:
         index_text = (wiki / "index.md").read_text()
         assert "[[concepts/flash-attention]]" in index_text
         assert "[[concepts/attention]]" in index_text
-
-    def test_parse_page_json_unwraps_and_guards_shape(self):
-        """#158: _parse_page_json returns an object, unwraps a single-element
-        ``[{...}]`` array, and returns None for wrong-shaped-but-valid JSON."""
-        from openkb.agent.compiler import _parse_page_json
-
-        assert _parse_page_json('{"content": "x"}') == {"content": "x"}
-        assert _parse_page_json('[{"content": "x"}]') == {"content": "x"}  # unwrapped
-        assert _parse_page_json("[]") is None
-        assert _parse_page_json('[{"a": 1}, {"b": 2}]') is None
-        assert _parse_page_json('["a", "b"]') is None
 
     @pytest.mark.asyncio
     async def test_page_json_wrapped_in_single_array_is_recovered(self, tmp_path):
@@ -3617,7 +3629,7 @@ class TestSummaryResponseShapes:
 
     @pytest.mark.asyncio
     async def test_object_wrapped_in_array_is_unwrapped(self, tmp_path):
-        """The ``[{...}]`` quirk (same as ``_parse_page_json`` handles) must
+        """The ``[{...}]`` quirk (same as ``_page_fields`` handles) must
         yield the object's description/content, not raw JSON in the page."""
         await self._compile_with_summary_response(
             tmp_path,

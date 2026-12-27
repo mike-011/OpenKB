@@ -29,17 +29,25 @@ Static mount and upload limits (#247), wired in by ``api_helpers``/``create_app`
 
 from __future__ import annotations
 
+import errno
+import hmac
 import logging
 import os
+import sysconfig
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from dotenv import dotenv_values
+from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from openkb import config
+from openkb.config_files import ConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -61,15 +69,58 @@ def allowed_hosts() -> list[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
+def token_matches(sent: str, expected: str) -> bool:
+    """Compare a header value with the configured token in constant time.
+
+    As bytes, because ``compare_digest`` refuses text with non-ASCII letters.
+    Header values arrive decoded as latin-1.
+    """
+    return hmac.compare_digest(sent.encode("latin-1"), expected.encode("utf-8", "surrogateescape"))
+
+
 def configure_trusted_hosts(app: FastAPI) -> None:
     """Reject (400) requests whose ``Host`` header is not on the allow-list."""
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts())
+    hosts = allowed_hosts()
+    # The Host header writes an IPv6 address in brackets: ``[::1]:7566``.
+    hosts += [f"[{host}]" for host in hosts if ":" in host and not host.startswith("[")]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
 
 def is_loopback_bind(host: str) -> bool:
     """True when ``host`` names a loopback interface (127.0.0.0/8, ::1, localhost)."""
     value = host.strip().lower()
     return value in LOOPBACK_BIND_HOSTS or value.startswith("127.")
+
+
+def unread_token_files() -> list[Path]:
+    """``.env`` files with an ``OPENKB_API_TOKEN`` that the server does not read.
+
+    The server takes the token from its environment and from the ``.env`` of the folder
+    it is started in. Before #672 two libraries also loaded a ``.env`` above the installed
+    packages or above the current folder, so a token there worked.
+    """
+    here = Path.cwd()
+    folders = [*here.parents]
+    for start in (Path(__file__), Path(sysconfig.get_path("purelib"))):
+        folders += [folder for folder in start.absolute().parents if folder != here]
+    folders.append(config.GLOBAL_CONFIG_DIR)
+    found = []
+    for path in dict.fromkeys(folder / ".env" for folder in folders):
+        try:
+            if dotenv_values(path).get("OPENKB_API_TOKEN"):
+                found.append(path)
+        except (OSError, UnicodeDecodeError):
+            continue  # not a file that could have been loaded before
+    return found
+
+
+def unread_token_hint() -> str:
+    """The end of a message about a missing token: a file that looks like it sets one."""
+    return "".join(
+        f"\n  {path} has OPENKB_API_TOKEN, but this file is NOT read. "
+        f"Put the token into the environment or into {Path.cwd() / '.env'}."
+        for path in unread_token_files()
+    )
 
 
 def ensure_safe_bind(host: str) -> None:
@@ -84,8 +135,9 @@ def ensure_safe_bind(host: str) -> None:
     logger.error(
         "Refusing to bind non-loopback host %r without OPENKB_API_TOKEN: the "
         "REST API would be unauthenticated on a reachable interface. Set "
-        "OPENKB_API_TOKEN, or bind a loopback address (e.g. 127.0.0.1).",
+        "OPENKB_API_TOKEN, or bind a loopback address (e.g. 127.0.0.1).%s",
         host,
+        unread_token_hint(),
     )
     raise SystemExit(2)
 
@@ -252,8 +304,25 @@ class RejectForeignOriginMiddleware:
         await response(scope, receive, send)
 
 
+async def _name_too_long(_request: Request, exc: Exception) -> JSONResponse:
+    """A name the file system cannot hold is the client's mistake, not a crash."""
+    if not isinstance(exc, OSError) or exc.errno != errno.ENAMETOOLONG:
+        raise exc
+    return JSONResponse({"detail": "A file or folder name is too long."}, status_code=400)
+
+
+async def _unreadable_settings(_request: Request, exc: Exception) -> JSONResponse:
+    """A broken settings file fails this request with its reason, not the server."""
+    if not isinstance(exc, ConfigError):
+        raise exc
+    logger.error("%s", exc.message)  # the full path stays in the server log
+    return JSONResponse({"detail": exc.public_message}, status_code=500)
+
+
 def add_request_guards(app: FastAPI, *, max_upload_bytes: int) -> None:
     """Install the request guards; the last one added is the outermost."""
+    app.add_exception_handler(OSError, _name_too_long)
+    app.add_exception_handler(ConfigError, _unreadable_settings)
     # Cap form uploads before the body is spooled: on Content-Length, else while streaming (#247).
     app.add_middleware(UploadBodyLimitMiddleware, max_request_bytes=max_upload_bytes)
     # CSRF guard (#244): refuses foreign-Origin mutations early.

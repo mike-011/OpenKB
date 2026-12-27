@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, ParamSpec, TypeVar
 
+import portalocker
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
 from prompt_toolkit.document import Document
@@ -25,13 +26,16 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.shortcuts import CompleteStyle, print_formatted_text
 from prompt_toolkit.styles import Style
 
+from openkb import frontmatter
 from openkb.agent.chat_session import ChatSession
 from openkb.agent.query import (
     MAX_TURNS,
+    STREAM_RETRY_NOTICE,
     build_chat_agent,
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
 _STYLE_DICT: dict[str, str] = {
@@ -289,7 +293,6 @@ def _make_prompt_session(
     session: ChatSession, style: Style, use_color: bool, kb_dir: Path
 ) -> PromptSession:
     from prompt_toolkit.filters import has_completions
-    from prompt_toolkit.history import FileHistory
     from prompt_toolkit.key_binding import KeyBindings
 
     kb = KeyBindings()
@@ -316,6 +319,8 @@ def _make_prompt_session(
         buf = event.current_buffer
         buf.start_completion()
 
+    from openkb.login_links import login_free_history
+
     history_path = kb_dir / ".openkb" / "chat_history"
     return PromptSession(
         message=FormattedText([("class:prompt", ">>> ")]),
@@ -324,7 +329,7 @@ def _make_prompt_session(
         complete_style=CompleteStyle.MULTI_COLUMN,
         complete_while_typing=False,
         key_bindings=kb,
-        history=FileHistory(str(history_path)),
+        history=login_free_history(history_path),
         bottom_toolbar=(lambda: _bottom_toolbar(session)) if use_color else None,
     )
 
@@ -383,81 +388,69 @@ async def _run_turn(
     style: Style,
     *,
     use_color: bool = True,
+    config: dict | None = None,
 ) -> None:
-    """Run one agent turn with streaming output and persist the new history."""
-    from agents import (
-        RawResponsesStreamEvent,
-        RunItemStreamEvent,
-        Runner,
-    )
-    from openai.types.responses import ResponseTextDeltaEvent
+    """Run one agent turn with streaming output and persist the new history.
 
-    new_input = session.history + [{"role": "user", "content": user_input}]
-
-    result = Runner.run_streamed(agent, new_input, max_turns=MAX_TURNS)
-
+    Takes the same way to the model as the web chat, which knows how to deal
+    with Ollama (#558).
+    """
     print()
-    collected: list[str] = []
     last_was_text = False
     need_blank_before_text = False
-
     try:
-        async for event in result.stream_events():
-            if isinstance(event, RawResponsesStreamEvent):
-                if isinstance(event.data, ResponseTextDeltaEvent):
-                    text = event.data.delta
-                    if text:
-                        if need_blank_before_text:
-                            sys.stdout.write("\n")
-                            need_blank_before_text = False
-                        collected.append(text)
-                        last_was_text = True
-                        sys.stdout.write(text)
-                        sys.stdout.flush()
-            elif isinstance(event, RunItemStreamEvent):
-                item = event.item
-                if item.type == "tool_call_item":
-                    if last_was_text:
-                        sys.stdout.write("\n")
-                        sys.stdout.flush()
-                        last_was_text = False
-                    raw_item = item.raw_item
-                    name = getattr(raw_item, "name", "?")
-                    args = getattr(raw_item, "arguments", "") or ""
-                    _fmt(style, ("class:tool", _format_tool_line(name, args) + "\n"))
-                    need_blank_before_text = True
+        async for event in iter_chat_turn_events(agent, session, user_input, config=config):
+            kind, data = event["event"], event["data"]
+            if kind == "delta":
+                if need_blank_before_text:
+                    sys.stdout.write("\n")
+                    need_blank_before_text = False
+                last_was_text = True
+                sys.stdout.write(data["text"])
+                sys.stdout.flush()
+            elif kind in ("tool_call", "reset"):
+                if last_was_text:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    last_was_text = False
+                line = (
+                    _format_tool_line(data["name"], data["arguments"])
+                    if kind == "tool_call"
+                    else STREAM_RETRY_NOTICE
+                )
+                _fmt(style, ("class:tool", line + "\n"))
+                need_blank_before_text = kind == "tool_call"
     finally:
         print()
 
-    answer = "".join(collected).strip()
-    if not answer:
-        answer = (result.final_output or "").strip()
-    session.record_turn(user_input, answer, result.to_input_list())
+
+def _session_of(transcript: Path) -> object:
+    """The id of the chat that a saved transcript belongs to, if any."""
+    return frontmatter.parse(transcript.read_text("utf-8", "replace")).get("session")
 
 
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
-    from openkb.lint import (
-        build_norm_index,
-        list_existing_wiki_targets,
-        strip_ghost_wikilinks,
-    )
+    from openkb.lint import WikiLinks
 
     explore_dir = kb_dir / "wiki" / "explorations"
     explore_dir.mkdir(parents=True, exist_ok=True)
 
     base = name or session.title or (session.user_turns[0] if session.user_turns else session.id)
-    slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:60] or session.id
+    slug = re.sub(r"[\W_]+", "-", base.lower()).strip("-")[:60] or session.id
     date = session.created_at[:10].replace("-", "")
     path = explore_dir / f"{slug}-{date}.md"
+    # Saving again updates this chat's own file; any other file stays (#562).
+    counter = 1
+    while path.exists() and _session_of(path) != session.id:
+        path = explore_dir / f"{slug}-{date}-{counter}.md"
+        counter += 1
 
     # Strip ghost wikilinks from assistant responses (the agent's
     # instructions encourage [[wikilinks]] but it can reference pages
     # that don't exist on disk). User turns are written verbatim — they
     # represent intentional user input, not LLM hallucination.
-    # Build the normalized index once and reuse for every turn — the
-    # whitelist is the same across the whole session.
-    known = list_existing_wiki_targets(kb_dir / "wiki")
-    norm_index = build_norm_index(known)
+    # Read the page names once and reuse them for every turn.
+    links = WikiLinks(kb_dir / "wiki")
 
     lines: list[str] = [
         "---",
@@ -475,13 +468,13 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
         lines.append(f"## [{i}] {u}")
         lines.append("")
         if a:
-            cleaned_a, _ = strip_ghost_wikilinks(a, known, norm_index=norm_index)
+            cleaned_a, _ = links.clean(a)
             lines.append(cleaned_a)
         else:
             lines.append("_(no response recorded)_")
         lines.append("")
 
-    path.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines))
     return path
 
 
@@ -511,8 +504,14 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _delete_if_auto_cleanup_enabled,
         _files_to_add,
         _FolderAdd,
+        _hidden_note,
     )
     from openkb.config import resolve_effective_config
+    from openkb.url_ingest import LOGIN_IN_LINK, has_login, hide_login
+
+    if has_login(arg):  # the message below would show the password
+        _fmt(style, ("class:error", f"{LOGIN_IN_LINK}\n"))
+        return False
 
     target = Path(arg).expanduser()
     if not target.is_absolute():
@@ -520,12 +519,14 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
     target = target.resolve()
 
     if not target.exists():
-        _fmt(style, ("class:error", f"Path does not exist: {arg}\n"))
+        _fmt(style, ("class:error", f"Path does not exist: {hide_login(arg)}\n"))
         return False
 
     config = resolve_effective_config(kb_dir)[0]
     if target.is_dir():
-        files = _files_to_add(target, kb_dir)
+        files, hidden = _files_to_add(target, kb_dir)
+        if hidden:
+            _fmt(style, ("class:slash.help", f"{_hidden_note(hidden)}\n"))
         if not files:
             _fmt(style, ("class:error", f"No supported files found in {arg}.\n"))
             return False
@@ -815,13 +816,23 @@ async def _handle_slash(
         return "new_session"
 
     if head == "/save":
+        from openkb.login_links import without_logins
+
+        arg = without_logins(arg)  # it becomes the file name (#888)
         if not session.user_turns:
             _fmt(style, ("class:error", "Nothing to save yet.\n"))
             return None
-        from openkb.locks import kb_ingest_lock
+        from openkb.locks import kb_lock
 
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            path = _save_transcript(kb_dir, session, arg or None)
+        try:
+            with kb_lock(kb_dir / ".openkb", exclusive=True, timeout=_SAVE_WAIT_SECONDS):
+                path = _save_transcript(kb_dir, session, arg or None)
+        except _KB_BUSY_ERRORS:
+            _fmt(style, ("class:error", _KB_BUSY_MESSAGE))
+            return None
+        except portalocker.LockException as exc:
+            _fmt(style, ("class:error", f"Nothing was saved; cannot lock the folder: {exc}\n"))
+            return None
         _fmt(style, ("class:slash.ok", f"Saved to {path}\n"))
         return None
 
@@ -873,12 +884,25 @@ async def _handle_slash(
     return None
 
 
+def _deck_of(path: Path, kb_dir: Path) -> str | None:
+    """The name of the deck whose ``index.html`` is ``path``; not of a saved version."""
+    from openkb.deck import decks_root
+
+    root = decks_root(kb_dir).resolve()
+    if path.name != "index.html" or path.parent.parent != root:
+        return None
+    return None if path.parent.name.endswith("-workspace") else path.parent.name
+
+
 async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     """``/critique <path>`` — run the openkb-html-critic skill on a file.
 
     The skill reads the HTML, fixes CSS specificity bugs / missing nav /
     self-containment violations, and writes the corrected file back. It
     will not touch slide content (numbers, names, quotes).
+
+    A deck of this KB goes through :func:`openkb.deck.creator.critique_deck`:
+    the result is checked and the version from before is saved.
     """
     path = arg.strip()
     if not path:
@@ -898,6 +922,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
         run_skill,
     )
     from openkb.config import DEFAULT_CONFIG, resolve_effective_config
+    from openkb.deck.creator import critique_deck
 
     config = resolve_effective_config(kb_dir)[0]
     model = config.get("model", DEFAULT_CONFIG["model"])
@@ -917,6 +942,13 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     _fmt(style, ("class:slash.ok", f"Critiquing {rel_str}...\n"))
 
     try:
+        if deck_name := _deck_of(target, kb_dir):
+            saved = await critique_deck(kb_dir=kb_dir, deck_name=deck_name, model=model)
+            if saved is None:
+                _fmt(style, ("class:slash.ok", "The critic found nothing to change.\n"))
+            else:
+                _fmt(style, ("class:slash.ok", f"Previous version: {saved.relative_to(kb_dir)}\n"))
+            return
         await run_skill(
             skill_name="openkb-html-critic",
             intent=f"Critique and patch the HTML file at: {rel_str}",
@@ -1035,6 +1067,64 @@ async def iter_chat_turn_events(
         }
 
 
+# A question must not wait for a running add (#606). Only the line in log.md
+# needs the lock, so it gets a short wait and is written later if the knowledge
+# base is busy: with the next question, or when the chat ends.
+_LOG_WAIT_SECONDS = 0.3
+_EXIT_LOG_WAIT_SECONDS = 3.0
+_SAVE_WAIT_SECONDS = 5.0
+# Other lock errors, as on a file system without locks, do not mean "busy".
+_KB_BUSY_ERRORS = (TimeoutError, portalocker.AlreadyLocked)
+_KB_BUSY_MESSAGE = (
+    "The knowledge base is busy (a document is being added or removed). "
+    "Nothing was saved; try /save again in a moment.\n"
+)
+
+
+def _log_questions(kb_dir: Path, pending: list[str], *, timeout: float) -> None:
+    """Write the waiting questions to ``log.md``; keep them if the KB is busy."""
+    if not pending:
+        return
+    from openkb.locks import kb_lock
+
+    try:
+        with kb_lock(kb_dir / ".openkb", exclusive=True, timeout=timeout):
+            while pending:
+                append_log(kb_dir / "wiki", "query", pending[0])
+                pending.pop(0)
+    except (TimeoutError, portalocker.LockException):
+        pass  # they stay in ``pending``; run_chat names what is left at the end
+
+
+def _log_rest(kb_dir: Path, pending: list[str], *, use_color: bool) -> None:
+    """Write the last questions when the chat ends; name those that stay out (#606).
+
+    Ctrl+C ends the wait, not the message. ``asyncio.run`` turns the first one
+    into a cancelled task, the second one into ``KeyboardInterrupt``.
+    """
+    try:
+        _log_questions(kb_dir, pending, timeout=_LOG_WAIT_SECONDS)
+        if not pending:
+            return
+        busy = "The knowledge base is busy; waiting to save the question log...\n"
+        _fmt(_build_style(use_color), ("class:error", busy))
+        task = asyncio.current_task()
+        deadline = time.monotonic() + _EXIT_LOG_WAIT_SECONDS
+        while pending and time.monotonic() < deadline and not (task and task.cancelling()):
+            _log_questions(kb_dir, pending, timeout=0.1)
+    except KeyboardInterrupt:
+        pass
+    if not pending:
+        return
+    lines = "".join(f"  {' '.join(question.split())}\n" for question in pending)
+    text = (
+        "These questions could not be written to wiki/log.md, because the knowledge base "
+        f"is still busy or cannot be locked:\n{lines}"
+        "The answered ones are kept in the chat itself; see: openkb chat --list\n"
+    )
+    _fmt(_build_style(use_color), ("class:error", text))
+
+
 async def run_chat(
     kb_dir: Path,
     session: ChatSession,
@@ -1042,6 +1132,20 @@ async def run_chat(
     no_color: bool = False,
 ) -> None:
     """Run the chat REPL against ``session`` until the user exits."""
+    pending_log: list[str] = []
+    try:
+        await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
+    finally:
+        _log_rest(kb_dir, pending_log, use_color=_use_color(force_off=no_color))
+
+
+async def _chat_loop(
+    kb_dir: Path,
+    session: ChatSession,
+    pending_log: list[str],
+    *,
+    no_color: bool = False,
+) -> None:
     from openkb.config import resolve_effective_config
 
     use_color = _use_color(force_off=no_color)
@@ -1049,10 +1153,7 @@ async def run_chat(
 
     config = resolve_effective_config(kb_dir)[0]
     language = session.language or config.get("language", "en")
-    generation_params: dict | None = config.get("generation") or None
-    agent = build_chat_agent(
-        kb_dir, session.model, language=language, generation_params=generation_params
-    )
+    agent = build_chat_agent(kb_dir, session.model, language=language)
 
     _print_header(session, kb_dir, style)
     if session.turn_count > 0:
@@ -1092,25 +1193,19 @@ async def run_chat(
                 return
             if action == "new_session":
                 session = ChatSession.new(kb_dir, session.model, session.language)
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
                 prompt_session = _make_prompt_session(session, style, use_color, kb_dir)
             elif action == "rebuild_agent":
                 # /add changed the wiki: rebuild so the pre-loaded catalog in
                 # the system prompt is not stale (#199). Session history lives
                 # in ``session``, so the conversation continues seamlessly.
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
             continue
 
-        from openkb.locks import kb_ingest_lock
-
-        with kb_ingest_lock(kb_dir / ".openkb"):
-            append_log(kb_dir / "wiki", "query", user_input)
+        pending_log.append(user_input)
+        _log_questions(kb_dir, pending_log, timeout=_LOG_WAIT_SECONDS)
         try:
-            await _run_turn(agent, session, user_input, style, use_color=use_color)
+            await _run_turn(agent, session, user_input, style, use_color=use_color, config=config)
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:

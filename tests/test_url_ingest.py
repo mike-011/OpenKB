@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import io
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from openkb.url_ingest import (
     _parse_content_disposition_filename,
@@ -30,6 +34,60 @@ def test_looks_like_url_rejects_paths_and_filenames():
     assert looks_like_url("./relative") is False
     assert looks_like_url("foo.pdf") is False
     assert looks_like_url("") is False
+
+
+# --- A login in a link is refused (#839) ---
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://harry:s3cret@noname099.xyz/report.pdf",
+        "https://s3cret@noname099.xyz/report.pdf",
+        "https://harry:s3cret@noname099.xyz",
+        "https://harry:s3cret@x@noname099.xyz/report.pdf",
+        "https://harry:s3cret/x@noname099.xyz/report.pdf",
+        "https://harry:[s3cret@noname099.xyz/report.pdf",
+        "HTTPS://harry:s3cret@noname099.xyz/report.pdf",
+        " https://harry:s3cret@noname099.xyz/report.pdf",
+        "\u00a0https://harry:s3cret@noname099.xyz/report.pdf",
+        "https://harry:s3cret\uff20noname099.xyz/report.pdf",
+    ],
+)
+def test_add_refuses_a_link_with_a_login_and_does_not_show_it(tmp_path, link):
+    from click.testing import CliRunner
+
+    from openkb.cli import cli
+
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text("model: gpt-4o-mini\n")
+
+    with patch("urllib.request.urlopen", side_effect=OSError("no network")) as urlopen:
+        result = CliRunner().invoke(cli, ["--kb-dir", str(tmp_path), "add", link])
+
+    assert result.exit_code == 1
+    assert "A login in a link" in result.output
+    assert "s3cret" not in result.output
+    urlopen.assert_not_called()
+    saved = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert not [p for p in saved if "s3cret" in p.name or b"s3cret" in p.read_bytes()]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://noname099.xyz/report.pdf",
+        "https://noname099.xyz/@harry/report.pdf",
+        "https://noname099.xyz/report.pdf?mail=harry@denegv2030.net",
+        "https://noname099.xyz?mail=harry@denegv2030.net",
+        "https://noname099.xyz:8443/@harry/report.pdf",
+        "https://[2001:db8::1]:8443/@harry/report.pdf",
+    ],
+)
+def test_a_link_with_an_at_sign_after_the_host_is_downloaded(tmp_path, link):
+    response = _fake_response(body=b"%PDF-1.4 x", headers={"Content-Type": "application/pdf"})
+    with patch("urllib.request.urlopen", return_value=response):
+        assert fetch_url_to_raw(link, tmp_path) is not None
 
 
 # Content-type sniffing — magic bytes override declared header
@@ -257,8 +315,8 @@ def test_fetch_pdf_uses_content_disposition_filename(tmp_path):
 
 def test_fetch_html_routes_to_trafilatura(tmp_path):
     """HTML responses skip urllib's body (we already consumed the sniff
-    head) and hand the URL to trafilatura.fetch_url for proper anti-scrape
-    handling. trafilatura.extract gives clean markdown which we save as .md."""
+    head) and hand the downloaded page to trafilatura. trafilatura.extract
+    gives clean markdown which we save as .md."""
     sniff_head = b"<!doctype html>\n<html><head>..."
     resp = _fake_response(
         body=sniff_head + b"<body>nav nav nav</body>",
@@ -271,7 +329,6 @@ def test_fetch_html_routes_to_trafilatura(tmp_path):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>...the real HTML...</html>"),
         patch("trafilatura.extract", return_value=fake_md),
         patch("trafilatura.extract_metadata", return_value=fake_meta),
     ):
@@ -295,7 +352,6 @@ def test_fetch_html_warns_on_short_extraction(tmp_path, capsys):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>shell</html>"),
         patch("trafilatura.extract", return_value=short_md),
         patch("trafilatura.extract_metadata", return_value=fake_meta),
     ):
@@ -317,7 +373,6 @@ def test_fetch_html_aborts_when_trafilatura_extracts_nothing(tmp_path):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>empty</html>"),
         patch("trafilatura.extract", return_value=None),
     ):
         result = fetch_url_to_raw("https://js-only.example.com", tmp_path)
@@ -441,7 +496,6 @@ def test_fetch_html_picks_unique_name_when_target_exists(tmp_path, capsys):
 
     with (
         patch("urllib.request.urlopen", return_value=resp),
-        patch("trafilatura.fetch_url", return_value="<html>...</html>"),
         patch("trafilatura.extract", return_value=second_md),
         patch("trafilatura.extract_metadata", return_value=fake_meta),
     ):
@@ -738,3 +792,42 @@ def test_url_ingest_pipeline_failure_rolls_back_converted_source_but_keeps_downl
     assert "[ERROR] Compilation failed" in result.output
     assert fetched_path.exists()
     assert not (tmp_path / "wiki" / "sources" / "paper.md").exists()
+
+
+# ---------------------------------------------------------------------------
+# A download that breaks off (#550), against a real local server
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("then", ["close", "hang"])
+@pytest.mark.parametrize("sent", [100, 100_000])
+def test_a_broken_off_download_leaves_no_file(tmp_path, capsys, monkeypatch, then, sent):
+    done = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", "200000")
+            self.end_headers()
+            self.wfile.write(b"%PDF-1.7\n".ljust(sent, b"x"))
+            if then == "hang":
+                done.wait(10)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr("openkb.url_ingest._TIMEOUT_SECONDS", 0.5)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/paper.pdf"
+        assert fetch_url_to_raw(url, tmp_path) is None
+    finally:
+        done.set()
+        server.shutdown()
+        server.server_close()
+
+    assert list((tmp_path / "raw").iterdir()) == []
+    reason = "timed out" if then == "hang" else f"only {sent} of 200000 bytes arrived"
+    assert f"Download failed, nothing was saved: {reason}" in capsys.readouterr().err
