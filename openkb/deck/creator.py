@@ -32,7 +32,7 @@ from openkb.agent.skill_runner import (
 from openkb.config import LlmCredentialBundle
 from openkb.deck import deck_dir, decks_root
 from openkb.deck.external_refs import with_network_policy
-from openkb.deck.validator import ValidationResult, count_slides, validate_deck
+from openkb.deck.validator import ValidationResult, count_filled_slides, count_slides, validate_deck
 from openkb.locks import atomic_write_bytes, atomic_write_text
 from openkb.skill.workspace import new_draft, publish_draft
 
@@ -180,6 +180,8 @@ async def _critique(
             problem = "its result failed the check: " + " ".join(after.errors)
         elif cut_off or count_slides(new) < count_slides(old):
             problem = "its result was cut off or had fewer slides"
+        elif count_filled_slides(new) < count_filled_slides(old):
+            problem = "its result had slides without content"
         else:
             if result.validation is not None:
                 result.validation = after

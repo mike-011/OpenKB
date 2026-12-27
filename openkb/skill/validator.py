@@ -28,13 +28,14 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml  # already a project dep (pyyaml)
-
 from openkb.skill import (
     extract_body as _extract_body,
 )
 from openkb.skill import (
     extract_frontmatter as _extract_frontmatter,
+)
+from openkb.skill import (
+    load_frontmatter,
 )
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -114,9 +115,9 @@ def validate_skill(skill_dir: Path, *, strict: bool = False) -> ValidationResult
         return result
 
     try:
-        meta = yaml.safe_load(fm) or {}
-    except yaml.YAMLError as exc:
-        result.errors.append(f"Frontmatter is not valid YAML: {exc}")
+        meta = load_frontmatter(fm) or {}
+    except ValueError as exc:
+        result.errors.append(str(exc).replace("the frontmatter", "Frontmatter", 1))
         return result
 
     if not isinstance(meta, dict):

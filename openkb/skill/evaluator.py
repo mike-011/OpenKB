@@ -42,14 +42,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-import yaml
 from agents import Agent, Runner
 from agents.exceptions import MaxTurnsExceeded
 from agents.model_settings import ModelSettings
 
 from openkb.config import get_extra_headers, get_timeout_extra_args
 from openkb.context_length import context_guard
-from openkb.skill import extract_body, extract_frontmatter
+from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
 EVAL_DEFAULT_COUNT = 10  # 10 trigger + 10 no-trigger = 20 prompts
 REFERENCES_PREVIEW_BYTES = 4000  # cap reference content fed to the eval LLM
@@ -154,8 +153,11 @@ def _read_description(skill_dir: Path) -> str:
     fm = extract_frontmatter(text)
     if fm is None:
         raise RuntimeError(f"{skill_md} has no YAML frontmatter.")
-    meta = yaml.safe_load(fm) or {}
-    desc = meta.get("description")
+    try:
+        meta = load_frontmatter(fm)
+    except ValueError as exc:
+        raise RuntimeError(f"{skill_md}: {exc}") from exc
+    desc = meta.get("description") if isinstance(meta, dict) else None
     if not isinstance(desc, str) or not desc:
         raise RuntimeError(f"{skill_md} has no description: field.")
     return desc
@@ -222,11 +224,22 @@ def _verdict(raw: str, words: str) -> str | None:
     """The one word of ``words`` (a pattern) that ``raw`` gives as its answer.
 
     It counts at the start of a line, alone or before a punctuation mark. A word
-    inside a sentence does not: "This should not trigger." is no answer.
+    inside a sentence does not: "This should not trigger." is no answer. A line that
+    goes on with another word, as our own question does, is no answer either.
     """
-    pattern = rf"[\W_]*(?:(?:VERDICT|ANSWER)[\W_]+)?({words})(?=[\s*_`\"']*(?:$|[.,:;!—–]|-\s))"
-    found = {m.group(1) for line in raw.upper().splitlines() if (m := re.match(pattern, line))}
+    pattern = rf"[\W_]*(?:(?:VERDICT|ANSWER)[\W_]+)?({words})(?=[\s*_`\"']*(?:$|[.,:;!(—–]|-\s))"
+    echo = rf"\s*(?:\([^)]*\))?[\W_]*(?:OR[\W_]+)?({words})\b"
+    found = set()
+    for line in raw.upper().splitlines():
+        if m := re.match(pattern, line):
+            found.add(_one_spelling(m.group(1)))
+            if other := re.match(echo, line[m.end() :]):
+                found.add(_one_spelling(other.group(1)))
     return found.pop() if len(found) == 1 else None
+
+
+def _one_spelling(word: str) -> str:
+    return re.sub(r"[^A-Z]", "-", word)
 
 
 async def generate_eval_set(
@@ -347,7 +360,7 @@ async def grade_one(
             f"Trigger grader hit the max-turn cap on question: {question!r}. "
             f"Try a more capable model."
         ) from exc
-    word = _verdict(result.final_output or "", "NO[- ]TRIGGER|TRIGGER")
+    word = _verdict(result.final_output or "", "NO[-_ \u2010-\u2013]TRIGGER|TRIGGER")
     if word is None:
         return "ambiguous"
     return "trigger" if word == "TRIGGER" else "no-trigger"
