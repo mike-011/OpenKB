@@ -107,18 +107,6 @@ def parse(text: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def unreadable(text: str) -> bool:
-    """True when ``text`` has a frontmatter block that YAML cannot read (#849)."""
-    parts = split(text)
-    if parts is None:
-        return False
-    try:
-        load_yaml(parts[0][3 : parts[0].rindex("\n---")])
-    except ValueError:
-        return True
-    return False
-
-
 def set_line(fm_block: str, key: str, value: str) -> str:
     """Set or insert a single scalar ``key:`` line in a frontmatter block.
 

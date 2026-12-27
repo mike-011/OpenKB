@@ -1751,25 +1751,6 @@ def _backlink_entities(wiki_dir: Path, doc_name: str, entity_slugs: list[str]) -
     _backlink_pages(wiki_dir, doc_name, entity_slugs, page_dir="entities")
 
 
-def _left_alone(text: str, doc_name: str) -> bool:
-    """True for a page that names the document but whose frontmatter cannot be read.
-
-    Its sources are not certain, so removing a document must not change or
-    delete it (#849).
-    """
-    named = re.search(rf"summaries/{re.escape(doc_name)}(?:\.md\b|(?![\w.-]))", text)
-    return named is not None and frontmatter.unreadable(text)
-
-
-def unreadable_pages(pages_dir: Path, doc_name: str) -> list[str]:
-    """Slugs of the pages that removing ``doc_name`` leaves alone, for the preview."""
-    return [
-        path.stem
-        for path in sorted(pages_dir.glob("*.md"))
-        if _left_alone(path.read_text(encoding="utf-8"), doc_name)
-    ]
-
-
 def _remove_doc_from_pages(
     wiki_dir: Path,
     doc_name: str,
@@ -1789,8 +1770,6 @@ def _remove_doc_from_pages(
       (left by ``_add_related_link``).
     - If the ``sources:`` list becomes empty AND ``keep_empty`` is False,
       delete the page entirely.
-
-    A page whose frontmatter cannot be read stays as it is, with a warning.
 
     Shared by the concept and entity removal wrappers so the cleanup (in
     particular the standalone ``See also:`` strip) can never drift between
@@ -1813,13 +1792,6 @@ def _remove_doc_from_pages(
         text = path.read_text(encoding="utf-8")
         # Cheap filter: skip pages that don't reference the doc at all.
         if source_file not in text and bare_source not in text:
-            continue
-        if _left_alone(text, doc_name):
-            logger.warning(
-                "%s/%s.md: the frontmatter cannot be read, the page is left as it is",
-                page_dir,
-                path.stem,
-            )
             continue
 
         new_text, sources_empty = _remove_source_from_frontmatter(text, source_file)

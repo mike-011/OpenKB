@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 from click.testing import CliRunner
 
 from openkb.agent.compiler import (
@@ -517,40 +516,20 @@ def test_cli_remove_yes_executes_full_plan(kb_dir):
     assert "remove" in (kb_dir / "wiki" / "log.md").read_text()
 
 
-@pytest.mark.parametrize("page_dir", ["concepts", "entities"])
-@pytest.mark.parametrize("bad", ["date: 2026-02-30", "note: a: b"])
-@pytest.mark.parametrize("other_source", ["", ", summaries/llm-h_l.md"], ids=["only", "shared"])
-def test_cli_remove_leaves_an_unreadable_page_alone(kb_dir, page_dir, bad, other_source):
-    """The document goes; the preview names the page, and nothing changes it (#849)."""
+def test_cli_remove_with_an_impossible_date_in_a_page(kb_dir):
+    """The document goes, the page with the unreadable frontmatter stays (#849)."""
     _seed_two_doc_kb(kb_dir)
-    page = kb_dir / "wiki" / page_dir / "увага.md"
-    page.parent.mkdir(exist_ok=True)
-    page.write_text(
-        f"---\nsources: [summaries/attention-h_a.md{other_source}]\n{bad}\n---\n"
-        "# Увага\n\nSee also: [[summaries/attention-h_a]]\n",
-        encoding="utf-8",
-    )
-    before = page.read_bytes()
-    line = f"wiki/{page_dir}/увага.md  (frontmatter cannot be read"
-
-    preview = _invoke(kb_dir, ["remove", "attention.pdf", "--dry-run"])
-    assert preview.exit_code == 0, preview.output
-    (listed,) = [x for x in preview.output.splitlines() if "увага.md" in x]
-    assert "KEEP" in listed and line in listed
+    page = kb_dir / "wiki" / "concepts" / "attention.md"
+    text = page.read_text(encoding="utf-8").replace("brief: A", "brief: Увага\ndate: 2026-02-30")
+    page.write_text(text, encoding="utf-8")
 
     result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
+
     assert result.exit_code == 0, result.output
     assert not (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
-    assert page.read_bytes() == before
-
-
-def test_preview_does_not_name_an_unreadable_page_of_another_document(kb_dir):
-    _seed_two_doc_kb(kb_dir)
-    page = kb_dir / "wiki" / "concepts" / "other.md"
-    page.write_text(
-        "---\nsources: [summaries/attention-h_a2.md]\ndate: 2026-02-30\n---\n", encoding="utf-8"
-    )
-    assert "other.md" not in _invoke(kb_dir, ["remove", "attention.pdf", "--dry-run"]).output
+    left = page.read_text(encoding="utf-8")
+    assert left.startswith('---\nsources: ["summaries/llm-h_l.md"]\nbrief: Увага\n')
+    assert "date: 2026-02-30\n---\n" in left
 
 
 def test_cli_remove_keep_raw_preserves_file(kb_dir):
