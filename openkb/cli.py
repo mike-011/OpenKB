@@ -292,7 +292,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # replaces the old import-time mutation in agent.ollama_adapter, whose
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
-    # PROCESS_FIRST is the same order as the load_env_file calls above (#389).
+    # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
     from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
 
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
