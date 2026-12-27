@@ -600,8 +600,9 @@ Response (`RemoveResponse`, `200`): `status` (`removed`, `partial`, `dry_run`),
 `entities_deleted`, `lint_files_changed` and `lint_ghosts_removed` (scoped
 `lint --fix` counts after removal), `pageindex_message`/`pageindex_error`,
 `message`, `candidates`. Errors: `404` no match, `409` multiple matches (with
-`candidates`). Stream events: `start`, `plan`, `progress`, `final`, `error`,
-`done`.
+`candidates`), `500` when a step failed: then the files are as they were before,
+and the reason is in the server log. Stream events: `start`, `plan`, `progress`,
+`final`, `error`, `done`.
 
 #### Recompile
 
