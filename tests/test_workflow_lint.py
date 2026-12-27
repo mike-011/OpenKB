@@ -1,55 +1,59 @@
-"""Workflow lint for .github/workflows: pinned actions, sane secrets use.
+"""Rules for the GitHub workflows, all in one place.
 
-CONTRIBUTING.md judges CI configuration on three axes - "workflows
-reference only declared secrets, correct triggers, nothing hardcoded" -
-and the repo already has the hard-won rules to back that up (commit b2871c5
-"ci: pin all actions to commit SHAs"; the #231 incident was a hardcoded
-sensitive value in a workflow). This module lints every workflow file:
-
-1. **Actions are pinned to full commit SHAs** - a floating `@v4` / `@main`
-   ref can change under the repo (supply-chain caution, per pyproject.toml).
-   Local `./` action paths are fine.
-2. **Only declared secrets are referenced** - `secrets.NAME` must appear in
-   _DECLARED_SECRETS below. The repo cannot read GitHub settings, so this
-   list is the mechanical declaration point: a workflow that gains
-   `secrets.FOO` must declare FOO here in the same change, where review can
-   see it (a typo'd name otherwise silently resolves to an empty string).
-3. **Sensitive-named env values are never literals** - anything named like a
-   credential or an endpoint (TOKEN, PAT, *_URL, CHAT_ID ...) must come from
-   a `${{ ... }}` context expression, never from hardcoded text (the #77
-   data-hygiene rule and the #231 incident class).
-4. **Structural sanity** - the YAML parses, has `on` and `jobs`, and every
-   job has `runs-on` or `uses`.
+The first half holds rules for every workflow, each with an example that breaks
+it. The second half holds the promises of single workflows: `ci.yml` checks
+every merge result, `board-watch.yml` keeps its token and holds no runner,
+`publish.yml` releases only a version tag from a job that builds nothing.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import tomllib
 from pathlib import Path
+from typing import Any, Iterator, NamedTuple
 
+import pytest
 import yaml
 
 import openkb
 
-_PKG = Path(openkb.__file__).resolve().parent
-_REPO_ROOT = _PKG.parent
-_WORKFLOW_DIR = _REPO_ROOT / ".github" / "workflows"
+# From the imported package, so the checks keep their files if this one moves.
+_REPO_ROOT = Path(openkb.__file__).resolve().parents[1]
 
-# owner/repo[/path]@<40-hex sha>: the SHA-pinning policy (commit b2871c5).
-_USES_PINNED_RE = re.compile(r"\A[\w.-]+/[\w.-]+(?:/[\w.-]+)*@[0-9a-f]{40}\Z")
-_SECRET_REF_RE = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)")
-# Key names that must never carry a literal value: credentials and the
-# endpoint/chat identifiers whose hardcoding caused incidents (#77, #231).
-_SENSITIVE_KEY_RE = re.compile(
-    r"(?:TOKEN|SECRET|PAT|PASSWORD|CHAT_ID|THREAD_ID|WEBHOOK|URL|_KEY)\Z", re.IGNORECASE
-)
-_CONTEXT_VALUE_RE = re.compile(r"\A\$\{\{.*\}\}\Z")
 
-# The secrets the workflows may reference. This is the mechanical
-# declaration point (GitHub settings are not readable from the repo): a
-# change that adds `secrets.X` to a workflow must add X here as well.
+class Workflow(NamedTuple):
+    name: str
+    text: str
+
+    @property
+    def doc(self) -> dict[Any, Any]:
+        return yaml.safe_load(self.text)
+
+    @property
+    def triggers(self) -> dict[str, Any]:
+        return self.doc[True]  # YAML 1.1 reads a bare `on` as true
+
+    @property
+    def jobs(self) -> dict[str, dict]:
+        return self.doc["jobs"]
+
+    @property
+    def steps(self) -> list[dict]:
+        return [step for job in self.jobs.values() for step in job.get("steps", [])]
+
+
+_WORKFLOWS = {
+    path.name: Workflow(path.name, path.read_text(encoding="utf-8"))
+    for path in sorted((_REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
+}
+
+# GitHub settings cannot be read from here, so a new secret is declared in this
+# list, where a review sees it. A misspelled name would be an empty string.
 _DECLARED_SECRETS = {
-    "OPENKB_COMMON_PAT",  # board automation PAT (board-watch, task notify)
+    "OPENKB_COMMON_PAT",  # board automation PAT (board-watch only, see below)
     # Read-only R2 token and bucket location for the live S3 test (live-s3-r2).
     # The endpoint and bucket are not secret, but they were stored as secrets.
     "OPENKB_CLOUDFLARE_S3_ACCESS_KEY_ID",
@@ -63,161 +67,241 @@ _DECLARED_SECRETS = {
     "TELEGRAM_THREAD_ALERTS",  # topic ids for the alerts / tasks threads
     "TELEGRAM_THREAD_TASKS",
 }
+# The weekly mutation run cannot be done in 30 minutes (#463).
+_LONG_JOBS = {("mutation.yml", "mutmut"): 180}
+_PINNED_ACTION = re.compile(r"\./.*|[\w.-]+(/[\w.-]+)+@[0-9a-f]{40}")
+_SENSITIVE_NAME = re.compile(
+    r"(TOKEN|SECRET|PAT|PASSWORD|CHAT_ID|THREAD_ID|WEBHOOK|URL|_KEY)\Z", re.IGNORECASE
+)
+# These run code of others: npm scripts, Python build hooks.
+_RUNS_FOREIGN_CODE = re.compile(r"npm ci|pip install|python -m build")
 
 
-def _workflow_files() -> list[Path]:
-    return sorted(_WORKFLOW_DIR.glob("*.yml")) + sorted(_WORKFLOW_DIR.glob("*.yaml"))
-
-
-def _walk_dicts(node):
-    """Yield every dict nested anywhere inside a parsed YAML document."""
+def _dicts(node: Any) -> Iterator[dict]:
     if isinstance(node, dict):
         yield node
-        for value in node.values():
-            yield from _walk_dicts(value)
-    elif isinstance(node, list):
-        for value in node:
-            yield from _walk_dicts(value)
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _dicts(child)
 
 
-def iter_uses(doc) -> list[str]:
-    return [d["uses"] for d in _walk_dicts(doc) if isinstance(d.get("uses"), str)]
+def _script(job: dict) -> str:
+    return "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
 
 
-def iter_env_pairs(doc) -> list[tuple[str, object]]:
-    pairs: list[tuple[str, object]] = []
-    for d in _walk_dicts(doc):
-        env = d.get("env")
-        if isinstance(env, dict):
-            pairs.extend((str(k), v) for k, v in env.items())
-    return pairs
+def _may_write(workflow: Workflow, job: dict) -> bool:
+    permissions = job.get("permissions", workflow.doc.get("permissions"))
+    # Without any `permissions:` the setting of the repository decides, so expect the worst.
+    return permissions is None or "write" in permissions.values()
 
 
-def unpinned_uses(doc) -> list[str]:
-    """Action references not pinned to a full commit SHA."""
+# --- rules for every workflow: each returns what is wrong -------------------
+
+
+def has_a_trigger_and_runners(workflow: Workflow) -> list[str]:
+    """Give the workflow an `on:` block and every job a `runs-on` or `uses`."""
+    bad = [name for name, job in workflow.jobs.items() if not {"runs-on", "uses"} & set(job)]
+    return bad if workflow.doc.get(True) else ["no trigger", *bad]
+
+
+def pins_every_action(workflow: Workflow) -> list[str]:
+    """Pin to owner/repo@<full commit SHA>; a tag or a branch can change under us."""
+    used = [node["uses"] for node in _dicts(workflow.doc) if isinstance(node.get("uses"), str)]
+    return [action for action in used if not _PINNED_ACTION.fullmatch(action)]
+
+
+def uses_only_declared_secrets(workflow: Workflow) -> list[str]:
+    """Add the name to _DECLARED_SECRETS here, or correct its spelling."""
+    return sorted(set(re.findall(r"secrets\.(\w+)", workflow.text)) - _DECLARED_SECRETS)
+
+
+def has_no_literal_credentials(workflow: Workflow) -> list[str]:
+    """Take the value from `${{ secrets.NAME }}` or another context (#77, #231)."""
+    pairs = [pair for node in _dicts(workflow.doc) for pair in (node.get("env") or {}).items()]
     return [
-        uses
-        for uses in iter_uses(doc)
-        if not uses.startswith("./") and not _USES_PINNED_RE.match(uses)
+        name
+        for name, value in pairs
+        if _SENSITIVE_NAME.search(name) and not re.fullmatch(r"\$\{\{.*\}\}", str(value).strip())
     ]
 
 
-def undeclared_secrets(text: str) -> list[str]:
-    return sorted({name for name in _SECRET_REF_RE.findall(text) if name not in _DECLARED_SECRETS})
-
-
-def literal_sensitive_env(doc) -> list[str]:
+def limits_the_time_of_every_job(workflow: Workflow) -> list[str]:
+    """Set `timeout-minutes` to 30 or less; a hung job holds a runner for six hours (#186)."""
     return [
-        f"{key} = {value!r}"
-        for key, value in iter_env_pairs(doc)
-        if _SENSITIVE_KEY_RE.search(key) and not _CONTEXT_VALUE_RE.match(str(value).strip())
+        name
+        for name, job in workflow.jobs.items()
+        if not 0 < job.get("timeout-minutes", 0) <= _LONG_JOBS.get((workflow.name, name), 30)
     ]
 
 
-def structural_problems(doc) -> list[str]:
-    problems: list[str] = []
-    if not isinstance(doc, dict) or not any(k in doc for k in ("on", True)):
-        problems.append("no `on:` trigger block")
-    jobs = doc.get("jobs") if isinstance(doc, dict) else None
-    if not isinstance(jobs, dict) or not jobs:
-        problems.append("no `jobs:` block")
-        return problems
-    for name, job in jobs.items():
-        if not isinstance(job, dict):
-            problems.append(f"job {name!r} is not a mapping")
-        elif not ("runs-on" in job or "uses" in job):
-            problems.append(f"job {name!r} has neither `runs-on` nor `uses`")
-    return problems
-
-
-def test_the_scan_is_not_vacuous():
-    files = _workflow_files()
-    assert files, f"no workflow files found under {_WORKFLOW_DIR} - the lint would be vacuous"
-
-
-def test_every_workflow_file_parses_with_on_and_jobs():
-    for path in _workflow_files():
-        doc = yaml.safe_load(path.read_text())
-        problems = structural_problems(doc)
-        assert not problems, (
-            f"{path.name}: {problems}\n\n"
-            "How to fix: give the workflow an `on:` trigger block and a `jobs:` "
-            "block where every job has `runs-on` (or `uses` for a reusable "
-            "workflow)."
-        )
-
-
-def test_every_action_is_pinned_to_a_commit_sha():
-    for path in _workflow_files():
-        offenders = unpinned_uses(yaml.safe_load(path.read_text()))
-        assert not offenders, (
-            f"{path.name}: these `uses:` refs are not pinned to a commit SHA: "
-            f"{offenders}\n\nHow to fix: pin to owner/repo@<40-hex sha> with the "
-            "release in a trailing comment (policy: commit b2871c5; floating "
-            "tags/branches can change under a public repo)."
-        )
-
-
-def test_only_declared_secrets_are_referenced():
-    for path in _workflow_files():
-        offenders = undeclared_secrets(path.read_text())
-        assert not offenders, (
-            f"{path.name}: these secrets are not declared in "
-            f"tests/test_workflow_lint.py:_DECLARED_SECRETS: {offenders}\n\n"
-            "How to fix: add the name to _DECLARED_SECRETS (the mechanical "
-            "declaration point for the repo's GitHub secrets) in the same "
-            "change - an undeclared name like a typo silently resolves to an "
-            "empty string at runtime."
-        )
-
-
-def test_sensitive_env_values_are_never_literals():
-    for path in _workflow_files():
-        offenders = literal_sensitive_env(yaml.safe_load(path.read_text()))
-        assert not offenders, (
-            f"{path.name}: sensitive-named env values are hardcoded: {offenders}\n\n"
-            "How to fix: source them from `${{ secrets.NAME }}` or another "
-            "${{ ... }} context. Hardcoded credentials/endpoints are banned "
-            "(docs/golden-principles.md 'Data hygiene', #77; incident #231)."
-        )
-
-
-def test_detector_flags_unpinned_uses():
-    assert unpinned_uses({"jobs": {"a": {"steps": [{"uses": "actions/checkout@v4"}]}}}) == [
-        "actions/checkout@v4"
+def drops_the_checkout_credentials(workflow: Workflow) -> list[str]:
+    """Set `persist-credentials: false`, so that later steps cannot use the token (#252, #253)."""
+    return [
+        step["uses"]
+        for step in workflow.steps
+        if step.get("uses", "").startswith("actions/checkout@")
+        and (step.get("with") or {}).get("persist-credentials") is not False
     ]
-    assert (
-        unpinned_uses(
-            {
-                "jobs": {
-                    "a": {
-                        "steps": [
-                            {"uses": "actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332"},
-                            {"uses": "./.github/actions/local"},
-                        ]
-                    }
-                }
-            }
-        )
-        == []
+
+
+def pins_every_pip_install(workflow: Workflow) -> list[str]:
+    """Write `name==X.Y.Z`; only the wheel that the job built itself has no version."""
+    scripts = "\n".join(map(_script, workflow.jobs.values()))
+    installs = re.findall(r"pip install\s+(.+)", scripts)
+    words = " ".join(re.sub(r'"[^"]* @ file://[^"]*"', "", line) for line in installs).split()
+    return [word for word in words if not word.startswith("-") and "==" not in word]
+
+
+def installs_the_frontend_once(workflow: Workflow) -> list[str]:
+    """Run `npm ci` once in a job; the second run only costs time (#186)."""
+    return [name for name, job in workflow.jobs.items() if _script(job).count("npm ci") > 1]
+
+
+def builds_without_write_access(workflow: Workflow) -> list[str]:
+    """Move the build into a job without write permissions (#252)."""
+    return [
+        name
+        for name, job in workflow.jobs.items()
+        if _may_write(workflow, job) and _RUNS_FOREIGN_CODE.search(_script(job))
+    ]
+
+
+_GOOD = """
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {contents: read}
+    env: {CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}"}
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/local
+      - run: npm ci
+      - run: pip install -q httpx==0.29.0 "openkb[web] @ file://dist/openkb.whl"
+"""
+# One way to break each rule: the rule, a part of the good example, its replacement.
+_BROKEN = [
+    (has_a_trigger_and_runners, "on: push", "name: x"),
+    (has_a_trigger_and_runners, "runs-on: ubuntu-latest", "name: x"),
+    (pins_every_action, "@692973e3d937129bcbf40652eb9f2f61becf3332", "@v4"),
+    (uses_only_declared_secrets, "TELEGRAM_CHAT_ID", "TELEGRAM_CHAT_IDD"),
+    (has_no_literal_credentials, "${{ secrets.TELEGRAM_CHAT_ID }}", "42424242"),
+    (limits_the_time_of_every_job, "timeout-minutes: 30", "timeout-minutes: 31"),
+    (limits_the_time_of_every_job, "timeout-minutes: 30", "name: x"),
+    (drops_the_checkout_credentials, "persist-credentials: false", "fetch-depth: 0"),
+    (pins_every_pip_install, "httpx==0.29.0", "httpx"),
+    (installs_the_frontend_once, "run: npm ci", "run: npm ci && npm ci"),
+    (builds_without_write_access, "contents: read", "contents: write"),
+    (builds_without_write_access, "permissions: {contents: read}", "name: x"),
+]
+_RULES = list(dict.fromkeys(rule for rule, _, _ in _BROKEN))
+
+
+@pytest.mark.parametrize("rule", _RULES, ids=lambda rule: rule.__name__)
+def test_every_workflow(rule):
+    assert _WORKFLOWS, "no workflow found, the check would be empty"
+    problems = {name: found for name, w in _WORKFLOWS.items() if (found := rule(w))}
+    assert not problems, f"{problems}. How to fix: {rule.__doc__}"
+
+
+@pytest.mark.parametrize(("rule", "good", "bad"), _BROKEN)
+def test_the_rule_notices(rule, good, bad):
+    assert good in _GOOD
+    assert rule(Workflow("example.yml", _GOOD)) == []
+    assert rule(Workflow("example.yml", _GOOD.replace(good, bad)))
+
+
+def test_versions_in_workflows_match_pyproject():
+    """Dependabot does not edit these lines, and pip then finds two versions."""
+    pin = re.compile(r"([A-Za-z][\w.-]*)==([0-9][0-9A-Za-z.]*)")
+    project = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    groups = [project["dependencies"], *project["optional-dependencies"].values()]
+    declared = dict(pin.findall(" ".join(line for group in groups for line in group)))
+    typed = [(w.name, *found) for w in _WORKFLOWS.values() for found in pin.findall(w.text)]
+    shared = [entry for entry in typed if entry[1] in declared]
+    assert shared, "no shared pin found, the check would be empty"
+    assert [entry for entry in shared if entry[2] != declared[entry[1]]] == []
+
+
+# --- ci.yml -----------------------------------------------------------------
+
+
+def test_ci_checks_every_merge_result():
+    """A merge can break `dev` although its pull request was green (#185)."""
+    ci = _WORKFLOWS["ci.yml"]
+    assert {"main", "dev"} <= set(ci.triggers["push"]["branches"])
+    # Every push has its own group, so the next merge does not cancel this run.
+    group = " ".join(ci.doc["concurrency"]["group"].split())
+    assert "github.event_name == 'push' && github.run_id" in group
+
+
+# --- board-watch.yml --------------------------------------------------------
+
+# In two parts: tools that hide secrets may change the whole name in a file.
+_BOARD_TOKEN = "OPENKB" + "_COMMON_PAT"
+
+
+def test_only_the_board_watcher_gets_the_board_token():
+    """The token can write. Anyone can start the issue workflow, so not there (#249)."""
+    assert [w.name for w in _WORKFLOWS.values() if _BOARD_TOKEN in w.text] == ["board-watch.yml"]
+
+
+@pytest.mark.parametrize("mode", ["restore", "save"])
+def test_the_state_steps_get_the_board_token(mode):
+    """Without it the state is lost, and with it every message about a moved card (#389)."""
+    steps = _WORKFLOWS["board-watch.yml"].steps
+    [step] = [step for step in steps if f"state_repo.py {mode}" in step.get("run", "")]
+    assert step["env"][_BOARD_TOKEN] == "${{ secrets." + _BOARD_TOKEN + " }}"
+
+
+def test_the_board_watcher_holds_no_runner_between_ticks():
+    """It once slept 14 minutes in each run and then started the next one (#184)."""
+    watcher = _WORKFLOWS["board-watch.yml"]
+    assert list(watcher.jobs) == ["watch"]  # one check on the head of the branch per tick
+    script = _script(watcher.jobs["watch"])
+    assert "sleep" not in script and "gh workflow run" not in script
+    # The outside timer starts it, and the schedule is the reserve (#122).
+    assert {"workflow_dispatch", "schedule"} <= set(watcher.triggers)
+
+
+def test_a_run_of_the_board_watcher_is_never_cancelled():
+    """A cancelled run would lose moved cards."""
+    concurrency = _WORKFLOWS["board-watch.yml"].doc["concurrency"]
+    assert concurrency == {"group": "board-watch", "cancel-in-progress": False}
+
+
+# --- publish.yml ------------------------------------------------------------
+
+
+def test_the_job_that_publishes_only_passes_on_the_build():
+    publish = _WORKFLOWS["publish.yml"]
+    jobs = publish.jobs
+    assert [name for name, job in jobs.items() if _may_write(publish, job)] == ["publish"]
+    assert jobs["publish"]["needs"] == "build"
+    assert "if" not in jobs["publish"], "an `if:` could publish after a failed build"
+    uses = [step.get("uses", "") for step in jobs["publish"]["steps"]]
+    assert any(action.startswith("actions/download-artifact@") for action in uses)
+
+
+@pytest.mark.parametrize(
+    ("ref", "allowed"),
+    [
+        ("refs/tags/v0.5.1", True),
+        ("refs/tags/v0.2.0rc1", True),
+        ("refs/heads/main", False),
+        ("refs/heads/v1-hotfix", False),
+        ("refs/tags/nightly", False),
+    ],
+)
+def test_release_runs_only_on_a_version_tag(ref, allowed):
+    """#183: started from a branch, it would name the release after the branch."""
+    guard = _WORKFLOWS["publish.yml"].jobs["build"]["steps"][0]  # before anything else
+    result = subprocess.run(
+        ["bash", "-e", "-c", guard["run"]],
+        env={"PATH": os.environ["PATH"], "GITHUB_REF": ref},
+        capture_output=True,
     )
-
-
-def test_detector_flags_undeclared_secrets():
-    assert undeclared_secrets("env: X: ${{ secrets.TELEGRAM_BOT_TOKN }}") == ["TELEGRAM_BOT_TOKN"]
-    assert undeclared_secrets("env: X: ${{ secrets.TELEGRAM_BOT_TOKEN }}") == []
-
-
-def test_detector_flags_literal_sensitive_env():
-    doc = {"jobs": {"a": {"env": {"TELEGRAM_CHAT_ID": "42424242"}, "steps": []}}}
-    assert literal_sensitive_env(doc) == ["TELEGRAM_CHAT_ID = '42424242'"]
-    ok = {"jobs": {"a": {"env": {"TELEGRAM_CHAT_ID": "${{ secrets.TELEGRAM_CHAT_ID }}"}}}}
-    assert literal_sensitive_env(ok) == []
-
-
-def test_detector_flags_structural_problems():
-    assert structural_problems({"jobs": {}}) == ["no `on:` trigger block", "no `jobs:` block"]
-    assert structural_problems({"on": "push", "jobs": {"a": {}}}) == [
-        "job 'a' has neither `runs-on` nor `uses`"
-    ]
-    assert structural_problems({"on": "push", "jobs": {"a": {"runs-on": "ubuntu-latest"}}}) == []
+    assert (result.returncode == 0) is allowed

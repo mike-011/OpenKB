@@ -281,11 +281,9 @@ uv run --no-sync pytest tests/test_task_events.py
 # unit: state transport (baseline semantics, create/update, workflow shape)
 uv run --no-sync pytest tests/test_state_repo.py
 
-# unit: workflow shape (no sleeping chain, one job per run, triggers)
-uv run --no-sync pytest tests/test_board_watch_workflow.py
-
-# secret-surface guard: the board token must stay in board-watch.yml only
-uv run --no-sync pytest tests/test_workflow_secrets.py
+# unit: workflow shape (no sleeping chain, one job per run, triggers) and the
+# secret-surface guard (the board token must stay in board-watch.yml only)
+uv run --no-sync pytest tests/test_workflow_lint.py
 
 # manual watcher run, no Telegram traffic, state untouched
 gh workflow run "Board watch" --ref main -f dry_run=true
@@ -334,7 +332,7 @@ manual dispatches waited behind it, and every tick stacked two check runs
 (watch + chain) on the head of `main` — while the schedule backup fired only
 twice between 2026-12-10 and 2026-12-14. The chain job, `scripts/chain_next.py`
 and its tests are removed; the workflow shape is pinned by
-`tests/test_board_watch_workflow.py` (7 tests).
+`tests/test_workflow_lint.py`.
 
 ## New-issue message: the single status line (owner request)
 
