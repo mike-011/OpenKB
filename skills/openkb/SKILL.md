@@ -51,7 +51,7 @@ Knowledge Base Status:
 
 The first line — `Knowledge base: <path>` — is the absolute path to
 use for every file read below. Resolution: `openkb` walks up from cwd
-looking for `.openkb/`, then falls back to the global default set by
+looking for `.openkb/config.yaml`, then falls back to the global default set by
 `openkb use`, so this works even when the user's cwd is unrelated to
 the KB.
 
