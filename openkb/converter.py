@@ -461,6 +461,7 @@ def convert_document(
         if src.suffix.lower() == ".md":
             markdown = decode_if_cyrillic(src.read_bytes()) or src.read_text(encoding="utf-8")
             markdown = copy_relative_images(markdown, src.parent, doc_name, images_dir)
+            markdown = extract_base64_images(markdown, doc_name, images_dir)
         elif src.suffix.lower() == ".pdf":
             # Use pymupdf dict-mode for PDFs: text + images inline at correct positions
             markdown = convert_pdf_with_images(src, doc_name, images_dir)
