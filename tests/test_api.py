@@ -373,10 +373,9 @@ def test_init_endpoint_writes_env_without_leaking_values(monkeypatch, tmp_path):
 
 
 def test_init_endpoint_inherits_project_root_config(monkeypatch, tmp_path):
-    # A KB created from the REST UI (no explicit params) should inherit the
-    # operator's project-root config.yaml and LLM credentials from .env, so it
-    # can run queries/compiles out of the box. Server-level OPENKB_* vars are
-    # filtered out of the inherited .env.
+    # A KB created from the REST UI (no explicit params) inherits the operator's
+    # project-root config.yaml. The server's .env is not copied (#573): the
+    # server reads it itself, so nothing in it lands in a KB.
     client = _client(monkeypatch)
     root = tmp_path / "api-kbs"
     kb_dir = root / "templated-kb"
@@ -401,15 +400,14 @@ def test_init_endpoint_inherits_project_root_config(monkeypatch, tmp_path):
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["env_written"] == {"api_key": True, "openai_api_base": True}
+    assert payload["env_written"] == {"api_key": False, "openai_api_base": False}
     # config.yaml inherited verbatim (model/language preserved, not gpt-5.4/en).
     config = yaml.safe_load((kb_dir / ".openkb" / "config.yaml").read_text("utf-8"))
     assert config["model"] == "openai/deepseek-v4-flash"
     assert config["language"] == "zh"
-    # .env inherited LLM creds but dropped server-level OPENKB_* vars.
     env_text = (kb_dir / ".env").read_text(encoding="utf-8")
-    assert "LLM_API_KEY=sk-inherited" in env_text
-    assert "OPENAI_API_BASE=https://gateway.example/v1" in env_text
+    assert "sk-inherited" not in env_text
+    assert "gateway.example" not in env_text
     assert "OPENKB_API_TOKEN" not in env_text
     assert "OPENKB_KB_ROOT" not in env_text
 
@@ -419,6 +417,7 @@ def test_init_endpoint_rejects_existing_kb(monkeypatch, tmp_path):
     root = tmp_path / "api-kbs"
     kb_dir = root / "existing-kb"
     (kb_dir / ".openkb").mkdir(parents=True)
+    (kb_dir / ".openkb" / "config.yaml").touch()
     monkeypatch.setenv("OPENKB_KB_ROOT", str(root))
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_PATH", tmp_path / "global.yaml")
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", tmp_path)
@@ -1059,6 +1058,7 @@ def test_status_endpoint_returns_structured_counts(monkeypatch, kb_dir):
         "sources": 1,
         "summaries": 1,
         "concepts": 1,
+        "entities": 0,
         "reports": 1,
     }
     assert payload["raw_count"] == 1
@@ -2027,6 +2027,19 @@ def test_graph_endpoint_returns_build_graph_shape(monkeypatch, kb_dir):
     assert {n["id"] for n in body["nodes"]} == {"concepts/a", "concepts/b"}
     assert body["edges"] == [{"source": "concepts/a", "target": "concepts/b"}]
     assert body["types"] == ["concept"]
+
+
+def test_graph_endpoint_lists_a_page_with_an_impossible_date(monkeypatch, kb_dir):
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    concepts = kb_dir / "wiki" / "concepts"
+    (concepts / "дата.md").write_text("---\ndate: 2026-02-30\n---\nТекст", encoding="utf-8")
+    (concepts / "good.md").write_text("---\ntype: Concept\n---\nText", encoding="utf-8")
+
+    response = client.post("/api/v1/graph", json={"kb": kb}, headers=_auth())
+
+    assert response.status_code == 200
+    assert {n["id"] for n in response.json()["nodes"]} == {"concepts/дата", "concepts/good"}
 
 
 def test_graph_endpoint_empty_wiki_returns_empty_shape(monkeypatch, kb_dir):
