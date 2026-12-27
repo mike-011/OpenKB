@@ -43,7 +43,7 @@ from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from openkb.config_file import ConfigFileError
+from openkb.config_files import ConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +277,7 @@ async def _name_too_long(_request: Request, exc: Exception) -> JSONResponse:
 
 async def _unreadable_settings(_request: Request, exc: Exception) -> JSONResponse:
     """A broken settings file fails this request with its reason, not the server."""
-    if not isinstance(exc, ConfigFileError):
+    if not isinstance(exc, ConfigError):
         raise exc
     logger.error("%s", exc.message)  # the full path stays in the server log
     return JSONResponse({"detail": exc.public_message}, status_code=500)
@@ -286,7 +286,7 @@ async def _unreadable_settings(_request: Request, exc: Exception) -> JSONRespons
 def add_request_guards(app: FastAPI, *, max_upload_bytes: int) -> None:
     """Install the request guards; the last one added is the outermost."""
     app.add_exception_handler(OSError, _name_too_long)
-    app.add_exception_handler(ConfigFileError, _unreadable_settings)
+    app.add_exception_handler(ConfigError, _unreadable_settings)
     # Cap form uploads before the body is spooled: on Content-Length, else while streaming (#247).
     app.add_middleware(UploadBodyLimitMiddleware, max_request_bytes=max_upload_bytes)
     # CSRF guard (#244): refuses foreign-Origin mutations early.

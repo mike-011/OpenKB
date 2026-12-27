@@ -14,7 +14,7 @@ from typing import Any
 import portalocker
 
 from openkb.config import save_config
-from openkb.config_file import read_settings
+from openkb.config_files import parse_settings
 from openkb.connectors.model import (
     GDriveBinding,
     OneDriveBinding,
@@ -44,7 +44,7 @@ def config_path(kb_dir: Path) -> Path:
 def _read_raw(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
-    data = read_settings(path) or {}
+    data = parse_settings(path) or {}
     if not isinstance(data, dict):
         raise ValueError("config.yaml must be a mapping.")
     return data

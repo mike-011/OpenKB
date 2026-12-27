@@ -373,10 +373,9 @@ def test_init_endpoint_writes_env_without_leaking_values(monkeypatch, tmp_path):
 
 
 def test_init_endpoint_inherits_project_root_config(monkeypatch, tmp_path):
-    # A KB created from the REST UI (no explicit params) should inherit the
-    # operator's project-root config.yaml and LLM credentials from .env, so it
-    # can run queries/compiles out of the box. Server-level OPENKB_* vars are
-    # filtered out of the inherited .env.
+    # A KB created from the REST UI (no explicit params) inherits the operator's
+    # project-root config.yaml. The server's .env is not copied (#573): the
+    # server reads it itself, so nothing in it lands in a KB.
     client = _client(monkeypatch)
     root = tmp_path / "api-kbs"
     kb_dir = root / "templated-kb"
@@ -401,15 +400,14 @@ def test_init_endpoint_inherits_project_root_config(monkeypatch, tmp_path):
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["env_written"] == {"api_key": True, "openai_api_base": True}
+    assert payload["env_written"] == {"api_key": False, "openai_api_base": False}
     # config.yaml inherited verbatim (model/language preserved, not gpt-5.4/en).
     config = yaml.safe_load((kb_dir / ".openkb" / "config.yaml").read_text("utf-8"))
     assert config["model"] == "openai/deepseek-v4-flash"
     assert config["language"] == "zh"
-    # .env inherited LLM creds but dropped server-level OPENKB_* vars.
     env_text = (kb_dir / ".env").read_text(encoding="utf-8")
-    assert "LLM_API_KEY=sk-inherited" in env_text
-    assert "OPENAI_API_BASE=https://gateway.example/v1" in env_text
+    assert "sk-inherited" not in env_text
+    assert "gateway.example" not in env_text
     assert "OPENKB_API_TOKEN" not in env_text
     assert "OPENKB_KB_ROOT" not in env_text
 
@@ -1059,6 +1057,7 @@ def test_status_endpoint_returns_structured_counts(monkeypatch, kb_dir):
         "sources": 1,
         "summaries": 1,
         "concepts": 1,
+        "entities": 0,
         "reports": 1,
     }
     assert payload["raw_count"] == 1
