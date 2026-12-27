@@ -59,6 +59,25 @@ Mutation testing runs weekly on `dev` (`.github/workflows/mutation.yml`) and onl
 
 The browser end-to-end tests live in `frontend` and run through Playwright. They are the slowest, so locally they are run on purpose, and the full set is left to CI.
 
+## Runs with a real model
+
+The unit tests need no model and no key, and it stays that way: they use fakes. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+
+The default is the Gemma 4 family on Ollama ([model page](https://ollama.com/library/gemma4)):
+
+| Where | Model in `.openkb/config.yaml` | Note |
+| --- | --- | --- |
+| Local Ollama | `ollama_chat/gemma4:12b` | Runs on one consumer GPU. |
+| Ollama cloud | `ollama_chat/gemma4:31b` | The cloud does not offer the 12b size. Set `OLLAMA_API_BASE=https://ollama.com` and `OLLAMA_API_KEY` in the environment. |
+
+Rules:
+
+- Use a throwaway knowledge base in a temporary folder, never a real one.
+- Keep the key out of the repository, the ticket and the pull request; read it from the environment.
+- Ollama cloud refuses requests above its limit of parallel calls. Set `concurrency` in the config to a small number (8 is a good start) before a long document.
+- Take a larger model only when the check is about that model, and say so in the pull request: which model, and why the small one was not enough.
+- Write down what the run cost: number of calls, tokens and time. The next person can then judge whether a repeat is worth it.
+
 # Dependency updates
 
 The frontend pins every npm dependency to an exact version in `frontend/package.json` — the same supply-chain rule as the Python side, enforced by `tests/test_dependency_policy.py` (a range specifier like `^` or `~` fails the test). Bump a pin only for a vetted reason, run `npm install` in `frontend` to refresh `package-lock.json`, and keep `npm run audit:prod` at zero production advisories — CI enforces the same command. One `overrides` entry keeps mermaid's nested katex on the app's vetted version, because mermaid 11.x declares a katex range whose line is itself vulnerable. Every pin, override or lock entry raised by hand — rather than by a resolver or a Dependabot pull request — is recorded with its advisory in [`docs/dependency-pins.md`](docs/dependency-pins.md); the same test fails on an override that is not named there.
@@ -72,8 +91,7 @@ Dependabot reads that file from `main`, the default branch: a change to it has n
 Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
 
 - `boto3` and `botocore` have their own group and arrive together.
-- `litellm` is excluded from the Python group and arrives alone. It stays at 1.100.5 until `pageindex` stops calling `litellm.get_api_key` (#460); its red pull request is the reminder.
-- `pageindex`, `openai-agents`, and `fastapi` with `starlette` are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
+- `pageindex`, `openai`, `openai-agents` and `litellm` depend on each other's versions, as do `fastapi` and `starlette`. When Dependabot cannot move one of them alone, they are bumped by hand, in one pull request per coupled set: change the pins in `pyproject.toml` together, run `uv lock` and the tests, and for `fastapi` repeat the boot check in [`docs/dependency-pins.md`](docs/dependency-pins.md).
 
 Three kinds of pull request arrive, and they are handled differently.
 
@@ -110,6 +128,12 @@ A published release cannot be edited afterwards — release immutability is enab
 And about the release itself: its notes are not a dump of every commit, but a short coherent description of what changed for the user. The full list is already in the history and in the pull requests.
 
 A hotfix is the single exception to "nothing reaches `main` except through `dev`". When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag — and must be brought back into `dev` as the same change. Otherwise the branches drift apart and the next release drags the already-fixed bug back in.
+
+# Project name
+
+The project is **OpenKB CE by sysadmins**. In documentation, tickets, pull requests and commit messages write **OpenKB CE** (or `OpenKB_CE` where a space does not fit), never plain "OpenKB": plain "OpenKB" is the upstream project of VectifyAI, and mixing the two is exactly the confusion this rule prevents. Plain "OpenKB" stays correct only where the text really means upstream.
+
+The names in the code do not change: the command `openkb`, the Python package `openkb`, the `OPENKB_*` environment variables, the `.openkb/` folder and the repository name `mike-011/OpenKB` stay as they are. Do not rename them to follow this rule. Older text that still says "OpenKB" is corrected when it is touched anyway, not in a sweep of its own. The rule was set in #636.
 
 # Language and pace
 
