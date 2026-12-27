@@ -32,8 +32,8 @@ which supports `tools` natively (Ollama >= 0.4). This is the **primary
 fix** — without it, LiteLLM falls back to prompt injection and tool calls
 never work.
 
-Applied in `build_query_agent()`, `build_run_config_from_bundle()`, and
-all 12 model-resolution sites in `cli.py`.
+Applied in `build_query_agent()`, `build_skill_create_agent()`,
+`build_run_config_from_bundle()`, and all 12 model-resolution sites in `cli.py`.
 
 ### 2. Retry on tool-name hallucination
 
@@ -258,10 +258,12 @@ produce a grounded answer. This requires **instruction-following** and
   than code-focused models (e.g. qwen2.5-coder) for tool-use tasks.
 - **For slow hardware:** set `ollama.timeout: 600` or higher. Local 12B
   models can take 60-730s per request depending on GPU and model size.
+- **Context length:** OpenKB CE does not set `num_ctx`. Set it on the
+  Ollama server (`OLLAMA_CONTEXT_LENGTH`, or a Modelfile `PARAMETER num_ctx`).
 - **Instability:** 12B models may produce different results between runs
   (grounded answer on one run, "could not retrieve" on the next). This is
-  model-level variance, not an adapter issue. Consider fixing
-  temperature/seed if reproducibility is needed.
+  model-level variance, not an adapter issue. If you need reproducibility,
+  set temperature and seed on the model server (a Modelfile `PARAMETER`).
 
 ## Live Test Results
 
