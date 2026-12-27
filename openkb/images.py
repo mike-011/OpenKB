@@ -140,6 +140,8 @@ def _read_pdf(pdf_path: Path, images_dir: Path) -> Iterator[Iterator[tuple[str, 
 
     The parts come in reading order. Pictures are saved to *images_dir* as PNG;
     icons and pictures that cannot be read are left out.
+
+    The caller of the two functions below holds the lock of PyMuPDF (library_lock.py).
     """
     images_dir.mkdir(parents=True, exist_ok=True)
     saved = itertools.count(1)

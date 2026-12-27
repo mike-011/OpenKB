@@ -1495,7 +1495,6 @@ def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
 
 _yaml_kv_line = frontmatter.kv_line
 _yaml_list_line = frontmatter.list_line
-_parse_yaml_list_value = frontmatter.parse_list_value
 
 
 def _write_concept(
@@ -1512,8 +1511,7 @@ def _write_concept(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         # Strip frontmatter from LLM content to avoid duplicate blocks
         clean = frontmatter.strip_generated(content)
         # Replace body with LLM rewrite (prompt asks for full rewrite, not delta)
@@ -1526,13 +1524,7 @@ def _write_concept(
             # delimiter, or no frontmatter at all): rebuild valid frontmatter
             # rather than writing a bare body. Recover any sources already
             # listed in the broken block first.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             fm_lines = [
                 _yaml_kv_line("type", "Concept"),
@@ -1605,8 +1597,7 @@ def _write_entity(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
             fm_block, _ = ex_parts
@@ -1624,13 +1615,7 @@ def _write_entity(
             # rather than writing a body-only page. Recover any sources already
             # listed in the broken block first — otherwise a multi-source
             # entity would be truncated to just this document.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             existing = _build_entity_frontmatter(merged) + clean
         atomic_write_text(path, existing)
@@ -1642,12 +1627,25 @@ def _write_entity(
 _set_fm_line = frontmatter.set_line
 
 
-def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
-    """Prepend ``source_file`` to the inline ``sources:`` list in YAML frontmatter.
+def _frontmatter_lines(fm_block: str) -> tuple[list[str], str]:
+    """Split a block of :func:`frontmatter.split` into its lines and its end.
 
-    Creates the frontmatter or the ``sources:`` line if missing. Returns the
-    text unchanged if ``source_file`` is already present in the list, or if
-    the frontmatter is malformed (no closing ``---``).
+    The end is the closing ``---`` line with the newline before it, exactly as
+    written: it may lack a newline after it or have spaces there. Joining the
+    lines and adding the end gives the block back.
+    """
+    closing = fm_block.rindex("\n---")
+    return fm_block[:closing].split("\n"), fm_block[closing:]
+
+
+def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
+    """Prepend ``source_file`` to the ``sources:`` list in YAML frontmatter.
+
+    The list may be on one line or over several (:func:`frontmatter.find_list`);
+    it is written back on one line. Creates the frontmatter or the ``sources:``
+    line if missing. Returns the text unchanged if ``source_file`` is already
+    present in the list, if the list is not understood, or if the frontmatter is
+    malformed (no closing ``---``).
     """
     if not text.startswith("---"):
         return f"---\n{_yaml_list_line('sources', [source_file])}\n---\n\n" + text
@@ -1657,26 +1655,17 @@ def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
         return text
 
     fm_block, body = parts
-    # Strip the trailing closing delimiter to get the prefix lines (opening
-    # "---" + content lines), then re-append it. `frontmatter.split` leaves the
-    # closing at the end of fm_block as either "\n---\n" or a bare "\n---" (when
-    # the page ends at the delimiter with no trailing newline). Assuming only
-    # "\n---\n" would, for the bare form, make the strip below collapse the
-    # whole block and drop every existing frontmatter key.
-    closing = "\n---\n" if fm_block.endswith("\n---\n") else "\n---"
-    fm_prefix = fm_block[: -len(closing)]
-    fm_lines = fm_prefix.split("\n")
+    fm_lines, closing = _frontmatter_lines(fm_block)
 
-    for i, line in enumerate(fm_lines):
-        if not line.lstrip().startswith("sources:"):
-            continue
-        items = _parse_yaml_list_value(line)
-        if items is None:
+    if any(frontmatter.is_key_line(line, "sources") for line in fm_lines):
+        found = frontmatter.find_list(fm_lines, "sources")
+        if found is None:
             return text
+        start, end, items = found
         if source_file in items:
             return text
         items.insert(0, source_file)
-        fm_lines[i] = _yaml_list_line("sources", items)
+        fm_lines[start:end] = [_yaml_list_line("sources", items)]
         return "\n".join(fm_lines) + closing + body
 
     fm_lines.insert(1, _yaml_list_line("sources", [source_file]))
@@ -1684,14 +1673,17 @@ def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
 
 
 def _remove_source_from_frontmatter(text: str, source_file: str) -> tuple[str, bool]:
-    """Remove ``source_file`` from the inline ``sources:`` list in YAML frontmatter.
+    """Remove ``source_file`` from the ``sources:`` list in YAML frontmatter.
+
+    The list may be on one line or over several (:func:`frontmatter.find_list`);
+    it is written back on one line.
 
     Returns ``(rewritten_text, sources_now_empty)``. ``sources_now_empty`` is
     True when ``source_file`` was the only remaining item in the list (callers
     can use this to decide whether to delete the page entirely).
 
-    If the frontmatter is missing, malformed, has no ``sources:`` line, or
-    the source is not present in the list, returns ``(text, False)``.
+    If the frontmatter is missing or malformed, has no ``sources:`` list that is
+    understood, or the source is not in the list, returns ``(text, False)``.
     """
     if not text.startswith("---"):
         return text, False
@@ -1701,26 +1693,17 @@ def _remove_source_from_frontmatter(text: str, source_file: str) -> tuple[str, b
         return text, False
 
     fm_block, body = parts
-    # See _prepend_source_to_frontmatter: the closing delimiter may be "\n---\n"
-    # or a bare "\n---" (no trailing newline); strip whichever is present so the
-    # existing frontmatter lines (and the sources: line we need) are preserved.
-    closing = "\n---\n" if fm_block.endswith("\n---\n") else "\n---"
-    fm_prefix = fm_block[: -len(closing)]
-    fm_lines = fm_prefix.split("\n")
+    fm_lines, closing = _frontmatter_lines(fm_block)
 
-    for i, line in enumerate(fm_lines):
-        if not line.lstrip().startswith("sources:"):
-            continue
-        items = _parse_yaml_list_value(line)
-        if items is None:
-            return text, False
-        if source_file not in items:
-            return text, False
-        items.remove(source_file)
-        fm_lines[i] = _yaml_list_line("sources", items)
-        return "\n".join(fm_lines) + closing + body, len(items) == 0
-
-    return text, False
+    found = frontmatter.find_list(fm_lines, "sources")
+    if found is None:
+        return text, False
+    start, end, items = found
+    if source_file not in items:
+        return text, False
+    items.remove(source_file)
+    fm_lines[start:end] = [_yaml_list_line("sources", items)]
+    return "\n".join(fm_lines) + closing + body, len(items) == 0
 
 
 def _add_related_link(
@@ -1743,14 +1726,12 @@ def _add_related_link(
 
     text = path.read_text(encoding="utf-8")
     link = f"[[summaries/{doc_name}]]"
-    if link in text:
-        return True
-
-    if source_file not in text:
-        text = _prepend_source_to_frontmatter(text, source_file)
-
-    text += f"\n\nSee also: {link}"
-    atomic_write_text(path, text)
+    # Only the sources list says that a page has the source, not its body (#853).
+    updated = _prepend_source_to_frontmatter(text, source_file)
+    if link not in updated:
+        updated += f"\n\nSee also: {link}"
+    if updated != text:
+        atomic_write_text(path, updated)
     return True
 
 
@@ -1929,26 +1910,40 @@ def scan_affected_pages(pages_dir: Path, source_file_marker: str) -> list[tuple[
     frontmatter ``sources:`` list contains ``source_file_marker``.
 
     Used by the ``openkb remove`` dry-run preview. Lives here, beside
-    ``remove_doc_from_concept_pages`` / ``remove_doc_from_entity_pages`` and
-    sharing ``_parse_yaml_list_value`` with them, so the preview and the
-    executor can't drift apart on how the sources list is parsed (a hand-rolled
-    comma-split here once kept the JSON quotes and matched nothing).
+    ``remove_doc_from_concept_pages`` / ``remove_doc_from_entity_pages``, and
+    reads the list with ``frontmatter.find_list`` as they do, so the preview and
+    the executor can't drift apart: a page whose list is not understood is in
+    neither, see :func:`pages_with_unread_sources`.
     """
     affected: list[tuple[str, int]] = []
     if not pages_dir.is_dir():
         return affected
     for path in sorted(pages_dir.glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        fm_dict = frontmatter.parse(text)
-        if not fm_dict:
-            continue
-        sources = fm_dict.get("sources")
-        if not isinstance(sources, list):
-            continue
-        items = [str(x) for x in sources]
-        if source_file_marker in items:
-            affected.append((path.stem, max(len(items) - 1, 0)))
+        parts = frontmatter.split(path.read_text(encoding="utf-8"))
+        found = parts and frontmatter.find_list(_frontmatter_lines(parts[0])[0], "sources")
+        if found and source_file_marker in found[2]:
+            affected.append((path.stem, len(found[2]) - 1))
     return affected
+
+
+def pages_with_unread_sources(pages_dir: Path, source_file_marker: str) -> list[str]:
+    """Slugs of pages that name the document in a ``sources:`` list that is not understood.
+
+    ``openkb remove`` leaves the sources of these pages alone (half a list would
+    cost the rest, #611), so the preview says that they need a look.
+    """
+    unread: list[str] = []
+    for path in sorted(pages_dir.glob("*.md")) if pages_dir.is_dir() else []:
+        parts = frontmatter.split(path.read_text(encoding="utf-8"))
+        if parts is None or not re.search(r"""^\s*["']?sources["']?\s*:""", parts[0], re.MULTILINE):
+            continue
+        listed = frontmatter.parse(parts[0]).get("sources")
+        named = source_file_marker in parts[0] or (
+            isinstance(listed, list) and source_file_marker in map(str, listed)
+        )
+        if named and frontmatter.find_list(_frontmatter_lines(parts[0])[0], "sources") is None:
+            unread.append(path.stem)
+    return unread
 
 
 def remove_doc_from_concept_pages(

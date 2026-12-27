@@ -17,8 +17,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import unquote
 
-import yaml
-
 from openkb import frontmatter
 from openkb.locks import atomic_write_text
 from openkb.schema import PAGE_CONTENT_DIRS
@@ -582,7 +580,7 @@ def find_invalid_frontmatter(
     wiki: Path,
     pages: dict[Path, str] | None = None,
 ) -> list[str]:
-    """Return wiki pages whose YAML frontmatter fails ``yaml.safe_load``.
+    """Return wiki pages whose YAML frontmatter fails ``frontmatter.load_yaml``.
 
     Catches the silent-write class of bug where an LLM-authored field
     (e.g. ``brief:``) ships unquoted and turns a colon-bearing value
@@ -607,7 +605,7 @@ def find_invalid_frontmatter(
             continue
         fm_block = parts[0]
         # Extract the raw YAML between the two ``---`` delimiters so that
-        # yaml.safe_load can surface the exact error message.  The closing
+        # frontmatter.load_yaml can surface the exact error message.  The closing
         # delimiter is line-anchored (frontmatter.split guarantees this),
         # so we strip the opening ``---\n`` and everything from the final
         # ``\n---`` onward.
@@ -616,8 +614,8 @@ def find_invalid_frontmatter(
         if close != -1:
             inner = inner[:close]
         try:
-            yaml.safe_load(inner)
-        except yaml.YAMLError as exc:
+            frontmatter.load_yaml(inner)
+        except ValueError as exc:
             rel = path.relative_to(wiki)
             msg = str(exc).splitlines()[0]
             issues.append(f"{rel}: {msg}")
