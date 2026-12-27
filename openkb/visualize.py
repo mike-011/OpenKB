@@ -75,5 +75,6 @@ def render_html(graph: dict) -> str:
     template = (
         resources.files("openkb").joinpath("templates/graph.html").read_text(encoding="utf-8")
     )
-    data = json.dumps(graph, ensure_ascii=False).replace("</", "<\\/")  # avoid </script> breakout
+    # No "<" at all: "</script>" ends the element, and "<!--<script>" hides its end.
+    data = json.dumps(graph, ensure_ascii=False).replace("<", "\\u003c")
     return template.replace("__GRAPH_DATA__", data)
