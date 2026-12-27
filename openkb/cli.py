@@ -1866,7 +1866,7 @@ def add(ctx, path, from_pageindex_cloud):
         # Keep staged conversion enabled so converted source artifacts do not touch
         # the live KB before the mutation snapshot exists. The tri-state outcome
         # still lets us clean up the just-downloaded raw file on dedup.
-        from openkb.url_ingest import looks_like_url, fetch_url_to_raw
+        from openkb.url_ingest import looks_like_url, fetch_url_to_raw, hide_login
 
         if looks_like_url(path):
             fetched = fetch_url_to_raw(path, kb_dir)
@@ -1891,7 +1891,7 @@ def add(ctx, path, from_pageindex_cloud):
 
         target = _typed_path(path)
         if not target.exists():
-            click.echo(f"Path does not exist: {path}")
+            click.echo(f"Path does not exist: {hide_login(path)}")
             ctx.exit(1)
 
     if target.is_dir():
