@@ -5,6 +5,7 @@ import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { uploadReason, type ReasonDetails } from "@/lib/uploadReason"
 import { ApiError, apiFetch } from "@/api/client"
+import { uploadWarning } from "@/lib/uploadReason"
 
 /**
  * Remote document-source connectors.
@@ -70,6 +71,14 @@ interface NotProcessed {
   message: string
 }
 
+/** A remote file that was added, but whose result should be checked (#964). */
+interface FileWarning {
+  name: string
+  warning_code: string
+  warning_details?: Record<string, string> | null
+  message: string
+}
+
 function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) {
   const { t } = useTranslation(["common", "kb"])
   const spec = FORMS[connector.id]
@@ -82,6 +91,7 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
   const [error, setError] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
   const [notProcessed, setNotProcessed] = useState<NotProcessed[]>([])
+  const [warnings, setWarnings] = useState<FileWarning[]>([])
 
   const load = useCallback(async () => {
     if (!kb) return []
@@ -134,11 +144,14 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     setPending("sync")
     setError(null)
     setNotProcessed([])
+    setWarnings([])
     try {
       const body = await apiFetch<{ results: { not_processed: NotProcessed[] }[] }>("/api/v1/connectors/sync", {
         method: "POST",
         body: { kb, name: bindingName, non_interactive: true },
       })
+      const results: { not_processed: NotProcessed[]; warnings?: FileWarning[] }[] = body.results
+      setWarnings(results.flatMap((result) => result.warnings ?? []))
       setNotProcessed(body.results.flatMap((result) => result.not_processed))
       await reload()
     } catch (exc) {
@@ -229,6 +242,15 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
           {notProcessed.map((file, index) => (
             <li key={index} className="break-words">
               <span className="text-foreground">{file.name}</span>: {uploadReason(t, file)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {warnings.length > 0 && (
+        <ul className="mt-2 space-y-1 text-[12px] text-amber-700 dark:text-amber-400">
+          {warnings.map((file, index) => (
+            <li key={index} className="break-words">
+              <span className="text-foreground">{file.name}</span>: {uploadWarning(t, file)}
             </li>
           ))}
         </ul>

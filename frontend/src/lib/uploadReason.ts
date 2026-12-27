@@ -20,10 +20,10 @@ export function uploadReason(
 /** What to check in a file that was added, or null when there is nothing. */
 export function uploadWarning(
   t: TFunction,
-  file: { status: string; warning_code?: string | null; message?: string },
+  file: { warning_code?: string | null; warning_details?: Record<string, string> | null; message?: string },
 ) {
-  if (!file.warning_code || !['added', 'added_partial'].includes(file.status)) return null
-  return t(`kb:upload.warning.${file.warning_code}`, { defaultValue: file.message ?? '' })
+  if (!file.warning_code) return null
+  return t(`kb:upload.warning.${file.warning_code}`, { ...file.warning_details, defaultValue: file.message ?? '' })
 }
 
 /** The status of one file in the language of the interface. A status this page
