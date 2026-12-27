@@ -40,9 +40,10 @@ import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
-from urllib.parse import urlsplit
 
 import click
+
+from openkb.host_notice import announce_host, upstream_host
 
 if TYPE_CHECKING:
     from openkb.config import LlmCredentialBundle
@@ -61,7 +62,7 @@ _GENERIC_VAR = "OPENAI_API_BASE"
 _OLLAMA_VAR = "OLLAMA_API_BASE"
 
 
-def _env_layers(
+def env_layers(
     kb_dir: Path | None,
 ) -> tuple[dict[str, str | None], dict[str, str | None]]:
     """Load the KB-local and global ``.env`` layers (a missing file is empty)."""
@@ -95,7 +96,7 @@ def resolve_env_value(
     ``.env``, then the global one. Empty values are treated as unset so they
     fall through to the next layer. Pure — nothing is written.
     """
-    kb_values, global_values = _env_layers(kb_dir)
+    kb_values, global_values = env_layers(kb_dir)
     if precedence == PROCESS_FIRST:
         return os.environ.get(key) or kb_values.get(key) or global_values.get(key) or None
     return kb_values.get(key) or os.environ.get(key) or global_values.get(key) or None
@@ -103,9 +104,6 @@ def resolve_env_value(
 
 class GatewayConfigError(click.ClickException):
     """``gateway_api_base`` in a KB's config cannot be used as written."""
-
-
-_announced: set[tuple[Path, str]] = set()
 
 
 def configured_gateway_api_base(kb_dir: Path | None) -> str | None:
@@ -134,18 +132,13 @@ def configured_gateway_api_base(kb_dir: Path | None) -> str | None:
             "(https://user:password@host/...). Write the address without them and put "
             "the key of the gateway into LLM_API_KEY in the .env file."
         )
-    host = _upstream_host(value.strip()) if isinstance(value, str) else None
+    host = upstream_host(value.strip()) if isinstance(value, str) else None
     if host is None:
         raise GatewayConfigError(
             "gateway_api_base in .openkb/config.yaml must be an http:// or https:// URL."
         )
     base = value.strip()
-    if (kb_dir, base) not in _announced:
-        _announced.add((kb_dir, base))
-        # Host only: a query part of the URL may hold a token.
-        logger.warning(
-            "LLM requests of %s go to %s (gateway_api_base in config.yaml).", kb_dir, host
-        )
+    if announce_host(kb_dir, base, "gateway_api_base in config.yaml"):
         for name in (_GENERIC_VAR, _OLLAMA_VAR):
             other = resolve_env_value(name, kb_dir)
             if other and other != base:
@@ -155,16 +148,14 @@ def configured_gateway_api_base(kb_dir: Path | None) -> str | None:
     return base
 
 
-def _upstream_host(value: str) -> str | None:
-    """``host[:port]`` of an http(s) URL, or ``None`` when *value* is not one."""
-    try:
-        url = urlsplit(value)
-        host, port = url.hostname, url.port
-    except ValueError:  # an unclosed IPv6 bracket, a port that is no number
-        return None
-    if url.scheme not in ("http", "https") or not host:
-        return None
-    return host if port is None else f"{host}:{port}"
+def address_vars(model: str) -> tuple[str, ...]:
+    """The variables that name the address of *model*, the first one wins.
+
+    ``OLLAMA_API_BASE`` must never reroute another provider (#243).
+    """
+    from openkb.agent.ollama_adapter import is_ollama_backend
+
+    return (_OLLAMA_VAR, _GENERIC_VAR) if is_ollama_backend(model) else (_GENERIC_VAR,)
 
 
 def resolve_llm_endpoint(
@@ -191,7 +182,6 @@ def resolve_llm_endpoint(
     Returns ``None`` when no endpoint is configured and no local server
     answers — the caller then leaves the decision to LiteLLM's defaults.
     """
-    from openkb.agent.ollama_adapter import is_ollama_backend
     from openkb.config import resolve_effective_config
     from openkb.local_server import detect_local_api_base_if_allowed
 
@@ -202,8 +192,7 @@ def resolve_llm_endpoint(
     if model is None and kb_dir is not None:
         model = str(resolve_effective_config(kb_dir)[0].get("model") or "")
 
-    ollama = is_ollama_backend(model or "")
-    for var in (_OLLAMA_VAR, _GENERIC_VAR) if ollama else (_GENERIC_VAR,):
+    for var in address_vars(model or ""):
         value = resolve_env_value(var, kb_dir, precedence=precedence)
         if value:
             return value
@@ -212,7 +201,7 @@ def resolve_llm_endpoint(
     if resolve_env_value("LLM_API_KEY", kb_dir, precedence=precedence):
         return None
 
-    kb_values, global_values = _env_layers(kb_dir)
+    kb_values, global_values = env_layers(kb_dir)
     return detect_local_api_base_if_allowed(
         model=model,
         autodetect=resolve_env_value("OPENKB_LOCAL_AUTODETECT", kb_dir, precedence=precedence),

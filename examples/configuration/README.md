@@ -373,8 +373,11 @@ LLM_API_KEY=your-gateway-key
   address. `gateway_api_base` wins over it. An `api_base` at the top level of
   `config.yaml` is not a setting; it is ignored with a warning that names
   `gateway_api_base`.
-- Your key is sent to whatever `gateway_api_base` names. Read `config.yaml` before
-  using a knowledge base that someone else gave you.
+- Your key is sent to whatever `gateway_api_base` names. This is by design: open only
+  knowledge bases you trust, and read `config.yaml` and `.env` before using one that
+  someone else gave you. OpenKB CE names the host once per run and never blocks, also
+  for an address from the `litellm:` block or from the `.env` of the knowledge base. See
+  [A knowledge base decides where your data goes](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 ## 3. API keys & providers
 
