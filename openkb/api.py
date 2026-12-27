@@ -7,11 +7,11 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 
 import litellm
 from agents import set_tracing_disabled
-from dotenv import load_dotenv
 from fastapi import (
     Depends,
     FastAPI,
@@ -77,7 +77,6 @@ from openkb.api_models import (
     DeckListResponse,
     DeckRequest,
     DeckResponse,
-    EnvWritten,
     InitRequest,
     InitResponse,
     KbConfigPatchRequest,
@@ -103,7 +102,7 @@ from openkb.api_models import (
 )
 from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
-from openkb.api_security import add_request_guards, ensure_safe_bind
+from openkb.api_security import add_request_guards, ensure_safe_bind, unread_token_hint
 from openkb.api_stream import event_stream
 from openkb.cli import (
     get_kb_list,
@@ -119,6 +118,7 @@ from openkb.config import (
     resolve_init_kb_dir,
     validate_kb_name,
 )
+from openkb.envfile import load_env_file
 from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
@@ -134,7 +134,7 @@ def create_app() -> FastAPI:
     set_tracing_disabled(True)
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     litellm.suppress_debug_info = True
-    load_dotenv()
+    load_env_file(Path(".env"))  # of the folder the server runs in
 
     registry = WatchRegistry()
 
@@ -160,7 +160,8 @@ def create_app() -> FastAPI:
             logger.warning(
                 "OPENKB_API_TOKEN is not set — the REST API is unauthenticated. "
                 "This is fine for local use; set OPENKB_API_TOKEN to require a "
-                "bearer token before exposing the server on a reachable interface."
+                "bearer token before exposing the server on a reachable interface.%s",
+                unread_token_hint(),
             )
         try:
             yield
@@ -247,12 +248,7 @@ def create_app() -> FastAPI:
         except Exception as exc:
             raise server_error("Init", exc) from exc
 
-        return InitResponse(
-            kb=kb_name,
-            created=bool(result["created"]),
-            env_written=EnvWritten(**result["env_written"]),
-            message=str(result["message"]),
-        )
+        return InitResponse(kb=kb_name, **result)
 
     @app.post("/api/v1/add", response_model=AddResponse)
     async def add_endpoint(
@@ -743,8 +739,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7566)
     parser.add_argument("--reload", action="store_true")
     args = parser.parse_args()
+    load_env_file(Path(".env"))  # the bind check reads OPENKB_API_TOKEN
     ensure_safe_bind(args.host)
-
     import uvicorn
 
     # Factory form: reload gets a fresh app, and importing has no side effects.

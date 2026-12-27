@@ -20,7 +20,7 @@ differently, and each keeps the order its users were promised:
 
 * ``PROCESS_FIRST`` - the CLI: shell environment, then ``<kb>/.env``, then the
   global ``.env`` (README, ``examples/configuration/README.md``,
-  ``cli._setup_llm_key``'s ``load_dotenv(override=False)``). A CLI process
+  ``cli._setup_llm_key``'s ``load_env_file``). A CLI process
   serves one KB, so exporting a variable in the shell overrides that KB's file.
 * ``KB_FIRST`` - a REST request (``config.resolve_credential_bundle``):
   ``<kb>/.env``, then the server's environment, then the global ``.env``. The
