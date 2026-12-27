@@ -34,7 +34,6 @@ from typing import Any, Optional
 
 from agents import Runner, function_tool
 
-from openkb.agent.picture_messages import with_picture_messages
 from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.agent.skills import _parse_frontmatter, scan_local_skills
 from openkb.agent.tools import read_kb_file, write_kb_file
@@ -208,12 +207,18 @@ async def run_skill(
 
     from agents.exceptions import MaxTurnsExceeded
 
+    from openkb.agent.picture_messages import with_picture_messages
+
     # Per-KB credential isolation: when a bundle is supplied (REST path) the
     # RunConfig carries a dedicated LitellmModel with this KB's api_key/base_url,
-    # overriding the process-global provider for this run only.
+    # overriding the process-global provider for this run only. When bundle is
+    # None (CLI path) it only says how pictures are sent (#587).
     run_config = with_picture_messages(build_run_config_from_bundle(model, bundle))
     try:
-        await Runner.run(agent, user_seed, max_turns=max_turns, run_config=run_config)
+        if run_config:
+            await Runner.run(agent, user_seed, max_turns=max_turns, run_config=run_config)
+        else:
+            await Runner.run(agent, user_seed, max_turns=max_turns)
     except MaxTurnsExceeded as exc:
         raise RuntimeError(
             f"Skill {skill_name!r} hit the {max_turns}-step cap before "
