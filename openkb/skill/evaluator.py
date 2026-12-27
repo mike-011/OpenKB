@@ -48,6 +48,7 @@ from agents.model_settings import ModelSettings
 
 from openkb.config import get_extra_headers, get_timeout_extra_args
 from openkb.context_length import context_guard
+from openkb.error_logins import shown_error
 from openkb.llm_endpoint import request_model
 from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
@@ -494,7 +495,7 @@ async def run_eval(
     # even though the gather() above completed out of order.
     for prompt, graded in zip(eval_set, trigger_results):
         if isinstance(graded, BaseException):
-            result.trigger_errors.append(CoverageMiss(prompt=prompt, reason=str(graded)))
+            result.trigger_errors.append(CoverageMiss(prompt=prompt, reason=shown_error(graded)))
             continue
         if graded == "ambiguous":
             result.trigger_ambiguous.append(prompt)
@@ -503,7 +504,7 @@ async def run_eval(
 
     for prompt, outcome in zip(coverage_prompts, coverage_results):
         if isinstance(outcome, BaseException):
-            result.coverage_errors.append(CoverageMiss(prompt=prompt, reason=str(outcome)))
+            result.coverage_errors.append(CoverageMiss(prompt=prompt, reason=shown_error(outcome)))
             continue
         verdict, reason = outcome
         if verdict == "ambiguous":

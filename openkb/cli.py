@@ -2848,7 +2848,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
     except RemovalFailedError as exc:
         logging.getLogger(__name__).debug("Removal failed", exc_info=True)
-        raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(shown_error(exc)) from exc
 
     if result.lint_files_changed:
         click.echo(
@@ -4141,7 +4141,7 @@ def skill_new(ctx, name, intent, yes_flag):
     try:
         asyncio.run(gen.run())
     except RuntimeError as exc:
-        click.echo(f"[ERROR] {exc}", err=True)
+        click.echo(f"[ERROR] {shown_error(exc)}", err=True)
         ctx.exit(1)
 
     # Surface validation issues. Don't block — files are on disk and
@@ -4441,8 +4441,9 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
                 count=count,
             )
         )
-    except RuntimeError as exc:
-        click.echo(f"[ERROR] {exc}", err=True)
+    except Exception as exc:  # any error of the model request, as in `query`
+        logging.getLogger(__name__).debug("Skill eval failed", exc_info=True)
+        click.echo(f"[ERROR] {shown_error(exc)}", err=True)
         ctx.exit(1)
 
     click.echo(f"\nEval set: {result.total} prompts")
@@ -4643,7 +4644,7 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
     try:
         asyncio.run(gen.run())
     except RuntimeError as exc:
-        click.echo(f"[ERROR] {exc}", err=True)
+        click.echo(f"[ERROR] {shown_error(exc)}", err=True)
         ctx.exit(1)
 
     # Surface validation result.

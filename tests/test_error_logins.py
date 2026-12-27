@@ -3,12 +3,21 @@
 import base64
 import logging
 import os
+import sys
+import threading
 
 import litellm
 import pytest
+from uvicorn.logging import AccessFormatter
 
 from openkb import error_logins
-from openkb.error_logins import install_log_filter, remember_address, without_address_logins
+from openkb.error_logins import (
+    install_error_hooks,
+    install_log_filter,
+    remember_address,
+    shown_error,
+    without_address_logins,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +51,13 @@ def no_addresses(monkeypatch):
             f"Basic {base64.b64encode(b'u:s3cret').decode()} refused",
             "Basic *** refused",
         ),
+        # Signs as they are next to percent signs, a quote in a repr, JSON escapes.
+        ("http://u:s3!cret x9@host", "bad 's3!cret%20x9'", "bad '***'"),
+        ("http://u:s3+cr%C3%A4t@host", "bad s3+cr%c3%a4t, s3%2Bcr\u00e4t", "bad ***, ***"),
+        ("http://u:s3'cret@host", r"InvalidURL('bad s3\'cret')", "InvalidURL('bad ***')"),
+        ("http://u:s3cr\u00e4t@host", r'{"url": "s3cr\u00e4t"}', '{"url": "***"}'),
+        # A byte that is not UTF-8, as the shell gives it.
+        ("http://u:p\udce4ssw@host", r"bad 'p\udce4ssw', p%E4ssw", "bad '***', ***"),
         ("http://u:s3cret\uff20host", "Invalid port: 's3cret'", "Invalid port: '***'"),
         # A short part of a password does not take words and numbers out of a text.
         ("http://u:12/ab@host", "12 of 34 ab files, port 1234", "12 of 34 ab files, port 1234"),
@@ -77,3 +93,97 @@ def test_a_log_record_of_any_library_is_clean(monkeypatch, caplog):
     assert "try 1: Invalid port: '***'" in caplog.text
     assert "Traceback" in caplog.text and "ValueError: Invalid port: '***'" in caplog.text
     assert caplog.records[-1].args == ("secret",)
+
+
+def test_the_access_log_keeps_its_line(monkeypatch, caplog):
+    """The formatter of uvicorn reads the five arguments of the record."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://u:query@host")
+    install_log_filter()
+    logger = logging.getLogger("uvicorn.access")
+    with caplog.at_level(logging.INFO):
+        args = ("127.0.0.1:5", "POST", "/api/v1/query", "1.1", 200)
+        logger.info('%s - "%s %s HTTP/%s" %d', *args)
+    line = AccessFormatter("%(request_line)s %(status_code)s", use_colors=False).format(
+        caplog.records[-1]
+    )
+    assert line == "POST /api/v1/*** HTTP/1.1 200 OK"
+
+
+def test_a_record_with_wrong_arguments_has_no_login(monkeypatch, capsys):
+    """Logging reports such a record itself and prints the arguments."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://u:s3cret/x@host")
+    install_log_filter()
+    logger = logging.Logger("own")
+    logger.addHandler(logging.StreamHandler(sys.stderr))
+    text = "Invalid port: 's3cret'"
+    logger.warning("%s", text, "one too many")
+    err = capsys.readouterr().err
+    assert "Logging error" in err and "s3cret" not in err
+
+
+@pytest.mark.parametrize("address", ["http://u:p\udce4ssw@host", "http://u:p\ud800ssw@host"])
+def test_an_address_that_is_not_utf8_does_not_hide_the_error(address, caplog):
+    remember_address(address)
+    install_log_filter()
+    assert shown_error(ValueError("the real error")) == "the real error"
+    logging.getLogger("some.library").warning("the real warning")
+    assert "the real warning" in caplog.text
+
+
+def test_a_fault_of_the_filter_shows_neither_an_error_nor_the_text(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://u:s3cret/x@host")
+
+    def broken(login):
+        raise RuntimeError(login)
+
+    monkeypatch.setattr(error_logins, "_pattern", broken)
+    shown = shown_error(ValueError("Invalid port: 's3cret'"))
+    assert "s3cret" not in shown and "RuntimeError" in shown
+
+
+@pytest.fixture
+def hooks(monkeypatch):
+    """What the hooks from before get."""
+    left = []
+    monkeypatch.setattr(sys, "excepthook", lambda *args: left.append(str(args[1])))
+    monkeypatch.setattr(threading, "excepthook", lambda args: left.append(str(args.exc_value)))
+    install_error_hooks()
+    install_error_hooks()
+    return left
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_an_error_that_nobody_catches_is_printed_clean(monkeypatch, capsys, hooks, where):
+    def fail(text):
+        try:
+            raise ValueError(text)
+        except ValueError as exc:
+            if where == "main":
+                sys.excepthook(type(exc), exc, exc.__traceback__)
+            else:
+                raise
+
+    def run(text):
+        if where == "main":
+            return fail(text)
+        thread = threading.Thread(target=fail, args=(text,))
+        thread.start()
+        thread.join()
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://u:s3cret/x@host")
+    run("Invalid port: 's3cret'")
+    err = capsys.readouterr().err
+    assert "Traceback" in err and err.endswith("ValueError: Invalid port: '***'\n")
+    assert hooks == []
+    run("something else")  # without a login it goes the usual way
+    assert hooks == ["something else"] and capsys.readouterr().err == ""
+
+
+def test_the_search_is_quick_without_a_login(monkeypatch):
+    """Every log record comes here: the 2000 names of LiteLLM are not read each time."""
+    install_log_filter()
+    logging.getLogRecordFactory()("n", 30, "p", 1, "text", (), None)
+    error_logins._litellm_names.cache_clear()
+    for _ in range(50):
+        logging.getLogRecordFactory()("n", 30, "p", 1, "text", (), None)
+    assert error_logins._litellm_names.cache_info().misses == 1

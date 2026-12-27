@@ -15,7 +15,7 @@ production code uses.
 | `tests/contract/test_pageindex_contract.py` | `pageindex` — `PageIndexClient` kwargs, `Collection.get_document`/`get_page_content`/`add`, `IndexConfig` fields, plus an AST audit of `openkb/indexer.py` call-site keywords against the real signatures |
 | `tests/contract/test_pageindex_credentials.py` | `pageindex` — the client starts with a key forwarded in `llm_params` when the environment holds no provider key (#201) |
 | `tests/contract/test_litellm_client_cache_contract.py` | `litellm` client cache — the private internals `openkb/agent/llm_clients.py` reads to close the clients of one event loop (#833) |
-| `tests/contract/test_error_logins_contract.py` | a request that fails at an address with a login in it (proxy, model address, gateway): no output, log or file of the real `litellm` error shows a part of the login (#950) |
+| `tests/contract/test_error_logins_contract.py` | a request or an import that fails at an address with a login in it (proxy, model address, gateway; in the `.env` or in the shell): no output, log or file of the real `litellm` error shows a part of the login (#950) |
 | `tests/contract/test_dotenv_switch_contract.py` | `python-dotenv`, `litellm`, `pageindex`, `agents` — with the switch set in `openkb/__init__.py` none of them opens a `.env` file (#672) |
 | `tests/contract/test_pdfium_lock_contract.py` | `pageindex`, `litellm` — PageIndex reads the whole PDF with PDFium before its first request, and LiteLLM calls `logger_fn` before that request (#911) |
 | `tests/contract/test_litellm_stream_contract.py` | `litellm` stream chunks — real `ModelResponseStream`/`StreamingChoices` through `openkb.agent.compiler._merge_stream_chunks` |

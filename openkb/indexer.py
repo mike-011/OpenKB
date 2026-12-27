@@ -413,6 +413,7 @@ def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | N
     failure is no error of the command: it gives one warning per document.
     ``api_key`` is for a knowledge base whose ``.env`` is gone already.
     """
+    from openkb.error_logins import shown_error
     from openkb.state import HashRegistry
 
     entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
@@ -426,7 +427,7 @@ def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | N
                 continue  # gone already
             if (failed := _failed_deletes.get()) is not None:
                 failed.append(doc_id)
-            cause = " ".join(str(exc).split())[:200].rstrip(".")
+            cause = " ".join(shown_error(exc).split())[:200].rstrip(".")
             click.echo(
                 f"  [WARN] The document {doc_id} is no longer used but could not be deleted "
                 f"from PageIndex Cloud: {cause}. Delete it there by hand."
