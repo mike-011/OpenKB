@@ -16,3 +16,9 @@ export function uploadReason(
   }
   return t(`kb:upload.failReason.${file.reason_code}`, { defaultValue: message })
 }
+
+/** The status of one file in the language of the interface. A status this page
+ *  does not know gets a neutral text, never its internal name. */
+export function fileStatusText(t: TFunction, status: string) {
+  return t(`kb:upload.fileStatus.${status}`, { defaultValue: t('kb:upload.fileStatus.unknown') })
+}
