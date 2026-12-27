@@ -92,6 +92,7 @@ from openkb.converter import (
     _sanitize_stem,
     convert_document,
     is_empty_file,
+    publish_raw_copy,
     resolve_doc_name_from_key,
     source_key,
 )
@@ -1105,6 +1106,7 @@ def _add_single_file_locked_impl(
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
     changed_raw = final_raw
+    raw_to_write: Path | None = None  # staged copy
     if staging_dir is not None and final_raw is not None:
         staged_raw = staging_dir / "raw" / final_raw.name
         if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
@@ -1112,10 +1114,30 @@ def _add_single_file_locked_impl(
             # rollback, would make a running watch start the next add (#687).
             staged_raw.unlink(missing_ok=True)
             changed_raw = None
+        elif staged_raw.is_file():
+            raw_to_write = staged_raw
+            if not result.replaces_raw:
+                # Not in the snapshot: a rollback would delete or rewrite a file that
+                # the user puts there. It is tracked once it is written (#712).
+                changed_raw = None
+
+    def write_raw(snapshot) -> None:
+        nonlocal final_raw
+        if raw_to_write is None or final_raw is None:
+            return
+        raw_hash = HashRegistry.hash_file(raw_to_write)
+        created = False
+        if not result.replaces_raw:
+            final_raw, created = publish_raw_copy(
+                raw_to_write, raw_hash, doc_name, file_path, identity, kb_dir
+            )
+        if created or result.replaces_raw:  # a new version is written by publish_staged_tree
+            snapshot.note_written(final_raw, raw_hash)
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
     def commit_body(snapshot) -> None:
+        write_raw(snapshot)
         nonlocal index_result, compile_outcome
         _remove_old_version(kb_dir, doc_name, result.is_long_doc, staging_dir is not None)
         publish_staged_tree(staging_dir, kb_dir)
