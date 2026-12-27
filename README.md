@@ -322,6 +322,8 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/lint`: run knowledge base lint
 - `/exit`: exit (Ctrl-D also works)
 
+Ctrl-C stops an answer. The chat keeps the question and the part of the answer you have seen, and marks it as stopped.
+
 </details>
 
 <a id="skill-factory"></a>
