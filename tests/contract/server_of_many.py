@@ -26,7 +26,7 @@ from pathlib import Path
 import fitz
 import httpx
 import litellm
-import pageindex.utils  # noqa: F401  (loads the .env of the working folder: before the baseline)
+import pageindex.utils  # noqa: F401  (sets variables on its first import: before the baseline)
 import yaml
 from fastapi.testclient import TestClient
 
