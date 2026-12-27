@@ -4,7 +4,8 @@ The settings of a knowledge base may name the host that gets the documents, the
 questions and the key. That is by design: a gateway is a proxy for model
 requests. So nothing here asks, waits or refuses. One line per run and
 knowledge base names the host, and the request follows at once. On the command
-line the same line names a proxy and a switched-off certificate check.
+line the same line names a proxy, a switched-off certificate check and the loggers
+that get copies of the texts (``openkb.logger_notice``).
 
 Only what the folder of the knowledge base brings is reported: ``config.yaml``
 and its ``.env``. An address from the shell, from the global ``.env`` or from
@@ -89,7 +90,7 @@ def _shorten(host: str) -> str:
     return host if len(host) <= _LONGEST_HOST else f"{host[:16]}...{host[-45:]}"
 
 
-def _is_local(address: str) -> bool:
+def is_local(address: str) -> bool:
     """Whether *address* names this computer."""
     try:
         host = urlsplit(address).hostname or ""
@@ -98,10 +99,14 @@ def _is_local(address: str) -> bool:
         return False
 
 
+def shown_address(address: str) -> str:
+    """The host of *address* as the line names it, never a login."""
+    host = _shown_host(address)
+    return _shorten(host) if host else "an address that is not a plain http(s) URL"
+
+
 def _target_text(target: _Target) -> str:
-    host = _shown_host(target.address)
-    shown = _shorten(host) if host else "an address that is not a plain http(s) URL"
-    return f"{shown} ({target.source})"
+    return f"{shown_address(target.address)} ({target.source})"
 
 
 def _is_news(keys: list[tuple[Path, str]]) -> bool:
@@ -124,11 +129,12 @@ def announce_host(kb_dir: Path, address: str, source: str) -> bool:
     return _announce(kb_dir, [_Target(address.strip(), source)])
 
 
-def _announce(kb_dir: Path, targets: list[_Target]) -> bool:
+def _announce(kb_dir: Path, targets: list[_Target], copies: tuple[str, bool] = ("", True)) -> bool:
     """One line for all *targets*, each with its own way; True when it was logged.
 
     An address of the user is not named, only what the knowledge base changes on the
-    way to it. A line that would say nothing new in this run is left out.
+    way to it. *copies* is what :func:`openkb.logger_notice.copies` says about loggers.
+    A line that would say nothing new in this run is left out.
     """
     hosts: dict[_Way, dict[tuple[Path, str], str]] = {}  # the same way: said once
     of_user: set[_Way] = set()
@@ -141,6 +147,8 @@ def _announce(kb_dir: Path, targets: list[_Target]) -> bool:
             of_user.add(way)
     keys = [key for named in hosts.values() for key in named]
     keys += [(kb_dir, f"way: {way}") for way in hosts if way.proxy or way.check]
+    if copies[0]:
+        keys.append((kb_dir, copies[0]))
     if not keys or not _is_news(keys):
         return False
     parts, others = [], []
@@ -152,10 +160,12 @@ def _announce(kb_dir: Path, targets: list[_Target]) -> bool:
         elif way.proxy or way.check:
             others.append(f"{way.proxy.strip() or 'out'}{way.check}{way.reader}")
     line = "; all others go ".join(["; ".join(parts), *others] if parts else others)
-    local = all(way.local for way in hosts) and all(
-        _is_local(t.address) for t in targets if t.source
-    )
-    logger.log(NOTICE if local else logging.WARNING, "LLM requests of %s go %s.", kb_dir, line)
+    line = f" go {line}" if line else ""
+    if copies[0]:
+        line += f"{';' if line else ':'} {copies[0]}"
+    local = all(way.local for way in hosts) and copies[1]
+    local = local and all(is_local(t.address) for t in targets if t.source)
+    logger.log(NOTICE if local else logging.WARNING, "LLM requests of %s%s.", kb_dir, line)
     return True
 
 
@@ -168,10 +178,13 @@ def remember_kb_env(kb_dir: Path, before: set[str]) -> None:
 def announce_process_host(kb_dir: Path, model: str, gateway: str | None = None) -> bool:
     """The line of a CLI process, once ``cli._setup_llm_key`` has applied the settings.
 
-    It names the hosts, a proxy and a certificate check that is not the usual one,
-    as far as the knowledge base brought them. True when it was logged.
+    It names the hosts, a proxy, a certificate check that is not the usual one and
+    loggers that get copies, as far as the knowledge base brought them. True when it
+    was logged.
     """
-    return _announce(kb_dir, _process_targets(kb_dir, model, gateway))
+    from openkb.logger_notice import copies
+
+    return _announce(kb_dir, _process_targets(kb_dir, model, gateway), copies(kb_dir))
 
 
 def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Target]:
@@ -213,7 +226,7 @@ def _env_target(kb_dir: Path, names: list[str] | tuple[str, ...]) -> _Target | N
         value = os.environ.get(name)
         if value:
             # A variable of the user wins over the file and is no news to them.
-            return _Target(value, f"{name} in .env" if _is_own(kb_dir, name) else None)
+            return _Target(value, f"{name} in .env" if is_own(kb_dir, name) else None)
     return None
 
 
@@ -254,7 +267,7 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
         host, prefix, default = upstream_host(picked), f"{provider.upper()}_", picked
         same = [n for n in sorted(os.environ) if n.startswith(prefix)]
         same = [n for n in same if host and upstream_host(os.environ[n]) == host]
-        names = sorted(same, key=lambda name: _is_own(kb_dir, name))
+        names = sorted(same, key=lambda name: is_own(kb_dir, name))
     elif provider not in _SIGN_IN_PROVIDERS:
         block = _block_target(f"{provider}_api_base", "api_base")
         if block:
@@ -279,7 +292,7 @@ def _way(kb_dir: Path, address: str) -> _Way:
         proxy = proxy if "://" in proxy else f"http://{proxy}"
         shown = _shown_host(proxy, _PROXY)
         shown = _shorten(shown) if shown else "with an address that is not a plain URL"
-        text, local = f" through the proxy {shown} ({source})", _is_local(proxy)
+        text, local = f" through the proxy {shown} ({source})", is_local(proxy)
     off, check = (False, "") if plain else _certificate_check(kb_dir)
     if not check and not (text and (plain or off)):
         return _Way(text, local=local)
@@ -300,7 +313,7 @@ def _proxy(kb_dir: Path, scheme: str, host: str) -> tuple[str | None, str | None
         return None, None
     value = found[key]
     names = [n for n in os.environ if n.lower() == f"{key}_proxy" and os.environ[n] == value]
-    if not names or not all(_is_own(kb_dir, name) for name in names):
+    if not names or not all(is_own(kb_dir, name) for name in names):
         return value, None
     return value, f"{names[0]} in .env"
 
@@ -318,7 +331,7 @@ def _certificate_check(kb_dir: Path) -> tuple[bool, str]:
     else:
         return False, ""
     if name in os.environ:
-        source = f"{name} in .env" if _is_own(kb_dir, name) else ""
+        source = f"{name} in .env" if is_own(kb_dir, name) else ""
     if not source:
         return off, ""
     return (
@@ -327,7 +340,7 @@ def _certificate_check(kb_dir: Path) -> tuple[bool, str]:
     )
 
 
-def _is_own(kb_dir: Path, name: str) -> bool:
+def is_own(kb_dir: Path, name: str) -> bool:
     """Whether the variable has its value from the ``.env`` of *kb_dir*."""
     value = os.environ.get(name)
     return value is not None and _from_kb_env.get((kb_dir, name)) == value

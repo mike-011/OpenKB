@@ -101,7 +101,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   line and in the server log. It never asks and never blocks (#932). On the command line it
   also names a proxy and a switched-off certificate check from the knowledge base, and the
   right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
-  base says so in its log (#937).
+  base says so in its log (#937). On the command line the same line names the loggers of
+  LiteLLM that the `litellm:` block switches on (`success_callback: [langsmith]`): they get
+  copies of requests and answers, also with a gateway (#951).
 - `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
 
 ### Changed
