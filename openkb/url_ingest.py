@@ -49,14 +49,30 @@ LOGIN_IN_LINK = (
 
 def has_login(link: str) -> bool:
     """True for a web link with a user name or a password before the host (#839)."""
-    match = re.match(r"\s*https?://([^/?#]*)(.*)", link, re.IGNORECASE | re.DOTALL)
+    match = re.match(r"\s*(?:https?://+)+([^/?#]*)(.*)", link, re.IGNORECASE | re.DOTALL)
     if match is None:
         return False
-    host, rest = match.groups()
+    # The full-width signs become a plain "@" when a host name is read.
+    host, rest = (re.sub("[\uff20\ufe6b]", "@", part) for part in match.groups())
     if "@" in host:
         return True
     # "/", "?" or "#" in a password ends the host early: ``user:pa/ss@host``.
     return "@" in rest and re.fullmatch(r"(\[[^\]]*\]|[^:]*)(:\d*)?", host) is None
+
+
+# "scheme:" with any number of slashes, or "user:" when the scheme is missing,
+# and all up to the last "@". A drive letter ("C:\") is not a scheme.
+_LOGIN_RE = re.compile(r"([^:/\\]{2,}:[/\\]*|[^:/\\]:(?![/\\])).*[@\uff20\ufe6b]", re.DOTALL)
+
+
+def hide_login(typed: str) -> str:
+    """One typed path or link for a message, with ``***`` for a login in it.
+
+    For a link that :func:`looks_like_url` does not know: one slash, quotes
+    around it, another scheme, an invisible character before it. The result is
+    only for reading, so this hides too much rather than too little.
+    """
+    return _LOGIN_RE.sub(r"\1***@", typed)
 
 
 def looks_like_url(s: str) -> bool:

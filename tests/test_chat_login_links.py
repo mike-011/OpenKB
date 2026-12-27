@@ -93,6 +93,18 @@ def test_saved_transcript_holds_no_password(tmp_path):
         (f"https://a.org/b,https://u:{SECRET}@host.org", "https://a.org/b,https://host.org"),
         ('{"url":"https://a.org","mail":"me@b.org"}', '{"url":"https://a.org","mail":"me@b.org"}'),
         ("https://medium.com/@who/post me@b.org", "https://medium.com/@who/post me@b.org"),
+        # Mistyped links and other schemes, as in the message of /add (#839).
+        (f"/add https:/u:{SECRET}@host.org/x", "/add https:/host.org/x"),
+        (f"/add https:u:{SECRET}@host.org/x", "/add https:host.org/x"),
+        (f"/add https:\\\\u:{SECRET}@host.org/x", "/add https:\\\\host.org/x"),
+        (f'/add "https://u:{SECRET}@host.org/x"', '/add "https://host.org/x"'),
+        (f"/add \u200bhttps://u:{SECRET}@host.org/x", "/add \u200bhttps://host.org/x"),
+        (f"/add https://https:/u:{SECRET}@host.org/x", "/add https://https:/host.org/x"),
+        (f"/add ftp://u:{SECRET}@host.org/x", "/add ftp://host.org/x"),
+        (f"/add https://u:{SECRET}\uff20host.org/x", "/add https://host.org/x"),
+        ("ssh://git@host.org/x file:///home/me@b/x", "ssh://git@host.org/x file:///home/me@b/x"),
+        ("C:\\Users\\me@b\\x note: me@b.org", "C:\\Users\\me@b\\x note: me@b.org"),
+        ("http: me@b.org, see s3://b/a:1@2", "http: me@b.org, see s3://b/a:1@2"),
     ],
 )
 def test_only_the_login_is_cut(tmp_path, typed, kept):

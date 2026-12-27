@@ -38,9 +38,8 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
   .txt .csv .sh .bat .cmd` (plus URLs).
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
-  the file yourself and add it by its path. A password in a link typed in
-  `openkb chat` is cut out before the line is written to the chat history,
-  the saved session, `/save` transcripts and `wiki/log.md`.
+  the file yourself and add it by its path. In the message for a path that does
+  not exist, a login is shown as `***`.
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
@@ -48,6 +47,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Files without text** are skipped, and this is not a failure: an empty file, or
   a PDF that is only pictures of pages (a scan). After a folder add, the empty
   files are listed under the summary. Run text recognition (OCR) on a scan first.
+- **A password in a link typed in `openkb chat`** is cut out before the line is
+  written to the chat history, the saved session, `/save` transcripts and
+  `wiki/log.md`.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
