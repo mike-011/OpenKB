@@ -231,6 +231,15 @@ def validate_deck(
     return result
 
 
+def grammar_of(html: str) -> DeckGrammar | None:
+    """The grammar that a deck keeps to when its skill is not known, or ``None``."""
+    parser = _DeckParser(kind_attr=EDITORIAL_MONOCLE_GRAMMAR["kind_attr"])
+    parser.feed(html)
+    result = ValidationResult()
+    _apply_grammar_checks(parser.slide_kinds, EDITORIAL_MONOCLE_GRAMMAR, result)
+    return EDITORIAL_MONOCLE_GRAMMAR if result.ok else None
+
+
 def _apply_grammar_checks(
     slide_kinds: list[str],
     grammar: DeckGrammar,

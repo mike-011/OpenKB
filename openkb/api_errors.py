@@ -59,11 +59,12 @@ def generation_error(action: str, exc: Exception) -> dict[str, Any]:
     ``reason_code`` is there when the text is one for the user (#796).
     """
     from openkb.skill.generator import DeckCheckError
-    from openkb.skill.workspace import OutputConflictError, OutputExistsError
+    from openkb.skill.workspace import OutputConflictError, OutputExistsError, OutputLinkError
 
     event: dict[str, Any] = {"event": "error", "code": 500, "message": str(exc)}
     if isinstance(exc, OutputConflictError):
-        code = "exists" if isinstance(exc, OutputExistsError) else "in_use"
+        codes = {OutputExistsError: "exists", OutputLinkError: "link"}
+        code = codes.get(type(exc), "in_use")
         return {**event, "code": 409, "reason_code": code}
     if isinstance(exc, DeckCheckError):
         return {**event, "reason_code": "check_failed"}

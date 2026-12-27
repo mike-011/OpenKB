@@ -130,7 +130,8 @@ Common status codes across all endpoints:
   run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
   current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
   A run that fails changes nothing. The `error` event of these two has a `reason_code`
-  when the text is one for the user: `exists`, `in_use` (another run is writing the name)
+  when the text is one for the user: `exists`, `in_use` (another run is writing the name),
+  `link` (the folder is a link or leads out of the knowledge base; nothing is written)
   or `check_failed` (`500`: the new deck did not pass the check; the text has the reasons
   and the folder of the deck).
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -93,10 +94,23 @@ async def _critique(kb: Path, capsys, text, error=None, path="output/decks/one/i
         (_deck("new", end=""), None),
         (_deck("new", kinds=KINDS[:5]), None),
         (_deck(f"new {FOREIGN}"), None),
+        (_deck(""), None),
+        (_deck("new").replace(' data-type="cover"', ""), None),
+        (_deck("new", kinds=("thesis", *KINDS[1:])), None),
         (_deck("new", kinds=KINDS[:2]), RuntimeError("stopped")),
         (None, ConnectionError("down")),
     ],
-    ids=["cut off early", "no end", "fewer slides", "foreign picture", "stopped", "provider"],
+    ids=[
+        "cut off early",
+        "no end",
+        "fewer slides",
+        "foreign picture",
+        "empty slides",
+        "kind lost",
+        "no cover",
+        "stopped",
+        "provider",
+    ],
 )
 async def test_bad_critique_leaves_the_deck(kb: Path, capsys, text, error):
     _put(kb, with_network_policy(_deck("old")))
@@ -210,6 +224,28 @@ def test_reason_of_a_refusal(kb: Path, kind: str):
     assert _error(_post(kb, None, True, kind))["reason_code"] == "exists"
     with new_draft(kb, "one", f"{kind}s", overwrite=True):
         assert _error(_post(kb, None, True, kind, overwrite=True))["reason_code"] == "in_use"
+
+
+@pytest.mark.parametrize("kind", ["deck", "skill"])
+def test_reason_for_a_linked_folder(kb: Path, kind: str):
+    _put(kb, _deck("old"), path="elsewhere/index.html")
+    (kb / "output" / f"{kind}s").mkdir()
+    (kb / "output" / f"{kind}s" / "one").symlink_to(kb / "output" / "elsewhere")
+
+    error = _error(_post(kb, None, True, kind, overwrite=True))
+
+    assert (error["code"], error["reason_code"]) == (409, "link")
+    assert "Replace the link by a folder" in error["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_deck_without_slide_kinds_needs_none(kb: Path, capsys):
+    plain = re.sub(' data-type="[a-z]+"', "", _deck("old"))
+    _put(kb, plain)
+
+    output = await _critique(kb, capsys, plain.replace("old", "new"))
+
+    assert "Previous version:" in output
 
 
 def test_other_errors_stay_in_the_log(kb: Path):

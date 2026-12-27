@@ -32,7 +32,13 @@ from openkb.agent.skill_runner import (
 from openkb.config import LlmCredentialBundle
 from openkb.deck import deck_dir, decks_root
 from openkb.deck.external_refs import with_network_policy
-from openkb.deck.validator import ValidationResult, count_filled_slides, count_slides, validate_deck
+from openkb.deck.validator import (
+    ValidationResult,
+    count_filled_slides,
+    count_slides,
+    grammar_of,
+    validate_deck,
+)
 from openkb.locks import atomic_write_bytes, atomic_write_text
 from openkb.skill.workspace import new_draft, publish_draft
 
@@ -160,9 +166,11 @@ async def _critique(
         f"Critique and patch the HTML deck at: {index.relative_to(kb_dir.resolve())}\n"
         f"Original user brief (for context, do NOT change content):\n{intent}"
     )
-    grammar = result.metadata.get("deck_grammar")
-    before = result.validation or validate_deck(index.parent, grammar=grammar)
     old = checked.decode("utf-8", errors="replace")
+    # The skill is not known for a finished deck: the critic must not break the
+    # rules that the deck kept (#796).
+    grammar = result.metadata.get("deck_grammar") or grammar_of(old)
+    before = result.validation or validate_deck(index.parent, grammar=grammar)
     try:
         await run_skill(
             skill_name=CRITIC_SKILL,
