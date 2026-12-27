@@ -6,13 +6,7 @@ import { Presentation, Waypoints, FileCode, ExternalLink, Download, X, Loader2 }
 import { toast } from "sonner"
 import { getDeckBlobUrl, getGraphBlobUrl, getOutputBlobUrl } from "@/api/artifacts"
 import type { Artifact } from "@/components/ArtifactCard"
-
-/** Stable identity for a viewable artifact (graph is one-per-kb; deck by name). */
-export function artifactKey(a: Artifact): string {
-  if (a.type === "graph") return `graph:${a.kb}`
-  if (a.type === "file") return `file:${a.kb}/${a.path}`
-  return `${a.type}:${a.kb}/${a.name}`
-}
+import { artifactKey } from "@/lib/artifactKey"
 
 /** Human label for the header + switcher pill. */
 function artifactLabel(a: Artifact, t: TFunction): string {
@@ -72,11 +66,14 @@ function showSandboxed(tab: Window, url: string): void {
 export default function ArtifactPanel({
   artifacts,
   active,
+  revision,
   onSwitch,
   onClose,
 }: {
   artifacts: Artifact[]
   active: Artifact
+  /** Grows when `active` is produced again. */
+  revision: number
   onSwitch: (a: Artifact) => void
   onClose: () => void
 }) {
@@ -84,7 +81,7 @@ export default function ArtifactPanel({
   const reduce = useReducedMotion()
   const [width, setWidth] = useState<number>(loadWidth)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const blobRef = useRef<string | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   const activeKey = artifactKey(active)
@@ -111,11 +108,16 @@ export default function ArtifactPanel({
   }, [])
 
   // (Re)load the active artifact's HTML blob whenever the active identity
-  // changes; revoke the blob it replaces.
-  useEffect(() => {
-    let cancelled = false
+  // changes or it is produced again; revoke the blob it replaces.
+  const loadKey = `${revision}:${activeKey}`
+  const [shownKey, setShownKey] = useState(loadKey)
+  if (loadKey !== shownKey) {
+    setShownKey(loadKey)
     setLoading(true)
     setBlobUrl(null)
+  }
+  useEffect(() => {
+    let cancelled = false
     fetchArtifactHtml(active, t)
       .then((url) => {
         if (cancelled) {
@@ -136,7 +138,7 @@ export default function ArtifactPanel({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey])
+  }, [activeKey, revision])
 
   // Revoke the last blob on unmount.
   useEffect(
