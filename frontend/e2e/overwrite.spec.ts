@@ -70,6 +70,24 @@ for (const way of ["button", "Escape"] as const) {
   });
 }
 
+test("a server that refuses again is not asked a third time", async ({ page }) => {
+  const posts = await takenName(page, "deck");
+  await page.route("**/api/v1/deck", async (route) => {
+    posts.push(route.request().postDataJSON());
+    const error = { code: 409, message: "exists, use overwrite=true", reason_code: "exists" };
+    await route.fulfill({ contentType: "text/event-stream", body: frame("error", error) + frame("done", {}) });
+  });
+  await forceEnglish(page);
+  await command(page, "deck");
+
+  await page.getByRole("alertdialog").getByRole("button", { name: "Replace" }).click();
+
+  await expect(page.getByText("“my-name” was not replaced.")).toBeVisible();
+  await expect(page.getByText("overwrite=true")).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  expect(posts.map((p) => p.overwrite)).toEqual([false, true]);
+});
+
 test("the question is there in Russian", async ({ page }) => {
   await takenName(page, "deck");
   await page.addInitScript(() => localStorage.setItem("openkb_lang", "ru"));

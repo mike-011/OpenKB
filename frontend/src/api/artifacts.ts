@@ -37,8 +37,12 @@ export async function* runOrOverwrite(
     else if (!refusal) yield event
   }
   if (!refusal) return
-  if (await ask()) yield* run(true)
-  else yield { ...refusal, data: { ...refusal.data, message: declined } }
+  const notReplaced = (event: SseEvent) => ({ ...event, data: { ...event.data, message: declined } })
+  if (!(await ask())) return yield notReplaced(refusal)
+  // An older server may say it again; its text is not for the web interface.
+  for await (const event of run(true)) {
+    yield event.event === "error" && event.data?.reason_code === "exists" ? notReplaced(event) : event
+  }
 }
 
 /**
