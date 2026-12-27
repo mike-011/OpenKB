@@ -54,19 +54,14 @@ _DEFINITION = {
 # An open block comment, here-string or ''' reaches to the end of the file; an
 # unclosed quote hides nothing.
 _TOKENS = {
-    ".sh": re.compile(
-        r"""(?P<hide>(?<![^\s;&|()])\#[^\n]*|'[^']*')
-        |(?P<ansi>\$'[^'\\]*(?:\\.[^'\\]*)*(?:(?P<closed>')|\Z))
-        |(?<!<)<<(?!<)(?P<dash>-?)[ \t]*\\?(?P<quote>["']?)(?P<word>[A-Za-z_]\w*)(?P=quote)
-        |(?<![^\s;&|()])(?P<case>case(?=[ \t][^\n;]{0,200}?(?:[ \t]|\n[ \t]{0,100})in(?!\S)))
-        |(?<![^\s;&|()])(?P<esac>esac(?![\w-]))
-        |(?P<dquote>")|(?P<open>\()|(?P<close>\))|(?P<newline>\n)|\\.""",
-        re.VERBOSE | re.DOTALL,
-    ),
+    # PowerShell also takes the typographic quotes, as Word and web pages write them.
     ".ps1": re.compile(
         r"""(?P<block><\#(?:.*?\#>|.*))
-        |(?P<hide>(?<![\w$])\#[^\n]*|@(["'])[ \t]*\n(?:.*?^\3@|.*)|'[^']*')
-        |(?P<dquote>")|(?P<open>\()|(?P<close>\))|`.""",
+        |(?P<hide>(?<![\w$])\#[^\n]*
+        |@["\u201c-\u201e][ \t]*\n(?:.*?^["\u201c-\u201e]@|.*)
+        |@['\u2018-\u201b][ \t]*\n(?:.*?^['\u2018-\u201b]@|.*)
+        |['\u2018-\u201b][^'\u2018-\u201b]*['\u2018-\u201b])
+        |(?P<dquote>["\u201c-\u201e])|(?P<open>\()|(?P<close>\))|`.""",
         re.VERBOSE | re.DOTALL | re.MULTILINE,
     ),
     ".py": re.compile(
@@ -77,11 +72,48 @@ _TOKENS = {
         re.VERBOSE | re.DOTALL,
     ),
 }
-# The next thing that matters inside "...": its end, or code in "$( ... )".
-_IN_QUOTES = {
-    ".sh": re.compile(r'(?P<end>")|(?P<code>\$\()|\\.', re.DOTALL),
-    ".ps1": re.compile(r'""|(?P<end>")|(?P<code>\$\()|`.', re.DOTALL),
-}
+# The next thing that matters inside "..." of PowerShell: its end, or code in "$( ... )".
+_IN_QUOTES = re.compile(
+    r'["\u201c-\u201e]{2}|(?P<end>["\u201c-\u201e])|(?P<code>\$\()|`.', re.DOTALL
+)
+
+
+# Shell scripts. A quote that is read wrongly would hide real functions up to the
+# next quote. So the reader knows the forms a quote can stand in, and when it is
+# not sure it hides nothing: a function too many is better than one that is lost.
+Span = tuple[int, int]
+
+# Read from left to right in one pass, so a quote in a comment opens nothing and
+# the reverse. An unclosed quote hides nothing.
+_CODE = re.compile(
+    r"""(?P<hide>(?<![^\s;&|()])\#[^\n]*|'[^']*')
+    |(?P<ansi>\$'[^'\\]*(?:\\.[^'\\]*)*(?:(?P<closed>')|\Z))
+    |(?<!<)<<(?!<)(?P<dash>-?)[ \t]*(?P<word>(?:[^\s;&|()<>"'`\\]|\\.|'[^'\n]*'|"[^"\n]*")+)
+    |(?<![^\s;&|()])(?P<case>case(?=[ \t][^\n;]{0,200}?(?:[ \t]|\n[ \t]{0,100})in(?!\S)))
+    |(?<![^\s;&|()])(?P<esac>esac(?![\w-]))
+    |(?P<dquote>")|(?P<param>\$\{)|(?P<tick>`)
+    |(?P<open>\()|(?P<close>\))|(?P<newline>\n)|\\.""",
+    re.VERBOSE | re.DOTALL,
+)
+# What matters inside "...", and inside "${...}" with and without quotes around it.
+_QUOTE = re.compile(r'(?P<end>")|(?P<code>\$\()|(?P<param>\$\{)|(?P<tick>`)|\\.', re.DOTALL)
+_PARAM = r"""(?P<end>\})|(?P<dquote>")|(?P<code>\$\()|(?P<param>\$\{)|(?P<tick>`)|\\.|"""
+_PARAM_QUOTING = re.compile(_PARAM + "'[^']*'", re.DOTALL)
+# In "${x//'"'/}" an apostrophe quotes. In "${x:-it's}" it does so in bash and is
+# a plain character in sh, so there it counts only with its partner before the "}".
+_PARAM_PLAIN = re.compile(_PARAM + r"'[^'}\n]*'", re.DOTALL)
+_PATTERN_FOLLOWS = re.compile(r"\$\{!?(?:\w+|[@*#?$!-])(?:\[[^\]\n]{0,200}\])?[#%/^,]")
+_TICK_END = re.compile(r"[^`\\]*(?:\\.[^`\\]*)*`", re.DOTALL)
+_WORD_QUOTES = re.compile(r"""\\(.)|["']""", re.DOTALL)
+
+
+class _Frame(NamedTuple):
+    """A place the reader is in. ``text``: it is a part of a quoted string."""
+
+    pattern: re.Pattern[str]
+    text: bool
+    limit: int  # the closing backtick around it, or the end of the script
+    ticks: bool = False  # a command in backticks
 
 
 def _starts_command(code: str, position: int) -> bool:
@@ -89,36 +121,150 @@ def _starts_command(code: str, position: int) -> bool:
     before = position - 1
     while before >= 0 and code[before] in " \t":
         before -= 1
-    if before < 0 or code[before] in "\n;&|()":
+    if before < 0 or code[before] in "\n;&|()`":
         return True
     return code[max(0, before - 3) : before + 1].endswith(("then", "do", "else"))
 
 
-def _hidden(
-    code: str, suffix: str
-) -> tuple[list[tuple[int, int]], list[re.Match[str]], list[tuple[int, int]]]:
-    """Return the spans of the comments and strings in *code*, its block comments,
-    and the spans of the strings alone.
+_FUNCTION = re.compile(
+    r"^([ \t]*)(?:function[ \t]+[\w:.-]+[ \t]*(?:\([ \t]*\)|(?=[{\n]))|[\w:.-]+[ \t]*\([ \t]*\))"
+    r"[ \t]*\n?[ \t]*[{(](.*)",
+    re.MULTILINE,
+)
+_CLOSER = re.compile(r"^([ \t]*)[})]", re.MULTILINE)
+
+
+def _holds_a_function(text: str) -> bool:
+    """Whether *text* has a whole shell function: a head and a ``}`` right below it."""
+    if "\n" not in text or not (heads := list(_FUNCTION.finditer(text))):
+        return False
+    last_closer = {match[1]: match.start() for match in _CLOSER.finditer(text)}
+    return any(
+        head[2].rstrip().endswith(("}", ")")) or last_closer.get(head[1], -1) > head.end()
+        for head in heads
+    )
+
+
+def _hidden_in_shell(code: str) -> tuple[list[Span], list[Span]]:
+    """Return the spans of the comments and strings in *code*, and of the strings alone.
+
+    Both are empty when the reader ends inside a quote or has taken a whole
+    function for a string: then it has most likely met a form it does not know.
     """
-    tokens = _TOKENS.get(suffix)
-    spans: list[tuple[int, int]] = []
-    blocks: list[re.Match[str]] = []
-    strings: list[tuple[int, int]] = []
-    if tokens is None:  # batch files have neither block comments nor long strings
-        return spans, blocks, strings
     lines: dict[str, list[int]] = {}  # where each line is, to find the end of a here-document
     offset = 0
-    for line in code.split("\n") if suffix == ".sh" else ():
+    for line in code.split("\n"):
         for key in {line, "\t" + line.lstrip("\t")}:  # "<<-" allows leading tabs
             lines.setdefault(key, []).append(offset)
         offset += len(line) + 1
+    spans: list[Span] = []
+    strings: list[Span] = []
+    quoted: list[Span] = []  # the strings that are no here-documents
     pending: list[str] = []  # here-documents that start on the next line
-    # For each open "$(": how many "(" and which "case" are open around it.
-    stack: list[tuple[int, list[int]]] = []
+    frames = [_Frame(_CODE, False, len(code))]
+    # For each open "$(" in a string: how many "(" and which "case" are open around it.
+    outer: list[tuple[int, list[int]]] = []
     cases: list[int] = []  # for each open "case", the number of "(" at its start
     depth = position = start = 0  # start: of the text inside "..."
+
+    def hide(span: Span) -> None:
+        spans.append(span)
+        strings.append(span)
+        quoted.append(span)
+
+    while True:
+        frame = frames[-1]
+        limit = frame.limit
+        match = frame.pattern.search(code, position, limit)
+        if match is None:
+            if limit == len(code):
+                break
+            # The closing backtick. A quote that is open here hides nothing.
+            while not (frame := frames.pop()).ticks:
+                if frame.pattern is _CODE:
+                    outer.pop()
+            depth, cases = outer.pop()
+            position = limit + 1
+            start = position
+            continue
+        kind, position = match.lastgroup, match.end()
+        if kind in ("code", "tick"):
+            end = None
+            if kind == "tick" and not (end := _TICK_END.match(code, position, limit)):
+                continue
+            if frame.text:
+                hide((start, match.start()))
+            frames.append(_Frame(_CODE, False, end.end() - 1 if end else limit, end is not None))
+            outer.append((depth, cases))
+            depth, cases = 0, []
+        elif kind == "param":
+            literal = frame.text and not _PATTERN_FOLLOWS.match(code, match.start())
+            frames.append(_Frame(_PARAM_PLAIN if literal else _PARAM_QUOTING, frame.text, limit))
+        elif kind == "dquote":
+            if not frame.text:
+                start = position
+            frames.append(_Frame(_QUOTE, True, limit))
+        elif kind == "end":
+            frames.pop()
+            if frame.text and not frames[-1].text:
+                hide((start, match.start()))
+        elif kind == "open":
+            depth += 1
+        elif kind == "close" and cases and cases[-1] == depth:
+            continue  # the ")" after a pattern of "case" closes nothing
+        elif kind == "close" and depth:
+            depth -= 1
+        elif kind == "close" and len(frames) > 1 and not frame.ticks:
+            frames.pop()
+            (depth, cases), start = outer.pop(), position
+        elif kind == "case" and _starts_command(code, match.start()):
+            cases.append(depth)
+        elif kind == "esac" and cases and _starts_command(code, match.start()):
+            cases.pop()
+        elif kind == "hide" or (kind == "ansi" and match["closed"]):
+            if match[0].startswith("#"):
+                spans.append(match.span())
+            else:
+                hide(match.span())
+        elif kind == "ansi":  # never closed
+            return [], []
+        elif kind == "word":
+            word = _WORD_QUOTES.sub(lambda m: m[1] or "", match["word"])
+            pending.append(("\t" if match["dash"] else "") + word)
+        elif kind == "newline" and pending:
+            for word in pending:
+                found = lines.get(word, [])
+                index = bisect_left(found, position)
+                if index == len(found) or found[index] >= limit:
+                    continue  # no end: more likely "<<" meant something else
+                finish = code.find("\n", found[index], limit)
+                finish = limit if finish < 0 else finish
+                spans.append((position, finish))
+                strings.append(spans[-1])
+                position = min(finish + 1, limit)
+            pending = []
+    if len(frames) > 1 or any(_holds_a_function(code[a:b]) for a, b in quoted):
+        return [], []
+    return spans, strings
+
+
+def _hidden(code: str, suffix: str) -> tuple[list[Span], list[re.Match[str]], list[Span]]:
+    """Return the spans of the comments and strings in *code*, its block comments,
+    and the spans of the strings alone.
+    """
+    spans: list[Span] = []
+    blocks: list[re.Match[str]] = []
+    strings: list[Span] = []
+    if suffix == ".sh":
+        spans, strings = _hidden_in_shell(code)
+        return spans, blocks, strings
+    tokens = _TOKENS.get(suffix)
+    if tokens is None:  # batch files have neither block comments nor long strings
+        return spans, blocks, strings
+    stack: list[int] = []  # for each open "$(": how many "(" are open around it
+    depth = position = start = 0  # start: of the text inside "..."
     quoted = False
-    while match := (_IN_QUOTES[suffix] if quoted else tokens).search(code, position):
+    while match := (_IN_QUOTES if quoted else tokens).search(code, position):
         kind, position = match.lastgroup, match.end()
         if quoted:
             if kind in ("end", "code"):
@@ -126,43 +272,23 @@ def _hidden(
                 strings.append(spans[-1])
                 quoted = False
             if kind == "code":
-                stack.append((depth, cases))
-                depth, cases = 0, []
+                stack.append(depth)
+                depth = 0
         elif kind == "dquote":
             quoted, start = True, position
         elif kind == "open":
             depth += 1
-        elif kind == "close" and cases and cases[-1] == depth:
-            continue  # the ")" after a pattern of "case" closes nothing
         elif kind == "close" and depth:
             depth -= 1
         elif kind == "close" and stack:
-            (depth, cases), quoted, start = stack.pop(), True, position
-        elif kind == "case" and _starts_command(code, match.start()):
-            cases.append(depth)
-        elif kind == "esac" and cases and _starts_command(code, match.start()):
-            cases.pop()
+            depth, quoted, start = stack.pop(), True, position
         elif kind == "block":
             spans.append(match.span())
             blocks.append(match)
-        elif kind == "hide" or (kind == "ansi" and match["closed"]):
+        elif kind == "hide":
             spans.append(match.span())
             if not match[0].startswith("#"):
                 strings.append(match.span())
-        elif kind == "word":
-            pending.append(("\t" if match["dash"] else "") + match["word"])
-        elif kind == "newline" and pending:
-            for word in pending:
-                found = lines.get(word, [])
-                index = bisect_left(found, position)
-                if index == len(found):
-                    continue  # no end: more likely "<<" meant something else
-                end = code.find("\n", found[index])
-                end = len(code) if end < 0 else end
-                spans.append((position, end))
-                strings.append(spans[-1])
-                position = end + 1
-            pending = []
     return spans, blocks, strings
 
 
@@ -175,6 +301,7 @@ def _blank(code: str, spans: list[tuple[int, int]], fill: str = " ") -> str:
     return "".join([*parts, code[done:]])
 
 
+_ATTRIBUTE = re.compile(r"\s*\[[A-Za-z][\w.]*(?:\(.*\))?\]\s*")
 _REST_IS_BLANK = re.compile(r"[^\S\n]*(?=\n|\Z)")
 
 
@@ -386,6 +513,8 @@ def scan(code: str, suffix: str) -> tuple[list[Definition], list[Comment]]:
                 start = help_above[start - 1]
             elif re.match(r"\s*(#|@|rem\b|::)", lines[start - 2], re.IGNORECASE):
                 start -= 1
+            elif suffix == ".ps1" and _ATTRIBUTE.fullmatch(lines[start - 2]):
+                start -= 1  # an attribute line belongs to the function under it
             else:
                 break
         definitions.append(Definition(start, line, end, name))
