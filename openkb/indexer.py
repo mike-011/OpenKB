@@ -242,6 +242,7 @@ def _fetch_tree(client, doc_id: str, fallback_name: str) -> dict[str, Any]:
         "doc_name": meta.get("name") or fallback_name,
         "doc_description": meta.get("description") or "",
         "structure": structure,
+        "page_count": meta.get("pageNum"),
     }
 
 
@@ -445,10 +446,7 @@ def _index_in_cloud(
     logger.info("PageIndex Cloud indexed %s as %s", pdf_path.name, doc_id)
     tree = _fetch_tree(client, doc_id, pdf_path.stem)
     try:
-        # get_page_content needs a page range, so pass "1-N".
-        pages = _normalize_page_content(
-            client.get_page_content(doc_id, f"1-{_get_pdf_page_count(pdf_path)}")
-        )
+        pages = _fetch_cloud_pages(client, doc_id, _get_pdf_page_count(pdf_path))
     except Exception as exc:
         logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
         pages = []
@@ -511,34 +509,67 @@ def _store_index(
 # downloads the whole document and picks the pages on this machine, so a smaller
 # window would only download it more often (#945).
 _CLOUD_PAGE_WINDOW = 10_000
-# Safety bound on the windowed fetch (in pages) in case a backend never returns
-# a short window — caps the loop at _CLOUD_PAGE_MAX / _CLOUD_PAGE_WINDOW calls.
+# Safety bound on the windowed fetch (in pages) in case a backend never stops
+# giving pages — caps the loop at _CLOUD_PAGE_MAX / _CLOUD_PAGE_WINDOW calls.
 _CLOUD_PAGE_MAX = 1_000_000
 
 
-def _fetch_cloud_pages(col, doc_id: str) -> list[dict[str, Any]]:
+def _page_numbers(window: Any) -> set[int]:
+    """The page numbers in an answer of the cloud, those of blank pages included."""
+    items = window if isinstance(window, list) else []
+    numbers = (item.get("page") for item in items if isinstance(item, dict))
+    return {number for number in numbers if isinstance(number, int)}
+
+
+def _ranges(numbers: set[int]) -> str:
+    """``{3, 4, 5, 9}`` as ``3-5, 9``; at most ten parts, so that it fits a log line."""
+    parts: list[list[int]] = []
+    for number in sorted(numbers):
+        if parts and number == parts[-1][1] + 1:
+            parts[-1][1] = number
+        else:
+            parts.append([number, number])
+    texts = [str(a) if a == b else f"{a}-{b}" for a, b in parts]
+    return ", ".join(texts[:10]) + (", ..." if len(texts) > 10 else "")
+
+
+def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict[str, Any]]:
     """Fetch all OCR pages of a cloud doc, in windows of ``_CLOUD_PAGE_WINDOW``.
 
-    ``get_page_content`` needs a page range, and the page count is not known
-    here. Request fixed windows and stop as soon as a window comes back SHORT
-    (fewer than a full window): PageIndex page numbers are sequential, so a
-    short window means we've passed the last page. This makes almost every
-    doc a single request, while still fetching every page of a larger one — and,
-    unlike bounding the loop by the tree's max page index, it never truncates a
-    doc whose tree under-reports its page count (a real case: a paper whose tree
-    stops a couple pages short of the references). A wide safety bound guards
-    against a backend that never narrows the window.
+    A page can be missing in the answer, so a window with fewer pages than it asked
+    for is not always the last one (#958). ``page_count`` is the length of the
+    document as the PDF or the cloud gives it. The loop goes on up to it, and past it
+    while the last page of a window is there: the count can be too low, as the tree
+    of a real paper was. Without a count only a window without new pages ends it.
+
+    Missing pages do not stop the add. The text of the other pages is worth having,
+    and a second try gives the same answer. A warning names them.
     """
+    expected = page_count if isinstance(page_count, int) else 0
     pages: list[dict[str, Any]] = []
+    found: set[int] = set()
     start = 1
     while start <= _CLOUD_PAGE_MAX:
-        window = col.get_page_content(doc_id, f"{start}-{start + _CLOUD_PAGE_WINDOW - 1}")
-        pages.extend(_normalize_page_content(window))
-        # Count before blank pages are dropped: one of them made a full window
-        # look like the last one (#557).
-        if not isinstance(window, list) or len(window) < _CLOUD_PAGE_WINDOW:
+        end = start + _CLOUD_PAGE_WINDOW - 1
+        window = client.get_page_content(doc_id, f"{start}-{end}")
+        numbers = _page_numbers(window)
+        if start == 1 or numbers - found:
+            pages.extend(_normalize_page_content(window))
+            found |= numbers
+        elif start > expected:
             break
-        start += _CLOUD_PAGE_WINDOW
+        if 0 < expected <= end and end not in numbers:
+            break
+        start = end + 1
+    missing = set(range(1, max(found | {expected}) + 1)) - found if found else set()
+    if missing:
+        logger.warning(
+            "PageIndex Cloud gave no text for %d page(s) of document %s: %s. "
+            "The other pages are used.",
+            len(missing),
+            doc_id,
+            _ranges(missing),
+        )
     return pages
 
 
@@ -568,7 +599,7 @@ def prepare_cloud_import(doc_id: str, kb_dir: Path, path_key: str) -> CloudImpor
     stem = _cloud_display_stem(cloud_name, doc_id)
     doc_name = resolve_doc_name_from_key(stem, path_key, registry)
 
-    all_pages = _fetch_cloud_pages(client, doc_id)
+    all_pages = _fetch_cloud_pages(client, doc_id, tree["page_count"])
     if not all_pages:
         raise RuntimeError(f"No page content returned from PageIndex Cloud for doc_id={doc_id}")
 

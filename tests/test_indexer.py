@@ -385,7 +385,7 @@ class TestIndexLongDocumentInCloud:
         assert result.doc_id == "pi-cloud"
         client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"))
         client.wait_document.assert_called_once_with("pi-cloud")
-        client.get_page_content.assert_called_once_with("pi-cloud", "1-2")
+        client.get_page_content.assert_called_once_with("pi-cloud", "1-10000")
         pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
         assert pages == [{"page": 1, "content": "Cloud page.", "images": []}]
         client.delete_document.assert_not_called()
@@ -490,11 +490,11 @@ def test_fetch_cloud_pages_joins_windows(monkeypatch):
     col = MagicMock()
     col.get_page_content.side_effect = fake_get
 
-    pages = _fetch_cloud_pages(col, "doc")
+    pages = _fetch_cloud_pages(col, "doc", 1500)
     assert len(pages) == 1500
     assert pages[0]["page"] == 1 and pages[-1]["page"] == 1500
     ranges = [c.args[1] for c in col.get_page_content.call_args_list]
-    # Full first window → fetch the next; the short 2nd window (500<1000) stops it.
+    # The document has 1,500 pages, so the second window is the last one.
     assert ranges == ["1-1000", "1001-2000"]
     # Every requested window spans exactly the size of a window.
     for r in ranges:
@@ -522,7 +522,7 @@ def test_fetch_cloud_pages_full_window_triggers_next_fetch(monkeypatch):
     col = MagicMock()
     col.get_page_content.side_effect = fake_get
 
-    pages = _fetch_cloud_pages(col, "doc")
+    pages = _fetch_cloud_pages(col, "doc", 1000)
     assert [p["page"] for p in pages] == list(range(1, 1002))  # page 1001 NOT dropped
 
 
@@ -541,7 +541,7 @@ def test_fetch_cloud_pages_blank_page_does_not_end_the_import(monkeypatch):
     col = MagicMock()
     col.get_page_content.side_effect = fake_get
 
-    pages = _fetch_cloud_pages(col, "doc")
+    pages = _fetch_cloud_pages(col, "doc", 2500)
     assert [p["page"] for p in pages] == [p for p in range(1, 2501) if p != 7]
 
 
