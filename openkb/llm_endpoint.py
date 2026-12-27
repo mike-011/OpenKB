@@ -229,6 +229,8 @@ class LlmRoute(NamedTuple):
     model: str
     api_base: str | None = None
     api_key: str | None = None
+    # More arguments the request must have, see ``pinned_args``.
+    extra: dict[str, Any] | None = None
 
 
 # The gateway of a CLI process, which serves one knowledge base. REST requests
@@ -304,16 +306,29 @@ def _restore_reroutes() -> None:
         _reroutes_before.clear()
 
 
-def gateway_request_key(kb_dir: Path, api_key: str | None) -> str | None:
-    """The key of a REST request to the gateway of *kb_dir*.
+def say_switch_ignored(kb_dir: Path) -> None:
+    """The notice of a REST request, whose gateway wins over the switch of the server."""
+    if _proxy_switch_is_on():
+        _say_ignored(kb_dir, _PROXY_SWITCH)
 
-    With LiteLLM's proxy switch in the environment of the server, a request without
-    a key would carry LITELLM_PROXY_API_KEY, which is for another host.
+
+def pinned_args(bundle: LlmCredentialBundle | None) -> dict[str, Any]:
+    """What keeps a REST request at its gateway while the proxy switch of the server is on.
+
+    The switch counts for all knowledge bases of the server, so it stays on, and each
+    request to a gateway needs these arguments besides its address and the name of
+    :func:`sent_model`. Without the switch they are empty.
+
+    - ``api_key``: a request without a key would carry LITELLM_PROXY_API_KEY, which is
+      for another host.
+    - ``_skip_responses_api_bridge``: LiteLLM moves some models (``gpt-5.4-pro``) to its
+      Responses API. There it looks up the address again, without the one of the request,
+      and takes LITELLM_PROXY_API_BASE. The chat path keeps the address.
     """
-    if not _proxy_switch_is_on():
-        return api_key
-    _say_ignored(kb_dir, _PROXY_SWITCH)
-    return api_key or os.environ.get("OPENAI_API_KEY") or "no-key"
+    if bundle is None or bundle.gateway is not True or not _proxy_switch_is_on():
+        return {}
+    api_key = bundle.api_key or os.environ.get("OPENAI_API_KEY") or "no-key"
+    return {"api_key": api_key, "_skip_responses_api_bridge": True}
 
 
 def use_gateway(api_base: str | None) -> None:
@@ -378,15 +393,14 @@ def request_model(model: str, bundle: LlmCredentialBundle | None = None) -> str:
 
 
 def sent_model(model: str, bundle: LlmCredentialBundle | None = None) -> str:
-    """:func:`request_model` for a request that carries the address and the key itself.
+    """:func:`request_model` for a request that carries :func:`pinned_args`.
 
-    The proxy switch of the server counts for all its knowledge bases, so it stays on.
-    With it LiteLLM keeps the address and the key of such a request but also sends
-    ``openai/`` as a part of the name. ``litellm_proxy/`` in front is the one prefix
-    that it removes then, and the protocol is the same (#944).
+    With the proxy switch LiteLLM sends ``openai/`` as a part of the name.
+    ``litellm_proxy/`` in front is the one prefix that it removes then, and the
+    protocol is the same (#944).
     """
     model = request_model(model, bundle)
-    if bundle is not None and bundle.gateway is True and _proxy_switch_is_on():
+    if pinned_args(bundle):
         return "litellm_proxy/" + model.removeprefix(_OPENAI)
     return model
 
@@ -400,7 +414,9 @@ def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute
     """
     model = sent_model(model, bundle)
     if bundle is not None:
-        return LlmRoute(model, bundle.base_url, bundle.api_key)
+        extra = pinned_args(bundle)
+        api_key = extra.pop("api_key", bundle.api_key)
+        return LlmRoute(model, bundle.base_url, api_key, extra or None)
     if _process_gateway is not None:
         return LlmRoute(model, _process_gateway)
 

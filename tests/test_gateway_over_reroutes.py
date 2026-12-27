@@ -8,6 +8,7 @@ import pytest
 
 import openkb.cli
 from openkb import llm_endpoint
+from openkb.api_config import read_kb_config
 from openkb.config import resolve_credential_bundle
 
 GATEWAY = "gateway_api_base: http://gateway.example.com/v1\n"
@@ -68,6 +69,14 @@ def test_the_switch_is_never_on_while_documents_are_added(tmp_path, monkeypatch)
     monkeypatch.setattr(openkb.cli, "load_env_file", watched(load))
     openkb.cli._setup_llm_key(kb)
     assert states == [(False, {})] * 2
+
+
+@pytest.mark.parametrize("key", ["", "LLM_API_KEY=fake-key\n"])
+def test_the_settings_say_whether_the_knowledge_base_has_a_key(tmp_path, monkeypatch, key):
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    kb = _kb(tmp_path, GATEWAY)
+    (kb / ".env").write_text(key)
+    assert read_kb_config(kb).has_api_key is bool(key)
 
 
 @pytest.mark.parametrize("place", ["env file", "shell", "block"])

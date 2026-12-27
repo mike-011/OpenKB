@@ -354,7 +354,9 @@ LLM_API_KEY=your-gateway-key
   knows as a model of OpenAI's Responses API only, such as `gpt-5.4-pro`,
   `gpt-5-codex` or `o1-pro`: it goes to `<gateway_api_base>/responses`, because OpenAI does
   not serve it over chat completions. If your gateway has no such path, give the
-  model a name of its own there, for example `cloud/codex`.
+  model a name of its own there, for example `cloud/codex`. Over REST, with
+  `USE_LITELLM_PROXY` on in the environment of the server, such a name goes to
+  `<gateway_api_base>/chat/completions` instead: LiteLLM would send it to its proxy.
 - For a name with `huggingface/` in front, LiteLLM also reads the public model card
   from `huggingface.co`. It sends the model name there, no key and no text. Give the
   model another name on the gateway if that is not wanted.

@@ -8,7 +8,11 @@ get every request, with its own key and with the name it routes on.
 
 from __future__ import annotations
 
+import litellm
 import pytest
+from agents import Agent, Runner
+from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
+from litellm.responses.bridge_check import responses_api_bridge_check as _bridge
 from test_llm_gateway_hosts import (
     KEY,
     _assert_only_the_gateway,
@@ -19,9 +23,14 @@ from test_llm_gateway_hosts import (
 )
 from test_server_credentials import ACTIONS, run_server
 
+from openkb import indexer, llm_endpoint
+from openkb.agent import compiler, query
+from openkb.config import LlmCredentialBundle
+
 pytestmark = pytest.mark.contract
 
 MODEL = "anthropic/claude-sonnet-4-5"
+RESPONSES_MODEL = "openai/gpt-5.4-pro"
 COMMANDS = {
     "add short": ["add", "{kb}/notes.md"],
     "query": ["query", "What restarts?"],
@@ -81,28 +90,50 @@ def test_the_litellm_block_does_not_lead_past_the_gateway(tmp_path, servers, mod
     assert done.stderr.count(f"litellm: {name} is ignored") == 1, done.stderr
 
 
-def test_over_rest_the_switch_counts_only_without_a_gateway(tmp_path):
-    """One server: ``a`` and ``b`` have a gateway, ``b`` has no key, ``c`` has no gateway."""
+def test_a_model_of_the_responses_api_stays_at_the_gateway_on_the_command_line(tmp_path, servers):  # noqa: F811
+    """LiteLLM asks for these models on another path and looks up the address again."""
+    env = "USE_LITELLM_PROXY=true\nLITELLM_PROXY_API_KEY=fake-proxy-key\n"
+    kb = _gateway_kb(tmp_path, servers, RESPONSES_MODEL, env=env)
+    _pdf(kb / "long.pdf", 25)
+    for command in (
+        ["add", str(kb / "notes.md")],
+        ["query", "What?"],
+        ["add", str(kb / "long.pdf")],
+    ):
+        servers["gateway"][1].clear()
+        done, others = _openkb(tmp_path, kb, servers["provider"][0], command)
+        assert others == servers["provider"][1] == servers["proxy"][1] == []
+        sent = {(p, m, h.get("authorization")) for p, m, h in servers["gateway"][1]}
+        assert sent == {("/v1/responses", "gpt-5.4-pro", f"Bearer {KEY}")}, done.stderr
+
+
+@pytest.mark.parametrize("proxy_key", [{}, {"LITELLM_PROXY_API_KEY": "fake-proxy-key"}])
+def test_over_rest_the_switch_counts_only_without_a_gateway(tmp_path, proxy_key):
+    """One server: ``a``, ``b`` and ``d`` have a gateway, ``b`` has no key, ``c`` has no gateway."""
+
+    def with_gateway(name, model, *env):
+        config = f"{{model: {model}, gateway_api_base: '{{{name}}}/v1'}}"
+        return {"config": config, "env": list(env)}
+
     kbs = {
-        "a": {
-            "config": f"{{model: {MODEL}, gateway_api_base: '{{a}}/v1'}}",
-            "env": [f"LLM_API_KEY={KEY}"],
-        },
-        "b": {"config": "{model: openai/model-b, gateway_api_base: '{b}/v1'}", "env": []},
+        "a": with_gateway("a", MODEL, f"LLM_API_KEY={KEY}"),
+        "b": with_gateway("b", "openai/o1-pro"),
         "c": {"config": "{model: openai/model-c}", "env": ["LLM_API_KEY=fake-key-c"]},
+        "d": with_gateway("d", RESPONSES_MODEL, "LLM_API_KEY=fake-key-d"),
     }
     shell = {
         "USE_LITELLM_PROXY": "true",
         "LITELLM_PROXY_API_BASE": "http://proxy.example.com",
-        "LITELLM_PROXY_API_KEY": "fake-proxy-key",
+        **proxy_key,
     }
     expected = {
         "a": ("a", None, MODEL, KEY),
         # The key of the proxy is not for the gateway.
-        "b": ("b", None, "model-b", "no-key"),
+        "b": ("b", None, "o1-pro", "no-key"),
         "c": ("public", "proxy.example.com", "openai/model-c", "fake-key-c"),
+        "d": ("d", None, "gpt-5.4-pro", "fake-key-d"),
     }
-    steps = [[action, "a"] for action in ACTIONS]
+    steps = [[action, kb] for action in ACTIONS for kb in "ad"]
     steps += [[action, kb] for action in ("add", "query", "add_long") for kb in "bc"]
     wrong = {}
     for report in run_server(tmp_path, kbs, steps, shell):
@@ -110,3 +141,41 @@ def test_over_rest_the_switch_counts_only_without_a_gateway(tmp_path):
         if report["error"] or report["changed"] or sent != {expected[report["step"][1]]}:
             wrong[str(report["step"])] = (report["error"], report["changed"], sent)
     assert wrong == {}
+
+
+def _responses_names() -> list[str]:
+    """Every name that LiteLLM moves to its Responses API by its installed list.
+
+    OpenKB CE uses that list too. ``litellm.model_cost`` may be a downloaded one here.
+    """
+    installed = GetModelCostMap.load_local_model_cost_map()
+    names = {name.split("/")[-1] for name in installed}
+    found = [n for n in names if _bridge(n, "litellm_proxy")[0].get("mode") == "responses"]
+    assert "gpt-5.4-pro" in found
+    return sorted(found)
+
+
+@pytest.mark.parametrize("name", _responses_names())
+def test_each_way_to_the_model_keeps_the_address_of_the_request(
+    tmp_path,
+    servers,  # noqa: F811
+    monkeypatch,
+    real_model_check,
+    name,
+):
+    """The compiler, an agent and the long documents, for a REST request."""
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    monkeypatch.setenv("LITELLM_PROXY_API_BASE", servers["proxy"][0])
+    monkeypatch.setenv("LITELLM_PROXY_API_KEY", "fake-proxy-key")
+    monkeypatch.setattr(litellm, "api_base", None)
+    model = f"openai/{name}"
+    bundle = LlmCredentialBundle(KEY, base_url=f"{servers['gateway'][0]}/v1", gateway=True)
+    messages = [{"role": "user", "content": "What restarts?"}]
+
+    compiler._llm_call(model, messages, "test", bundle=bundle)
+    run_config = query.build_run_config_from_bundle(model, bundle)
+    Runner.run_sync(Agent(name="test"), "What restarts?", run_config=run_config)
+    indexer._check_model(llm_endpoint.sent_model(model, bundle), indexer._index_backend(bundle))
+
+    assert len(servers["gateway"][1]) == 3
+    _assert_only_the_gateway(servers, [], name)
