@@ -32,8 +32,16 @@ import litellm
 
 from openkb import frontmatter
 from openkb.agent import retry_policy
+from openkb.agent.answer_form import read_answer
 from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
+from openkb.agent.page_names import (
+    MAX_NAME_BYTES,
+    fold,
+    keep_old_pages,
+    refuse_shared_files,
+    with_digest,
+)
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
     get_extra_headers,
@@ -955,20 +963,62 @@ def _parse_json(text: str) -> list | dict:
     return result
 
 
-def _parse_page_json(text: str) -> dict | None:
-    """Parse an LLM page response into a single JSON object.
+# Answers about the task instead of a description, lower case, no final dot.
+_NOT_A_DESCRIPTION = frozenset(
+    {
+        "n/a",
+        "no change",
+        "no change from previous output",
+        "no changes",
+        "no description",
+        "none",
+        "not applicable",
+        "null",
+        "same as before",
+        "same as previous",
+        "unchanged",
+    }
+)
 
-    Unwraps a single-element ``[{...}]`` array (some models wrap the object in
-    a list). Returns ``None`` when the response is valid JSON of the wrong
-    shape (empty/multi-element array, list of scalars) so callers skip the page
-    rather than persisting the raw JSON text as its body. Propagates the
-    json/ValueError from ``_parse_json`` when the text isn't JSON at all, which
-    callers catch to fall back to treating ``raw`` as a prose-markdown body.
+
+def _clean_description(value: object) -> str:
+    """Return a model's description as one line, or "" if it is not one."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    return "" if text.lower().strip(".!()[]") in _NOT_A_DESCRIPTION else text
+
+
+def _nonempty_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+# Text fields of a summary answer that are not the summary itself.
+_NOT_THE_SUMMARY = frozenset({"description", "title", "name", "type", "language"})
+
+
+def _summary_fields(raw: str) -> tuple[str, str]:
+    """Map the answer of the summary call to ``(brief, summary)`` (#610).
+
+    Markdown is taken as the summary, as a whole. A JSON object gives
+    ``description`` and ``content``; if the text is under another key, the
+    single other text value is taken, and so is an array with one text. JSON
+    without one usable text raises ``ValueError``: it must not become the body
+    of the summary page.
     """
-    parsed = _parse_json(text)
-    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
-        parsed = parsed[0]
-    return parsed if isinstance(parsed, dict) else None
+    is_json, value = read_answer(raw)
+    if not is_json:
+        return "", raw
+    obj = value if isinstance(value, dict) else {}
+    if _nonempty_str(obj.get("content")):
+        return _clean_description(obj.get("description")), obj["content"]
+    values = (
+        value if isinstance(value, list) else [obj[k] for k in obj if k not in _NOT_THE_SUMMARY]
+    )
+    texts = [v for v in values if _nonempty_str(v)]
+    if len(texts) != 1:
+        raise ValueError("the summary answer is JSON without a usable 'content' text")
+    return _clean_description(obj.get("description")), texts[0]
 
 
 def _page_fields(raw: str) -> tuple[str, str, dict | None]:
@@ -976,23 +1026,23 @@ def _page_fields(raw: str) -> tuple[str, str, dict | None]:
 
     - JSON object (or a single-element ``[{...}]`` array): brief/content come
       from it and ``obj`` is the dict (entity callers read ``type`` from it).
-    - Valid JSON of the wrong shape (multi/empty array, scalar): ``("", "",
-      None)`` — the empty content makes ``_require_nonempty_content`` skip the
-      page rather than persisting the raw JSON text as its body.
+    - Valid JSON of the wrong shape (multi/empty array): ``("", "", None)`` —
+      the empty content makes ``_require_nonempty_content`` skip the page
+      rather than persisting the raw JSON text as its body.
     - Not JSON at all: ``("", raw, None)`` — ``raw`` is written as a
       prose-markdown body (the legitimate fallback for models that emit
-      markdown instead of JSON).
+      markdown instead of JSON). See ``read_answer`` for the difference.
 
-    Shared by all four page-generation closures so a new edge case is handled
-    in one place instead of four near-identical blocks.
+    Shared by all four page-generation closures and the summary rewrite so a
+    new edge case is handled in one place.
     """
-    try:
-        obj = _parse_page_json(raw)
-    except (json.JSONDecodeError, ValueError):
+    is_json, value = read_answer(raw)
+    if not is_json:
         return "", raw, None
-    if obj is None:
+    if not isinstance(value, dict):
         return "", "", None
-    return obj.get("description", ""), (obj.get("content") or ""), obj
+    content = value["content"] if _nonempty_str(value.get("content")) else ""
+    return _clean_description(value.get("description")), content, value
 
 
 def _filter_concept_items(items: list, label: str) -> list[dict]:
@@ -1097,6 +1147,41 @@ def _parse_entities_plan(parsed: object, valid_types: frozenset | None = None) -
         "update": _filter_entity_items(group.get("update", []), valid_types),
         "related": _filter_related_slugs(group.get("related", [])),
     }
+
+
+def _valid_entity_type(obj: dict | None, valid_types: frozenset) -> str | None:
+    """The ``type`` of an entity answer if it is one of ``valid_types``.
+
+    A model may send a list or a number here; those are not hashable or not
+    text and must not raise (#612).
+    """
+    value = obj.get("type") if obj else None
+    return value if isinstance(value, str) and value in valid_types else None
+
+
+def _distinct_file_names(groups: list[list[dict]]) -> None:
+    """Give plan items that would share a page file distinct names (#612).
+
+    ``A/B`` and ``A B`` both sanitize to ``A-B``; the second page would
+    overwrite the first. An item whose file name is taken gets a short digest at
+    its name (its title is kept); a plain repeat of the same name is dropped,
+    also with other spaces, hyphens or letter case. This is the last resort: the
+    usual cases (``C++``, ``C#``) get readable names in ``_sanitize_concept_name``.
+    """
+    taken: dict[str, str] = {}
+    for group in groups:
+        for item in list(group):
+            name, same = item["name"], fold(item["name"])
+            slug = _sanitize_concept_name(name)
+            if slug in taken and taken[slug] != same:
+                item.setdefault("title", name)
+                slug = item["name"] = with_digest(slug, same)
+                logger.warning("Plan name %r: its file name is taken, it becomes %s", name, slug)
+            if slug not in taken:
+                taken[slug] = same
+            elif taken[slug] == same:
+                # By identity: list.remove() would take the first equal dict.
+                group[:] = [other for other in group if other is not item]
 
 
 # ---------------------------------------------------------------------------
@@ -1345,10 +1430,7 @@ def _write_summary(
     wiki_dir: Path, doc_name: str, summary: str, doc_type: str = "short", description: str = ""
 ) -> None:
     """Write summary page with frontmatter."""
-    parts = frontmatter.split(summary)
-    if parts is not None:
-        _, summary = parts
-        summary = summary.lstrip("\n")
+    summary = frontmatter.strip_generated(summary)
     summaries_dir = wiki_dir / "summaries"
     summaries_dir.mkdir(parents=True, exist_ok=True)
     ext = "md" if doc_type == "short" else "json"
@@ -1388,10 +1470,22 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
 _SAFE_NAME_RE = re.compile(r"[^\w\-]")
 
 
+# "++", "+" and "#" at the end of a word are part of the name ("C++"), between
+# two words they are not ("A+B").
+_SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)(?![\w+#])")
+_SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
+
+
 def _sanitize_concept_name(name: str) -> str:
     """Sanitize a concept name for safe use as a filename."""
     name = unicodedata.normalize("NFKC", name)
+    # Names that differ only in these signs must not share a file (#612):
+    # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
+    name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
     sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
+    if len(sanitized.encode("utf-8")) > MAX_NAME_BYTES:
+        # Two long names with the same start must not share a file (#612).
+        sanitized = with_digest(sanitized, sanitized)
     return sanitized or "unnamed-concept"
 
 
@@ -1421,8 +1515,7 @@ def _write_concept(
         if source_file not in existing:
             existing = _prepend_source_to_frontmatter(existing, source_file)
         # Strip frontmatter from LLM content to avoid duplicate blocks
-        clean_parts = frontmatter.split(content)
-        clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+        clean = frontmatter.strip_generated(content)
         # Replace body with LLM rewrite (prompt asks for full rewrite, not delta)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
@@ -1462,9 +1555,7 @@ def _write_concept(
             existing = fm_block + body
         atomic_write_text(path, existing)
     else:
-        clean_parts = frontmatter.split(content)
-        if clean_parts is not None:
-            content = clean_parts[1].lstrip("\n")
+        content = frontmatter.strip_generated(content)
         fm_lines = [
             _yaml_kv_line("type", "Concept"),
             _yaml_list_line("sources", [source_file]),
@@ -1501,8 +1592,7 @@ def _write_entity(
         return
 
     # Strip any frontmatter the LLM body may carry.
-    clean_parts = frontmatter.split(content)
-    clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+    clean = frontmatter.strip_generated(content)
 
     def _build_entity_frontmatter(sources: list[str]) -> str:
         fm_lines = [_yaml_list_line("sources", sources)]
@@ -2087,7 +2177,7 @@ async def _compile_concepts(
         """
         fallback_targets = list_existing_wiki_targets(wiki_dir)
         fallback_targets.add(f"summaries/{doc_name}")
-        cleaned, ghosts = strip_ghost_wikilinks(summary, fallback_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(summary, fallback_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from fallback v1 summary %s: %s",
@@ -2229,6 +2319,12 @@ async def _compile_concepts(
             "related": _filter_related_slugs(concepts_group.get("related", [])),
         }
         entities_plan = _parse_entities_plan(parsed, valid_types)
+
+    for group, folder in ((plan, "concepts"), (entities_plan, "entities")):
+        items, related = group["update"] + group["create"], group["related"]
+        keep_old_pages(wiki_dir / folder, items, related, _sanitize_concept_name)
+    _distinct_file_names([plan["update"], plan["create"]])
+    _distinct_file_names([entities_plan["update"], entities_plan["create"]])
 
     create_items = plan["create"]
     update_items = plan["update"]
@@ -2441,7 +2537,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2479,7 +2575,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2498,7 +2594,11 @@ async def _compile_concepts(
         return _gen_create(item) if kind == "create" else _gen_update(item)
 
     def _run_entity(kind: str, item: dict):
-        return _gen_entity_create(item) if kind == "create" else _gen_entity_update(item)
+        # As for concepts (#608): a "create" for a page that exists would replace
+        # the text from earlier documents.
+        path = wiki_dir / "entities" / f"{_sanitize_concept_name(item['name'])}.md"
+        is_new = kind == "create" and not path.exists()
+        return _gen_entity_create(item) if is_new else _gen_entity_update(item)
 
     tasks = [_run_concept(kind, item) for kind, item in concept_task_items]
 
@@ -2588,6 +2688,9 @@ async def _compile_concepts(
         retry_entity_iter = iter(retry_entity_results)
         entity_results = [next(retry_entity_iter) if _resample(r) else r for r in entity_results]
 
+    results = refuse_shared_files(results, _sanitize_concept_name)
+    entity_results = refuse_shared_files(entity_results, _sanitize_concept_name)
+
     if tasks:
         failure_types: list[str] = []
         for r in results:
@@ -2638,7 +2741,7 @@ async def _compile_concepts(
 
     # Strip ghost wikilinks from entity bodies and write each page.
     for name, page_content, brief, etype in entity_pending:
-        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from entity %s: %s",
@@ -2656,7 +2759,7 @@ async def _compile_concepts(
     # whitelist includes existing files + this round's planned slugs +
     # the summary for this document.
     for i, (name, page_content, is_update, brief) in enumerate(pending_writes):
-        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from concept %s: %s",
@@ -2723,14 +2826,16 @@ async def _compile_concepts(
                     raise_on_truncation=True,
                     bundle=bundle,
                 )
-            candidate = rewrite_raw.strip()
+            # JSON again instead of Markdown (#610) gives its text, or nothing,
+            # which keeps the first version below.
+            candidate = _page_fields(rewrite_raw)[1].strip()
             # Strip frontmatter if the model added one anyway.
-            cand_parts = frontmatter.split(candidate)
-            if cand_parts is not None:
-                candidate = cand_parts[1].lstrip("\n")
+            candidate = frontmatter.strip_generated(candidate)
             # Safety net: strip any wikilink the rewrite emitted that is
             # not in the whitelist.
-            candidate, summary_ghosts = strip_ghost_wikilinks(candidate, known_targets)
+            candidate, summary_ghosts = strip_ghost_wikilinks(
+                candidate, known_targets, wiki=wiki_dir
+            )
             if summary_ghosts:
                 logger.info(
                     "stripped %d ghost wikilink(s) from summary %s: %s",
@@ -2760,6 +2865,7 @@ async def _compile_concepts(
             final_summary, fallback_ghosts = strip_ghost_wikilinks(
                 summary,
                 known_targets,
+                wiki=wiki_dir,
             )
             if fallback_ghosts:
                 logger.info(
@@ -2961,21 +3067,7 @@ async def compile_short_doc(
         # Same terminal skip as the preflight above: kept as a plain reference,
         # nothing left a retry could improve — complete, not a partial.
         return CompileOutcome(True, [], [])
-    try:
-        # `_parse_page_json` unwraps the single-element `[{...}]` array some
-        # models wrap the object in, and returns None for valid JSON of any
-        # other shape (e.g. a top-level array — #209), so a malformed shape
-        # degrades to the raw-text fallback below instead of crashing on
-        # `.get()`.
-        summary_parsed = _parse_page_json(summary_raw)
-    except (json.JSONDecodeError, ValueError):
-        summary_parsed = None
-    if summary_parsed is not None:
-        doc_brief = summary_parsed.get("description", "")
-        summary = summary_parsed.get("content", summary_raw)
-    else:
-        doc_brief = ""
-        summary = summary_raw
+    doc_brief, summary = _summary_fields(summary_raw)
 
     # --- Steps 2-4: Concept plan → generate/update → summary rewrite → index ---
     try:

@@ -82,6 +82,14 @@ variable:
 
   A missing or wrong token is rejected with `401`.
 
+The server takes the token from two places: its environment, and the `.env` of the
+folder it is started in. It does not read `OPENKB_API_TOKEN` from any other `.env`: not
+from one in a folder above, from the one of a checkout when you start the server from
+another folder, from `~/.config/openkb/.env`, or from the `.env` of a knowledge base.
+If it starts without a token and finds one in a folder above, near the installed
+package or in `~/.config/openkb/.env`, the start message names that file and says
+where to put the token.
+
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
 `/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
 its scripts cannot reach the API, and no network, so it uses only what is inside

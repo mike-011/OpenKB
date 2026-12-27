@@ -2149,17 +2149,6 @@ class TestCompileConceptsPlan:
         assert "[[concepts/flash-attention]]" in index_text
         assert "[[concepts/attention]]" in index_text
 
-    def test_parse_page_json_unwraps_and_guards_shape(self):
-        """#158: _parse_page_json returns an object, unwraps a single-element
-        ``[{...}]`` array, and returns None for wrong-shaped-but-valid JSON."""
-        from openkb.agent.compiler import _parse_page_json
-
-        assert _parse_page_json('{"content": "x"}') == {"content": "x"}
-        assert _parse_page_json('[{"content": "x"}]') == {"content": "x"}  # unwrapped
-        assert _parse_page_json("[]") is None
-        assert _parse_page_json('[{"a": 1}, {"b": 2}]') is None
-        assert _parse_page_json('["a", "b"]') is None
-
     @pytest.mark.asyncio
     async def test_page_json_wrapped_in_single_array_is_recovered(self, tmp_path):
         """#158: a page response the model wrapped as ``[{...}]`` (instead of a
@@ -3617,7 +3606,7 @@ class TestSummaryResponseShapes:
 
     @pytest.mark.asyncio
     async def test_object_wrapped_in_array_is_unwrapped(self, tmp_path):
-        """The ``[{...}]`` quirk (same as ``_parse_page_json`` handles) must
+        """The ``[{...}]`` quirk (same as ``_page_fields`` handles) must
         yield the object's description/content, not raw JSON in the page."""
         await self._compile_with_summary_response(
             tmp_path,
