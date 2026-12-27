@@ -15,18 +15,71 @@ import pymupdf
 
 logger = logging.getLogger(__name__)
 
-# Matches: ![alt](data:image/ext;base64,DATA)
-_BASE64_RE = re.compile(r"!\[([^\]]*)\]\(data:image/([^;]+);base64,([^)]+)\)")
+# Rules for the patterns in this file (#892):
+# - A group with a repeat, ``(?:...)*``, keeps about 160 bytes for each round, so a
+#   crafted text of many million characters would take gigabytes. Give such a group a
+#   limit, or repeat one character class: that keeps nothing.
+# - No possessive repeats (``*+``) and no atomic groups. Python before 3.11.5 gives
+#   wrong results for them, and Debian 12 has 3.11.2.
+
+# The longest path of a file is 4096 bytes on Linux. A percent-encoded byte takes three
+# characters (``%D1``), so a real link can be three times as long.
+_MAX_TARGET = 3 * 4096
+
+# The parts of an embedded picture: ``data:image/<type>[;params];base64,<data>``.
+_DATA_HEAD = r"""data:image/(?P<{0}>[\w.+-]+)(?:;(?!base64,)[^;,\s()<>"']+){{0,50}};base64,"""
+_DATA_TOKEN = r"""[^\s()<>"']*"""
+# Base64 may be wrapped over lines. ``_BAD_WRAP_RE`` finds a blank line, which ends it.
+_DATA_WRAPPED = _DATA_TOKEN + r"(?:(?=\s)[A-Za-z0-9+/=% \t\r\n]*(?<!\s))?"
+_BAD_WRAP_RE = re.compile(r"\n[ \t\r]*\n|\r(?!\n)")
+_TITLE = (
+    r"""(?:"[^"\\\n]*(?:\\.[^"\\\n]*){0,1000}"|'[^'\\\n]*(?:\\.[^'\\\n]*){0,1000}'"""
+    r"""|\([^()\\\n]*(?:\\.[^()\\\n]*){0,1000}\))"""
+)
+# Code blocks and code spans. Examples in them are not pictures.
+_CODE = (
+    r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
+    r"|(?<!`)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
+)
+# The alt text of ![alt]. It stops at the next "![", so that many links that are
+# not closed cannot make the search slow.
+_ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*){0,200}"
+# Matches code, ![alt](data:...) and the definition ``[label]: <data:...>``.
+_BASE64_RE = re.compile(
+    _CODE
+    + rf"|!\[(?P<alt>{_ALT})\]\(\s*(?P<open><)?"
+    + _DATA_HEAD.format("type")
+    + f"(?P<data>{_DATA_WRAPPED})"
+    + rf"(?(open)>)(?P<title>\s+{_TITLE})?\s*\)"
+    + r"|^(?P<lead>[ ]{0,3}\[(?P<label>(?!\^)[^\]\n]+)\]:[ \t]*(?:\r?\n[ \t]*)?)"
+    + rf"(?:<{_DATA_HEAD.format('atype')}(?P<adata>{_DATA_WRAPPED})>"
+    + rf"|{_DATA_HEAD.format('btype')}(?P<bdata>{_DATA_TOKEN}))"
+    + rf"(?P<dtitle>[ \t]+{_TITLE})?[ \t]*\r?(?P<eol>\n|\Z)",
+    re.MULTILINE | re.IGNORECASE,
+)
+# Matches code, ![alt][label], ![label][] and ![label].
+_REFERENCE_USE_RE = re.compile(
+    _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
+)
+
+# File suffixes of picture types that are not named like their suffix.
+_TYPE_SUFFIXES = {
+    "svg+xml": "svg",
+    "x-icon": "ico",
+    "vnd.microsoft.icon": "ico",
+    "x-emf": "emf",
+    "x-wmf": "wmf",
+}
 
 # Matches: ![alt](path), ![alt](<path>), both with an optional title. A bare path
 # may hold spaces and one pair of nested parentheses. A run of spaces is taken
 # whole, so that a broken link cannot make the search slow. Embedded pictures are
 # not scanned: a large one would take gigabytes of memory here.
 _RELATIVE_RE = re.compile(
-    r"!\[(?P<alt>[^\]]*)\]\(\s*(?!<?data:)"
+    rf"!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
-    r"(?:[^()\s]|\((?:[^()\n]|\([^()\n]*\))*\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))+?))"
-    r"""(?P<title>\s+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\)))?"""
+    r"(?:[^()\s]|\([^()\n]*(?:\([^()\n]*\)[^()\n]*){0,50}\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))"
+    rf"{{1,{_MAX_TARGET}}}?))(?P<title>\s+{_TITLE})?"
     r"\s*\)"
 )
 
@@ -129,39 +182,74 @@ def convert_pdf_with_images(pdf_path: Path, doc_name: str, images_dir: Path) -> 
     return "\n".join(content)
 
 
+def _decode_picture(data: str) -> bytes | None:
+    """The bytes of a base64 payload, or ``None`` if it cannot be decoded."""
+    data = "".join(unquote(data).split())
+    try:
+        return base64.b64decode(data + "=" * (-len(data) % 4), validate=True) or None
+    except ValueError:
+        return None
+
+
+def _label_key(label: str) -> str:
+    """A reference label as Markdown compares it."""
+    return " ".join(label.split()).casefold()
+
+
 def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str:
     """Decode base64-embedded images, save to disk, and rewrite markdown links.
 
-    For each ``![alt](data:image/ext;base64,DATA)`` match:
+    Handles ``![alt](data:image/...;base64,DATA)`` and the reference definition
+    ``[label]: <data:image/...;base64,DATA>``. Code is left as it is.
+
     - Decode base64 bytes → save to ``images_dir/img_NNN.ext``
-    - Replace the link with ``![alt](images/{doc_name}/img_NNN.ext)``
-    - On decode failure: log a warning and leave the original text unchanged.
+    - Point the link or definition to ``images/{doc_name}/img_NNN.ext``
+    - On decode failure: log a warning and remove the picture from the text.
     """
     counter = 0
-    result = markdown
+    removed: set[str] = set()
 
-    for match in _BASE64_RE.finditer(markdown):
-        alt, ext, b64_data = match.group(1), match.group(2), match.group(3)
-        try:
-            image_bytes = base64.b64decode(b64_data, validate=True)
-        except Exception:
+    def rewrite(match: re.Match[str]) -> str:
+        nonlocal counter
+        if match["code"] is not None:
+            return match[0]
+        label = match["label"]
+        mime = (match["type"] or match["atype"] or match["btype"]).lower()
+        data = match["data"] or match["adata"] or match["bdata"] or ""
+        if _BAD_WRAP_RE.search(data):
+            return match[0]
+        image_bytes = _decode_picture(data)
+        if image_bytes is None:
             logger.warning(
-                "Failed to decode base64 image (alt=%r, ext=%r); leaving original.",
-                alt,
-                ext,
+                "Failed to decode base64 image (%r, type %r); removed from the text.",
+                match["alt"] if label is None else label,
+                mime,
             )
-            continue
+            if label is not None:
+                removed.add(_label_key(label))
+            return ""
 
         counter += 1
-        filename = f"img_{counter:03d}.{ext}"
-        dest = images_dir / filename
+        filename = f"img_{counter:03d}.{_TYPE_SUFFIXES.get(mime, mime)}"
         images_dir.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(image_bytes)
+        (images_dir / filename).write_bytes(image_bytes)
 
-        new_ref = md_image_ref(alt, doc_name, filename)
-        result = result.replace(match.group(0), new_ref, 1)
+        if label is None:
+            title = match["title"] or ""
+            return md_image_ref(match["alt"], doc_name, filename)[:-1] + f"{title})"
+        link = f"images/{doc_name}/{filename}"
+        return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
-    return result
+    result = _BASE64_RE.sub(rewrite, markdown)
+    if not removed:
+        return result
+
+    def drop_use(match: re.Match[str]) -> str:
+        if match["code"] is None and _label_key(match["label"] or match["alt"]) in removed:
+            return ""
+        return match[0]
+
+    return _REFERENCE_USE_RE.sub(drop_use, result)
 
 
 def _find_linked_file(target: str, source_dir: Path) -> Path | None:
@@ -215,7 +303,10 @@ def copy_relative_images(
     def rewrite(match: re.Match[str]) -> str:
         angle = match["angle"]
         target = (match["bare"] if angle is None else angle).strip()
-        if target.startswith(("http://", "https://", "data:")):
+        if target[:8].lower().startswith(("http://", "https://", "data:")):
+            return match[0]
+        if len(target) > _MAX_TARGET:
+            logger.warning("Image path is too long: %s...; leaving original link.", target[:80])
             return match[0]
         src = _find_linked_file(target, source_dir)
         if src is None or (pictures_only and src.suffix.lower() not in _PICTURE_SUFFIXES):
