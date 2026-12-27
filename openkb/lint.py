@@ -5,6 +5,7 @@ Checks for:
 - Orphaned pages — pages with no incoming or outgoing links
 - Missing wiki entries — raw files without corresponding sources/summaries
 - Index sync — index.md links vs actual files on disk
+- Missing pictures — links to pictures of a document that are not in the wiki
 - Invalid frontmatter — YAML that won't round-trip through safe_load
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from pathlib import Path
+from urllib.parse import unquote
 
 import yaml
 
@@ -545,6 +547,29 @@ def find_invalid_frontmatter(
     return issues
 
 
+# A Markdown picture link into the images/ folder that adds write to; the
+# folder in front depends on where the page is. Group 1 is the path below it.
+_PICTURE_RE = re.compile(r"!\[[^\]]*\]\(<?(?:[^()<>:]*/)?images/([^)>\"]+)")
+
+
+def find_missing_pictures(wiki: Path, pages: dict[Path, str]) -> list[str]:
+    """Return links to pictures of a document that ``sources/images/`` lacks.
+
+    A model can copy a picture link of a document into a concept or entity
+    page. An update of the document deletes the pictures its new version does
+    not have, but rewrites only some of the pages (#685).
+    """
+    issues: set[str] = set()
+    for path, text in pages.items():
+        for match in _PICTURE_RE.finditer(text):
+            picture = unquote(match.group(1).strip())
+            folders = (wiki / "sources" / "images", path.parent / "images")
+            if not any((folder / picture).is_file() for folder in folders):
+                rel = path.relative_to(wiki).as_posix()
+                issues.add(f"Missing picture images/{picture} in {rel}")
+    return sorted(issues)
+
+
 def find_missing_okf_fields(
     wiki: Path,
     pages: dict[Path, str] | None = None,
@@ -605,6 +630,7 @@ def run_structural_lint(kb_dir: Path) -> str:
     sync_issues = check_index_sync(wiki)
     bad_frontmatter = find_invalid_frontmatter(wiki, pages=wiki_pages)
     missing_okf = find_missing_okf_fields(wiki, pages=wiki_pages)
+    missing_pictures = find_missing_pictures(wiki, wiki_pages)
 
     lines = ["## Structural Lint Report\n"]
 
@@ -642,6 +668,13 @@ def run_structural_lint(kb_dir: Path) -> str:
             lines.append(f"- {issue}")
     else:
         lines.append("Index is in sync.")
+    lines.append("")
+
+    # Missing pictures
+    lines.append(f"### Missing Pictures ({len(missing_pictures)})")
+    lines.extend(f"- {issue}" for issue in missing_pictures)
+    if not missing_pictures:
+        lines.append("No missing pictures found.")
     lines.append("")
 
     # Invalid frontmatter
