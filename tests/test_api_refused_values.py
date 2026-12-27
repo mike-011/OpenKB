@@ -114,12 +114,14 @@ def test_the_sync_of_a_source_with_such_a_name(client):
     assert "half of a character" in text
 
 
-@pytest.mark.parametrize("depth", [960, 985, 1100, 5000])
+@pytest.mark.parametrize("depth", [100, 960, 985, 1100, 5000])
 @pytest.mark.parametrize(("start", "end"), [("[", "]"), ('{"a":', "}")])
 def test_a_refused_value_with_many_levels(client, depth, start, end):
     body = f'{{"kb": {start * depth}1{end * depth}}}'
     text = _refused(client, "POST", INIT, body)
-    assert "valid string" in text and "..." in text
+    # Python 3.11 refuses the deep ones while it reads the JSON, with a 400.
+    unread = depth > 900 and text == "There was an error parsing the body"
+    assert unread or ("valid string" in text and "..." in text)
 
 
 def test_a_body_that_is_no_text(client):

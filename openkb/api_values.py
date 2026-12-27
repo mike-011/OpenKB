@@ -29,6 +29,8 @@ def check_text(value: str) -> str:
 # For a field whose value an answer repeats. Not for a secret: a 422 shows the value.
 WritableText = Annotated[str, AfterValidator(check_text)]
 
+_IN_A_CIRCLE = "its links lead in a circle"
+
 
 def _check_characters(name: str, value: str) -> None:
     if "\0" in value:
@@ -56,12 +58,10 @@ def init_dir(kb_name: str, path: str | None, name: str = "KB path") -> Path:
         kb_dir = resolve_init_kb_dir(kb_name, path)
     except ValueError:  # its only one, with the name of the init field
         raise ValueError(f"{name} must be an absolute directory") from None
-    except RuntimeError:  # from ``expanduser``, or from links in a circle
-        raise ValueError(
-            f"{name} cannot be used: the home folder after '~' is not known, "
-            "or links lead in a circle"
-        ) from None
-    _check_length("KB name" if path is None else name, kb_dir)
+    except RuntimeError as exc:  # links in a circle, up to Python 3.12
+        text = _IN_A_CIRCLE if "loop" in str(exc) else "the home folder after '~' is not known"
+        raise ValueError(f"{name} cannot be used: {text}") from None
+    _check_on_disk("KB name" if path is None else name, kb_dir)
     return kb_dir
 
 
@@ -70,10 +70,12 @@ def check_kb_root(value: str) -> None:
     init_dir("", value, name="kb_root")
 
 
-def _check_length(name: str, path: Path) -> None:
+def _check_on_disk(name: str, path: Path) -> None:
     """Ask the file system. A knowledge base needs some room for its own files."""
     try:
         os.lstat(path / ".openkb" / "config.yaml")
     except OSError as exc:  # the folder need not exist
         if exc.errno == errno.ENAMETOOLONG:
             raise ValueError(f"{name} is too long for the file system of the server") from None
+        if exc.errno == errno.ELOOP:  # from Python 3.13 on, ``resolve`` leaves it to us
+            raise ValueError(f"{name} cannot be used: {_IN_A_CIRCLE}") from None
