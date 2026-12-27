@@ -78,8 +78,9 @@ run, and the browser's question before a reload.
 Diagrams, Markdown, formulas and the frames of graphs and decks are shown with
 addresses of a second local server, which must receive nothing. The rule is the
 Content-Security-Policy in `frontend/index.html`. The browser reports a request
-also when it was blocked, so the test counts what arrives at the server. Not
-covered by the policy: a script inside a deck can still send requests.
+also when it was blocked, so the test counts what arrives at the server. Decks,
+pages of `output/` and the graph have a policy of their own
+(`served-html-policy.spec.ts`, #804), checked with a real knowledge base.
 
 ## Not covered (#213)
 
