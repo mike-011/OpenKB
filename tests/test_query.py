@@ -19,14 +19,15 @@ class TestBuildQueryAgent:
         agent = build_query_agent(str(tmp_path), "my-model")
         assert agent.name == "wiki-query"
         assert agent.model == "litellm/my-model"
-        assert {t.name for t in agent.tools} == {
-            "search",
+        # A list, not a set: a tool registered twice must be seen.
+        assert sorted(t.name for t in agent.tools) == [
+            "get_image",
+            "get_page_content",
+            "list_directory",
             "read_file",
             "read_files",
-            "list_directory",
-            "get_page_content",
-            "get_image",
-        }
+            "search",
+        ]
 
     def test_instructions_have_the_schema_and_the_page_tool(self, tmp_path):
         agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
