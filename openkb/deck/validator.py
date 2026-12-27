@@ -97,21 +97,66 @@ class _DeckParser(HTMLParser):
     extracted lazily — ``slide_kinds`` is keyed by the configured
     ``kind_attr``; an empty string means the slide didn't declare a kind
     under that attr.
+
+    ``filled`` says for each slide whether it shows anything: a text or a picture.
     """
+
+    _MEDIA = frozenset({"img", "svg", "picture", "video", "canvas", "iframe", "object", "embed"})
+    _UNSEEN = frozenset({"script", "style", "template"})
 
     def __init__(self, kind_attr: Optional[str] = None) -> None:
         super().__init__()
         self.kind_attr = kind_attr
         self.slide_kinds: list[str] = []
+        self.filled: list[bool] = []
+        self._sections: list[int | None] = []  # open sections, with the number of the slide
+        self._unseen = 0
+
+    def _fill(self) -> None:
+        for number in self._sections:
+            if number is not None and not self._unseen:
+                self.filled[number] = True
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self._fill()
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._UNSEEN:
+            self._unseen = max(0, self._unseen - 1)
+        elif tag == "section" and self._sections:
+            self._sections.pop()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = dict(attrs)
-        if tag == "section" and "slide" in (a.get("class") or "").split():
+        slide = tag == "section" and "slide" in (a.get("class") or "").split()
+        if tag == "section":
+            self._sections.append(len(self.filled) if slide else None)
+        if tag in self._UNSEEN:
+            self._unseen += 1
+        if slide:
+            self.filled.append(False)
             if self.kind_attr is None:
                 # Skill-agnostic: just count slides; kind is irrelevant.
                 self.slide_kinds.append("")
             else:
                 self.slide_kinds.append((a.get(self.kind_attr) or "").strip())
+        if tag in self._MEDIA or "url(" in (a.get("style") or ""):
+            self._fill()
+
+
+def count_slides(html: str) -> int:
+    parser = _DeckParser()
+    parser.feed(html)
+    return len(parser.slide_kinds)
+
+
+def count_filled_slides(html: str) -> int:
+    """The slides that show something, a text or a picture."""
+    parser = _DeckParser()
+    parser.feed(html)
+    parser.close()
+    return sum(parser.filled)
 
 
 def validate_deck(
@@ -135,7 +180,7 @@ def validate_deck(
     index = deck_dir / "index.html"
 
     if not index.is_file():
-        result.errors.append(f"index.html not found at {index}")
+        result.errors.append(f"index.html not found in {deck_dir.name}/")
         return result
 
     size = index.stat().st_size
@@ -164,6 +209,9 @@ def validate_deck(
             f'deck has {n} slides; need at least {MIN_SLIDES_HARD} <section class="slide"> blocks.'
         )
 
+    if n and not any(parser.filled):
+        result.errors.append(f"all {n} slides are empty.")
+
     if external:
         result.errors.append(
             "deck is not self-contained: external references found: "
@@ -181,6 +229,15 @@ def validate_deck(
         _apply_grammar_checks(parser.slide_kinds, grammar, result)
 
     return result
+
+
+def grammar_of(html: str) -> DeckGrammar | None:
+    """The grammar that a deck keeps to when its skill is not known, or ``None``."""
+    parser = _DeckParser(kind_attr=EDITORIAL_MONOCLE_GRAMMAR["kind_attr"])
+    parser.feed(html)
+    result = ValidationResult()
+    _apply_grammar_checks(parser.slide_kinds, EDITORIAL_MONOCLE_GRAMMAR, result)
+    return EDITORIAL_MONOCLE_GRAMMAR if result.ok else None
 
 
 def _apply_grammar_checks(
