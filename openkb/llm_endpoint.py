@@ -106,14 +106,14 @@ class GatewayConfigError(click.ClickException):
     """``gateway_api_base`` in a KB's config cannot be used as written."""
 
 
-def configured_gateway_api_base(kb_dir: Path | None) -> str | None:
+def configured_gateway_api_base(kb_dir: Path | None, *, announce: bool = True) -> str | None:
     """The upstream the KB's own ``config.yaml`` names in ``gateway_api_base`` (#423).
 
     It declares an OpenAI-compatible gateway in front of every model of that
     KB, so it wins over the environment and over the per-provider variables.
     A value that cannot work raises :class:`GatewayConfigError`: falling back
     would send the gateway's key to the default provider. The host is logged
-    once per process, because the key goes there.
+    once per process, because the key goes there; with *announce* off the caller does it.
     """
     if kb_dir is None:
         return None
@@ -138,14 +138,17 @@ def configured_gateway_api_base(kb_dir: Path | None) -> str | None:
             "gateway_api_base in .openkb/config.yaml must be an http:// or https:// URL."
         )
     base = value.strip()
-    if announce_host(kb_dir, base, "gateway_api_base in config.yaml"):
-        for name in (_GENERIC_VAR, _OLLAMA_VAR):
-            other = resolve_env_value(name, kb_dir)
-            if other and other != base:
-                logger.warning(
-                    "%s is ignored: gateway_api_base in config.yaml takes its place.", name
-                )
+    if announce and announce_host(kb_dir, base, "gateway_api_base in config.yaml"):
+        warn_ignored_addresses(kb_dir, base)
     return base
+
+
+def warn_ignored_addresses(kb_dir: Path, gateway: str) -> None:
+    """Name the address variables that *gateway* takes the place of."""
+    for name in (_GENERIC_VAR, _OLLAMA_VAR):
+        other = resolve_env_value(name, kb_dir)
+        if other and other != gateway:
+            logger.warning("%s is ignored: gateway_api_base in config.yaml takes its place.", name)
 
 
 def address_vars(model: str) -> tuple[str, ...]:

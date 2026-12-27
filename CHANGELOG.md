@@ -86,7 +86,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   `model_alias_map`, which sent questions past the gateway (#944).
 - When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
   the `litellm:` block, its `.env`), one warning per run says which host, on the command
-  line and in the server log. It never asks and never blocks (#932).
+  line and in the server log. It never asks and never blocks (#932). On the command line it
+  also names a proxy and a switched-off certificate check from the knowledge base, and the
+  right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
+  base says so in its log (#937).
+- `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
 
 ### Changed
 - Only a model name that starts with `ollama/` or `ollama_chat/` (optionally

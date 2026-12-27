@@ -226,11 +226,13 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         resolve_llm_endpoint,
         switch_off_reroutes,
         use_gateway,
+        warn_ignored_addresses,
     )
 
     # First, so that a wrong ``gateway_api_base`` stops here with nothing changed. A gateway
     # that is gone from the config must not hide an address in a .env file.
-    gateway = configured_gateway_api_base(kb_dir)
+    # Its host is named further down, together with a proxy from the .env (#937).
+    gateway = configured_gateway_api_base(kb_dir, announce=False)
     if gateway is None:
         use_gateway(None)
 
@@ -317,9 +319,9 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
+    if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
+        warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
-    if kb_dir is not None and gateway is None:
-        announce_process_host(kb_dir, str(model))
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
     if endpoint:
         # Ollama-scoped only: a process-global ``litellm.api_base`` would

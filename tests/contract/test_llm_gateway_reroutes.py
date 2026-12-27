@@ -8,6 +8,10 @@ get every request, with its own key and with the name it routes on.
 
 from __future__ import annotations
 
+import contextlib
+import signal
+import sys
+
 import litellm
 import pytest
 from agents import Agent, Runner
@@ -24,7 +28,7 @@ from test_llm_gateway_hosts import (
 from test_server_credentials import ACTIONS, run_server
 
 from openkb import indexer, llm_endpoint
-from openkb.agent import compiler, query
+from openkb.agent import compiler, query, retry_policy
 from openkb.config import LlmCredentialBundle
 
 pytestmark = pytest.mark.contract
@@ -155,6 +159,29 @@ def _responses_names() -> list[str]:
     return sorted(found)
 
 
+@contextlib.contextmanager
+def _time_limit(seconds: int):
+    """Raise ``TimeoutError`` in the test, also while it waits for an answer.
+
+    Windows has no such signal: there the test runs without a limit.
+    """
+
+    def stop(*_):
+        raise TimeoutError(f"no end after {seconds} seconds")
+
+    if sys.platform == "win32":
+        yield
+        return
+    before = signal.signal(signal.SIGALRM, stop)
+    # Again every 5 seconds: a retry in a library may swallow the first one.
+    signal.setitimer(signal.ITIMER_REAL, seconds, 5)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
 @pytest.mark.parametrize("name", _responses_names())
 def test_each_way_to_the_model_keeps_the_address_of_the_request(
     tmp_path,
@@ -172,10 +199,22 @@ def test_each_way_to_the_model_keeps_the_address_of_the_request(
     bundle = LlmCredentialBundle(KEY, base_url=f"{servers['gateway'][0]}/v1", gateway=True)
     messages = [{"role": "user", "content": "What restarts?"}]
 
-    compiler._llm_call(model, messages, "test", bundle=bundle)
-    run_config = query.build_run_config_from_bundle(model, bundle)
-    Runner.run_sync(Agent(name="test"), "What restarts?", run_config=run_config)
-    indexer._check_model(llm_endpoint.sent_model(model, bundle), indexer._index_backend(bundle))
+    # The stubs do not speak every protocol: a new attempt would not help.
+    monkeypatch.setattr(retry_policy, "MAX_LLM_ATTEMPTS", 1)
+    failure = None
+    try:
+        with _time_limit(60):
+            compiler._llm_call(model, messages, "test", bundle=bundle)
+            run_config = query.build_run_config_from_bundle(model, bundle)
+            Runner.run_sync(Agent(name="test"), "What restarts?", run_config=run_config)
+            backend = indexer._index_backend(bundle)
+            indexer._check_model(llm_endpoint.sent_model(model, bundle), backend)
+    except Exception as exc:  # any error: a wrong host explains it better, see below
+        failure = exc
+    wrong = {host: servers[host][1] for host in ("proxy", "provider") if servers[host][1]}
+    assert not wrong, f"wrong host: {[(h, path) for h, seen in wrong.items() for path, *_ in seen]}"
+    if failure:
+        raise failure
 
     assert len(servers["gateway"][1]) == 3
     _assert_only_the_gateway(servers, [], name)

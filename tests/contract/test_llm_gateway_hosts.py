@@ -96,6 +96,7 @@ def servers():
 
         class Handler(BaseHTTPRequestHandler):
             requests = seen
+            timeout = 30  # a client that sends no request does not hold the test
 
             def log_message(self, *args):
                 pass
