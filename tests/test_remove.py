@@ -516,6 +516,22 @@ def test_cli_remove_yes_executes_full_plan(kb_dir):
     assert "remove" in (kb_dir / "wiki" / "log.md").read_text()
 
 
+def test_cli_remove_with_an_impossible_date_in_a_page(kb_dir):
+    """The document goes, the page with the unreadable frontmatter stays (#849)."""
+    _seed_two_doc_kb(kb_dir)
+    page = kb_dir / "wiki" / "concepts" / "attention.md"
+    text = page.read_text(encoding="utf-8").replace("brief: A", "brief: Увага\ndate: 2026-02-30")
+    page.write_text(text, encoding="utf-8")
+
+    result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
+    left = page.read_text(encoding="utf-8")
+    assert left.startswith('---\nsources: ["summaries/llm-h_l.md"]\nbrief: Увага\n')
+    assert "date: 2026-02-30\n---\n" in left
+
+
 def test_cli_remove_keep_raw_preserves_file(kb_dir):
     _seed_two_doc_kb(kb_dir)
     result = _invoke(kb_dir, ["remove", "attention.pdf", "--keep-raw", "--yes"])

@@ -35,6 +35,21 @@ def block(lines: list[str]) -> str:
     return "---\n" + "\n".join(lines) + "\n---\n\n"
 
 
+def load_yaml(text: str) -> object:
+    """The value of a piece of page frontmatter; ``ValueError`` with the reason if it has none.
+
+    For a wrong value PyYAML raises whatever its constructor hits, not a
+    ``YAMLError``: ``ValueError`` for the date 2026-02-30, ``KeyError`` for
+    ``!!bool x``, ``RecursionError`` for a list that is nested too deep (#849).
+    """
+    try:
+        return yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError) as exc:
+        raise ValueError(str(exc)) from exc
+    except Exception as exc:
+        raise ValueError(repr(exc)) from exc
+
+
 def parse_list_value(line: str) -> list[str] | None:
     """Parse the right-hand side of ``key: [...]`` into a list of strings.
 
@@ -45,8 +60,8 @@ def parse_list_value(line: str) -> list[str] | None:
     if colon == -1:
         return None
     try:
-        parsed = yaml.safe_load(line[colon + 1 :])
-    except yaml.YAMLError:
+        parsed = load_yaml(line[colon + 1 :])
+    except ValueError:
         return None
     if not isinstance(parsed, list):
         return None
@@ -86,8 +101,8 @@ def parse(text: str) -> dict:
     if close != -1:
         inner = inner[:close]
     try:
-        data = yaml.safe_load(inner)
-    except yaml.YAMLError:
+        data = load_yaml(inner)
+    except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
 
