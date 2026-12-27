@@ -4093,7 +4093,13 @@ def skill_history(ctx, name):
         click.echo(f"[ERROR] {err}", err=True)
         ctx.exit(1)
 
+    from openkb.skill import skill_dir
+
+    current = skill_dir(kb_dir, name)
     iters = list_iterations(kb_dir, name)
+    if not iters and not current.is_dir():
+        click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
+        ctx.exit(1)
     if not iters:
         click.echo(f"No previous iterations for '{name}'.")
         return
@@ -4111,9 +4117,6 @@ def skill_history(ctx, name):
             stamp = "-"
         click.echo(f"  {n}  {rel}  {stamp}")
 
-    from openkb.skill import skill_dir
-
-    current = skill_dir(kb_dir, name)
     if current.is_dir():
         rel_curr = current.relative_to(kb_dir)
         click.echo(f"\n  Current: {rel_curr}/")
