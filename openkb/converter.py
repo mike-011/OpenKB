@@ -473,6 +473,15 @@ def convert_document(
 
             mid = MarkItDown()
             result = mid.convert(str(src), keep_data_uris=True)
+            # These formats link to files next to the document (#556).
+            if (suffix := src.suffix.lower()) in (".markdown", ".html", ".htm"):
+                result.markdown = copy_relative_images(
+                    result.markdown,
+                    src.parent,
+                    doc_name,
+                    images_dir,
+                    pictures_only=suffix != ".markdown",
+                )
             markdown = result.text_content
             if src.suffix.lower() == ".csv":
                 # Excel writes empty rows into a CSV file as well (#588).
