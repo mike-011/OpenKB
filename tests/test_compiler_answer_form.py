@@ -104,3 +104,30 @@ def test_summary_rewrite_in_unknown_json_keeps_the_first_version(compile_doc):
 
     assert "# First" in text
     assert '"result"' not in text
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "[Договор аренды]\n\n# Условия\n\nДлинный текст о сроках.",
+        "[1] Vaswani et al. wrote this.",
+    ],
+)
+def test_summary_that_starts_with_a_bracket_is_saved_whole(compile_doc, summary):
+    assert summary in compile_doc(summary, "")
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        "[Attention](https://noname099.xyz/a) is new.\n\n# Rewritten",
+        'Here is the summary:\n{"description": "d", "content": "# Rewritten"}',
+    ],
+    ids=["link", "introduction"],
+)
+def test_summary_rewrite_in_these_forms_is_used(compile_doc, rewrite):
+    text = compile_doc(json.dumps({"description": "d", "content": "# First"}), rewrite)
+
+    assert "# Rewritten" in text
+    assert "# First" not in text
+    assert '{"description"' not in text

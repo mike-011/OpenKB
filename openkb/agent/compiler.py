@@ -32,6 +32,7 @@ import litellm
 
 from openkb import frontmatter
 from openkb.agent import retry_policy
+from openkb.agent.answer_form import read_answer
 from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
 from openkb.config import (
@@ -955,22 +956,6 @@ def _parse_json(text: str) -> list | dict:
     return result
 
 
-def _parse_page_json(text: str) -> dict | None:
-    """Parse an LLM page response into a single JSON object.
-
-    Unwraps a single-element ``[{...}]`` array (some models wrap the object in
-    a list). Returns ``None`` when the response is valid JSON of the wrong
-    shape (empty/multi-element array, list of scalars) so callers skip the page
-    rather than persisting the raw JSON text as its body. Propagates the
-    json/ValueError from ``_parse_json`` when the text isn't JSON at all, which
-    callers catch to fall back to treating ``raw`` as a prose-markdown body.
-    """
-    parsed = _parse_json(text)
-    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
-        parsed = parsed[0]
-    return parsed if isinstance(parsed, dict) else None
-
-
 # Answers about the task instead of a description, lower case, no final dot.
 _NOT_A_DESCRIPTION = frozenset(
     {
@@ -1001,40 +986,27 @@ def _nonempty_str(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _looks_like_json(text: str) -> bool:
-    """Whether an answer was meant as JSON: it starts with ``{`` or ``[``.
-
-    A code fence in front is skipped. ``[[`` is the start of a wikilink, so of
-    Markdown. ``json_repair`` cannot answer this question: it finds a list or
-    an object in almost any prose.
-    """
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.partition("\n")[2].lstrip()
-    return cleaned.startswith("{") or (cleaned.startswith("[") and not cleaned.startswith("[["))
+# Text fields of a summary answer that are not the summary itself.
+_NOT_THE_SUMMARY = frozenset({"description", "title", "name", "type", "language"})
 
 
 def _summary_fields(raw: str) -> tuple[str, str]:
     """Map the answer of the summary call to ``(brief, summary)`` (#610).
 
-    Markdown is taken as the summary. A JSON object gives ``description`` and
-    ``content``; if the text is under another key, the single other text value
-    is taken, and so is an array with one text. JSON without any usable text
-    raises ``ValueError``: it must not become the body of the summary page.
+    Markdown is taken as the summary, as a whole. A JSON object gives
+    ``description`` and ``content``; if the text is under another key, the
+    single other text value is taken, and so is an array with one text. JSON
+    without one usable text raises ``ValueError``: it must not become the body
+    of the summary page.
     """
-    try:
-        parsed = _parse_json(raw)
-    except (json.JSONDecodeError, ValueError):
+    is_json, value = read_answer(raw)
+    if not is_json:
         return "", raw
-    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
-        parsed = parsed[0]
-    obj = parsed if isinstance(parsed, dict) else {}
+    obj = value if isinstance(value, dict) else {}
     if _nonempty_str(obj.get("content")):
         return _clean_description(obj.get("description")), obj["content"]
-    if not _looks_like_json(raw):
-        return "", raw
     values = (
-        parsed if isinstance(parsed, list) else [v for k, v in obj.items() if k != "description"]
+        value if isinstance(value, list) else [obj[k] for k in obj if k not in _NOT_THE_SUMMARY]
     )
     texts = [v for v in values if _nonempty_str(v)]
     if len(texts) != 1:
@@ -1047,29 +1019,23 @@ def _page_fields(raw: str) -> tuple[str, str, dict | None]:
 
     - JSON object (or a single-element ``[{...}]`` array): brief/content come
       from it and ``obj`` is the dict (entity callers read ``type`` from it).
-    - Valid JSON of the wrong shape (multi/empty array, scalar): ``("", "",
-      None)`` — the empty content makes ``_require_nonempty_content`` skip the
-      page rather than persisting the raw JSON text as its body.
+    - Valid JSON of the wrong shape (multi/empty array): ``("", "", None)`` —
+      the empty content makes ``_require_nonempty_content`` skip the page
+      rather than persisting the raw JSON text as its body.
     - Not JSON at all: ``("", raw, None)`` — ``raw`` is written as a
       prose-markdown body (the legitimate fallback for models that emit
-      markdown instead of JSON).
+      markdown instead of JSON). See ``read_answer`` for the difference.
 
-    Shared by all four page-generation closures so a new edge case is handled
-    in one place instead of four near-identical blocks.
+    Shared by all four page-generation closures and the summary rewrite so a
+    new edge case is handled in one place.
     """
-    try:
-        obj = _parse_page_json(raw)
-    except (json.JSONDecodeError, ValueError):
+    is_json, value = read_answer(raw)
+    if not is_json:
         return "", raw, None
-    if obj is not None and _nonempty_str(obj.get("content")):
-        return _clean_description(obj.get("description")), obj["content"], obj
-    if not _looks_like_json(raw):
-        # Markdown: the JSON repair "found" a list in a [[wikilink]] or an
-        # object in a {...} of the prose (#610).
-        return "", raw, None
-    if obj is None:
+    if not isinstance(value, dict):
         return "", "", None
-    return _clean_description(obj.get("description")), "", obj
+    content = value["content"] if _nonempty_str(value.get("content")) else ""
+    return _clean_description(value.get("description")), content, value
 
 
 def _filter_concept_items(items: list, label: str) -> list[dict]:
@@ -2800,11 +2766,9 @@ async def _compile_concepts(
                     raise_on_truncation=True,
                     bundle=bundle,
                 )
-            candidate = rewrite_raw.strip()
-            if _looks_like_json(candidate):
-                # JSON again instead of Markdown (#610): take its text, or
-                # nothing, which keeps the first version below.
-                candidate = _page_fields(candidate)[1].strip()
+            # JSON again instead of Markdown (#610) gives its text, or nothing,
+            # which keeps the first version below.
+            candidate = _page_fields(rewrite_raw)[1].strip()
             # Strip frontmatter if the model added one anyway.
             cand_parts = frontmatter.split(candidate)
             if cand_parts is not None:
