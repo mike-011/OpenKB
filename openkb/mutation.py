@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import glob
 import json
 import logging
 import os
@@ -263,25 +264,40 @@ class MutationSnapshot:
         return None
 
 
+def _swap_folders(target: Path, kind: str) -> list[Path]:
+    """The ``restore-old-*`` or ``restore-new-*`` folders next to ``target``.
+
+    The name is escaped: ``Report [1]`` is a folder name, not a pattern.
+    """
+    return list(target.parent.glob(f".{glob.escape(target.name)}.restore-{kind}-*"))
+
+
 def _finish_stopped_swap(target: Path) -> None:
     """Repair what a killed :func:`_restore_dir_by_swap` left behind.
 
     ``restore-new-<tag>`` is a copy of the backup and can be made again.
-    ``restore-old-<tag>`` is the live folder: when ``target`` is missing, it is
-    the only copy of it and goes back. Otherwise it stays here untouched; only
-    a finished swap deletes it.
+    ``restore-old-<tag>`` was the live folder. Its swap is finished when the
+    "new" folder of the same tag is gone (renamed to ``target``): then "old" is
+    a leftover. When both are there and ``target`` is missing, "old" is the
+    only copy of the live folder and goes back. In any doubt both stay, and
+    only the next finished swap deletes them.
     """
-    olds = list(target.parent.glob(f".{target.name}.restore-old-*"))
-    if olds and not os.path.lexists(target):
-        # Killed between the two renames. That try still has its "new" folder;
-        # an "old" without one is a leftover of an earlier, finished swap.
-        def was_live(old: Path) -> bool:
-            return old.with_name(old.name.replace(".restore-old-", ".restore-new-")).exists()
 
-        os.replace(max(olds, key=was_live), target)
+    def new_of(old: Path) -> Path:
+        return old.with_name(old.name.replace(".restore-old-", ".restore-new-"))
+
+    olds = _swap_folders(target, "old")
+    stopped = [old for old in olds if new_of(old).exists()]
+    if olds and not os.path.lexists(target):
+        os.replace((stopped or olds)[0], target)
         _fsync_directory(target.parent)
-    for stale in target.parent.glob(f".{target.name}.restore-new-*"):
-        shutil.rmtree(stale, ignore_errors=True)
+        if not stopped:
+            return
+        del stopped[0]
+    keep = {new_of(old) for old in stopped}
+    for stale in [*_swap_folders(target, "old"), *_swap_folders(target, "new")]:
+        if stale not in stopped and stale not in keep:
+            shutil.rmtree(stale, ignore_errors=True)
 
 
 def _restore_dir_by_swap(backup: Path, target: Path) -> None:
@@ -311,8 +327,8 @@ def _restore_dir_by_swap(backup: Path, target: Path) -> None:
         target.unlink(missing_ok=True)
         os.replace(fresh, target)
     _fsync_directory(target.parent)  # both renames are on disk before "old" goes
-    for old in target.parent.glob(f".{target.name}.restore-old-*"):
-        shutil.rmtree(old, ignore_errors=True)
+    for stale in [*_swap_folders(target, "old"), *_swap_folders(target, "new")]:
+        shutil.rmtree(stale, ignore_errors=True)
 
 
 def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
@@ -531,8 +547,8 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
                 continue
             # Rollback failed. Retry a bounded number of times across recovery
             # runs (a later attempt may succeed once the cause clears, e.g. disk
-            # space freed), then give up: discard the journal + backup and log
-            # loudly so it can't leak forever re-doing the same failing rollback.
+            # space freed), then stop trying and say so: the same failing work
+            # must not be done again on every command.
             snapshot.attempts += 1
             if snapshot.attempts >= MAX_ROLLBACK_ATTEMPTS:
                 # Stop trying, but never delete the backup (#605): it may be

@@ -10,9 +10,9 @@ import pytest
 from openkb.mutation import recover_pending_journals, snapshot_paths
 
 
-def _kb_with_interrupted_concept_change(kb_dir: Path) -> Path:
+def _kb_with_interrupted_concept_change(kb_dir: Path, name: str = "concepts") -> Path:
     (kb_dir / ".openkb").mkdir(parents=True)
-    concepts = kb_dir / "wiki" / "concepts"
+    concepts = kb_dir / "wiki" / name
     concepts.mkdir(parents=True)
     (concepts / "a.md").write_text("before", encoding="utf-8")
     snapshot_paths(kb_dir, [concepts], operation="add", hardlink_dirs={concepts})
@@ -183,21 +183,86 @@ def test_killed_swap_loses_nothing(point, content, tmp_path, monkeypatch):
     assert sorted(p.name for p in concepts.parent.iterdir()) == ["concepts"]
 
 
-def test_second_kill_puts_back_the_folder_that_was_live_last(tmp_path, monkeypatch):
-    """Killed in the clean-up, then between the renames: two old folders."""
+def test_kill_puts_back_the_folder_that_was_live_last(tmp_path, monkeypatch):
+    """A leftover that could not be deleted is not taken for the live folder."""
     import shutil
 
     concepts = _kb_with_interrupted_concept_change(tmp_path)
-    _kill_rollback(tmp_path, monkeypatch, "during the clean-up")
     _kill_rollback(tmp_path, monkeypatch, "after the first rename")
-    assert len(list(concepts.parent.glob(".concepts.restore-old-*"))) == 2
+    leftover = concepts.parent / ".concepts.restore-old-00000000"
+    leftover.mkdir()
+    (leftover / "a.md").write_text("much older", encoding="utf-8")
 
     with monkeypatch.context() as patched:
         patched.setattr(shutil, "copytree", _full_disk)
         recover_pending_journals(tmp_path)
 
-    assert [p.name for p in concepts.iterdir()] == ["a.md"]
+    assert (concepts / "a.md").read_text(encoding="utf-8") == "after"
+    assert sorted(p.name for p in concepts.parent.iterdir()) == ["concepts"]
+
+
+def test_failed_try_leaves_no_old_pages_of_a_finished_swap(tmp_path, monkeypatch):
+    """``openkb lint`` reads every ``*.md`` under ``wiki/``, hidden folders too."""
+    import shutil
+
+    concepts = _kb_with_interrupted_concept_change(tmp_path)
+    _kill_rollback(tmp_path, monkeypatch, "during the clean-up")
+    assert list(concepts.parent.glob(".concepts.restore-old-*"))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "copytree", _full_disk)
+        recover_pending_journals(tmp_path)
+
+    assert sorted(p.name for p in concepts.parent.iterdir()) == ["concepts"]
+
+
+def test_unfinished_swap_is_kept_when_something_stands_in_its_place(tmp_path, monkeypatch):
+    """The moved folder may be the only copy: a failed try does not delete it."""
+    import shutil
+
+    concepts = _kb_with_interrupted_concept_change(tmp_path)
+    _kill_rollback(tmp_path, monkeypatch, "after the first rename")
+    concepts.mkdir()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "copytree", _full_disk)
+        for _ in range(2):
+            recover_pending_journals(tmp_path)
+    (old,) = concepts.parent.glob(".concepts.restore-old-*")
+    assert (old / "a.md").read_text(encoding="utf-8") == "after"
+
+    recover_pending_journals(tmp_path)
     assert (concepts / "a.md").read_text(encoding="utf-8") == "before"
+    assert sorted(p.name for p in concepts.parent.iterdir()) == ["concepts"]
+
+
+# A folder name that is also a glob pattern, as in wiki/sources/images/.
+BRACKETS = "Звіт [1]"
+
+
+def test_name_with_brackets_leaves_nothing_behind(tmp_path):
+    folder = _kb_with_interrupted_concept_change(tmp_path, BRACKETS)
+
+    recover_pending_journals(tmp_path)
+
+    assert (folder / "a.md").read_text(encoding="utf-8") == "before"
+    assert [p.name for p in folder.parent.iterdir()] == [BRACKETS]
+
+
+def test_name_with_brackets_survives_a_kill_and_a_failed_copy(tmp_path, monkeypatch):
+    import shutil
+
+    folder = _kb_with_interrupted_concept_change(tmp_path, BRACKETS)
+    _kill_rollback(tmp_path, monkeypatch, "after the first rename")
+    assert not folder.exists()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "copytree", _full_disk)
+        recover_pending_journals(tmp_path)
+
+    # The live folder is back, and the unused copy ("restore-new") is gone.
+    assert (folder / "a.md").read_text(encoding="utf-8") == "after"
+    assert [p.name for p in folder.parent.iterdir()] == [BRACKETS]
 
 
 def test_page_restored_first_does_not_hide_the_moved_folder(tmp_path, monkeypatch):
