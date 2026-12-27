@@ -91,15 +91,14 @@ class TestSamplingScopeRecorded:
     def test_tools_group_records_pins_on_every_request(self, monkeypatch):
         assert _tools_group(monkeypatch)["sampling_applied"] == ms.SAMPLING_EVERY_REQUEST
 
-    def test_pipeline_groups_record_where_the_pins_reach(self):
+    def test_cli_groups_record_that_no_pins_reach_them(self):
         agg = ms.aggregate_pipeline_runs([_pipeline_run()] * 3)
-        assert agg["sampling_applied"] == ms.SAMPLING_QUERY_ONLY
-        assert agg["canary"]["sampling_applied"] == ms.SAMPLING_QUERY_ONLY
+        assert agg["sampling_applied"] == ms.SAMPLING_NOT_APPLIED
+        assert agg["canary"]["sampling_applied"] == ms.SAMPLING_NOT_APPLIED
         assert agg["context_recall"]["sampling_applied"] == ms.SAMPLING_NOT_APPLIED
 
-    def test_the_three_scopes_are_distinct_values(self):
-        scopes = {ms.SAMPLING_EVERY_REQUEST, ms.SAMPLING_QUERY_ONLY, ms.SAMPLING_NOT_APPLIED}
-        assert len(scopes) == 3
+    def test_the_two_scopes_are_distinct_values(self):
+        assert ms.SAMPLING_EVERY_REQUEST != ms.SAMPLING_NOT_APPLIED
 
 
 class TestSamplingScopeRendered:
@@ -124,21 +123,19 @@ class TestSamplingScopeRendered:
         section = _section(self._report(monkeypatch), "## Group: tool-call structure")
         assert "- sampling: temperature 0.0 · seed 7 sent on every request" in section
 
-    def test_pipeline_and_canary_sections_say_query_step_not_add(self, monkeypatch):
+    def test_sections_of_cli_groups_say_not_applied(self, monkeypatch):
         report = self._report(monkeypatch)
-        for heading in ("## Group: OpenKB pipeline", "## Group: hallucination canaries"):
+        for heading in (
+            "## Group: OpenKB pipeline",
+            "## Group: hallucination canaries",
+            "## Group: context recall",
+        ):
             line = next(
                 ln for ln in _section(report, heading).splitlines() if ln.startswith("- sampling:")
             )
-            assert "temperature 0.0 · seed 7 sent on the query step only" in line
-            assert "not sent to `openkb add`" in line
-
-    def test_context_recall_section_says_not_applied(self, monkeypatch):
-        section = _section(self._report(monkeypatch), "## Group: context recall")
-        line = next(ln for ln in section.splitlines() if ln.startswith("- sampling:"))
-        assert line.startswith("- sampling: not applied")
-        assert "openkb add" in line
-        assert "temperature 0.0" not in line
+            assert line.startswith("- sampling: not applied")
+            assert "`openkb` CLI" in line
+            assert "temperature 0.0" not in line
 
     def test_every_group_has_exactly_one_sampling_line(self, monkeypatch):
         assert self._report(monkeypatch).count("\n- sampling: ") == 4
@@ -147,6 +144,7 @@ class TestSamplingScopeRendered:
 class TestSamplingNotRecorded:
     def test_results_without_sampling_keys_say_not_recorded(self, monkeypatch):
         agg = ms.aggregate_pipeline_runs([_pipeline_run()] * 3)
+        del agg["sampling_applied"]
         report = ms.render_report(_results({"pipeline": agg}))
         header = report.split("\n## ")[0]
         assert "- Sampling: not recorded" in header
@@ -171,8 +169,8 @@ class TestSamplingWording:
             flat = " ".join(text.split())
             assert "cannot receive request options" not in flat
 
-    def test_docs_name_the_query_step_and_the_unpinned_add(self):
+    def test_docs_say_that_the_cli_gets_no_pins(self):
         for text in (ms.__doc__ or "", README.read_text(encoding="utf-8")):
             flat = " ".join(text.split())
-            assert "query step" in flat
-            assert "not sent to `openkb add`" in flat or "not sent to ``openkb add``" in flat
+            assert "adds no sampling parameter to a request" in flat
+            assert "query step only" not in flat
