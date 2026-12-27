@@ -41,6 +41,7 @@ def test_the_policy_is_in_the_header_and_first_in_the_page(client, url):
     assert answer.status_code == 200
     header = _policy(answer.headers["Content-Security-Policy"])
     assert header["sandbox"] == "allow-scripts"
+    assert answer.headers["Connection-Allowlist"] == "()"
     start = '<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="'
     assert answer.text.startswith(start)
     page = _policy(answer.text[len(start) :].partition('"')[0])

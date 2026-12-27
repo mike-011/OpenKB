@@ -118,6 +118,11 @@ test.beforeAll(async () => {
   writeFileSync(deck("location"), attack(foreignUrl, stunPort, away(`location.href = "${foreignUrl}/location"`)));
   const refresh = `document.head.insertAdjacentHTML("beforeend", '<meta http-equiv="refresh" content="0;url=${foreignUrl}/refresh">')`;
   writeFileSync(deck("refresh"), attack(foreignUrl, stunPort, away(refresh)));
+  const call = `const c = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${stunPort}" }] });
+    c.createDataChannel("x"); c.createOffer().then((offer) => c.setLocalDescription(offer));
+    document.body.textContent = "Call tried"`;
+  writeFileSync(deck("srcdoc"), `<!doctype html><iframe srcdoc='<body><script>${call}</script>'></iframe>`);
+  writeFileSync(deck("hash"), "<!doctype html><p id=p></p><script>p.textContent = `Part ${location.hash}`</script>");
   cpSync(EXAMPLE, deck("example"));
   const env = { ...process.env, HOME: home, OPENKB_KB_ROOT: join(home, "kbs"), PYTHONPATH: process.env.E2E_ROOT ?? "" };
   const generated = spawnSync(PYTHON, ["-c", GENERATE, kb, EXAMPLE], { env, encoding: "utf-8" });
@@ -212,6 +217,18 @@ for (const [name, path] of [
     expect(page.url()).toBe(appUrl + path);
   });
 }
+
+test("a frame inside a page opened directly cannot use WebRTC", async ({ page }) => {
+  await page.goto(`${appUrl}/api/v1/deck/srcdoc?kb=${KB}`);
+  await expect(page.frameLocator("iframe").frameLocator("iframe").getByText("Call tried")).toBeVisible();
+  await page.waitForTimeout(2500);
+  expect(arrived).toEqual([]);
+});
+
+test("a page opened directly gets the part of the address after #", async ({ page }) => {
+  await page.goto(`${appUrl}/api/v1/deck/hash?kb=${KB}#5`);
+  await expect(page.frameLocator("iframe").getByText("Part #5")).toBeVisible();
+});
 
 test("the example deck takes keys at once when opened directly", async ({ page }) => {
   await page.goto(`${appUrl}/api/v1/deck/example?kb=${KB}`);

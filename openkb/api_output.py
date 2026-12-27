@@ -38,9 +38,12 @@ _POLICY = (
 
 # ``sandbox`` without ``allow-same-origin`` gives the document an opaque origin,
 # so its scripts cannot reach the app's storage even when the response is opened
-# directly (#236).
+# directly (#236). ``Connection-Allowlist`` with an empty list (Chrome 152 and later)
+# stops what no policy covers: ``preconnect`` and ``dns-prefetch`` hints, and WebRTC
+# in every frame of the page.
 ARTIFACT_HEADERS = {
     "Content-Security-Policy": f"sandbox allow-scripts; {_POLICY}; frame-src blob:",
+    "Connection-Allowlist": "()",
     "X-Content-Type-Options": "nosniff",
 }
 
@@ -48,7 +51,7 @@ ARTIFACT_HEADERS = {
 # is also the first thing in the page. The page cannot get in front of it: its own
 # doctype comes too late and is ignored, its ``<html>`` and ``<head>`` still count.
 # No policy covers WebRTC, so its constructors are removed. A frame with ``srcdoc``
-# inside the page still has them: browsers offer no way to forbid that.
+# inside a copy still has them: only the header above can forbid that.
 _PREFIX = f"""<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="{_POLICY}">
 <script>for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"])
   Object.defineProperty(window, name, {{ value: undefined }})</script>
@@ -59,7 +62,8 @@ _FRAME = """<!DOCTYPE html><meta charset="utf-8">
  style="position:fixed;inset:0;width:100%;height:100%;border:0"></iframe>
 <script>const frame = document.querySelector("iframe")
 frame.onload = () => frame.focus()
-frame.src = URL.createObjectURL(new Blob([PAGE], { type: "text/html;charset=utf-8" }))</script>
+const page = new Blob([PAGE], { type: "text/html;charset=utf-8" })
+frame.src = URL.createObjectURL(page) + location.hash</script>
 """
 
 
