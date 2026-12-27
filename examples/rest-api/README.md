@@ -24,7 +24,7 @@ Optional environment variables:
 - `OPENKB_KB_ROOT` — where REST-created knowledge bases are stored (default `~/.config/openkb/kbs`).
 - `OPENKB_API_TOKEN` — set it to require bearer auth (see [Authentication](#authentication-and-common-behavior)); leave unset for open local use.
 - `OPENKB_ALLOWED_HOSTS` — comma-separated Host-header allow-list (default `localhost,127.0.0.1,::1`; `*` disables the check); see [Host-header validation](#host-header-validation).
-- `OPENKB_API_TELEMETRY` — set it to `1` to let the server report its requests over OpenTelemetry to an address you choose. Off by default, whatever other libraries do; see [Telemetry in `fastapi`](../../docs/dependency-pins.md#telemetry-in-fastapi).
+- `OPENKB_API_TELEMETRY` — set it to `1` to let the server report its requests over OpenTelemetry to an address you choose. Off by default, whatever other libraries do; see [Telemetry in `fastapi`](../../docs/dependency-pins.md#telemetry-in-fastapi). A server started inside a folder reads the `.env` there: in the folder of someone else's knowledge base, that file could turn this on and name the address (reports also need the OpenTelemetry exporter, which OpenKB CE does not install).
 
 > **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 

@@ -1,0 +1,81 @@
+"""Checks of request values that would fail later, in a file or in an answer (#958).
+
+Every function raises ``ValueError`` with a text about the request alone: it holds
+no path of the server and no secret, so it can be the ``detail`` of a refusal.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+from pathlib import Path
+from typing import Annotated
+
+from pydantic import AfterValidator
+
+from openkb.config import resolve_init_kb_dir
+from openkb.envfile import _has_expansion, _has_line_separator
+
+
+def check_text(value: str) -> str:
+    """Refuse half of a surrogate pair: no file and no answer in UTF-8 can hold it."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # its text shows the value, which can be a secret
+        raise ValueError("must not contain half of a character (a lone surrogate)") from None
+    return value
+
+
+# For a field whose value an answer repeats. Not for a secret: a 422 shows the value.
+WritableText = Annotated[str, AfterValidator(check_text)]
+
+_IN_A_CIRCLE = "its links lead in a circle"
+
+
+def _check_characters(name: str, value: str) -> None:
+    if "\0" in value:
+        raise ValueError(f"{name} must not contain a null character")
+    try:
+        check_text(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} {exc}") from None
+
+
+def check_credential(name: str, value: str) -> None:
+    """Refuse what ``.env`` cannot hold or would read back as something else."""
+    if _has_line_separator(value):
+        raise ValueError(f"{name} must not contain newline characters")
+    if _has_expansion(value):
+        raise ValueError(f"{name} must not contain ${{...}}")
+    _check_characters(name, value)
+
+
+def init_dir(kb_name: str, path: str | None, name: str = "KB path") -> Path:
+    """The folder of a new knowledge base. ``name`` is what a refusal calls ``path``."""
+    if path is not None:
+        _check_characters(name, path)
+    try:
+        kb_dir = resolve_init_kb_dir(kb_name, path)
+    except ValueError:  # its only one, with the name of the init field
+        raise ValueError(f"{name} must be an absolute directory") from None
+    except RuntimeError as exc:  # links in a circle, up to Python 3.12
+        text = _IN_A_CIRCLE if "loop" in str(exc) else "the home folder after '~' is not known"
+        raise ValueError(f"{name} cannot be used: {text}") from None
+    _check_on_disk("KB name" if path is None else name, kb_dir)
+    return kb_dir
+
+
+def check_kb_root(value: str) -> None:
+    """Refuse a folder for new knowledge bases that could not hold one."""
+    init_dir("", value, name="kb_root")
+
+
+def _check_on_disk(name: str, path: Path) -> None:
+    """Ask the file system. A knowledge base needs some room for its own files."""
+    try:
+        os.lstat(path / ".openkb" / "config.yaml")
+    except OSError as exc:  # the folder need not exist
+        if exc.errno == errno.ENAMETOOLONG:
+            raise ValueError(f"{name} is too long for the file system of the server") from None
+        if exc.errno == errno.ELOOP:  # from Python 3.13 on, ``resolve`` leaves it to us
+            raise ValueError(f"{name} cannot be used: {_IN_A_CIRCLE}") from None
