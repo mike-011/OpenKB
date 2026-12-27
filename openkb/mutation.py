@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
+import glob
 import json
 import logging
 import os
@@ -279,8 +281,11 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
     (e.g. the EXDEV/EACCES fallback fired at snapshot time): every file then has
     a different inode, so every file is treated as modified and recopied.
 
-    The old files are copied to a folder next to ``target`` first. If a copy
-    fails (a full disk), ``target`` is left as it was (#840).
+    The old files are put into a folder next to ``target`` first. If that
+    fails, ``target`` is left as it was (#840). They are hard links to the
+    backup, so a full disk does not stop the rollback; only where links do not
+    work are they copies. Sharing the inode is safe for the same reason as in
+    :func:`snapshot_paths`: every writer into these folders replaces the file.
     """
 
     def _file_key(path: Path) -> tuple[int, int]:
@@ -291,18 +296,18 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
 
     fresh = target.with_name(f".{target.name}.restore-new-{uuid.uuid4().hex[:8]}")
     try:
-        # Pass 1: copy the modified + deleted files; ``target`` is not touched.
+        # Pass 1: link the modified + deleted files; ``target`` is not touched.
         changed: list[Path] = []
         for rel, src in backup_files.items():
             dest = target / rel
             if not dest.exists() or _file_key(dest) != _file_key(src):
-                copy = fresh / rel
-                copy.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, copy)
-                _fsync_file(copy)
+                old_version = fresh / rel
+                old_version.parent.mkdir(parents=True, exist_ok=True)
+                _hardlink_or_copy(str(src), str(old_version))
+                _fsync_file(old_version)
                 changed.append(rel)
 
-        # Pass 2: every copy is complete. Remove the new files, then rename the
+        # Pass 2: every old version is there. Remove the new files, then rename the
         # old ones into place; files with a shared inode stay as they are.
         for live in list(target.rglob("*")):
             if live.is_file() and live.relative_to(target) not in backup_files:
@@ -310,6 +315,8 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
         for rel in changed:
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_dir() and not dest.is_symlink():
+                shutil.rmtree(dest)  # a folder in the place of a page; its files are gone
             os.replace(fresh / rel, dest)
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
@@ -328,6 +335,8 @@ def _restore_file_over_dir(backup: Path, target: Path) -> None:
 
     The copy is built next to ``target`` first, and the folder is deleted only
     when the file is in its place. If a step fails, the folder is still there.
+    This is a real copy, not a hard link: single files such as ``log.md`` are
+    also written in place, and that would change the backup.
     """
     tag = uuid.uuid4().hex[:8]
     fresh = target.with_name(f".{target.name}.restore-new-{tag}")
@@ -344,6 +353,25 @@ def _restore_file_over_dir(backup: Path, target: Path) -> None:
         fresh.unlink(missing_ok=True)
     _fsync_directory(target.parent)  # both renames are on disk before "old" goes
     shutil.rmtree(old, ignore_errors=True)
+
+
+def _remove_restore_leftovers(snapshot: MutationSnapshot) -> None:
+    """Delete ``restore-new-*`` and ``restore-old-*`` of an earlier, killed try.
+
+    Call it only after a complete rollback: then every target has its old
+    content, and nothing next to it is needed any more.
+    """
+    for target, backup in snapshot.entries.items():
+        if backup is None:
+            continue
+        name = glob.escape(target.name)
+        for kind in ("new", "old"):
+            for stale in list(target.parent.glob(f".{name}.restore-{kind}-*")):
+                if stale.is_dir() and not stale.is_symlink():
+                    shutil.rmtree(stale, ignore_errors=True)
+                else:
+                    with contextlib.suppress(OSError):
+                        stale.unlink()
 
 
 def snapshot_paths(
@@ -481,6 +509,7 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
             messages.append(
                 f"Rolled back interrupted {snapshot.operation} journal {journal_path.name}."
             )
+            _remove_restore_leftovers(snapshot)
         except JournalOutsideKbError as exc:
             # Never act on it, and keep it for a look: it is either damaged or
             # was written to make a rollback change files elsewhere (#613).
