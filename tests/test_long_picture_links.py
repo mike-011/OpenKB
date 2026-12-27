@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import base64
+import re
+import time
 import tracemalloc
+from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
+from openkb import images
 from openkb.images import copy_relative_images, extract_base64_images
 
 SIZE = 2_000_000
@@ -76,3 +81,63 @@ def test_a_picture_with_parameters_and_wrapped_lines_is_still_saved(tmp_path):
 
     assert 'images/doc/img_001.png "T")' in extract_base64_images(text, "doc", tmp_path / "o")
     assert (tmp_path / "o" / "img_001.png").read_bytes() == PNG
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "![a](data:image/png;base64,{data})",
+        "![a][image1]\n\n[image1]: <data:image/png;base64,{data}>\n",
+        "![a](data:image/svg+xml;charset=utf-8;base64,{data})",
+    ],
+    ids=["inline", "reference", "parameter"],
+)
+def test_a_simple_embedded_picture_is_saved(tmp_path, text):
+    text = text.format(data=base64.b64encode(PNG).decode())
+
+    assert "base64" not in extract_base64_images(text, "doc", tmp_path / "o")
+    assert [p.read_bytes() for p in (tmp_path / "o").iterdir()] == [PNG]
+
+
+def test_no_pattern_needs_a_new_python():
+    """Python before 3.11.5 gives wrong results for ``*+``, ``++``, ``?+`` and ``(?>``."""
+    patterns = {k: v.pattern for k, v in vars(images).items() if isinstance(v, re.Pattern)}
+    source = Path(images.__file__).read_text(encoding="utf-8")
+    patterns["calls in the code"] = "\n".join(re.findall(r"\bre\.\w+\(.*", source))
+    assert len(patterns) > 3
+
+    for name, pattern in patterns.items():
+        plain = re.sub(r"\\.", "x", pattern, flags=re.DOTALL)  # an escaped character
+        plain = re.sub(r"\[\^?\]?[^\]]*\]", "x", plain)  # a character class
+        assert not re.search(r"[*+?}]\+|\(\?>", plain), name
+
+
+def test_a_blank_line_ends_an_embedded_picture(tmp_path):
+    text = "![a](data:image/png;base64,AAAA\n \nBBBB)"
+
+    assert extract_base64_images(text, "doc", tmp_path / "o") == text
+
+
+def test_a_long_encoded_cyrillic_path_is_copied(tmp_path):
+    folder = tmp_path.joinpath("doc", *["ї" * 120] * 7)
+    folder.mkdir(parents=True)
+    (folder / "x.png").write_bytes(PNG)
+    link = quote((folder / "x.png").relative_to(tmp_path / "doc").as_posix())
+    assert len(link) > 5000
+
+    result = copy_relative_images(f"![a]({link})", tmp_path / "doc", "doc", tmp_path / "o")
+
+    assert result == "![a](images/doc/x.png)"
+
+
+@pytest.mark.parametrize("function", ["copy", "extract"])
+def test_many_open_brackets_do_not_take_long(tmp_path, function):
+    text = "![" * 20_000
+    start = time.process_time()
+    if function == "copy":
+        result = copy_relative_images(text, tmp_path, "doc", tmp_path / "o")
+    else:
+        result = extract_base64_images(text, "doc", tmp_path / "o")
+
+    assert result == text
+    assert time.process_time() - start < 4  # without a limit about 7 s each
