@@ -388,12 +388,9 @@ def find_broken_links(wiki: Path) -> list[str]:
             continue
         text = _read_md(md)
         for target in _extract_wikilinks(text):
-            # Normalise target: strip leading/trailing whitespace and slashes
-            target_norm = target.strip().strip("/")
             # A short name of several pages is left by --fix, so it is no fault here.
-            if target_norm not in pages and not links._is_kept(target):
-                rel = md.relative_to(wiki)
-                errors.append(f"Broken link [[{target}]] in {rel}")
+            if target.strip().strip("/") not in pages and not links._is_kept(target):
+                errors.append(f"Broken link [[{target}]] in {md.relative_to(wiki)}")
 
     return sorted(errors)
 
