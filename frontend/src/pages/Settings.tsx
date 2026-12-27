@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Cpu, FolderCog, Cloud, Info, Loader2, Save, KeyRound, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { getGlobalConfig, patchGlobalConfig, type GlobalConfig, type GlobalConfigPatch } from '@/api/config'
+import { getApiBase, openConnectionDialog } from '@/api/client'
 import ConnectorCards from '@/components/ConnectorCards'
 import AboutTab from '@/components/AboutTab'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
@@ -195,6 +196,9 @@ export default function Settings() {
         {loadError && (
           <div className="mt-4 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12.5px] text-red-600 dark:text-red-400">
             {t('common:configLoadError', { error: loadError })}
+            <button type="button" onClick={openConnectionDialog} className="ml-2 font-medium underline">
+              {t('settings:general.connectionChange')}
+            </button>
           </div>
         )}
 
@@ -366,6 +370,22 @@ export default function Settings() {
             </div>
 
             <SaveBar dirty={dirty} saving={saving} onSave={save} disabled={loading || !config} />
+
+            {/* Works without a server: the way out of a wrong address or token. */}
+            <div className="rounded-2xl border border-[hsl(var(--glass-border))] glass-2 p-5">
+              <h2 className="text-[13px] font-semibold text-foreground">{t('settings:general.connectionLabel')}</h2>
+              <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings:general.connectionDesc')}</p>
+              <p className="mt-1.5 text-[12.5px] font-mono2 text-foreground break-all">
+                {getApiBase() || t('settings:general.connectionSame')}
+              </p>
+              <button
+                type="button"
+                onClick={openConnectionDialog}
+                className="mt-2.5 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[hsl(var(--glass-border))] text-[12.5px] font-medium text-muted-foreground hover:bg-accent transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5" />{t('settings:general.connectionChange')}
+              </button>
+            </div>
           </div>
         )}
 
