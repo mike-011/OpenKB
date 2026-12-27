@@ -41,8 +41,10 @@ def _odd() -> list:
 )
 def test_every_field_of_both_routes_refuses_it(client, path, model, extra):
     for change in _changes(model):
-        answer = client.patch(path, content=json.dumps({**extra, **change}))
+        body = json.dumps({**extra, **change})
+        answer = client.patch(path, content=body, headers={"Content-Type": "application/json"})
         assert answer.status_code in (400, 422), (change, answer.text)
+        assert "valid dictionary" not in answer.text, "the body was not read as JSON"
         for read in (CONFIG, KB_CONFIG):
             assert client.get(read, params={"kb": "k"}).status_code == 200, change
 
