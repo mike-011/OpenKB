@@ -6,6 +6,7 @@ before calling the user's callback with a sorted list of affected paths.
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Callable
@@ -92,6 +93,7 @@ class DebouncedHandler(FileSystemEventHandler):
     ) -> None:
         super().__init__()
         self._raw_dir = raw_dir
+        self._real_dir = raw_dir.resolve() if raw_dir is not None else None
         self._callback = callback
         self._debounce_seconds = debounce_seconds
         self._pending: set[str] = set()
@@ -139,10 +141,21 @@ class DebouncedHandler(FileSystemEventHandler):
         if paths:
             self._callback(paths)
 
+    def _as_given(self, path: str | bytes) -> Path:
+        """The path of an event below the folder as the caller named it.
+
+        The observer watches the real folder, and *raw_dir* may be a link to it.
+        """
+        found = Path(os.fsdecode(path))
+        if self._raw_dir is not None and self._real_dir is not None:
+            if found.is_relative_to(self._real_dir):
+                return self._raw_dir / found.relative_to(self._real_dir)
+        return found
+
     def _handle_event(self, event) -> None:
         """Add the path of a created or modified file to pending."""
         if not event.is_directory:
-            self._add(Path(event.src_path))
+            self._add(self._as_given(event.src_path))
 
     def _add(self, path: Path) -> None:
         if is_hidden(path, self._raw_dir):
@@ -165,9 +178,9 @@ class DebouncedHandler(FileSystemEventHandler):
         if event.is_directory:
             return
         with self._lock:
-            self._pending.discard(str(Path(event.src_path)))
+            self._pending.discard(str(self._as_given(event.src_path)))
         if event.dest_path:
-            self._add(Path(event.dest_path))
+            self._add(self._as_given(event.dest_path))
 
 
 def watch_directory(
@@ -217,7 +230,8 @@ def start_watch(
     """
     handler = DebouncedHandler(callback, debounce_seconds=debounce, raw_dir=raw_dir)
     observer = Observer()
-    observer.schedule(handler, str(raw_dir), recursive=True)
+    # The real folder: below a link, new subfolders are not watched (#877).
+    observer.schedule(handler, str(raw_dir.resolve()), recursive=True)
     observer.start()
     # After the start of the observer, so no file falls between the two.
     handler.add_existing(raw_dir)
