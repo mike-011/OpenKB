@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 
 
 class QueryRequest(BaseModel):
@@ -54,7 +54,8 @@ class ChatTraceStep(BaseModel):
     with the raw ``name``/``arguments`` so the frontend applies on restore the
     same read-only whitelist it uses live). Turns recorded before traces
     existed or via the CLI have an empty trace, and the client then falls back
-    to the flat ``assistant_texts`` entry."""
+    to the flat ``assistant_texts`` entry. A turn that was stopped or failed
+    ends with a step of kind ``stopped`` or ``failed``."""
 
     kind: str
     text: str | None = None
@@ -120,6 +121,8 @@ class AddFileItem(BaseModel):
     reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
     # For ``document_too_long``: size, limit and context_length, in tokens.
     reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
+    # Ids of PageIndex Cloud documents that are no longer used but were not deleted.
+    cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
 
 
 class AddResponse(BaseModel):
@@ -209,6 +212,7 @@ class RemoveResponse(BaseModel):
     pageindex_message: str | None = None
     pageindex_error: str | None = None
     message: str | None = None
+    cloud_failed: list[str] = []  # ids of cloud documents that were not deleted
     candidates: list[dict[str, str]] = []
 
 
@@ -423,6 +427,13 @@ class KbDeleteResponse(BaseModel):
     deleted: bool
     kb: str
     path: str
+    kept: list[str] = []  # names of files and folders that stay
+    cloud_failed: list[str] = []  # ids of cloud documents that were not deleted
+
+
+class KbCloudDocumentsResponse(BaseModel):
+    doc_ids: list[str]  # uploaded documents, deleted with the knowledge base
+    readable: bool = True  # False: the registry is broken, the ids are unknown
 
 
 class MetaResponse(BaseModel):
@@ -443,11 +454,30 @@ class _KbConfigWritable(BaseModel):
 
     model: str | None = None
     language: str | None = None
-    pageindex_threshold: int | None = None
+    pageindex_threshold: int | None = Field(default=None, ge=0)
     # Entity-type vocabulary for extraction. A list REPLACES the layer below; an
     # explicit null reverts to inherited. Values are cleaned/deduped and "other"
     # is always ensured at read time (config.resolve_entity_types).
     entity_types: list[str] | None = None
+
+    @field_validator("model", "language")
+    @classmethod
+    def _same_rules_as_the_command_line(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Both go into prompts or log lines. ``null`` reverts to inherited."""
+        if value is None:
+            return None
+        import click
+
+        from openkb.cli import _coerce_language, _coerce_model
+
+        coerce = _coerce_model if info.field_name == "model" else _coerce_language
+        try:
+            cleaned = coerce(value)
+        except click.BadParameter as exc:
+            raise ValueError(exc.message) from exc
+        if cleaned is None or cleaned.splitlines() != [cleaned]:
+            raise ValueError(f"{info.field_name} must be one line of text")
+        return cleaned
 
 
 # Single source of truth for the writable config keys (derived from the model
