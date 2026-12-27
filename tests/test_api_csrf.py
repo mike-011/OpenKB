@@ -21,6 +21,8 @@ from openkb.api import create_app
 FOREIGN_ORIGIN = "https://noname099.xyz"
 # Another fake-pool domain standing in for a configured front end.
 CONFIGURED_ORIGIN = "https://denegv2030.net"
+# The public name of an API behind a reverse proxy.
+PUBLIC = "kb.noname099.xyz"
 
 
 def _client(monkeypatch, token: str | None = None) -> TestClient:
@@ -29,6 +31,14 @@ def _client(monkeypatch, token: str | None = None) -> TestClient:
     else:
         monkeypatch.setenv("OPENKB_API_TOKEN", token)
     return TestClient(create_app(), base_url="http://localhost")
+
+
+def _set_guards(monkeypatch, *, allowed_hosts: str | None = None, cors: str | None = None):
+    """Set both variables that the guards read; None means unset."""
+    for name, value in (("OPENKB_ALLOWED_HOSTS", allowed_hosts), ("OPENKB_CORS_ORIGINS", cors)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
 
 
 def _use_named_kb(monkeypatch, kb_dir, name: str = "test-kb") -> str:
@@ -47,96 +57,57 @@ def _multipart(kb: str, with_file: bool = False) -> dict:
     return data
 
 
-def test_add_multipart_foreign_origin_is_rejected(monkeypatch, tmp_path):
-    """Reviewer repro: any website can POST a document to /api/v1/add — a
-    multipart form needs no preflight. Must be refused before any handler
-    work (403, not the endpoint's own 4xx)."""
+@pytest.mark.parametrize(
+    ("token", "cors", "headers"),
+    [
+        # Any website can post a multipart form: it needs no preflight.
+        pytest.param(None, None, {"Origin": FOREIGN_ORIGIN}, id="foreign"),
+        # Sandboxed frames and file:// pages send "null".
+        pytest.param(None, None, {"Origin": "null"}, id="null"),
+        # A valid token does not excuse a cross-site request.
+        pytest.param(
+            "secret",
+            None,
+            {"Origin": FOREIGN_ORIGIN, "Authorization": "Bearer secret"},
+            id="with-token",
+        ),
+        # "*" only lets pages read responses; writing needs an exact origin.
+        pytest.param(None, "*", {"Origin": FOREIGN_ORIGIN}, id="wildcard-cors"),
+    ],
+)
+def test_add_from_a_foreign_origin_is_rejected(monkeypatch, tmp_path, token, cors, headers):
+    """Refused before any handler work: 403, not the endpoint's own 4xx."""
     monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    client = _client(monkeypatch)
+    _set_guards(monkeypatch, cors=cors)
+    client = _client(monkeypatch, token=token)
 
     response = client.post(
-        "/api/v1/add",
-        files=_multipart("ghost-kb", with_file=True),
-        headers={"Origin": FOREIGN_ORIGIN},
+        "/api/v1/add", files=_multipart("ghost-kb", with_file=True), headers=headers
     )
 
     assert response.status_code == 403
     assert "Origin" in response.json()["detail"]
 
 
-def test_add_multipart_null_origin_is_rejected(monkeypatch, tmp_path):
-    """``Origin: null`` (sandboxed frames, file://) is the classic CSRF origin
-    and must not pass as same-origin."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    client = _client(monkeypatch)
-
-    response = client.post(
-        "/api/v1/add",
-        files=_multipart("ghost-kb", with_file=True),
-        headers={"Origin": "null"},
-    )
-
-    assert response.status_code == 403
-
-
-def test_add_multipart_same_origin_passes_guard(monkeypatch, kb_dir):
-    """The bundled Workbench calls the API same-origin; the guard must let it
-    through to the handler (whose own "No files uploaded." 400 proves the
-    request was not stopped)."""
+@pytest.mark.parametrize(
+    ("cors", "headers"),
+    [
+        pytest.param(None, {"Origin": "http://localhost"}, id="same-origin"),
+        # curl, scripts and servers send no Origin: a browser has nothing to forge.
+        pytest.param(None, {}, id="no-origin"),
+        pytest.param(CONFIGURED_ORIGIN, {"Origin": CONFIGURED_ORIGIN}, id="configured"),
+    ],
+)
+def test_add_from_a_trusted_origin_reaches_the_handler(monkeypatch, kb_dir, cors, headers):
+    """The handler's own "No files uploaded." proves that no guard stopped it."""
+    _set_guards(monkeypatch, cors=cors)
     client = _client(monkeypatch)
     kb = _use_named_kb(monkeypatch, kb_dir)
 
-    response = client.post(
-        "/api/v1/add",
-        files=_multipart(kb),
-        headers={"Origin": "http://localhost"},
-    )
+    response = client.post("/api/v1/add", files=_multipart(kb), headers=headers)
 
     assert response.status_code == 400
     assert response.json()["detail"] == "No files uploaded."
-
-
-def test_add_multipart_no_origin_passes_guard(monkeypatch, kb_dir):
-    """curl/scripts/server-to-server send no Origin header — nothing ambient
-    for a browser to forge, so these keep working unchanged."""
-    client = _client(monkeypatch)
-    kb = _use_named_kb(monkeypatch, kb_dir)
-
-    response = client.post("/api/v1/add", files=_multipart(kb))
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "No files uploaded."
-
-
-def test_add_foreign_origin_rejected_even_with_bearer(monkeypatch, tmp_path):
-    """A valid bearer token does not excuse a foreign Origin: a cross-site
-    request must not mutate state regardless of what credentials it carries."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    client = _client(monkeypatch, token="secret")
-
-    response = client.post(
-        "/api/v1/add",
-        files=_multipart("ghost-kb", with_file=True),
-        headers={"Authorization": "Bearer secret", "Origin": FOREIGN_ORIGIN},
-    )
-
-    assert response.status_code == 403
-
-
-def test_json_state_changing_foreign_origin_is_rejected(monkeypatch, tmp_path):
-    """The guard is per-route-method, not per-content-type: JSON POSTs are
-    additionally preflight-protected in browsers, but a foreign Origin is
-    refused all the same."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    client = _client(monkeypatch)
-
-    response = client.post(
-        "/api/v1/query",
-        json={"kb": "ghost-kb", "question": "What is OpenKB?"},
-        headers={"Origin": FOREIGN_ORIGIN},
-    )
-
-    assert response.status_code == 403
 
 
 def test_read_only_get_foreign_origin_is_allowed(monkeypatch, tmp_path):
@@ -148,40 +119,6 @@ def test_read_only_get_foreign_origin_is_allowed(monkeypatch, tmp_path):
     response = client.get("/api/v1/kbs", headers={"Origin": FOREIGN_ORIGIN})
 
     assert response.status_code == 200
-
-
-def test_configured_cors_origin_is_trusted(monkeypatch, kb_dir):
-    """An operator listing a remote front end in OPENKB_CORS_ORIGINS keeps
-    that front end working on state-changing routes."""
-    monkeypatch.setenv("OPENKB_CORS_ORIGINS", CONFIGURED_ORIGIN)
-    client = _client(monkeypatch)
-    kb = _use_named_kb(monkeypatch, kb_dir)
-
-    response = client.post(
-        "/api/v1/add",
-        files=_multipart(kb),
-        headers={"Origin": CONFIGURED_ORIGIN},
-    )
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "No files uploaded."
-
-
-def test_wildcard_cors_does_not_trust_foreign_origin(monkeypatch, tmp_path):
-    """``OPENKB_CORS_ORIGINS=*`` widens response reading only (CORS); it must
-    not grant state-changing trust, or the wildcard re-opens this exact hole.
-    Deployments needing cross-origin writes list exact origins instead."""
-    monkeypatch.setenv("OPENKB_CORS_ORIGINS", "*")
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    client = _client(monkeypatch)
-
-    response = client.post(
-        "/api/v1/add",
-        files=_multipart("ghost-kb", with_file=True),
-        headers={"Origin": FOREIGN_ORIGIN},
-    )
-
-    assert response.status_code == 403
 
 
 # --- Dev server and reverse proxy header pairs (#389) -----------------------
@@ -225,17 +162,30 @@ def test_dev_proxy_config_keeps_the_original_host_header():
     assert "changeOrigin: true" not in text
 
 
-@pytest.mark.parametrize("dev_host", ["localhost:5173", "localhost:5174", "127.0.0.1:5174"])
-def test_dev_proxy_preserved_host_is_same_origin_on_any_port(monkeypatch, tmp_path, dev_host):
-    """``changeOrigin: false``: Host and Origin both name the dev server, on
-    the default port and on an auto-incremented one alike, and the default
-    Host allow-list accepts loopback on any port."""
+@pytest.mark.parametrize(
+    ("allowed_hosts", "host", "origin"),
+    [
+        # ``changeOrigin: false``: both headers name the dev server, on any port.
+        pytest.param(None, "localhost:5174", "http://localhost:5174", id="dev-server"),
+        pytest.param(None, "127.0.0.1:5174", "http://127.0.0.1:5174", id="dev-server-by-ip"),
+        # ``changeOrigin: true``: only an origin on the default trusted list passes.
+        pytest.param(None, "127.0.0.1:7566", "http://localhost:5173", id="listed-dev-origin"),
+        # nginx ``proxy_set_header Host $host;`` + the public host allow-listed
+        pytest.param(PUBLIC, PUBLIC, f"https://{PUBLIC}", id="reverse-proxy"),
+        # The default port of the Origin's scheme is implied on either side (#389).
+        pytest.param(PUBLIC, f"{PUBLIC}:443", f"https://{PUBLIC}", id="https-port-in-host"),
+        pytest.param(PUBLIC, PUBLIC, f"https://{PUBLIC}:443", id="https-port-in-origin"),
+        pytest.param(PUBLIC, f"{PUBLIC}:80", f"http://{PUBLIC}", id="http-port-in-host"),
+    ],
+)
+def test_same_or_listed_origin_reaches_the_handler(
+    monkeypatch, tmp_path, allowed_hosts, host, origin
+):
     monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.delenv("OPENKB_ALLOWED_HOSTS", raising=False)
-    monkeypatch.delenv("OPENKB_CORS_ORIGINS", raising=False)
+    _set_guards(monkeypatch, allowed_hosts=allowed_hosts)
     client = _client(monkeypatch)
 
-    response = _query_as(client, host=dev_host, origin=f"http://{dev_host}")
+    response = _query_as(client, host=host, origin=origin)
 
     assert _reached_handler(response), (response.status_code, response.text)
 
@@ -259,43 +209,36 @@ def test_dev_proxy_from_the_lan_needs_the_host_allow_listed(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("origin", "expected_reached"),
+    ("cors", "host", "origin"),
     [
-        ("http://localhost:5173", True),  # on the default trusted list
-        ("http://localhost:5174", False),
-        (f"http://{LAN_HOST}:5173", False),
+        # A proxy that rewrites Host (``changeOrigin: true``) hides the dev server:
+        # the API cannot tell it from any other local app. The rule is not widened;
+        # the dev proxy stops rewriting.
+        pytest.param(None, "127.0.0.1:7566", "http://localhost:5174", id="rewritten-host"),
+        # OPENKB_CORS_ORIGINS replaces the built-in dev origins, it does not extend them.
+        pytest.param(
+            CONFIGURED_ORIGIN, "127.0.0.1:7566", "http://localhost:5173", id="dev-list-replaced"
+        ),
+        # Only a bare trailing slash is forgiven in the setting.
+        pytest.param(
+            f"{CONFIGURED_ORIGIN}/app", "localhost", CONFIGURED_ORIGIN, id="setting-with-a-path"
+        ),
+        pytest.param(None, f"{PUBLIC}:80", f"https://{PUBLIC}", id="port-80-is-not-https"),
+        pytest.param(None, f"{PUBLIC}:443", f"http://{PUBLIC}", id="port-443-is-not-http"),
+        pytest.param(None, f"{PUBLIC}:8443", f"https://{PUBLIC}", id="other-port-in-host"),
+        pytest.param(None, PUBLIC, f"https://{PUBLIC}:8443", id="other-port-in-origin"),
+        pytest.param(None, PUBLIC, f"https://{PUBLIC}@denegv2030.net", id="userinfo-trick"),
+        pytest.param(None, PUBLIC, f"https://{PUBLIC}/path", id="origin-with-a-path"),
     ],
 )
-def test_rewritten_host_is_same_origin_only_for_listed_origins(
-    monkeypatch, tmp_path, origin, expected_reached
-):
-    """``changeOrigin: true`` (or any proxy that rewrites Host to the
-    upstream): the API sees ``Host: 127.0.0.1:7566`` and cannot tell the dev
-    server from any other local app, so only explicitly listed origins pass.
-    This is intended — the rule is not widened; the dev proxy stops rewriting."""
+def test_other_origin_is_rejected(monkeypatch, tmp_path, cors, host, origin):
     monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.delenv("OPENKB_ALLOWED_HOSTS", raising=False)
-    monkeypatch.delenv("OPENKB_CORS_ORIGINS", raising=False)
+    _set_guards(monkeypatch, allowed_hosts=f"localhost,127.0.0.1,{PUBLIC}", cors=cors)
     client = _client(monkeypatch)
 
-    response = _query_as(client, host="127.0.0.1:7566", origin=origin)
+    response = _query_as(client, host=host, origin=origin)
 
-    if expected_reached:
-        assert _reached_handler(response), (response.status_code, response.text)
-    else:
-        assert response.status_code == 403
-
-
-def test_reverse_proxy_forwarding_host_is_same_origin(monkeypatch, tmp_path):
-    """nginx ``proxy_set_header Host $host;`` + the public host allow-listed."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.delenv("OPENKB_CORS_ORIGINS", raising=False)
-    monkeypatch.setenv("OPENKB_ALLOWED_HOSTS", "kb.noname099.xyz")
-    client = _client(monkeypatch)
-
-    response = _query_as(client, host="kb.noname099.xyz", origin="https://kb.noname099.xyz")
-
-    assert _reached_handler(response), (response.status_code, response.text)
+    assert response.status_code == 403
 
 
 def test_reverse_proxy_not_forwarding_host_needs_the_origin_listed(monkeypatch, tmp_path):
@@ -322,64 +265,7 @@ def test_reverse_proxy_not_forwarding_host_needs_the_origin_listed(monkeypatch, 
     assert _reached_handler(listed), (listed.status_code, listed.text)
 
 
-def test_setting_cors_origins_replaces_the_default_dev_origins(monkeypatch, tmp_path):
-    """Documented sharp edge: OPENKB_CORS_ORIGINS replaces the built-in dev
-    origins, it does not extend them."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.delenv("OPENKB_ALLOWED_HOSTS", raising=False)
-    monkeypatch.setenv("OPENKB_CORS_ORIGINS", CONFIGURED_ORIGIN)
-    client = _client(monkeypatch)
-
-    response = _query_as(client, host="127.0.0.1:7566", origin="http://localhost:5173")
-
-    assert response.status_code == 403
-
-
 # --- Origin normalisation (#389) --------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("host", "origin"),
-    [
-        ("kb.noname099.xyz:443", "https://kb.noname099.xyz"),
-        ("kb.noname099.xyz", "https://kb.noname099.xyz:443"),
-        ("kb.noname099.xyz:80", "http://kb.noname099.xyz"),
-    ],
-)
-def test_explicit_default_port_is_still_same_origin(monkeypatch, tmp_path, host, origin):
-    """A proxy that forwards ``Host: kb.noname099.xyz:443`` names the same
-    origin as the browser's ``https://kb.noname099.xyz``: the default port of
-    the Origin's scheme is implied on either side."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.delenv("OPENKB_CORS_ORIGINS", raising=False)
-    monkeypatch.setenv("OPENKB_ALLOWED_HOSTS", "kb.noname099.xyz")
-    client = _client(monkeypatch)
-
-    response = _query_as(client, host=host, origin=origin)
-
-    assert _reached_handler(response), (response.status_code, response.text)
-
-
-@pytest.mark.parametrize(
-    ("host", "origin"),
-    [
-        ("kb.noname099.xyz:80", "https://kb.noname099.xyz"),  # 80 is not the https default
-        ("kb.noname099.xyz:443", "http://kb.noname099.xyz"),
-        ("kb.noname099.xyz:8443", "https://kb.noname099.xyz"),
-        ("kb.noname099.xyz", "https://kb.noname099.xyz:8443"),
-        ("kb.noname099.xyz", "https://kb.noname099.xyz@denegv2030.net"),  # userinfo trick
-        ("kb.noname099.xyz", "https://kb.noname099.xyz/path"),  # not a serialized origin
-    ],
-)
-def test_port_normalisation_does_not_trust_a_different_origin(monkeypatch, tmp_path, host, origin):
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.delenv("OPENKB_CORS_ORIGINS", raising=False)
-    monkeypatch.setenv("OPENKB_ALLOWED_HOSTS", "kb.noname099.xyz")
-    client = _client(monkeypatch)
-
-    response = _query_as(client, host=host, origin=origin)
-
-    assert response.status_code == 403
 
 
 @pytest.mark.parametrize(
@@ -410,19 +296,6 @@ def test_configured_origin_matches_after_normalisation(monkeypatch, tmp_path, co
     assert response.headers.get("access-control-allow-origin") == CONFIGURED_ORIGIN
     assert preflight.status_code == 200
     assert preflight.headers.get("access-control-allow-origin") == CONFIGURED_ORIGIN
-
-
-def test_configured_origin_with_a_path_is_not_normalised_into_trust(monkeypatch, tmp_path):
-    """Only the bare trailing slash is forgiven; a URL with a path is not an
-    origin and keeps matching nothing."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.delenv("OPENKB_ALLOWED_HOSTS", raising=False)
-    monkeypatch.setenv("OPENKB_CORS_ORIGINS", "https://denegv2030.net/app")
-    client = _client(monkeypatch)
-
-    response = _query_as(client, host="localhost", origin=CONFIGURED_ORIGIN)
-
-    assert response.status_code == 403
 
 
 # --- CORS headers on the guards' own rejections (#389) ----------------------
@@ -474,19 +347,6 @@ def test_upload_413_has_no_cors_headers_without_or_for_an_unlisted_origin(monkey
     assert foreign.status_code == 403
     assert "access-control-allow-origin" not in foreign.headers
     assert "access-control-allow-credentials" not in foreign.headers
-
-
-def test_foreign_origin_403_never_echoes_the_origin(monkeypatch, tmp_path):
-    """The 403 for a foreign origin must not grant that origin anything."""
-    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path))
-    monkeypatch.setenv("OPENKB_CORS_ORIGINS", CONFIGURED_ORIGIN)
-    client = _client(monkeypatch)
-
-    response = _query_as(client, host="localhost", origin=FOREIGN_ORIGIN)
-
-    assert response.status_code == 403
-    assert "access-control-allow-origin" not in response.headers
-    assert "access-control-allow-credentials" not in response.headers
 
 
 def test_wildcard_cors_makes_the_403_readable_without_credentials(monkeypatch, tmp_path):
