@@ -104,6 +104,8 @@ from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind, unread_token_hint
 from openkb.api_stream import event_stream
+from openkb.api_telemetry import telemetry_config
+from openkb.api_unwritable import EXCEPTION_HANDLERS
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -168,7 +170,12 @@ def create_app() -> FastAPI:
         finally:
             registry.stop_all()
 
-    app = FastAPI(title="OpenKB API", lifespan=lifespan)
+    app = FastAPI(
+        title="OpenKB API",
+        lifespan=lifespan,
+        telemetry=telemetry_config(),
+        exception_handlers=EXCEPTION_HANDLERS,
+    )
 
     _configure_http(app)
     add_request_guards(app, max_upload_bytes=MAX_UPLOAD_REQUEST_BYTES)
