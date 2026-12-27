@@ -20,23 +20,23 @@ from pathlib import Path
 from agents import Agent, Runner, ToolOutputImage, ToolOutputText, function_tool
 from agents.model_settings import ModelSettings
 
+from openkb.agent.tools import (
+    get_wiki_page_content as _get_page_content_impl,
+)
+from openkb.agent.tools import (
+    list_wiki_files as _list_wiki_dir_impl,
+)
+from openkb.agent.tools import (
+    read_wiki_file as _read_wiki_file_impl,
+)
+from openkb.agent.tools import (
+    read_wiki_image as _read_image_impl,
+)
 from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.context_length import context_guard
 from openkb.prompts import load_prompt
 from openkb.schema import get_agents_md
 from openkb.skill import skill_dir
-from openkb.skill.tools import (
-    get_skill_page_content as _get_page_content_impl,
-)
-from openkb.skill.tools import (
-    list_wiki_dir as _list_wiki_dir_impl,
-)
-from openkb.skill.tools import (
-    read_skill_image as _read_image_impl,
-)
-from openkb.skill.tools import (
-    read_wiki_file_for_skill as _read_wiki_file_impl,
-)
 from openkb.skill.tools import (
     write_skill_file as _write_skill_file_impl,
 )
