@@ -1735,29 +1735,52 @@ def test_meta_endpoint_returns_real_version(monkeypatch):
     assert isinstance(body["version"], str) and body["version"]
 
 
+_MEET_SECONDS = 20  # only a real block takes this long
+
+
+class _SecondRequest:
+    """Tells a running request that the second one waits for the lock, or came past it."""
+
+    def __init__(self, monkeypatch) -> None:
+        self._here = here = threading.Event()
+        self._running = 0
+        self.max_running = 0
+        self.came: list[bool] = []
+
+        class Lock(asyncio.Lock):
+            async def acquire(self) -> bool:
+                if self.locked():
+                    here.set()
+                return await super().acquire()
+
+        monkeypatch.setattr("openkb.api.asyncio.Lock", Lock)
+
+    async def wait(self) -> None:
+        """Work until the second request is here."""
+        self._running += 1
+        self.max_running = max(self.max_running, self._running)
+        if self._running == 2:
+            self._here.set()
+        self.came.append(await asyncio.to_thread(self._here.wait, _MEET_SECONDS))
+        self._running -= 1
+
+
 def test_concurrent_same_kb_lint_serialized(monkeypatch, kb_dir):
     """Two concurrent lint requests to the same KB must not overlap.
 
     Drives the real _kb_mutation_lock closure inside create_app() via two
-    concurrent ASGI requests. Without per-KB serialization, both would run
-    simultaneously and max_seen would be 2.
+    concurrent ASGI requests. The first one works until the second one waits for
+    the lock. Without per-KB serialization, the second one would run instead.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
     _use_named_kb(monkeypatch, kb_dir)
 
-    active = 0
-    max_seen = 0
+    second = _SecondRequest(monkeypatch)
 
     async def slow_lint(kb_dir_arg, *, fix, **kwargs):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+        await second.wait()
         return {"skipped": False, "message": "ok"}
 
     monkeypatch.setattr("openkb.api.run_lint_report", slow_lint)
@@ -1776,10 +1799,8 @@ def test_concurrent_same_kb_lint_serialized(monkeypatch, kb_dir):
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 1, f"expected max 1 concurrent lint, got {max_seen} (lock not serializing)"
-
-
-_MEET_SECONDS = 20  # only a real block takes this long
+    assert second.max_running == 1, "two lints of one KB ran at the same time (not serialized)"
+    assert second.came == [True, True], "the second lint did not come to the lock"
 
 
 async def _meet(both: threading.Barrier) -> bool:
@@ -1914,26 +1935,19 @@ def test_concurrent_same_kb_recompile_serialized(monkeypatch, kb_dir):
 
     Mirrors test_concurrent_same_kb_lint_serialized but for the recompile path,
     which also relies on the per-KB asyncio.Lock. Without serialization both
-    async generators would be iterated concurrently and max_seen would be 2.
+    async generators would be iterated concurrently.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
     _use_named_kb(monkeypatch, kb_dir)
 
-    active = 0
-    max_seen = 0
+    second = _SecondRequest(monkeypatch)
 
     async def slow_iter_recompile(
         kb_dir_arg, doc_name, *, all_docs, dry_run, refresh_schema, **kwargs
     ):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+        await second.wait()
         yield {"event": "final", "recompiled": 0, "skipped": 0}
 
     monkeypatch.setattr("openkb.api.iter_recompile", slow_iter_recompile)
@@ -1956,9 +1970,8 @@ def test_concurrent_same_kb_recompile_serialized(monkeypatch, kb_dir):
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 1, (
-        f"expected max 1 concurrent recompile, got {max_seen} (lock not serializing)"
-    )
+    assert second.max_running == 1, "two recompiles of one KB ran at the same time (not serialized)"
+    assert second.came == [True, True], "the second recompile did not come to the lock"
 
 
 def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_factory):

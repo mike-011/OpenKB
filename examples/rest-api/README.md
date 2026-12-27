@@ -24,7 +24,7 @@ Optional environment variables:
 - `OPENKB_KB_ROOT` — where REST-created knowledge bases are stored (default `~/.config/openkb/kbs`).
 - `OPENKB_API_TOKEN` — set it to require bearer auth (see [Authentication](#authentication-and-common-behavior)); leave unset for open local use.
 - `OPENKB_ALLOWED_HOSTS` — comma-separated Host-header allow-list (default `localhost,127.0.0.1,::1`; `*` disables the check); see [Host-header validation](#host-header-validation).
-- `OPENKB_API_TELEMETRY` — set it to `1` to let the server report its requests over OpenTelemetry to an address you choose. Off by default, whatever other libraries do; see [Telemetry in `fastapi`](../../docs/dependency-pins.md#telemetry-in-fastapi).
+- `OPENKB_API_TELEMETRY` — set it to `1` to let the server report its requests over OpenTelemetry to an address you choose. Off by default, whatever other libraries do; see [Telemetry in `fastapi`](../../docs/dependency-pins.md#telemetry-in-fastapi). A server started inside a folder reads the `.env` there: in the folder of someone else's knowledge base, that file could turn this on and name the address (reports also need the OpenTelemetry exporter, which OpenKB CE does not install).
 
 > **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 
@@ -395,6 +395,7 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
 `document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial` or
 `internal`. The texts are fixed: they
@@ -408,6 +409,10 @@ has `reason_details` with three numbers of tokens: `size` (what the document nee
 one request), `limit` (what fits) and `context_length`. It is not a failure. Without a
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
+
+A file that was added can have a `warning_code`, with the text in `message`:
+`xls_other_reader` means that the usual reader for `.xls` files could not be used and
+another one read the file, so the result should be checked.
 
 A file of a type that cannot be added is `skipped` with the reason `unsupported`;
 the other files of the request are added. A request with only such files answers

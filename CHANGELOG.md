@@ -31,13 +31,18 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- The REST API refuses a key, a model address, a folder or a name that it cannot store,
+  with a 4xx and the reason. Most of them ended in a 500, and a model name with half of a
+  character made the settings unreadable. A key with `${...}` is refused at init too: it was
+  stored and read back as something else (#958).
 - Long PDFs added to two knowledge bases at the same time could end the server with a
   segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
   the model still run in parallel (#911).
 - `openkb watch` looks through `raw/` again when the system dropped file events, so a document
   is no longer left out in silence (#947).
-- A warning names an `.xls` file that its reader could not read and that MarkItDown reads
-  instead (#947).
+- A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
+  read instead (#947). The Workbench shows it with the result of the upload, and a file that
+  nothing could read gets the advice to save it as `.xlsx` (#958).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
@@ -63,6 +68,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
   `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
   (#749).
+- With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
+  cloud; one request for all pages was refused. When the cloud has no text for some pages, an
+  add and an import go on to the last page, and a warning names the missing ones (#958).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
