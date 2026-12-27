@@ -19,6 +19,8 @@ production code uses.
 | `tests/contract/test_pdfium_lock_contract.py` | `pageindex`, `litellm` — PageIndex reads the whole PDF with PDFium before its first request, and LiteLLM calls `logger_fn` before that request (#911) |
 | `tests/contract/test_litellm_stream_contract.py` | `litellm` stream chunks — real `ModelResponseStream`/`StreamingChoices` through `openkb.agent.compiler._merge_stream_chunks` |
 | `tests/contract/test_connector_sdk_contract.py` | connector SDKs — `boto3` (`S3Backend._s3`), `googleapiclient` (`_GoogleClient` + real request build), `msal` (`_GraphClient` / `_load_msal`) |
+| `tests/contract/test_llm_gateway.py` | LLM gateway — the real `litellm` and Agents SDK against an HTTP stub of one OpenAI-compatible gateway: where each request goes and which model id it carries |
+| `tests/contract/test_llm_gateway_hosts.py` | the same for the command line as a process of its own, with a second stub for a provider: every command and every provider prefix asks the gateway and no other host |
 | `tests/contract/test_server_credentials.py` | `litellm`, the Agents SDK and `pageindex` in one API server with three knowledge bases — every REST action that asks a model sends the request to the address, with the key and the headers, of its own knowledge base and changes no setting of the process (#909) |
 | `tests/contract/server_of_many.py` | the server process of that test, with a stub for every address |
 | `tests/contract/contract_utils.py` | reusable helpers: the call-site kwarg audit and `require_sdk` |

@@ -371,6 +371,8 @@ class LlmCredentialBundle:
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit: bool = False
     context_length: int | None = None
+    # ``base_url`` is the gateway in front of every model of this KB (#423).
+    gateway: bool = False
 
 
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
@@ -391,7 +393,11 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
-    from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
+    from openkb.llm_endpoint import (
+        configured_gateway_api_base,
+        resolve_env_value,
+        resolve_llm_endpoint,
+    )
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
@@ -420,6 +426,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         parallel_tool_calls=parallel_tool_calls,
         parallel_tool_calls_explicit=parallel_tool_calls_explicit,
         context_length=context_length,
+        gateway=configured_gateway_api_base(kb_dir) is not None,
     )
 
 
@@ -464,19 +471,23 @@ GLOBAL_SCALAR_KEYS: tuple[str, ...] = (
 )
 
 
-_warned_generation: set[Path] = set()
+# Keys that a KB's config.yaml may still hold and that do nothing.
+_IGNORED_KEYS = {
+    "generation": "'generation' was removed and is ignored: nothing under it is sent to the "
+    "model. Set such values on the model server and delete the key from %s.",
+    "api_base": "'api_base' at the top level is not a setting and is ignored: no model request "
+    "goes there because of it. For one gateway in front of every model, name the key "
+    "'gateway_api_base' in %s.",
+}
+_warned_keys: set[tuple[Path, str]] = set()
 
 
-def _warn_removed_generation(config_path: Path) -> None:
-    """Say once per process that a KB still sets the removed ``generation:``."""
-    if config_path not in _warned_generation:
-        _warned_generation.add(config_path)
-        logger.warning(
-            "config: 'generation' was removed and is ignored: nothing under it is sent "
-            "to the model. Set such values on the model server and delete the key "
-            "from %s.",
-            config_path,
-        )
+def _warn_ignored_keys(config_path: Path, kb_config: dict[str, Any]) -> None:
+    """Say once per process and key that a KB sets a key of :data:`_IGNORED_KEYS`."""
+    for key, message in _IGNORED_KEYS.items():
+        if key in kb_config and (config_path, key) not in _warned_keys:
+            _warned_keys.add((config_path, key))
+            logger.warning("config: " + message, config_path)
 
 
 def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
@@ -517,8 +528,7 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
-        if "generation" in kb_config:
-            _warn_removed_generation(kb_path)
+        _warn_ignored_keys(kb_path, kb_config)
         for key, value in kb_config.items():
             if key == "pageindex_threshold":
                 value = _as_threshold(value)
