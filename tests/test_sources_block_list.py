@@ -20,11 +20,29 @@ INLINE = (
 BLANK_LINE = BLOCK.replace("doc1.md\n", "doc1.md\n\n")
 COMMENT_LINE = BLOCK.replace("doc1.md\n", "doc1.md\n# added by hand\n")
 COMMENTS_AROUND = BLOCK.replace("sources:\n", "sources:  # documents\n\n  # first\n")
+QUOTED_KEY = BLOCK.replace("sources:", '"sources":')
+QUOTED_KEY_ONE_LINE = INLINE.replace("sources:", "'sources' :")
 
 
 @pytest.fixture(
-    params=[BLOCK, INLINE, BLANK_LINE, COMMENT_LINE, COMMENTS_AROUND],
-    ids=["several-lines", "one-line", "blank-line", "comment-line", "comments-around"],
+    params=[
+        BLOCK,
+        INLINE,
+        BLANK_LINE,
+        COMMENT_LINE,
+        COMMENTS_AROUND,
+        QUOTED_KEY,
+        QUOTED_KEY_ONE_LINE,
+    ],
+    ids=[
+        "several-lines",
+        "one-line",
+        "blank-line",
+        "comment-line",
+        "comments-around",
+        "quoted-key",
+        "quoted-key-one-line",
+    ],
 )
 def page(request, tmp_path):
     path = tmp_path / "wiki" / "concepts" / "x.md"
@@ -43,6 +61,7 @@ def test_update_adds_the_new_document_to_the_sources(page):
     assert _sources(page) == ["summaries/doc2.md", "summaries/doc1.md", "summaries/doc0.md"]
     text = page.read_text(encoding="utf-8")
     assert "New body" in text
+    assert text.count("sources") == 1  # no second list (#848)
     assert 'description: "d"' in text or "description: d" in text
     assert "  - " not in text  # written back on one line
 
@@ -74,12 +93,45 @@ def test_related_link_adds_the_source(page):
     assert _sources(page)[0] == "summaries/doc2.md"
 
 
+@pytest.mark.parametrize("page_dir", ["concepts", "entities"])
+def test_update_of_a_page_with_no_closing_line_keeps_its_sources(tmp_path, page_dir):
+    """The page is written anew, with every document of the old list (#848)."""
+    path = tmp_path / "wiki" / page_dir / "x.md"
+    path.parent.mkdir(parents=True)
+    head = "---\nsources:\n  - summaries/звіт.md\n  - summaries/doc0.md\n"
+    path.write_text(f"{head}\n# Заголовок\n\n- пункт\n", encoding="utf-8")
+    write = compiler._write_concept if page_dir == "concepts" else compiler._write_entity
+
+    write(tmp_path / "wiki", "x", "Новий текст", "summaries/doc2.md", True)
+
+    assert _sources(path) == ["summaries/doc2.md", "summaries/звіт.md", "summaries/doc0.md"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("---\nsources:\n- a\n- b\ntype: x\n\nBody", ["a", "b"]),
+        ('---\n"sources": ["a", "b"]\n\nBody', ["a", "b"]),
+        ("---\ntype: x\n\nsources:\n\n  # first\n  - a\n\n\n  - b\n\nBody", ["a", "b"]),
+        # The body begins where the list ends, also with a bullet or a heading.
+        ("---\nsources:\n- a\n\n- bullet", ["a"]),
+        ("---\nsources:\n- a\n\n# Title\n- bullet", ["a"]),
+        ("---\nsources:\n- a\nBody", ["a"]),
+        ("---\nsources:\n- >-\n  a\n\nBody", []),  # not understood
+        ("---\ntype: x\n\nBody", []),
+    ],
+)
+def test_recover_list(text, expected):
+    assert frontmatter.recover_list(text, "sources") == expected
+
+
 @pytest.mark.parametrize(
     ("lines", "expected"),
     [
         (["---", "sources:", "  - a", '  - "b: c"', "type: x"], (1, 4, ["a", "b: c"])),
         (["---", 'sources: ["a"]'], (1, 2, ["a"])),
         (["---", "sources: []"], (1, 2, [])),
+        (["---", "sources:", "- 2026-02-30"], (1, 3, ["2026-02-30"])),  # no such date: text
         (["---", "sources:", "type: x"], None),  # empty value, no list
         (["---", "sources: text"], None),
         (["---", "type: x"], None),
@@ -123,8 +175,7 @@ NOT_READ = {
     "wrapped one-line list": 'sources: ["summaries/doc1.md",\n  "summaries/doc0.md"]',
     "folded item": "sources:\n- >-\n  summaries/doc1.md\n- summaries/doc0.md",
     "anchor": "sources: &s\n- summaries/doc1.md\n- summaries/doc0.md",
-    "quoted key": '"sources":\n- summaries/doc1.md\n- summaries/doc0.md',
-    "escaped name": '"sources": ["summaries/\\u0064oc1.md", "summaries/doc0.md"]',
+    "escaped name": 'sources: ["summaries/\\u0064oc1.md",\n  "summaries/doc0.md"]',
 }
 
 
