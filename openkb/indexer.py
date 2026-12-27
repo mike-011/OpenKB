@@ -23,7 +23,7 @@ from pageindex.utils import fallback_summary
 from openkb import library_lock
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
-from openkb.llm_endpoint import PROCESS_FIRST, resolve_env_value, sent_model
+from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
@@ -202,7 +202,7 @@ def _index_backend(bundle) -> dict[str, Any] | None:
         }.items()
         if value or (key == "timeout" and value is not None)
     }
-    return backend or None
+    return backend | pinned_args(bundle) or None
 
 
 def _local_client(
