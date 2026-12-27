@@ -748,6 +748,47 @@ def test_delete_kb_physical_removal_and_unregister(_isolated_global, tmp_path):
     assert all(n != "doomed" for n, _ in registered_kbs())  # unregistered
 
 
+def test_delete_kb_keeps_files_that_are_not_from_openkb(_isolated_global, tmp_path):
+    """(#576) A KB made inside the user's own folder must not take it along."""
+    from openkb.config import register_kb_alias, registered_kbs
+    from openkb.kb_admin import delete_kb
+
+    kb = _make_kb_dir(tmp_path / "thesis")
+    own = ["thesis.docx", ".env", "photos/a.jpg", "output/plot.png", ".claude-plugin/plugin.json"]
+    made = [
+        "raw/a.md",
+        "output/skills/s/SKILL.md",
+        "output/decks/d/index.html",
+        "output/visualize/graph.html",
+        ".claude-plugin/marketplace.json",
+    ]
+    for name in own + made:
+        (kb / name).parent.mkdir(parents=True, exist_ok=True)
+        (kb / name).write_text("x", encoding="utf-8")
+    register_kb_alias("thesis", kb)
+
+    left = delete_kb(kb)
+
+    assert left == [".claude-plugin", ".env", "output", "photos", "thesis.docx"]
+    assert sorted(p.relative_to(kb).as_posix() for p in kb.rglob("*") if p.is_file()) == sorted(own)
+    assert not (kb / "wiki").exists()
+    assert not (kb / ".openkb").exists()
+    assert all(n != "thesis" for n, _ in registered_kbs())
+
+
+def test_delete_kb_removes_the_folder_when_only_openkb_files_are_left(_isolated_global, tmp_path):
+    from openkb.kb_admin import delete_kb
+
+    kb = _make_kb_dir(tmp_path / "plain")
+    (kb / "raw").mkdir()
+    (kb / "output" / "skills").mkdir(parents=True)
+    (kb / ".env").write_text("LLM_API_KEY=x", encoding="utf-8")
+    (kb / ".gitignore").write_text(".env\n", encoding="utf-8")
+
+    assert delete_kb(kb) == []
+    assert not kb.exists()
+
+
 def test_delete_kb_refuses_non_kb_directory(_isolated_global, tmp_path):
     from openkb.kb_admin import delete_kb
 
