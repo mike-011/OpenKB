@@ -96,7 +96,7 @@ def test_a_test_that_hides_the_refusal_fails(tmp_path):
     inner = tmp_path / "test_inner.py"
     inner.write_text(_INNER, encoding="utf-8")
     env = {**os.environ, "OPENAI_API_KEY": "sk-fake", "PYTHONPATH": str(TESTS)}
-    command = [sys.executable, "-m", "pytest", "-p", "conftest", "-rf", "-p", "no:cacheprovider"]
+    command = [sys.executable, "-m", "pytest", "-p", "conftest", "-rN", "-p", "no:cacheprovider"]
 
     result = subprocess.run(
         [*command, str(inner)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300
