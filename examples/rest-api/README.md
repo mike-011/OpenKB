@@ -157,7 +157,11 @@ Common status codes across all endpoints:
   for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
   run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
   current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
-  A run that fails changes nothing.
+  A run that fails changes nothing. The `error` event of these two has a `reason_code`
+  when the text is one for the user: `exists`, `in_use` (another run is writing the name),
+  `link` (the folder is a link or leads out of the knowledge base; nothing is written)
+  or `check_failed` (`500`: the new deck did not pass the check; the text has the reasons
+  and the folder of the deck).
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
@@ -637,8 +641,10 @@ files copied while watching was off. A file whose content was already added is
 left alone, also under another name. A changed file updates its document.
 `my paper.md` and its renamed copy `my-paper.md` are one document: a change of
 either updates it, and a removal deletes both and lists them. If `my-paper.md` is
-another file, it stays as it is: the copy gets a longer name, and the message of
-the add names both. A removal also deletes other files in `raw/` with the same
+another file, also one that appears during the add, it stays as it is: the copy
+gets a longer name, and the message of the add names both. If an add fails, a
+file that you put in place of the copy meanwhile stays, and the message names it.
+A removal also deletes other files in `raw/` with the same
 content and lists them. Of a link in `raw/` it deletes the link, never the file
 the link points to. A file
 kept with `remove --keep-raw` is no longer in the list of documents, so the next
@@ -679,5 +685,12 @@ the same name is created, call `watch/start` again.
 `max_events` (int, `>=1`, stop after N events), `timeout_seconds` (float, `>=0`,
 stop after this many seconds). Stream events: `start`, the watcher's own events
 (e.g. `added`, `updated`, `failed`, `final`), `error`, `done`.
+
+While watching runs, a file that is renamed inside `raw/` is added under its new
+name, so a tool that writes a temporary name first works. The files of a folder
+that is moved into `raw/` or renamed there are added too. A move out of `raw/`
+adds nothing and removes nothing from the wiki. Hidden files and files in hidden
+folders are skipped, at the start and while watching; they are added once they
+get a visible name or place.
 
 The full OpenAPI schema is at [`/openapi.json`](http://127.0.0.1:7566/openapi.json) — importable into Postman or any OpenAPI-compatible client.
