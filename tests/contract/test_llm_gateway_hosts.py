@@ -86,13 +86,17 @@ def _reply(body: dict) -> tuple[bytes, str]:
 
 @pytest.fixture
 def servers():
-    """Two stubs: ``{name: (address, [(path, model, headers), ...])}``."""
+    """Three stubs: ``{name: (address, [(path, model, headers), ...])}``.
+
+    They do not have the model ``missing``.
+    """
     running, result = [], {}
-    for name in ("gateway", "provider"):
+    for name in ("gateway", "provider", "proxy"):
         seen: list[tuple[str, str, dict]] = []
 
         class Handler(BaseHTTPRequestHandler):
             requests = seen
+            timeout = 30  # a client that sends no request does not hold the test
 
             def log_message(self, *args):
                 pass
@@ -102,7 +106,7 @@ def servers():
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 self.requests.append((self.path, body.get("model"), headers))
                 payload, kind = _reply(body)
-                self.send_response(200)
+                self.send_response(404 if body.get("model") == "missing" else 200)
                 self.send_header("Content-Type", kind)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
@@ -155,7 +159,7 @@ def _openkb(tmp_path, kb, provider: str, *commands: list[str], stdin: str = ""):
 
 def _assert_only_the_gateway(servers, others: list[str], name: str) -> None:
     assert others == []
-    assert servers["provider"][1] == []
+    assert servers["provider"][1] == servers["proxy"][1] == []
     seen = servers["gateway"][1]
     assert seen, "nothing reached the gateway"
     assert {(path, model) for path, model, _ in seen} == {("/v1/chat/completions", name)}

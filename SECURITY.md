@@ -12,19 +12,30 @@ We will answer in a reasonable time, but remember the project rule: there are no
 
 On secrets specifically. The repository is public and GitHub blocks pushes containing known tokens. But if you spot a key left behind in the code or in the history, report it the same private way. Do not open a ticket with the value inside — tickets are public.
 
+A password inside a proxy or model address (`http://user:password@host`) is cut out of the errors, the log and the files that OpenKB CE writes. The debug switch `litellm: {set_verbose: true}` is the exception: with it LiteLLM prints its raw data, the password and the documents included. Read such an output before you share it.
+
 ## A knowledge base decides where your data goes
 
 **Open only knowledge bases you trust.** A knowledge base folder has its own settings, and they decide which host gets the documents, the questions and the key of the model provider. The key may be yours: it can come from your shell or from `~/.config/openkb/.env`. These settings can name the host:
 
-- `gateway_api_base` in `.openkb/config.yaml`;
+- `gateway_api_base` in `.openkb/config.yaml`; it wins over all the others, also over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), so with a gateway set no model request goes to another host;
 - an address in the `litellm:` block of the same file, for example `api_base` (command line only, the API server does not use it);
 - an address in the `.env` of the knowledge base, for example `OPENAI_API_BASE` or `OLLAMA_API_BASE`.
 
 This is by design and not a vulnerability. A gateway such as LiteLLM or OmniRoute is a proxy for model requests, and like every proxy it is a host that the user chose to trust.
 
-OpenKB CE informs and never blocks. When the requests go to a host that the knowledge base itself names, one warning per run and knowledge base says which host and which setting, on the command line and in the log of the API server. There is no question to answer, and the request follows at once. The warning never shows a key or a login. An address from your shell, from `~/.config/openkb/.env` or from the environment of the server is your own setting and is not reported.
+On the command line, the same two files can also change the way to the host:
 
-The warning is not a complete check of a folder. Other lines of a `.env`, such as `HTTPS_PROXY`, also change the way of the requests on the command line and are not reported. If you got a knowledge base from someone else, read `.openkb/config.yaml` and `.env` before the first command.
+- **A proxy** in the `.env`: `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, in upper or lower case. The requests then go through that proxy. For an `https://` address it sees only the name of the host, as long as the certificate check is on. For an `http://` address it reads everything.
+- **The certificate check**: `SSL_VERIFY=False` in the `.env` or `litellm: {ssl_verify: false}` in `config.yaml` switches it off. `SSL_CERT_FILE`, or a file name in place of `False`, replaces the list of trusted certificates.
+
+**Both together let the proxy read every request: the documents, the questions and your key.** This is true even if the model address is the real one of your provider. These are ordinary settings with ordinary uses, for example a company proxy with its own certificate. What they are set to is the responsibility of the user, not of OpenKB CE: check them before you use a knowledge base that someone else gave you. Without a proxy, a host on the way, such as a foreign Wi-Fi router, can do the same when the check is off.
+
+OpenKB CE informs and never blocks. When the requests go to a host that the knowledge base itself names, one line per run and knowledge base says which host and which setting, on the command line and in the log of the API server. On the command line the same line names a proxy and a changed certificate check that come from the knowledge base. There is no question to answer, and the request follows at once. The line never shows a key or a login. It is a warning, or only a notice when the address is on your own computer. An address or a proxy from your shell or from `~/.config/openkb/.env` is your own setting and is not reported.
+
+**A server started inside the folder of a knowledge base** takes the `.env` of that folder as its own environment. Its addresses, its key, its proxy and its certificate settings then count for **all** knowledge bases of this server: the questions of knowledge base B can go to a host that knowledge base A names. The server cannot tell these values from your own settings, so it does not name them for B. It writes one line to its log at the start that says it was started in such a folder. Start the server in a folder of its own.
+
+The line is not a complete check of a folder. Other settings, such as the address variables of some cloud providers, are not reported. If you got a knowledge base from someone else, read `.openkb/config.yaml` and `.env` before the first command.
 
 ## What is not a vulnerability
 
