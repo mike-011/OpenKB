@@ -398,12 +398,13 @@ def find_orphans(wiki: Path) -> list[str]:
     Returns:
         List of relative page paths that are orphaned.
     """
-    # Exclude index, schema, log, and sources/ (sources are auto-generated, not expected to be linked)
+    # Exclude index, schema, log, sources/ and reports/ (generated files, not expected to be linked)
     all_mds = [
         p
         for p in wiki.rglob("*.md")
         if p.name not in {"index.md", *_EXCLUDED_FILES}
         and "sources" not in p.relative_to(wiki).parts
+        and p.relative_to(wiki).parts[0] != "reports"
     ]
     if not all_mds:
         return []
@@ -437,6 +438,18 @@ def find_orphans(wiki: Path) -> list[str]:
             orphans.append(rel)
 
     return sorted(orphans)
+
+
+# Files the operating system puts into a folder; hidden files start with a dot.
+_SYSTEM_FILES = frozenset({"thumbs.db", "desktop.ini"})
+
+
+def _is_no_document(name: str) -> bool:
+    """A file that a system or a program keeps in raw/ for itself.
+
+    ``~$report.docx`` is the lock file of an open Office document.
+    """
+    return name.startswith((".", "~$")) or name.lower() in _SYSTEM_FILES
 
 
 def find_missing_entries(
@@ -504,7 +517,7 @@ def find_missing_entries(
                     if not present:
                         missing.append(f.name)
                     continue
-            if f.stem not in known_stems:
+            if f.stem not in known_stems and not _is_no_document(f.name):
                 missing.append(f.name)
 
     return sorted(missing)
