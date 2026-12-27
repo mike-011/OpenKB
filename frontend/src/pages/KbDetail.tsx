@@ -9,6 +9,7 @@ import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPa
 import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
 import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
+import { toastCloudFailed } from '@/lib/cloudFailed'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
 import ConnectorCards from '@/components/ConnectorCards'
@@ -269,6 +270,7 @@ export default function KbDetail() {
                 prev.map((f, i) => (i === ev.index ? { ...f, status: 'processing' } : f)),
               )
             } else if (ev.type === 'file_done') {
+              toastCloudFailed(t, ev.file.cloud_failed)
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
@@ -371,6 +373,7 @@ export default function KbDetail() {
         } else {
           toast.success(t('kb:docs.delete.success', { name }))
         }
+        toastCloudFailed(t, res.cloud_failed)
         await refreshInventory()
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) {

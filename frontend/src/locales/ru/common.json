@@ -22,6 +22,14 @@
     "removeAria": "Удалить тип {{type}}",
     "always": "всегда включён"
   },
+  "cloudDelete": {
+    "failed_one": "{{count}} документ не удалён из PageIndex Cloud",
+    "failed_few": "{{count}} документа не удалены из PageIndex Cloud",
+    "failed_many": "{{count}} документов не удалены из PageIndex Cloud",
+    "failed_other": "{{count}} документа не удалено из PageIndex Cloud",
+    "byHand": "Для удаления вручную в PageIndex Cloud:",
+    "listLabel": "ID документов PageIndex Cloud"
+  },
   "errors": {
     "requestFailed": "Запрос не выполнен",
     "notApi": "Ответ пришёл не от API OpenKB CE. Проверьте подключение в настройках.",
