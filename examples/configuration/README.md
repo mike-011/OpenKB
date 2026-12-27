@@ -157,7 +157,7 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. See [`pageindex-cloud/`](../pageindex-cloud/). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |
-| `entity_types` | 7 defaults | Custom vocabulary for entity pages. `other` is always kept. |
+| `entity_types` | 7 defaults | Custom vocabulary for entity pages, in any alphabet: letters, digits, spaces, `_`, `-` and the apostrophe (`’`, `ʼ` and `` ` `` are written as `'`, also in the answer of the model). Other characters are dropped. `other` is always kept. |
 | `debug` | `false` | Enable per-file debug logging to `logs/<file>.log` (see below) without needing `-v` on every command. |
 | `litellm:` | – | A pass-through block for LiteLLM. See below. |
 | `generation` | unset | A mapping of sampling parameters sent in the request body by `openkb query`, `openkb chat` and the non-streaming REST `/query`. Compilation, lint, skills, REST `/chat` and streaming REST requests ignore it. |
@@ -379,7 +379,9 @@ LLM_API_KEY=your-key-here
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
 
 The command line reads no other `.env` file: not one of the current folder
-outside the knowledge base, and not one near the installed package.
+outside the knowledge base, and not one near the installed package. The
+libraries it uses do not read one either: OpenKB CE sets
+`PYTHON_DOTENV_DISABLED=1` for itself and for the programs it starts.
 
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
@@ -393,7 +395,9 @@ first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
 
-The server also reads the `.env` of the folder it is started in. A knowledge
+The server also reads the `.env` of the folder it is started in, and no other
+one: not a `.env` in a folder above it, and not one of a checkout when it is
+started from another folder. A knowledge
 base created in the web interface does not get a copy of that file: its own
 `.env` holds only the key and endpoint typed for it, so a key changed on the
 server reaches it. To use such a knowledge base from the command line too, put

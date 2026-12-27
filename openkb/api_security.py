@@ -33,9 +33,12 @@ import errno
 import hmac
 import logging
 import os
+import sysconfig
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from dotenv import dotenv_values
 from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -43,6 +46,7 @@ from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from openkb import config
 from openkb.config_files import ConfigError
 
 logger = logging.getLogger(__name__)
@@ -88,6 +92,37 @@ def is_loopback_bind(host: str) -> bool:
     return value in LOOPBACK_BIND_HOSTS or value.startswith("127.")
 
 
+def unread_token_files() -> list[Path]:
+    """``.env`` files with an ``OPENKB_API_TOKEN`` that the server does not read.
+
+    The server takes the token from its environment and from the ``.env`` of the folder
+    it is started in. Before #672 two libraries also loaded a ``.env`` above the installed
+    packages or above the current folder, so a token there worked.
+    """
+    here = Path.cwd()
+    folders = [*here.parents]
+    for start in (Path(__file__), Path(sysconfig.get_path("purelib"))):
+        folders += [folder for folder in start.absolute().parents if folder != here]
+    folders.append(config.GLOBAL_CONFIG_DIR)
+    found = []
+    for path in dict.fromkeys(folder / ".env" for folder in folders):
+        try:
+            if dotenv_values(path).get("OPENKB_API_TOKEN"):
+                found.append(path)
+        except (OSError, UnicodeDecodeError):
+            continue  # not a file that could have been loaded before
+    return found
+
+
+def unread_token_hint() -> str:
+    """The end of a message about a missing token: a file that looks like it sets one."""
+    return "".join(
+        f"\n  {path} has OPENKB_API_TOKEN, but this file is NOT read. "
+        f"Put the token into the environment or into {Path.cwd() / '.env'}."
+        for path in unread_token_files()
+    )
+
+
 def ensure_safe_bind(host: str) -> None:
     """Refuse a non-loopback bind when the API would be unauthenticated.
 
@@ -100,8 +135,9 @@ def ensure_safe_bind(host: str) -> None:
     logger.error(
         "Refusing to bind non-loopback host %r without OPENKB_API_TOKEN: the "
         "REST API would be unauthenticated on a reachable interface. Set "
-        "OPENKB_API_TOKEN, or bind a loopback address (e.g. 127.0.0.1).",
+        "OPENKB_API_TOKEN, or bind a loopback address (e.g. 127.0.0.1).%s",
         host,
+        unread_token_hint(),
     )
     raise SystemExit(2)
 

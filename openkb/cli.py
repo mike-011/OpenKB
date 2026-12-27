@@ -46,7 +46,6 @@ logging.getLogger("LiteLLM").addFilter(_SuppressLiteLLMPreloadWarnings())
 import litellm
 
 litellm.suppress_debug_info = True
-from dotenv import load_dotenv
 
 from openkb.add_failure import (
     failure_code,
@@ -95,6 +94,7 @@ from openkb.converter import (
     resolve_doc_name_from_key,
     source_key,
 )
+from openkb.envfile import load_env_file
 from openkb.indexer import (
     _cloud_display_stem,
     _write_long_doc_artifacts,
@@ -219,13 +219,13 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if kb_dir is not None:
         env_file = kb_dir / ".env"
         if env_file.exists():
-            load_dotenv(env_file, override=False)
+            load_env_file(env_file)
 
     from openkb.config import GLOBAL_CONFIG_DIR
 
     global_env = GLOBAL_CONFIG_DIR / ".env"
     if global_env.exists():
-        load_dotenv(global_env, override=False)
+        load_env_file(global_env)
 
     api_key = os.environ.get("LLM_API_KEY", "")
 
@@ -1901,7 +1901,7 @@ def add(ctx, path, from_pageindex_cloud):
         # Keep staged conversion enabled so converted source artifacts do not touch
         # the live KB before the mutation snapshot exists. The tri-state outcome
         # still lets us clean up the just-downloaded raw file on dedup.
-        from openkb.url_ingest import looks_like_url, fetch_url_to_raw
+        from openkb.url_ingest import looks_like_url, fetch_url_to_raw, hide_login
 
         if looks_like_url(path):
             fetched = fetch_url_to_raw(path, kb_dir)
@@ -1926,7 +1926,7 @@ def add(ctx, path, from_pageindex_cloud):
 
         target = _typed_path(path)
         if not target.exists():
-            click.echo(f"Path does not exist: {path}")
+            click.echo(f"Path does not exist: {hide_login(path)}")
             ctx.exit(1)
 
     if target.is_dir():
