@@ -18,17 +18,24 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
+# Lists and objects inside each other; deeper ones end the encoder with an error (#958).
+_MAX_DEPTH = 50
 
-def _writable(value: Any) -> Any:
+
+def _writable(value: Any, depth: int = 0) -> Any:
     """``value`` with the parts that an answer cannot hold written as plain text."""
+    if isinstance(value, bytes):  # a body that was not sent as JSON
+        value = value.decode("utf-8", "replace")
+    if isinstance(value, (dict, list, tuple)) and depth >= _MAX_DEPTH:
+        return "..."
     if isinstance(value, str):
         return value.encode("utf-8", "backslashreplace").decode("utf-8")
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, dict):
-        return {_writable(key): _writable(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_writable(item) for item in value]
+        return {_writable(key): _writable(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_writable(item, depth + 1) for item in value]
     return value
 
 
@@ -36,7 +43,9 @@ async def _invalid_request(request: Request, exc: Exception) -> JSONResponse:
     """The ``422`` of ``fastapi``. It repeats the refused value."""
     exc = _without_secrets(exc)
     assert isinstance(exc, RequestValidationError)
-    return JSONResponse({"detail": _writable(jsonable_encoder(exc.errors()))}, status_code=422)
+    # Before the encoder, which fails on deep values and on bytes, and after it.
+    detail = _writable(jsonable_encoder(_writable(exc.errors())))
+    return JSONResponse({"detail": detail}, status_code=422)
 
 
 async def _refused_request(request: Request, exc: Exception) -> Response:
