@@ -190,6 +190,7 @@ def test_skill_rollback_restores_an_iteration(tmp_path, saved, options, restored
 
     assert result.exit_code == 0, result.output
     assert skill_md.read_text() == f"---\nname: demo\ndescription: {restored}\n---\n"
+    assert f"Restored output/skills/demo/ from iteration-{restored[1:]}." in result.output
     # Marketplace manifest regenerated
     assert (kb / ".claude-plugin" / "marketplace.json").exists()
 

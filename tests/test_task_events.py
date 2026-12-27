@@ -908,16 +908,19 @@ def test_send_message_429_without_retry_after_uses_flat_backoff():
     assert waits == [te.SEND_BACKOFF_SECONDS]
 
 
-def test_send_message_retries_transient_5xx_and_network_errors():
+def test_send_message_retries_transient_5xx_and_network_errors(capsys):
     opener = _FakeOpener(
         _http_error(502, {"ok": False}),
         urllib.error.URLError("connection reset (simulated)"),
         OK_BODY,
     )
     waits: list[float] = []
-    te.send_message("fake-token", {"text": "hi"}, opener=opener, sleep=waits.append)
+    te.send_message(BOT_TOKEN, {"text": "hi"}, opener=opener, sleep=waits.append)
     assert waits == [te.SEND_BACKOFF_SECONDS, te.SEND_BACKOFF_SECONDS]
     assert len(opener.calls) == 3
+    log = capsys.readouterr().out
+    assert "HTTP 502" in log and "URLError" in log
+    assert BOT_TOKEN not in log
 
 
 def test_send_message_gives_up_after_send_attempts():
@@ -1278,6 +1281,7 @@ def test_graphql_url_error_exits_without_the_token(monkeypatch):
         raise urllib.error.URLError("name resolution failed")
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(te.time, "sleep", lambda _s: None)  # the pause between two attempts
     with pytest.raises(SystemExit) as excinfo:
         te.graphql(PAT_TOKEN, "query { viewer { login } }")
     assert "GraphQL failed: name resolution failed" in str(excinfo.value)
