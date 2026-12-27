@@ -20,9 +20,10 @@ _BASE64_RE = re.compile(r"!\[([^\]]*)\]\(data:image/([^;]+);base64,([^)]+)\)")
 
 # Matches: ![alt](path), ![alt](<path>), both with an optional title. A bare path
 # may hold spaces and one pair of nested parentheses. A run of spaces is taken
-# whole, so that a broken link cannot make the search slow.
+# whole, so that a broken link cannot make the search slow. Embedded pictures are
+# not scanned: a large one would take gigabytes of memory here.
 _RELATIVE_RE = re.compile(
-    r"!\[(?P<alt>[^\]]*)\]\(\s*"
+    r"!\[(?P<alt>[^\]]*)\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
     r"(?:[^()\s]|\((?:[^()\n]|\([^()\n]*\))*\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))+?))"
     r"""(?P<title>\s+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\)))?"""
