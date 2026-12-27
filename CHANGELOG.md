@@ -27,6 +27,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- Long PDFs added to two knowledge bases at the same time could end the server with a
+  segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
+  the model still run in parallel (#911).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
