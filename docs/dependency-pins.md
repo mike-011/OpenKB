@@ -171,3 +171,27 @@ and `workspaces` - first left at the 1.49.0 value - now equals the 1.53.1
 manifest (`docs`, `benchmarks`, `tests/types`, `tests/browser-compat`). The
 next `npm install` that re-resolves this package replaces the entry anyway;
 until then it is a hand-made record and this paragraph is its provenance.
+
+## Python: lock entries raised by hand
+
+`pyproject.toml` pins only the direct dependencies. A transitive package with an
+advisory is raised in `uv.lock` alone, with `uv lock -P <package>`.
+
+### Seven packages raised in #724
+
+| Package | From | To |
+| --- | --- | --- |
+| `cryptography` | 48.0.0 | 51.0.1 |
+| `filelock` | 3.29.0 | 4.7.0 |
+| `fsspec` | 2026.4.0 | 2026.9.0 |
+| `multidict` | 6.7.1 | 7.3.0 |
+| `pillow` | 12.2.0 | 13.0.0 |
+| `pydantic-settings` | 2.14.1 | 2.16.4 |
+| `soupsieve` | 2.8.3 | 4.1.6, and 2.10 for Python below 3.11.5 |
+
+- The lock protects `uv sync` only. A `pip install` resolves these packages
+  afresh.
+- `cryptography` 49 and later has no wheels for macOS on Intel or for 32-bit
+  Windows. `uv sync` on such a system builds it from source, which needs Rust.
+- Alerts that stay open: `pypdf2` and one `pillow` advisory have no fixed
+  version, and `soupsieve` 2.10 stays for Python below 3.11.5.
