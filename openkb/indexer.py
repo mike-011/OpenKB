@@ -507,24 +507,22 @@ def _store_index(
     return IndexResult(doc_id=doc_id, description=description, tree=tree)
 
 
-# PageIndex's get_page_content rejects a single page range covering more than
-# this many pages (``parse_pages`` raises "Page range too large (max 1000)"),
-# so cloud page fetches are windowed in chunks of this size.
-_CLOUD_PAGE_WINDOW = 1000
+# The PageIndex client refuses a request for more pages than this. Every request
+# downloads the whole document and picks the pages on this machine, so a smaller
+# window would only download it more often (#945).
+_CLOUD_PAGE_WINDOW = 10_000
 # Safety bound on the windowed fetch (in pages) in case a backend never returns
 # a short window — caps the loop at _CLOUD_PAGE_MAX / _CLOUD_PAGE_WINDOW calls.
 _CLOUD_PAGE_MAX = 1_000_000
 
 
 def _fetch_cloud_pages(col, doc_id: str) -> list[dict[str, Any]]:
-    """Fetch all OCR pages of a cloud doc, windowing around the 1000-page cap.
+    """Fetch all OCR pages of a cloud doc, in windows of ``_CLOUD_PAGE_WINDOW``.
 
-    ``get_page_content`` returns the whole document and uses its ``pages`` arg
-    only as a client-side filter that ``parse_pages`` caps at 1000 pages — so a
-    single ``"1-<N>"`` request fails for any doc over 1000 pages. Request fixed
-    ``1000``-page windows and stop as soon as a window comes back SHORT (fewer
-    than a full window): PageIndex page numbers are sequential, so a short window
-    means we've passed the last page. This is what makes the common (≤1000-page)
+    ``get_page_content`` needs a page range, and the page count is not known
+    here. Request fixed windows and stop as soon as a window comes back SHORT
+    (fewer than a full window): PageIndex page numbers are sequential, so a
+    short window means we've passed the last page. This makes almost every
     doc a single request, while still fetching every page of a larger one — and,
     unlike bounding the loop by the tree's max page index, it never truncates a
     doc whose tree under-reports its page count (a real case: a paper whose tree

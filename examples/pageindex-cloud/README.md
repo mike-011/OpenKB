@@ -30,12 +30,15 @@ on one environment variable:
 | set | PageIndex Cloud OCR (markdown + figures) |
 
 With the key set there is no switch to local indexing. If the upload or the
-indexing in the cloud fails, `openkb add` stops with the reason and deletes the
-upload from PageIndex Cloud. Only the page text has a fallback: when the cloud
+indexing in the cloud fails, `openkb add` does not add this file. It gives the
+reason, deletes the upload from PageIndex Cloud and ends with exit code 1. When
+you add a folder, only the failed file is left out: the other files are still
+added, and the exit code is 1 too. Only the page text has a fallback: when the cloud
 returns no pages, they are read from the PDF on this machine.
 
 ```bash
-# Local long-doc indexing — no key, no network
+# Local long-doc indexing — no PageIndex key; it calls the model of the knowledge
+# base, so it needs the key and the network of that model, unless the model is local
 openkb add ../docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf
 
 # Cloud OCR for the same long PDF — just set the key first
@@ -100,9 +103,9 @@ What it does **not** do:
 - `openkb remove` on an imported doc cleans only your **local** wiki artifacts;
   the document in PageIndex Cloud is left untouched.
 
-> **Page windowing:** PageIndex caps a single page-content request at 1000 pages.
-> OpenKB fetches in 1000-page windows and stops when a window comes back short, so
-> documents of any length (including 700+ page books) import completely.
+> **Long documents:** the PageIndex client refuses a request for more than 10,000
+> pages at once. OpenKB CE asks for 10,000 pages at a time and stops when fewer come
+> back, so documents of any length import completely.
 
 ### Finding a `doc_id`
 
