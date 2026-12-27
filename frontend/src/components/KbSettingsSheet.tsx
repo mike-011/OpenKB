@@ -724,7 +724,7 @@ function KbMaintenanceSection({
                 key={k}
                 className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground bg-muted border border-[hsl(var(--glass-border))] rounded-full px-2.5 py-1"
               >
-                <span className="text-muted-foreground">{k}</span>
+                <span className="text-muted-foreground">{fileStatusText(t, k)}</span>
                 <span className="font-semibold text-foreground">{v}</span>
               </span>
             ))}
@@ -735,7 +735,9 @@ function KbMaintenanceSection({
             {watch.recent_events.slice(-5).reverse().map((e, i) => (
               <div key={i} className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
                 <Clock className="w-3 h-3 shrink-0" />
-                <span className="font-mono2 text-muted-foreground">{e.event}</span>
+                <span className="shrink-0 text-muted-foreground">
+                  {t(`kbSettings:watchEvent.${e.event}`, { defaultValue: t('kbSettings:watchEvent.unknown') })}
+                </span>
                 <span className="truncate">
                   {typeof e.data?.original_name === 'string' ? e.data.original_name : ''}
                   {typeof e.data?.status === 'string' ? ` · ${fileStatusText(t, e.data.status)}` : ''}

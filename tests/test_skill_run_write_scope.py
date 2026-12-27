@@ -17,6 +17,7 @@ from prompt_toolkit.styles import Style
 from openkb.agent.chat import _handle_slash_critique
 from openkb.agent.skill_runner import run_skill
 from openkb.deck.creator import run_deck_create
+from openkb.deck.external_refs import with_network_policy
 
 DECK = "output/decks/dk/index.html"
 SLIDES = '<section class="slide" data-type="cover"></section>' * 8
@@ -155,14 +156,16 @@ async def test_chat_critique_writes_only_the_checked_file(kb: Path):
     answers: list[str] = []
     checked = "output/decks/dk2/index.html"
     others = [p for p in OUTSIDE[:5] if p != checked]
-    with _model(others, answers, final=checked):
+    draft = "output/decks/dk2-workspace/draft/index.html"
+    with _model(others, answers, final=draft):
         await _handle_slash_critique(checked, kb, Style.from_dict({}))
 
     assert len(answers) == 4
     assert not [a for a in answers if a.startswith("Written:")]
     after = _files(kb)
-    assert after.pop(checked) == SLIDES
-    before.pop(checked)
+    after = {path: text for path, text in after.items() if not path.endswith(".lock")}
+    assert after.pop(checked) == with_network_policy(SLIDES)
+    assert after.pop("output/decks/dk2-workspace/iteration-1/index.html") == before.pop(checked)
     assert after == before
 
 
