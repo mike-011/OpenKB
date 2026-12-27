@@ -171,29 +171,34 @@ def announce_process_host(kb_dir: Path, model: str, gateway: str | None = None) 
 def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Target]:
     """Where the requests of this CLI process go, as LiteLLM routes them.
 
-    More than one only with LiteLLM's switch ``USE_LITELLM_PROXY``: it sends each
-    request without an address of its own to ``LITELLM_PROXY_API_BASE``. Those are the
-    questions, the chat and the other agents. ``llm_route`` gives the compiler the
-    address of a gateway or of an Ollama server, and that one stays.
+    A gateway gets all of them. Otherwise there is more than one address only with
+    LiteLLM's switch ``USE_LITELLM_PROXY``: it sends each request without an address of
+    its own to ``LITELLM_PROXY_API_BASE``. Those are the questions, the chat and the
+    other agents. ``llm_route`` gives the compiler the address of an Ollama server, and
+    that one stays.
     """
+    if gateway:
+        return [_Target(gateway, "gateway_api_base in config.yaml")]
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
     from openkb.llm_endpoint import address_vars
 
-    given = _Target(gateway, "gateway_api_base in config.yaml") if gateway else None
     if not litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default():
-        return [given or _direct_target(kb_dir, model)]
-    if given is None and is_ollama_backend(model):
-        given = _env_target(kb_dir, address_vars(model))
-    switched = _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
-    if switched is None and gateway is None:
-        # LiteLLM goes on as for an OpenAI model.
-        switched = _block_target("api_base") or _env_target(kb_dir, _provider_vars("openai"))
-        switched = switched or _Target("")
-    if switched and given and given.source:
+        return [_direct_target(kb_dir, model)]
+    switched = (
+        _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
+        # Without it LiteLLM goes on as for an OpenAI model.
+        or _block_target("api_base")
+        or _env_target(kb_dir, _provider_vars("openai"))
+        or _Target("")
+    )
+    given = _env_target(kb_dir, address_vars(model)) if is_ollama_backend(model) else None
+    if given is None:
+        return [switched]
+    if given.source:
         given = given._replace(source=f"{given.source}, for compiling documents")
-    return [target for target in (switched, given) if target]
+    return [switched, given]
 
 
 def _env_target(kb_dir: Path, names: list[str] | tuple[str, ...]) -> _Target | None:

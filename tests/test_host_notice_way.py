@@ -206,8 +206,7 @@ FROM_B = "b.example.com (OLLAMA_API_BASE in .env)"
         (
             "model: openai/x\ngateway_api_base: http://g.example.com\n",
             [ON, A],
-            f"go to {FROM_A} and g.example.com "
-            "(gateway_api_base in config.yaml, for compiling documents).",
+            "go to g.example.com (gateway_api_base in config.yaml).",  # it wins (#944)
         ),
     ],
 )
