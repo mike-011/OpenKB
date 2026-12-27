@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, AsyncIterator, Callable
 
 from openkb.locks import flock, funlock
+from openkb.login_links import without_logins
 
 _IMAGE_HISTORY_NOTE = "Image output omitted from chat history to avoid persisting raw data URLs."
 
@@ -198,6 +199,10 @@ class ChatSession:
         new_history: list[dict[str, Any]],
         trace: list[dict[str, Any]] | None = None,
     ) -> None:
+        # A password in a link must not reach the session file or /save (#843).
+        user_message, assistant_text, new_history, trace = without_logins(
+            [user_message, assistant_text, new_history, trace]
+        )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Two tabs, or the web and the terminal, may answer in the same chat.
         with (self.path.parent / ".lock").open("a") as lock:
