@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 
+from openkb.api_values import check_text
+
 
 class QueryRequest(BaseModel):
     kb: str = Field(..., min_length=1)
@@ -478,7 +480,7 @@ class _KbConfigWritable(BaseModel):
             raise ValueError(exc.message) from exc
         if cleaned is None or cleaned.splitlines() != [cleaned]:
             raise ValueError(f"{info.field_name} must be one line of text")
-        return cleaned
+        return check_text(cleaned)
 
 
 # Single source of truth for the writable config keys (derived from the model
