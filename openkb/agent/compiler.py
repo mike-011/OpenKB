@@ -34,6 +34,13 @@ from openkb import frontmatter
 from openkb.agent import retry_policy
 from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
+from openkb.agent.page_names import (
+    MAX_NAME_BYTES,
+    fold,
+    keep_old_pages,
+    refuse_shared_files,
+    with_digest,
+)
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
     get_extra_headers,
@@ -1099,6 +1106,41 @@ def _parse_entities_plan(parsed: object, valid_types: frozenset | None = None) -
     }
 
 
+def _valid_entity_type(obj: dict | None, valid_types: frozenset) -> str | None:
+    """The ``type`` of an entity answer if it is one of ``valid_types``.
+
+    A model may send a list or a number here; those are not hashable or not
+    text and must not raise (#612).
+    """
+    value = obj.get("type") if obj else None
+    return value if isinstance(value, str) and value in valid_types else None
+
+
+def _distinct_file_names(groups: list[list[dict]]) -> None:
+    """Give plan items that would share a page file distinct names (#612).
+
+    ``A/B`` and ``A B`` both sanitize to ``A-B``; the second page would
+    overwrite the first. An item whose file name is taken gets a short digest at
+    its name (its title is kept); a plain repeat of the same name is dropped,
+    also with other spaces, hyphens or letter case. This is the last resort: the
+    usual cases (``C++``, ``C#``) get readable names in ``_sanitize_concept_name``.
+    """
+    taken: dict[str, str] = {}
+    for group in groups:
+        for item in list(group):
+            name, same = item["name"], fold(item["name"])
+            slug = _sanitize_concept_name(name)
+            if slug in taken and taken[slug] != same:
+                item.setdefault("title", name)
+                slug = item["name"] = with_digest(slug, same)
+                logger.warning("Plan name %r: its file name is taken, it becomes %s", name, slug)
+            if slug not in taken:
+                taken[slug] = same
+            elif taken[slug] == same:
+                # By identity: list.remove() would take the first equal dict.
+                group[:] = [other for other in group if other is not item]
+
+
 # ---------------------------------------------------------------------------
 # File I/O helpers
 # ---------------------------------------------------------------------------
@@ -1345,10 +1387,7 @@ def _write_summary(
     wiki_dir: Path, doc_name: str, summary: str, doc_type: str = "short", description: str = ""
 ) -> None:
     """Write summary page with frontmatter."""
-    parts = frontmatter.split(summary)
-    if parts is not None:
-        _, summary = parts
-        summary = summary.lstrip("\n")
+    summary = frontmatter.strip_generated(summary)
     summaries_dir = wiki_dir / "summaries"
     summaries_dir.mkdir(parents=True, exist_ok=True)
     ext = "md" if doc_type == "short" else "json"
@@ -1388,10 +1427,22 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
 _SAFE_NAME_RE = re.compile(r"[^\w\-]")
 
 
+# "++", "+" and "#" at the end of a word are part of the name ("C++"), between
+# two words they are not ("A+B").
+_SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)(?![\w+#])")
+_SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
+
+
 def _sanitize_concept_name(name: str) -> str:
     """Sanitize a concept name for safe use as a filename."""
     name = unicodedata.normalize("NFKC", name)
+    # Names that differ only in these signs must not share a file (#612):
+    # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
+    name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
     sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
+    if len(sanitized.encode("utf-8")) > MAX_NAME_BYTES:
+        # Two long names with the same start must not share a file (#612).
+        sanitized = with_digest(sanitized, sanitized)
     return sanitized or "unnamed-concept"
 
 
@@ -1421,8 +1472,7 @@ def _write_concept(
         if source_file not in existing:
             existing = _prepend_source_to_frontmatter(existing, source_file)
         # Strip frontmatter from LLM content to avoid duplicate blocks
-        clean_parts = frontmatter.split(content)
-        clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+        clean = frontmatter.strip_generated(content)
         # Replace body with LLM rewrite (prompt asks for full rewrite, not delta)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
@@ -1462,9 +1512,7 @@ def _write_concept(
             existing = fm_block + body
         atomic_write_text(path, existing)
     else:
-        clean_parts = frontmatter.split(content)
-        if clean_parts is not None:
-            content = clean_parts[1].lstrip("\n")
+        content = frontmatter.strip_generated(content)
         fm_lines = [
             _yaml_kv_line("type", "Concept"),
             _yaml_list_line("sources", [source_file]),
@@ -1501,8 +1549,7 @@ def _write_entity(
         return
 
     # Strip any frontmatter the LLM body may carry.
-    clean_parts = frontmatter.split(content)
-    clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+    clean = frontmatter.strip_generated(content)
 
     def _build_entity_frontmatter(sources: list[str]) -> str:
         fm_lines = [_yaml_list_line("sources", sources)]
@@ -2230,6 +2277,12 @@ async def _compile_concepts(
         }
         entities_plan = _parse_entities_plan(parsed, valid_types)
 
+    for group, folder in ((plan, "concepts"), (entities_plan, "entities")):
+        items, related = group["update"] + group["create"], group["related"]
+        keep_old_pages(wiki_dir / folder, items, related, _sanitize_concept_name)
+    _distinct_file_names([plan["update"], plan["create"]])
+    _distinct_file_names([entities_plan["update"], entities_plan["create"]])
+
     create_items = plan["create"]
     update_items = plan["update"]
     related_items = plan["related"]
@@ -2441,7 +2494,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2479,7 +2532,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2498,7 +2551,11 @@ async def _compile_concepts(
         return _gen_create(item) if kind == "create" else _gen_update(item)
 
     def _run_entity(kind: str, item: dict):
-        return _gen_entity_create(item) if kind == "create" else _gen_entity_update(item)
+        # As for concepts (#608): a "create" for a page that exists would replace
+        # the text from earlier documents.
+        path = wiki_dir / "entities" / f"{_sanitize_concept_name(item['name'])}.md"
+        is_new = kind == "create" and not path.exists()
+        return _gen_entity_create(item) if is_new else _gen_entity_update(item)
 
     tasks = [_run_concept(kind, item) for kind, item in concept_task_items]
 
@@ -2587,6 +2644,9 @@ async def _compile_concepts(
         results = [next(retry_iter) if _resample(r) else r for r in results]
         retry_entity_iter = iter(retry_entity_results)
         entity_results = [next(retry_entity_iter) if _resample(r) else r for r in entity_results]
+
+    results = refuse_shared_files(results, _sanitize_concept_name)
+    entity_results = refuse_shared_files(entity_results, _sanitize_concept_name)
 
     if tasks:
         failure_types: list[str] = []
@@ -2725,9 +2785,7 @@ async def _compile_concepts(
                 )
             candidate = rewrite_raw.strip()
             # Strip frontmatter if the model added one anyway.
-            cand_parts = frontmatter.split(candidate)
-            if cand_parts is not None:
-                candidate = cand_parts[1].lstrip("\n")
+            candidate = frontmatter.strip_generated(candidate)
             # Safety net: strip any wikilink the rewrite emitted that is
             # not in the whitelist.
             candidate, summary_ghosts = strip_ghost_wikilinks(candidate, known_targets)
