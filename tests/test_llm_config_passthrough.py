@@ -17,6 +17,7 @@ import litellm
 import pytest
 
 from openkb.cli import _KNOWN_PROVIDER_KEYS, _apply_litellm_settings, _setup_llm_key
+from openkb.config import get_extra_headers, get_parallel_tool_calls, get_timeout
 
 
 @pytest.fixture(autouse=True)
@@ -36,28 +37,25 @@ def _restore_litellm_globals():
             setattr(litellm, k, v)
 
 
-def test_apply_sets_known_global_verbatim():
-    litellm.drop_params = False
-    _apply_litellm_settings({"drop_params": True})
-    assert litellm.drop_params is True
-
-
 def test_apply_forwards_values_as_is_no_coercion():
     _apply_litellm_settings({"ssl_verify": False, "modify_params": True})
     assert litellm.ssl_verify is False
     assert litellm.modify_params is True
 
 
-def test_apply_skips_unknown_key_with_warning(caplog):
+def test_apply_skips_only_the_unknown_key_with_a_warning(caplog):
     bogus = "definitely_not_a_litellm_setting_xyz"
     assert not hasattr(litellm, bogus)
+    litellm.drop_params = False
     with caplog.at_level(logging.WARNING, logger="openkb.cli"):
-        _apply_litellm_settings({bogus: 123})
+        _apply_litellm_settings({bogus: 123, "drop_params": True})
     # Not silently created as a dead attribute…
     assert not hasattr(litellm, bogus)
-    # …and the user is told (on the logger, like the sibling resolvers).
+    # …the user is told (on the logger, like the sibling resolvers)…
     assert bogus in caplog.text
     assert "ignoring it" in caplog.text
+    # …and the known key next to it is applied.
+    assert litellm.drop_params is True
 
 
 def test_apply_refuses_to_overwrite_callable(caplog):
@@ -72,18 +70,6 @@ def test_apply_refuses_to_overwrite_callable(caplog):
     assert "function" in caplog.text
 
 
-def test_apply_applies_known_even_when_another_key_is_unknown():
-    litellm.drop_params = False
-    _apply_litellm_settings({"nope_not_real_xyz": 1, "drop_params": True})
-    assert litellm.drop_params is True
-
-
-def test_apply_empty_is_noop():
-    litellm.drop_params = False
-    _apply_litellm_settings({})
-    assert litellm.drop_params is False
-
-
 def test_apply_is_sticky_not_reset():
     """Documented contract: settings are applied, never reset. Applying {} after
     a real setting leaves the earlier value in place (it does NOT revert to the
@@ -91,33 +77,11 @@ def test_apply_is_sticky_not_reset():
     process-wide stickiness so a future 'reset on empty' change is caught.
     """
     litellm.drop_params = False
-    _apply_litellm_settings({"drop_params": True})
+    litellm.modify_params = True
+    _apply_litellm_settings({"drop_params": True, "modify_params": False})
     _apply_litellm_settings({})  # a later config without a litellm: block
     assert litellm.drop_params is True  # stays set, not reset to default
-
-
-def test_setup_llm_key_applies_litellm_block_from_config(tmp_path, monkeypatch):
-    """End-to-end: a ``litellm:`` block in config.yaml lands on the module the
-    next time any command runs _setup_llm_key.
-
-    Env is cleared so full ``_setup_llm_key`` doesn't set litellm.api_key /
-    provider env vars from a key in the dev environment — which would leak
-    process-wide state into other tests.
-    """
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
-    for key in _KNOWN_PROVIDER_KEYS:
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
-    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
-
-    openkb_dir = tmp_path / ".openkb"
-    openkb_dir.mkdir(parents=True)
-    (openkb_dir / "config.yaml").write_text(
-        "model: gpt-4o-mini\nlitellm:\n  drop_params: true\n", encoding="utf-8"
-    )
-    litellm.drop_params = False
-    _setup_llm_key(tmp_path)
-    assert litellm.drop_params is True
+    assert litellm.modify_params is False
 
 
 def _write_kb_config(tmp_path, body: str):
@@ -127,6 +91,7 @@ def _write_kb_config(tmp_path, body: str):
 
 
 def _isolate_env(monkeypatch):
+    """Without keys in the environment, ``_setup_llm_key`` sets none in this process."""
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     for key in _KNOWN_PROVIDER_KEYS:
         monkeypatch.delenv(key, raising=False)
@@ -138,8 +103,6 @@ def test_litellm_block_routes_timeout_and_extra_headers_per_call(tmp_path, monke
     """`timeout` / `extra_headers` inside the litellm: block route to the
     per-call stashes (not litellm module globals); the rest stay globals.
     """
-    from openkb.config import get_extra_headers, get_timeout
-
     _isolate_env(monkeypatch)
     _write_kb_config(
         tmp_path,
@@ -160,85 +123,42 @@ def test_litellm_block_routes_timeout_and_extra_headers_per_call(tmp_path, monke
     assert callable(litellm.timeout)
 
 
-def test_litellm_block_timeout_wins_over_legacy_toplevel(tmp_path, monkeypatch):
-    """The litellm: block value wins over the legacy top-level key."""
-    from openkb.config import get_timeout
-
+@pytest.mark.parametrize(
+    ("body", "read", "expected"),
+    [
+        pytest.param("timeout: 900\n", get_timeout, 900.0, id="top-level-timeout"),
+        pytest.param(
+            "timeout: 30\nlitellm:\n  timeout: 1200\n",
+            get_timeout,
+            1200.0,
+            id="timeout-in-the-block-wins",
+        ),
+        pytest.param(
+            "extra_headers:\n  X-Top: toplevel\n"
+            "litellm:\n  extra_headers:\n    X-Block: blockval\n",
+            get_extra_headers,
+            {"X-Block": "blockval"},
+            id="headers-in-the-block-win",
+        ),
+        pytest.param(
+            "extra_headers:\n  X-Top: toplevel\nlitellm:\n  extra_headers: {}\n",
+            get_extra_headers,
+            {},
+            id="empty-headers-in-the-block-clear-the-top-level",
+        ),
+        # (value, was it set): without the key each agent builder applies its own default.
+        pytest.param(
+            "parallel_tool_calls: true\n",
+            get_parallel_tool_calls,
+            (True, True),
+            id="parallel-tool-calls",
+        ),
+        pytest.param("", get_parallel_tool_calls, (None, False), id="no-parallel-tool-calls"),
+    ],
+)
+def test_config_value_is_used_for_every_request(tmp_path, monkeypatch, body, read, expected):
+    """The ``litellm:`` block is the current place; the top level still works."""
     _isolate_env(monkeypatch)
-    _write_kb_config(
-        tmp_path,
-        "model: gpt-4o-mini\n"
-        "timeout: 30\n"  # legacy top-level
-        "litellm:\n"
-        "  timeout: 1200\n",  # canonical — wins
-    )
+    _write_kb_config(tmp_path, "model: gpt-4o-mini\n" + body)
     _setup_llm_key(tmp_path)
-    assert get_timeout() == 1200.0
-
-
-def test_legacy_toplevel_timeout_still_works(tmp_path, monkeypatch):
-    """Back-compat: a top-level `timeout:` (no litellm: block) is still honored."""
-    from openkb.config import get_timeout
-
-    _isolate_env(monkeypatch)
-    _write_kb_config(tmp_path, "model: gpt-4o-mini\ntimeout: 900\n")
-    _setup_llm_key(tmp_path)
-    assert get_timeout() == 900.0
-
-
-def test_toplevel_parallel_tool_calls_sets_stash(tmp_path, monkeypatch):
-    """End-to-end: a top-level `parallel_tool_calls:` in config.yaml lands in the
-    process-wide stash (with the explicit flag) the next time _setup_llm_key runs.
-    """
-    from openkb.config import get_parallel_tool_calls
-
-    _isolate_env(monkeypatch)
-    _write_kb_config(tmp_path, "model: gpt-4o-mini\nparallel_tool_calls: true\n")
-    _setup_llm_key(tmp_path)
-    assert get_parallel_tool_calls() == (True, True)
-
-
-def test_toplevel_parallel_tool_calls_absent_is_unset(tmp_path, monkeypatch):
-    """No `parallel_tool_calls:` key → the stash reports "not configured"
-    ((None, False)), so each agent builder applies its own default."""
-    from openkb.config import get_parallel_tool_calls
-
-    _isolate_env(monkeypatch)
-    _write_kb_config(tmp_path, "model: gpt-4o-mini\n")
-    _setup_llm_key(tmp_path)
-    assert get_parallel_tool_calls() == (None, False)
-
-
-def test_litellm_block_extra_headers_win_over_legacy_toplevel(tmp_path, monkeypatch):
-    """Symmetric with the timeout precedence test: a litellm: block extra_headers
-    replaces the legacy top-level extra_headers.
-    """
-    from openkb.config import get_extra_headers
-
-    _isolate_env(monkeypatch)
-    _write_kb_config(
-        tmp_path,
-        "model: gpt-4o-mini\n"
-        "extra_headers:\n"
-        "  X-Top: toplevel\n"
-        "litellm:\n"
-        "  extra_headers:\n"
-        "    X-Block: blockval\n",
-    )
-    _setup_llm_key(tmp_path)
-    assert get_extra_headers() == {"X-Block": "blockval"}
-
-
-def test_litellm_block_empty_extra_headers_clears_legacy(tmp_path, monkeypatch):
-    """Regression: an explicit empty `litellm: {extra_headers: {}}` CLEARS the
-    legacy top-level headers, rather than silently reverting to them.
-    """
-    from openkb.config import get_extra_headers
-
-    _isolate_env(monkeypatch)
-    _write_kb_config(
-        tmp_path,
-        "model: gpt-4o-mini\nextra_headers:\n  X-Top: toplevel\nlitellm:\n  extra_headers: {}\n",
-    )
-    _setup_llm_key(tmp_path)
-    assert get_extra_headers() == {}
+    assert read() == expected

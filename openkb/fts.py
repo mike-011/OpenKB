@@ -401,6 +401,11 @@ def _match(con: sqlite3.Connection, expr: str, limit: int) -> list[tuple]:
     ).fetchall()
 
 
+def _count_pages(con: sqlite3.Connection, expr: str) -> int:
+    """Return the number of rows that one MATCH expression finds."""
+    return con.execute("SELECT count(*) FROM fts WHERE fts MATCH ?", (expr,)).fetchone()[0]
+
+
 def _shorten(con: sqlite3.Connection, query: str) -> tuple[str, int]:
     """Keep the rarest words of a very long query, so that its time has a limit.
 
@@ -413,9 +418,10 @@ def _shorten(con: sqlite3.Connection, query: str) -> tuple[str, int]:
     pages = {}
     for word in words[:_MAX_WORDS_LOOKED_UP]:
         expr = _fts_expr(word)[0]
-        pages[word] = con.execute("SELECT count(*) FROM fts WHERE fts MATCH ?", (expr,)).fetchone()[
-            0
-        ]
+        pages[word] = _count_pages(con, expr)
+        # On no page as written: it may still be found in another case.
+        if not pages[word] and (forms := _fts_expr(word, other_forms=True)[0]) != expr:
+            pages[word] = _count_pages(con, forms)
     # A word that is on no page cannot find one: it goes last.
     kept = sorted(pages, key=lambda word: pages[word] or float("inf"))[:_MAX_WORDS]
     return " ".join(kept), len(words) - len(kept)
@@ -434,10 +440,11 @@ def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
         and_expr, or_expr, terms = _fts_expr(query)
         if not and_expr:
             return []
-        forms_expr = _fts_expr(query, other_forms=True)[0]
+        forms_and, forms_or, _ = _fts_expr(query, other_forms=True)
         rows = _match(con, and_expr, limit)
-        # Then pages that have all the words in any form, then pages with some of them.
-        for expr in (forms_expr, or_expr):
+        # Then pages that have all the words in any form, then pages with some of them,
+        # as written first. With one word two of these are the same: run it once.
+        for expr in dict.fromkeys((forms_and, or_expr, forms_or)):
             if len(rows) < limit and expr != and_expr:
                 found = {row[0] for row in rows}
                 rows += [row for row in _match(con, expr, limit) if row[0] not in found]

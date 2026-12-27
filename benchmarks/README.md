@@ -17,7 +17,10 @@ no LLM judge (privacy by design).
    filenames with digits, multi-turn follow-up, parallel reads, and no-tool
    false-positive checks. Each tool call is graded as `structured` (real
    `tool_calls` slot), `text-json` (the known small-model failure mode:
-   tool JSON in plain content), or `none`.
+   tool JSON in plain content), or `none`. "Parallel reads" (`t10-parallel`)
+   needs a call for each of the two files in one answer. Before #774 one call to
+   any file passed, so older runs were judged by a softer rule. Arguments that
+   are not a JSON object fail the scenario.
 2. **pipeline** — the real `openkb` CLI on a fixed fixture KB (10 docs —
    incl. the 2 canary entities, 10 control facts incl. UK/PL sources):
    `init` → `add` → 26 questions (5
@@ -50,7 +53,11 @@ no LLM judge (privacy by design).
    when the answer refuses.
 3. **context-recall** — fact retention ("no information lost" in wiki
    generation): each of the 10 control facts must survive `add` and live on
-   a real wiki page (not just the index). Shares the pipeline's KB build.
+   a page that the model wrote: in `wiki/summaries/`, `wiki/concepts/` or
+   `wiki/entities/`. `wiki/sources/` (a copy of the input), `wiki/log.md`,
+   `wiki/index.md` and all other folders do not count. Runs made before #773
+   counted `sources/` and `log.md` too (see "Counting stored runs again").
+   Shares the pipeline's KB build.
 4. **canary** — hallucination canaries (#79): fictional entities from the
    approved name pools (mixed footballer / Harry-Potter names — «Serhio
    Ramosh», «Germiona Makgonagall») with control facts that CONTRADICT
@@ -113,6 +120,24 @@ python benchmarks/model_suite.py \
 - `--provider openai` → `<api-base>/v1/chat/completions` (llama.cpp llama-server,
   llama-swap facade, any OpenAI-compatible server)
 
+**Your own settings are not used and not changed** (#781). Both this suite and
+the multilingual benchmark run the `openkb` commands with an empty home folder
+of their own: no `~/.config/openkb` (global settings, saved keys, list of
+knowledge bases) and no `OPENKB_*` variables. If the model server needs a key
+for the pipeline groups, put it into the environment as `LLM_API_KEY`; a key
+saved in `~/.config/openkb/.env` is not read. If `openkb init` fails, the run
+stops with its message.
+
+**Errors are not answers** (#774). An HTTP error, a timeout, a reply without a
+message or a failed `openkb` command counts as an error of that one item: the
+item is not passed, its text is not judged, and the run goes on. Each group
+stores `errors`, and the report shows the number next to the score. A canary
+question without any answer is left out of the total of **Hallucination N/M**,
+so a server that is down gives `0/0`. For context recall, `errors` is the number
+of passes in which `openkb add` failed. The finished tools group is saved before
+the pipeline starts. If the run stops later, the report says "not complete" and
+why, and the exit code is not 0. An unknown name in `--groups` is refused.
+
 Sampling protocol (#220; scoped per group since #389): temperature 0 and a
 fixed `--seed` (default 0) are **sent** as follows, and the report prints one
 `sampling:` line per group saying so — there is no run-wide claim:
@@ -120,12 +145,14 @@ fixed `--seed` (default 0) are **sent** as follows, and the report prints one
 | Group | temperature / seed |
 |---|---|
 | tools | sent on every request (the suite builds each payload) |
-| pipeline, canary | sent on the query step only — the suite writes a `generation:` block into the fixture KB config and `openkb query` forwards it as request-body extras; not sent to `openkb add` |
-| context-recall | not applied — the group is produced entirely by `openkb add` |
+| pipeline, canary, context-recall | not applied — these groups run the `openkb` CLI, which adds no sampling parameter to a request (#668) |
 
-`openkb add` (the compiler) reads no `generation:` block, so the wiki that
-every pipeline and canary answer is drawn from is built at the provider's
-default sampling. "Sent" is what the suite controls; whether a server honours
+The wiki and the answers of these groups come from the model server's default
+sampling. To fix it for a run, set it on the model server (an Ollama Modelfile
+with `PARAMETER temperature 0`, or `llama-server --temp 0 --seed 42`). Pipeline
+and canary runs published before #668 sent temperature 0 and the seed on the
+query step; keep that in mind when you compare them with newer runs. "Sent" is
+what the suite controls; whether a server honours
 a seed is up to the provider. `--repeat` is the run-wide part: every measured
 item is scored N times (min 3 — `--repeat <3` is rejected), the report shows
 per-item `passed/runs` cells next to the stable-pass score, and that repeat —
@@ -136,8 +163,7 @@ recorded` instead of omitting the line.
 `--ctx N` is the **requested** context (directory suffix `-reqctx{N}`): it is
 applied only to the tools group's Ollama `/api/chat` calls (`options.num_ctx`).
 The pipeline group runs the real `openkb` CLI and the suite does not pass
-`--ctx` to it (the only request options it hands the CLI are the sampling
-pins above, on the query step), and OpenAI-compatible requests carry no ctx
+`--ctx` to it, and OpenAI-compatible requests carry no ctx
 knob — so every
 group the flag did not reach says **"not applied"** in the report (per-group
 `ctx:` line, and the header value is marked `(requested)`). Contexts of runs
@@ -245,6 +271,24 @@ canaries are never excused. Excused items are listed in the report and in
 
 So a before/after pair across a judge fix can be `comparable`, and a model
 that starts fabricating under an unchanged judge cannot.
+
+The tool reads the verdicts as they are stored. In a run made before #773 a
+control fact can be stored as retained only because of the copy of the input,
+so against a newer run it can show up as lost. Count the older run again (next section) before you blame the model.
+
+## Counting stored runs again
+
+```bash
+python -m benchmarks.recount docs/local-llm
+```
+
+It judges every stored run by the present rules, without a model, and prints the
+stored and the new score of tools, pipeline and context recall, with the items
+that changed. Tool calls and the pages of each fact are stored in full. Of an
+answer only the last 600 characters are stored. A question that they do not
+decide keeps its stored verdict and is counted under "Not decidable"; the
+leaderboard marks such a pipeline score with `*`. `tests/test_leaderboard.py`
+compares every score of the leaderboard with this count.
 
 Missing data is never "no change". The report has a **Coverage** section and
 `diff.json` carries `coverage`, `missing_items`, `missing_groups`, `added_items`
