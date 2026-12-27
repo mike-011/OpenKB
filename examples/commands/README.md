@@ -50,9 +50,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Files without text** are skipped, and this is not a failure: an empty file, or
   a PDF that is only pictures of pages (a scan). After a folder add, the empty
   files are listed under the summary. Run text recognition (OCR) on a scan first.
-- **A password in a link typed in `openkb chat`** is cut out before the line is
-  written to the chat history, the saved session, `/save` transcripts and
-  `wiki/log.md`.
+- **A password in a link typed in `openkb chat` or `openkb query`** is cut out
+  before the line is written to the chat history, the saved session, `/save`
+  transcripts, answers saved with `--save`, and `wiki/log.md`.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
@@ -192,7 +192,10 @@ openkb feedback "add support for EPUB" --type feature
 openkb feedback                      # interactive
 ```
 
-Opens a **prefilled** GitHub issue (title, body, non-sensitive diagnostics like
-OpenKB/Python version and platform) in your browser — you file it with your own
-account. `--type` is one of `bug`, `feature`, `question`, `other`. Safe in
+Opens a **prefilled** issue in the [OpenKB CE tracker](https://github.com/mike-011/OpenKB/issues)
+(title, body, non-sensitive diagnostics like OpenKB CE/Python version and
+platform) in your browser — you file it with your own account. OpenKB CE started
+from [VectifyAI/OpenKB](https://github.com/VectifyAI/OpenKB), with thanks to its
+authors; send reports about OpenKB CE here, not there. `--type` is one of `bug`, `feature`, `question`, `other`, and is written in front
+of the title. Safe in
 non-interactive shells (it won't hang on the type prompt).
