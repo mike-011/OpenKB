@@ -380,17 +380,42 @@ def _display_type(raw_type: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _has_kb_settings(folder: Path) -> bool:
+    """Whether ``folder`` is a knowledge base: ``.openkb`` with its settings file.
+
+    The folder name alone is not enough: ``~/.openkb/skills/`` holds the user's
+    own skills and must not turn the home folder into a knowledge base (#567).
+    """
+    return (folder / ".openkb" / "config.yaml").is_file()
+
+
+def _init_refusal(folder: Path) -> str | None:
+    """Why ``folder`` must not be initialized, or None if it may be."""
+    if _has_kb_settings(folder):
+        return "Knowledge base already initialized"
+    if not (folder / ".openkb").exists():
+        return None
+    # A knowledge base that lost its settings: init would write empty files over these.
+    for name in (".openkb/hashes.json", "wiki/index.md", "wiki/log.md", "wiki/AGENTS.md"):
+        if (folder / name).exists():
+            return (
+                f"The folder has {name}, but .openkb/config.yaml is missing; "
+                "put it back (an empty file is enough)"
+            )
+    return None
+
+
 def _find_kb_dir(override: Path | None = None) -> Path | None:
     """Find the KB root: explicit override → walk up from cwd → global default_kb."""
     # 0. Explicit override (--kb-dir or OPENKB_DIR)
     if override is not None:
-        if (override / ".openkb").is_dir():
+        if _has_kb_settings(override):
             return override
         return None
     # 1. Walk up from cwd
     current = Path.cwd().resolve()
     while True:
-        if (current / ".openkb").is_dir():
+        if _has_kb_settings(current):
             return current
         parent = current.parent
         if parent == current:
@@ -401,7 +426,7 @@ def _find_kb_dir(override: Path | None = None) -> Path | None:
     default = gc.get("default_kb")
     if default:
         p = Path(default)
-        if (p / ".openkb").is_dir():
+        if _has_kb_settings(p):
             return p
     return None
 
@@ -1654,12 +1679,13 @@ def _typed_path(raw: str) -> Path:
 
 @cli.command()
 @click.argument("path", default=".")
-def use(path):
+@click.pass_context
+def use(ctx, path):
     """Set PATH as the default knowledge base."""
     target = _typed_path(path).resolve()
-    if not (target / ".openkb").is_dir():
+    if not _has_kb_settings(target):
         click.echo(f"Not a knowledge base: {target}")
-        return
+        ctx.exit(1)
     register_kb(target)
     click.echo(f"Default KB set to: {target}")
 
@@ -1797,11 +1823,14 @@ def _create_wiki(kb_dir: Path) -> list[str]:
 @click.pass_context
 def init(ctx, model, language):
     """Initialise a new knowledge base in the current directory, or in --kb-dir."""
+    load_global_config()  # a broken global.yaml stops init before it writes anything
     root = ctx.obj.get("kb_dir_override") or Path.cwd()
     openkb_dir = root / ".openkb"
     if openkb_dir.exists():
-        click.echo("Knowledge base already initialized.")
-        return
+        refusal = _init_refusal(openkb_dir.parent)
+        if refusal:
+            click.echo(f"{refusal}.")
+            return
 
     # Offer what applies without a value of its own: the global default, else
     # the built-in one. Enter returns "", so only a real choice is stored (#572).
@@ -1848,7 +1877,7 @@ def init(ctx, model, language):
         click.echo(f"Already there, kept as they are: {', '.join(kept)}")
 
     # Create .openkb/ state directory
-    openkb_dir.mkdir()
+    openkb_dir.mkdir(exist_ok=True)
     config = {
         "model": model,
         "language": language,
@@ -1929,13 +1958,13 @@ def add(ctx, path, from_pageindex_cloud):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
 
     # Cloud import path — mutually exclusive with a local/URL PATH.
     if from_pageindex_cloud is not None:
         if path is not None:
             click.echo("Provide either PATH or --from-pageindex-cloud, not both.")
-            return
+            ctx.exit(1)
         outcome = import_from_pageindex_cloud(from_pageindex_cloud, kb_dir)
         if outcome in ("failed", "added_partial"):
             ctx.exit(1)
@@ -1949,7 +1978,7 @@ def add(ctx, path, from_pageindex_cloud):
         target = kb_dir / "raw"
         if not target.is_dir():
             click.echo(f"No raw/ directory found at {target}")
-            return
+            ctx.exit(1)
     else:
         # URL ingest: download into raw/ first, then call add_single_file explicitly.
         # Keep staged conversion enabled so converted source artifacts do not touch
@@ -2034,14 +2063,17 @@ def save_exploration(kb_dir: Path, question: str, answer: str) -> Path | None:
     Shared by the CLI ``query --save`` path and the REST ``/query?save`` path
     so both behave identically. Strips ghost wikilinks, generates a unique
     slug (with a CJK-safe fallback), and escapes the question for YAML
-    frontmatter.
+    frontmatter. A login in a link is cut out of the question and the answer.
     """
     import re
     import hashlib
     from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
+    from openkb.login_links import without_logins
 
     if not answer:
         return None
+    # No password in the file name, the ``query:`` field or the text (#888).
+    question, answer = without_logins([question, answer])
     # Path allocation and the write share the KB mutation lock: otherwise two
     # concurrent REST saves can both select the same unused suffix and one
     # answer silently overwrites the other.
@@ -2091,7 +2123,7 @@ def fts_rebuild(ctx):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
     from openkb.fts import rebuild_index
 
     t0 = time.time()
@@ -2111,7 +2143,7 @@ def fts_search_cmd(ctx, fts_query, limit):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
     from openkb.fts import format_hits, search as fts_search
 
     click.echo(format_hits(fts_search(kb_dir, fts_query, limit=limit)))
@@ -2126,7 +2158,7 @@ def query(ctx, question, save):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
 
     from openkb.agent.query import run_query
 
@@ -2141,7 +2173,7 @@ def query(ctx, question, save):
             click.echo(answer)
     except Exception as exc:
         click.echo(f"[ERROR] Query failed: {exc}")
-        return
+        ctx.exit(1)
 
     append_log(kb_dir / "wiki", "query", question)
 
@@ -2662,7 +2694,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
 
     openkb_dir = kb_dir / ".openkb"
     registry = HashRegistry(openkb_dir / "hashes.json")
@@ -2671,13 +2703,13 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
     if not matches:
         click.echo(f"No document matching '{identifier}' found in the KB.")
         click.echo("Try `openkb list` to see indexed documents.")
-        return
+        ctx.exit(1)
     if len(matches) > 1:
         click.echo(f"'{identifier}' matches multiple documents:")
         for _, m in matches:
             click.echo(f"  - {m.get('name', '?')}  (doc_name: {m.get('doc_name', '?')})")
         click.echo("Use a more specific name or the exact doc_name slug.")
-        return
+        ctx.exit(1)
 
     file_hash, meta = matches[0]
     plan = _build_remove_plan(
@@ -2740,7 +2772,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
             f"  [WARN] PageIndex cleanup failed: {result.pageindex_error} "
             f"— registry entry kept; re-run `openkb remove {result.name}` to retry"
         )
-        return
+        ctx.exit(1)
 
     click.echo(f"  [OK] {result.name} removed from knowledge base.")
 
@@ -2798,7 +2830,8 @@ def _cloud_documents_to_delete(kb_dir: Path) -> set[str]:
 @click.option(
     "--yes", "-y", is_flag=True, default=False, help="Skip the type-the-name confirmation."
 )
-def delete_kb_cmd(name, yes):
+@click.pass_context
+def delete_kb_cmd(ctx, name, yes):
     """Permanently delete a knowledge base (physical removal, irreversible).
 
     NAME is the KB name as addressed by the web UI / registry. Removes the raw
@@ -2812,13 +2845,13 @@ def delete_kb_cmd(name, yes):
         kb_dir = resolve_kb_alias(name)
     except ValueError as exc:
         click.echo(f"Invalid KB name: {exc}")
-        return
+        ctx.exit(1)
     # Accept a live KB dir OR a registered ghost (directory already removed by
     # hand) so the stuck registry entry has a cleanup path; reject anything else.
     registered = any(p == kb_dir for _, p in registered_kbs())
     if not _is_kb_dir(kb_dir) and not registered:
         click.echo(f"No knowledge base named '{name}' found.")
-        return
+        ctx.exit(1)
     click.echo(f"About to PERMANENTLY delete knowledge base '{name}':")
     uploaded, problem = cloud_uploads(kb_dir)
     if problem:
@@ -2884,14 +2917,14 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
 
     if all_docs and doc_name:
         click.echo("Specify either a DOC_NAME or --all, not both.")
-        return
+        ctx.exit(1)
     if not all_docs and not doc_name:
         click.echo("Specify a document name or pass --all to recompile every doc.")
-        return
+        ctx.exit(1)
 
     openkb_dir = kb_dir / ".openkb"
     wiki_dir = kb_dir / "wiki"
@@ -2910,13 +2943,13 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
         if not matches:
             click.echo(f"No document matching '{doc_name}' found in the KB.")
             click.echo("Try `openkb list` to see indexed documents.")
-            return
+            ctx.exit(1)
         if len(matches) > 1:
             click.echo(f"'{doc_name}' matches multiple documents:")
             for _, m in matches:
                 click.echo(f"  - {m.get('name', '?')}  (doc_name: {m.get('doc_name', '?')})")
             click.echo("Use a more specific name or the exact doc_name slug.")
-            return
+            ctx.exit(1)
         targets = [matches[0]]
 
     def _classify(meta: dict) -> str:
@@ -3064,6 +3097,9 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
         "recompile",
         f"recompiled {recompiled}, partial {partial}, skipped {skipped}",
     )
+    # Every skip above is a document that could not be recompiled.
+    if partial or skipped:
+        ctx.exit(1)
 
 
 async def iter_recompile(
@@ -3372,7 +3408,7 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
 
     from openkb.agent.chat_session import (
         ChatSession,
@@ -3402,14 +3438,15 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
             resolved = resolve_session_id(kb_dir, delete_id)
         except ValueError as exc:
             click.echo(f"[ERROR] {exc}")
-            return
+            ctx.exit(1)
         if not resolved:
             click.echo(f"No matching session: {delete_id}")
-            return
+            ctx.exit(1)
         if delete_session(kb_dir, resolved):
             click.echo(f"Deleted session {resolved}")
         else:
             click.echo(f"Could not delete session: {resolved}")
+            ctx.exit(1)
         return
 
     config = resolve_effective_config(kb_dir)[0]
@@ -3420,13 +3457,13 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
             resolved = resolve_session_id(kb_dir, resume)
         except ValueError as exc:
             click.echo(f"[ERROR] {exc}")
-            return
+            ctx.exit(1)
         if not resolved:
             if resume == "__latest__":
                 click.echo("No previous chat sessions to resume.")
             else:
                 click.echo(f"No matching session: {resume}")
-            return
+            ctx.exit(1)
         session = load_session(kb_dir, resolved)
     else:
         model: str = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
@@ -3439,6 +3476,7 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
         asyncio.run(run_chat(kb_dir, session, no_color=no_color))
     except Exception as exc:
         click.echo(f"[ERROR] Chat failed: {exc}")
+        ctx.exit(1)
 
 
 @cli.command()
@@ -3448,7 +3486,7 @@ def watch(ctx):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
 
     from openkb.watcher import watch_directory
 
@@ -3470,10 +3508,11 @@ def watch(ctx):
     watch_directory(raw_dir, on_new_files)
 
 
-async def run_lint(kb_dir: Path) -> Path | None:
-    """Run structural + knowledge lint, write report, return report path.
+async def run_lint(kb_dir: Path) -> bool:
+    """Run structural + knowledge lint and write the report.
 
-    Returns ``None`` if the KB has no indexed documents (nothing to lint).
+    Returns ``False`` if the knowledge lint failed (the report is still
+    written) and ``True`` otherwise, also when there is nothing to lint.
     Async because knowledge lint uses an LLM agent. Usable from CLI
     (via ``asyncio.run``) and directly from the chat REPL.
     """
@@ -3491,7 +3530,7 @@ async def run_lint(kb_dir: Path) -> Path | None:
             hashes = {}
         if not hashes:
             click.echo("Nothing to lint — no documents indexed yet. Run `openkb add` first.")
-            return
+            return True
 
         config = resolve_effective_config(kb_dir)[0]
         _setup_llm_key(kb_dir)
@@ -3502,9 +3541,11 @@ async def run_lint(kb_dir: Path) -> Path | None:
         click.echo(structural_report)
 
         click.echo("Running knowledge lint...")
+        complete = True
         try:
             knowledge_report = await run_knowledge_lint(kb_dir, model)
         except Exception as exc:
+            complete = False
             knowledge_report = f"Knowledge lint failed: {exc}"
         click.echo(knowledge_report)
 
@@ -3520,7 +3561,7 @@ async def run_lint(kb_dir: Path) -> Path | None:
         report_path.write_text(report_content, encoding="utf-8")
         append_log(kb_dir / "wiki", "lint", f"report → {report_path.name}")
     click.echo(f"\nReport written to {report_path}")
-    return report_path
+    return complete
 
 
 @cli.command()
@@ -3537,7 +3578,7 @@ def lint(ctx, fix):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
     if fix:
         from openkb.lint import repair_links
 
@@ -3547,7 +3588,8 @@ def lint(ctx, fix):
             click.echo(f"Fixed {removed + rewritten} wikilink(s) across {files_changed} file(s).")
         else:
             click.echo("Nothing to fix — all wikilinks resolve.")
-    asyncio.run(run_lint(kb_dir))
+    if not asyncio.run(run_lint(kb_dir)):
+        ctx.exit(1)
 
 
 @cli.command()
@@ -3564,7 +3606,7 @@ def visualize(ctx, open_browser):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
     from openkb import visualize as viz
 
     graph = viz.build_graph(kb_dir / "wiki")
@@ -3679,7 +3721,7 @@ def list_cmd(ctx):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
     print_list(kb_dir)
 
 
@@ -3758,7 +3800,7 @@ def status(ctx):
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
-        return
+        ctx.exit(1)
     print_status(kb_dir)
 
 
@@ -3766,14 +3808,9 @@ def status(ctx):
 # feedback
 # ---------------------------------------------------------------------------
 
-_FEEDBACK_REPO = "VectifyAI/OpenKB"
+# The tracker of OpenKB CE (#671). The origin, VectifyAI/OpenKB, gets no reports from here.
+_FEEDBACK_REPO = "mike-011/OpenKB"
 _FEEDBACK_TYPES = ("bug", "feature", "question", "other")
-_FEEDBACK_LABEL_MAP = {
-    "bug": "bug",
-    "feature": "enhancement",
-    "question": "question",
-    "other": "",
-}
 
 
 def _openkb_version() -> str:
@@ -3809,7 +3846,11 @@ def _build_feedback_url(
     feedback_type: str,
     diagnostics: dict[str, str],
 ) -> str:
-    """Build a GitHub issue URL with title / body / labels prefilled."""
+    """Build a GitHub issue URL with title and body prefilled.
+
+    No ``labels``: GitHub answers 404 to a link that sets them when the person
+    may not label issues, and reports come from outsiders.
+    """
     from urllib.parse import urlencode
 
     first_line = message.splitlines()[0] if message else ""
@@ -3830,11 +3871,8 @@ def _build_feedback_url(
     else:
         body = message
 
-    params = {"title": title, "body": body}
-    label = _FEEDBACK_LABEL_MAP.get(feedback_type, "")
-    if label:
-        params["labels"] = label
-
+    # Blank issues are off in the tracker, so the link names the issue template.
+    params = {"template": "task.md", "title": title, "body": body}
     return f"https://github.com/{_FEEDBACK_REPO}/issues/new?{urlencode(params)}"
 
 
@@ -3845,22 +3883,24 @@ def _build_feedback_url(
     "feedback_type",
     type=click.Choice(_FEEDBACK_TYPES),
     default=None,
-    help="Feedback type — sets the GitHub issue label.",
+    help="Feedback type, written in front of the issue title.",
 )
 @click.pass_context
 def feedback(ctx, message, feedback_type):
-    """Submit feedback by opening a prefilled GitHub issue.
+    """Report to OpenKB CE by opening a prefilled GitHub issue.
 
     Examples:
 
       \b
       openkb feedback                              # interactive
       openkb feedback "openkb add hangs on .docx"  # one-line bug report
-      openkb feedback --type feature "..."         # tags the issue 'enhancement'
+      openkb feedback --type feature "..."         # title starts with [feature]
 
-    The command does not send anything to OpenKB maintainers directly —
-    it opens GitHub in your browser with title, body, and label prefilled.
+    The command does not send anything to the OpenKB CE maintainers directly —
+    it opens GitHub in your browser with title and body prefilled.
     You log in with your own GitHub account and submit the issue.
+
+    OpenKB CE started from VectifyAI/OpenKB. Thank you to its authors!
     """
     if not message:
         click.echo(
@@ -4193,7 +4233,7 @@ def skill_validate(ctx, name, strict):
         ctx.exit(1)
 
     root = skills_root(kb_dir)
-    if not root.is_dir():
+    if not name and not root.is_dir():
         click.echo("No skills found. Compile one with `openkb skill new`.")
         return
 
@@ -4384,6 +4424,9 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
         path = save_eval_set(kb_dir, name, result.prompts)
         click.echo(f"\nEval set persisted to {path}")
 
+    if result.trigger_errors or result.coverage_errors:
+        ctx.exit(1)
+
 
 # ---------------------------------------------------------------------------
 # `openkb deck ...` — deck factory (v0.2)
@@ -4570,13 +4613,14 @@ def initialize_kb(
     """
     kb_dir = kb_dir.expanduser().resolve()
     openkb_dir = kb_dir / ".openkb"
-    if openkb_dir.exists():
-        raise FileExistsError(f"Knowledge base already initialized: {kb_dir}")
+    refusal = _init_refusal(kb_dir)
+    if refusal:
+        raise FileExistsError(f"{refusal}: {kb_dir}")
 
     kb_dir.mkdir(parents=True, exist_ok=True)
     kept = _create_wiki(kb_dir)
 
-    openkb_dir.mkdir()
+    openkb_dir.mkdir(exist_ok=True)
     # Seed config.yaml: an explicit model wins; otherwise inherit the
     # operator's project-root config.yaml (model/language/optional blocks)
     # so a KB created via the REST UI matches the deployed setup. Nothing else
