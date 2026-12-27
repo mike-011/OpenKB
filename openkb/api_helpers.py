@@ -16,7 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from openkb import kb_queue
+from openkb import doc_names, kb_queue
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
 from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
@@ -65,7 +65,6 @@ from openkb.config import (
     resolve_kb_alias,
     validate_kb_name,
 )
-from openkb.doc_names import given_name
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
 from openkb.raw_guard import overwriting_raw
@@ -393,7 +392,7 @@ async def _stream_add_uploads(
 def _add_saved_file(
     kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw: bool = False, *, bundle=None
 ) -> AddFileItem:
-    with overwriting_raw(overwrite_raw), given_name(original_name):
+    with overwriting_raw(overwrite_raw), doc_names.given_name(original_name):
         result = replace_document(saved_path, kb_dir, bundle=bundle)
         if result is None:
             saved_path = settle_upload(saved_path, original_name, kb_dir)
