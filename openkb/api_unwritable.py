@@ -39,13 +39,48 @@ def _writable(value: Any, depth: int = 0) -> Any:
     return value
 
 
+# Longer texts are not repeated: the shortest key in use, an AWS access key id, has 20
+# characters. What a client gets wrong in an ordinary field is short: a language, a
+# mode, a number sent as text (#968).
+MAX_SHOWN = 16
+
+# Names of fields that hold a key, or an address that can hold a login. Their value is
+# never shown, however short it is.
+_SECRET_NAME = re.compile(
+    r"key|token|secret|pass|pwd|credential|auth|login|cookie|jwt|bearer|dsn|base|url",
+    re.IGNORECASE,
+)
+
+
+def holds_secret(name: str) -> bool:
+    return _SECRET_NAME.search(name) is not None
+
+
+def _may_be_shown(error: Any) -> bool:
+    """Whether a refusal may repeat the refused value (#964, #968).
+
+    Never a list or an object: a key can be anywhere in it, under any name.
+    """
+    value, loc = error.get("input"), error["loc"]
+    if error["type"] == "missing" or len(loc) < 2:  # the value is the whole request
+        return False
+    if any(isinstance(part, str) and holds_secret(part) for part in loc):
+        return False
+    if value is None or isinstance(value, (bool, float)):
+        return True
+    if isinstance(value, int):  # str() of a huge one is an error
+        return abs(value) < 10**MAX_SHOWN
+    return isinstance(value, str) and len(value) <= MAX_SHOWN
+
+
 async def _invalid_request(request: Request, exc: Exception) -> JSONResponse:
-    """The ``422`` of ``fastapi``. It repeats the refused value."""
-    exc = _without_secrets(exc)
+    """The ``422`` of ``fastapi``: the field, the expected type, and a short plain value."""
     assert isinstance(exc, RequestValidationError)
-    # Before the encoder, which fails on deep values and on bytes, and after it.
-    detail = _writable(jsonable_encoder(_writable(exc.errors())))
-    return JSONResponse({"detail": detail}, status_code=422)
+    errors = [
+        error if _may_be_shown(error) else {k: v for k, v in error.items() if k != "input"}
+        for error in exc.errors()
+    ]
+    return JSONResponse({"detail": _writable(jsonable_encoder(_writable(errors)))}, 422)
 
 
 async def _refused_request(request: Request, exc: Exception) -> Response:
@@ -53,43 +88,6 @@ async def _refused_request(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, HTTPException)
     exc.detail = _writable(exc.detail)
     return await http_exception_handler(request, exc)
-
-
-# Names of fields that hold a key, or an address that can hold a login.
-_SECRET_NAME = re.compile(r"key|token|secret|passw|credential|auth|base|url", re.IGNORECASE)
-_MAX_LEVELS = 50  # of lists and objects in each other, far below the limit of Python
-
-
-def _without_secrets(exc: Exception) -> Exception:
-    """The refusal without the values that can hold a key (#964).
-
-    ``fastapi`` repeats the ``input`` of every error. For a missing field and for a body
-    that is no object, this is the whole request, with the key in it.
-    """
-    assert isinstance(exc, RequestValidationError)
-    errors = []
-    for error in exc.errors():
-        names = [part for part in error["loc"] if isinstance(part, str)]
-        whole = error["type"] == "missing" or len(error["loc"]) < 2
-        if whole or any(_SECRET_NAME.search(name) for name in names):
-            error = {key: value for key, value in error.items() if key != "input"}
-        elif "input" in error:
-            error = {**error, "input": _masked(error["input"])}
-        errors.append(error)
-    return RequestValidationError(errors)
-
-
-def _masked(value: Any, level: int = 0) -> Any:
-    if isinstance(value, (dict, list)) and level >= _MAX_LEVELS:
-        return "..."
-    if isinstance(value, dict):
-        return {
-            key: "***" if _SECRET_NAME.search(str(key)) else _masked(item, level + 1)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_masked(item, level + 1) for item in value]
-    return value
 
 
 # The ``exception_handlers`` argument for ``FastAPI()``.

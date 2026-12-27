@@ -80,14 +80,17 @@ def test_the_refusal_still_names_the_field(client, value):
     assert error["msg"] and "input" not in error
 
 
-def test_other_values_are_still_shown(client):
-    answer = client.post("/api/v1/init", json={"kb": {"a": 5, "Token": KEY, "b": [1]}})
-    (error,) = answer.json()["detail"]
-    assert error["input"] == {"a": 5, "Token": "***", "b": [1]}
+def test_a_short_plain_value_is_still_shown(client):
+    for value in (5, 1.5, True):
+        (error,) = client.post("/api/v1/init", json={"kb": value}).json()["detail"]
+        assert error["input"] == value
+    body = {"kb": "k", "doc_name": "d", "stream": "maybe"}
+    (error,) = client.post("/api/v1/recompile", json=body).json()["detail"]
+    assert (error["loc"], error["input"]) == (["body", "stream"], "maybe")
 
 
 def test_a_value_with_many_levels(client):
     body = '{"kb": ' + "[" * 900 + "]" * 900 + "}"
     answer = client.post("/api/v1/init", content=body, headers={"Content-Type": "application/json"})
     assert answer.status_code == 422
-    assert '"..."' in answer.text
+    assert "input" not in answer.json()["detail"][0]

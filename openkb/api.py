@@ -244,7 +244,7 @@ def create_app() -> FastAPI:
                 kb_dir,
                 kb_name,
                 model=request.model,
-                api_key=request.api_key,
+                api_key=request.api_key.get_secret_value() if request.api_key else None,
                 openai_api_base=request.openai_api_base,
             )
         except (ValueError, FileExistsError) as exc:

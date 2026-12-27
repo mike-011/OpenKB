@@ -49,7 +49,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   back unchanged. Of a key such as `abc #def` only `abc` was left. A value that `.env` cannot
   hold is refused before anything is created (#964).
 - A 422 of the REST API no longer repeats a key or a whole request. Init without `kb`, or with a
-  list as `api_key`, sent the key back in the answer (#964).
+  list as `api_key`, sent the key back in the answer (#964). It names the field and the expected
+  type, and shows only a plain value of at most 16 characters: a key put in a place not meant for
+  one came back too (#968).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).

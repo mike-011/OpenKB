@@ -93,7 +93,7 @@ class ChatSessionDeleteResponse(BaseModel):
 class InitRequest(BaseModel):
     kb: str = Field(..., min_length=1)
     model: str | None = None
-    api_key: str | None = None
+    api_key: SecretStr | None = None
     openai_api_base: str | None = None
     # Optional custom location for the KB: an ABSOLUTE directory (a relative
     # path is a 400). Absent → created under kb_root_dir() / kb. Either way the

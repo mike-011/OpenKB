@@ -25,6 +25,7 @@ from openkb.api_models import (
     KbConfigResponse,
     _KbConfigWritable,
 )
+from openkb.api_unwritable import MAX_SHOWN
 from openkb.api_values import check_credential, check_kb_root
 from openkb.config import (
     DEFAULT_CONFIG,
@@ -41,6 +42,13 @@ from openkb.config_files import read_mapping
 from openkb.envfile import merge_env_file
 
 logger = logging.getLogger(__name__)
+
+
+def _unknown_fields(names: set[str]) -> str:
+    """A long name can be a key that was sent in the wrong place (#968)."""
+    shown = sorted(name if len(name) <= MAX_SHOWN else "(a long name)" for name in names)
+    known = ", ".join(sorted(_KB_CONFIG_WRITABLE_KEYS))
+    return f"Unknown config field(s): {', '.join(shown)}. Known fields: {known}"
 
 
 def _reject_bad_credentials(
@@ -127,7 +135,7 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=f"Unknown config field(s): {', '.join(sorted(unknown))}",
+                detail=_unknown_fields(unknown),
             )
         # Validate VALUE types before touching disk: a wrong-typed value is a
         # client error (400), and persisting it would 500 every future GET.
@@ -278,7 +286,7 @@ def apply_global_config_patch(request: GlobalConfigPatchRequest) -> None:
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=f"Unknown config field(s): {', '.join(sorted(unknown))}",
+                detail=_unknown_fields(unknown),
             )
         try:
             validated = _KbConfigWritable.model_validate(request.config)
