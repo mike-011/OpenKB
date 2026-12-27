@@ -35,9 +35,7 @@ import logging
 from pathlib import Path
 from typing import Iterable, Tuple
 
-import yaml
-
-from openkb.skill import extract_body, extract_frontmatter
+from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +66,8 @@ def _parse_frontmatter(text: str) -> Tuple[dict, str]:
     if frontmatter is None:
         return {}, text
     try:
-        meta = yaml.safe_load(frontmatter) or {}
-    except yaml.YAMLError:
+        meta = load_frontmatter(frontmatter)
+    except ValueError:
         meta = {}
     return meta if isinstance(meta, dict) else {}, extract_body(text)
 
@@ -106,11 +104,13 @@ def scan_local_skills(
             if not md.is_file():
                 continue
             try:
-                text = md.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
+                meta = load_frontmatter(extract_frontmatter(md.read_text(encoding="utf-8")) or "")
+                if not isinstance(meta, dict | None):
+                    raise ValueError("the frontmatter is not a YAML mapping")
+            except (OSError, ValueError) as exc:  # also UnicodeDecodeError
                 logger.warning("Skipped the skill %s: %s", md, exc)
                 continue
-            meta, _body = _parse_frontmatter(text)
+            meta = meta or {}
             name = str(meta.get("name") or skill_dir.name).strip()
             desc = str(meta.get("description") or "").strip()
             if not name or not desc:

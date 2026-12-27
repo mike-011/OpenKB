@@ -111,4 +111,5 @@ collapsing into a wall of identical bullet slides.
 
 A skill for `--skill` must have exactly this `output_path_template`; another one is refused
 before the model is called. The result of `--critique` is checked too: when the critic fails
-or makes the deck worse, the deck stays as it was and a warning says so.
+or makes the deck worse, for example with empty slides, the deck stays as it was and a warning
+says so. A `SKILL.md` that cannot be read is skipped with a warning that names the file.
