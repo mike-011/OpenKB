@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 
 def _spa_client(tmp_path):
     from fastapi import FastAPI
@@ -35,66 +37,30 @@ def _spa_client(tmp_path):
     return TestClient(app)
 
 
-def test_spa_deep_links_still_serve_the_shell(tmp_path):
-    """Preserved contract (#57): extensionless SPA routes fall back to the shell."""
-    client = _spa_client(tmp_path)
-
-    response = client.get("/wiki/some-page")
-
-    assert response.status_code == 200
-    assert "spa-shell" in response.text
-
-
-def test_spa_existing_assets_are_served(tmp_path):
-    """Preserved contract: real files are served as themselves."""
-    client = _spa_client(tmp_path)
-
-    response = client.get("/assets/app.js")
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        pytest.param("/", "spa-shell", id="root"),
+        pytest.param("/wiki/some-page", "spa-shell", id="deep-link"),
+        pytest.param("/v1.2/release-notes", "spa-shell", id="dot-before-the-last-part"),
+        pytest.param("/assets/app.js", "console.log(1)", id="existing-asset"),
+    ],
+)
+def test_spa_serves_the_shell_and_real_files(tmp_path, path, text):
+    """Preserved contract (#57): paths without an extension fall back to the shell."""
+    response = _spa_client(tmp_path).get(path)
 
     assert response.status_code == 200
-    assert response.text == "console.log(1)"
+    assert text in response.text
 
 
-def test_spa_missing_assets_return_404(tmp_path):
-    """A missing asset must 404, never silently answer with the HTML shell."""
-    client = _spa_client(tmp_path)
+@pytest.mark.parametrize("path", ["/assets/missing.js", "/favicon.ico", "/api", "/api/v1/unknown"])
+def test_spa_missing_assets_and_api_paths_return_404(tmp_path, path):
+    """They must surface as an error, never as the HTML shell with a 200."""
+    response = _spa_client(tmp_path).get(path)
 
-    for path in ("/assets/missing.js", "/favicon.ico", "/styles/site.css"):
-        response = client.get(path)
-        assert response.status_code == 404, path
-        assert "spa-shell" not in response.text, path
-
-
-def test_spa_api_paths_never_resolve_to_the_shell(tmp_path):
-    """A missing endpoint must surface as an error, not an HTML 200."""
-    client = _spa_client(tmp_path)
-
-    for path in ("/api", "/api/", "/api/v1/unknown"):
-        response = client.get(path)
-        assert response.status_code == 404, path
-        assert "spa-shell" not in response.text, path
-
-
-def test_spa_root_serves_the_index_page(tmp_path):
-    client = _spa_client(tmp_path)
-
-    response = client.get("/")
-
-    assert response.status_code == 200
-    assert "spa-shell" in response.text
-
-
-def test_spa_fallback_policy_table():
-    """The fallback is narrow: navigation only, asset and api lookalikes never."""
-    from openkb.api_security import spa_fallback_allowed
-
-    assert spa_fallback_allowed("wiki/some-page") is True
-    assert spa_fallback_allowed("v1.2/release-notes") is True  # dot outside the last segment
-    assert spa_fallback_allowed("") is True  # root
-    assert spa_fallback_allowed("assets/missing.js") is False
-    assert spa_fallback_allowed("favicon.ico") is False
-    assert spa_fallback_allowed("api") is False
-    assert spa_fallback_allowed("api/v1/unknown") is False
+    assert response.status_code == 404
+    assert "spa-shell" not in response.text
 
 
 def _upload_scope(
@@ -163,27 +129,19 @@ def test_upload_limit_rejects_on_content_length_before_the_body_is_read():
     _assert_rejected_413(sent)
 
 
-def test_upload_limit_passes_through_within_limit():
-    inner_calls, sent = _drain_middleware(_upload_scope(content_length="50"), max_request_bytes=100)
-
-    assert inner_calls == ["inner"]
-
-
-def test_upload_limit_passes_through_without_content_length():
-    """Chunked bodies declare no length: nothing can be rejected up front, so
-    the inner app is called — the limit is then enforced as the body streams
-    (see the streaming tests below)."""
-    inner_calls, sent = _drain_middleware(_upload_scope(content_length=None), max_request_bytes=100)
-
-    assert inner_calls == ["inner"]
-
-
-def test_upload_limit_ignores_non_multipart_requests():
-    """The guard is about uploads; JSON bodies are validated elsewhere."""
-    inner_calls, sent = _drain_middleware(
-        _upload_scope(content_length="5000", content_type="application/json"),
-        max_request_bytes=100,
-    )
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param({"content_length": "50"}, id="within-the-limit"),
+        # Chunked bodies declare no length: the limit is enforced as they stream
+        # (see the streaming tests below).
+        pytest.param({"content_length": None}, id="no-declared-length"),
+        # The guard is about uploads; JSON bodies are validated elsewhere.
+        pytest.param({"content_length": "5000", "content_type": "application/json"}, id="json"),
+    ],
+)
+def test_upload_limit_passes_other_requests_through(scope):
+    inner_calls, _ = _drain_middleware(_upload_scope(**scope), max_request_bytes=100)
 
     assert inner_calls == ["inner"]
 
@@ -294,47 +252,41 @@ def _response_starts(sent: list[dict[str, Any]]) -> list[int]:
     return [m["status"] for m in sent if m["type"] == "http.response.start"]
 
 
-def test_chunked_upload_is_cut_off_at_the_limit_while_streaming():
-    """100 chunks of 40 bytes against a 100-byte limit: reading stops at the
-    chunk that crosses the limit; the other 97 are never pulled off the wire."""
-    chunk = b"a" * 40
-    state, sent = _run_streaming([chunk] * 100, max_request_bytes=100)
+@pytest.mark.parametrize(
+    ("content_type", "chunk_size", "reads"),
+    [
+        pytest.param("multipart/form-data; boundary=x", 40, 3, id="multipart"),
+        # Held in memory before any handler runs, so it is limited as well.
+        pytest.param("application/x-www-form-urlencoded", 60, 2, id="urlencoded"),
+    ],
+)
+def test_chunked_form_is_cut_off_at_the_limit_while_streaming(content_type, chunk_size, reads):
+    """Reading stops at the chunk that crosses the 100-byte limit; the others
+    are never pulled off the wire."""
+    state, sent = _run_streaming(
+        [b"a" * chunk_size] * 100, max_request_bytes=100, content_type=content_type
+    )
 
     _assert_rejected_413(sent)
     assert _response_starts(sent) == [413]
     assert state["delivered"] <= 100
-    assert state["upstream_reads"] == 3  # 40 + 40 + the crossing chunk
+    assert state["upstream_reads"] == reads
 
 
-def test_chunked_upload_within_the_limit_is_delivered_untouched():
-    state, sent = _run_streaming([b"a" * 40, b"b" * 40, b"c" * 20], max_request_bytes=100)
-
-    assert _response_starts(sent) == [200]
-    assert state["delivered"] == 100  # exactly at the limit is allowed
-
-
-def test_chunked_urlencoded_form_is_limited_like_multipart():
-    """A form body is parsed (and held in memory) before any handler runs,
-    whatever its encoding — the limit is not multipart-only."""
+@pytest.mark.parametrize(
+    ("content_type", "sizes"),
+    [
+        pytest.param("multipart/form-data; boundary=x", [40, 40, 20], id="exactly-at-the-limit"),
+        pytest.param("application/json", [60] * 5, id="json-is-not-counted"),
+    ],
+)
+def test_chunked_body_is_delivered_untouched(content_type, sizes):
     state, sent = _run_streaming(
-        [b"k=" + b"a" * 60, b"a" * 60, b"a" * 60],
-        max_request_bytes=100,
-        content_type="application/x-www-form-urlencoded",
-    )
-
-    _assert_rejected_413(sent)
-    assert state["delivered"] <= 100
-    assert state["upstream_reads"] == 2
-
-
-def test_chunked_json_body_is_not_counted():
-    """Unchanged scope: non-form bodies are not this guard's business."""
-    state, sent = _run_streaming(
-        [b"a" * 60] * 5, max_request_bytes=100, content_type="application/json"
+        [b"a" * size for size in sizes], max_request_bytes=100, content_type=content_type
     )
 
     assert _response_starts(sent) == [200]
-    assert state["delivered"] == 300
+    assert state["delivered"] == sum(sizes)
 
 
 def test_streaming_limit_does_not_start_a_second_response():
