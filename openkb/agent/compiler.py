@@ -1414,8 +1414,7 @@ def _write_concept(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         # Strip frontmatter from LLM content to avoid duplicate blocks
         clean_parts = frontmatter.split(content)
         clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
@@ -1505,8 +1504,7 @@ def _write_entity(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
             fm_block, _ = ex_parts
@@ -1633,14 +1631,12 @@ def _add_related_link(
 
     text = path.read_text(encoding="utf-8")
     link = f"[[summaries/{doc_name}]]"
-    if link in text:
-        return True
-
-    if source_file not in text:
-        text = _prepend_source_to_frontmatter(text, source_file)
-
-    text += f"\n\nSee also: {link}"
-    atomic_write_text(path, text)
+    # Only the sources list says that a page has the source, not its body (#853).
+    updated = _prepend_source_to_frontmatter(text, source_file)
+    if link not in updated:
+        updated += f"\n\nSee also: {link}"
+    if updated != text:
+        atomic_write_text(path, updated)
     return True
 
 
