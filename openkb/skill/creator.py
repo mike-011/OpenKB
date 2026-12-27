@@ -20,18 +20,6 @@ from pathlib import Path
 from agents import Agent, Runner, ToolOutputImage, ToolOutputText, function_tool
 from agents.model_settings import ModelSettings
 
-from openkb.agent.tools import (
-    get_wiki_page_content as _get_page_content_impl,
-)
-from openkb.agent.tools import (
-    list_wiki_files as _list_wiki_dir_impl,
-)
-from openkb.agent.tools import (
-    read_wiki_file as _read_wiki_file_impl,
-)
-from openkb.agent.tools import (
-    read_wiki_image as _read_image_impl,
-)
 from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.context_length import context_guard
 from openkb.prompts import load_prompt
@@ -78,15 +66,23 @@ def build_skill_create_agent(
         wiki_schema=wiki_schema,
     )
 
+    # The wiki is read with the same functions as the query agent uses.
+    from openkb.agent.tools import (
+        get_wiki_page_content,
+        list_wiki_files,
+        read_wiki_image,
+    )
+    from openkb.agent.tools import read_wiki_file as read_file
+
     @function_tool
     def list_wiki_dir(directory: str) -> str:
         """List .md files in a wiki subdirectory (e.g. 'concepts')."""
-        return _list_wiki_dir_impl(directory, wiki_root)
+        return list_wiki_files(directory, wiki_root)
 
     @function_tool
     def read_wiki_file(path: str) -> str:
         """Read a wiki markdown file by path relative to wiki/ (e.g. 'concepts/attention.md')."""
-        return _read_wiki_file_impl(path, wiki_root)
+        return read_file(path, wiki_root)
 
     @function_tool
     def get_page_content(doc_name: str, pages: str) -> str:
@@ -102,7 +98,7 @@ def build_skill_create_agent(
                 (e.g. ``"attention-is-all-you-need"``).
             pages: Page spec such as ``"3-5,7,10-12"``.
         """
-        return _get_page_content_impl(doc_name, pages, wiki_root)
+        return get_wiki_page_content(doc_name, pages, wiki_root)
 
     @function_tool
     def get_image(image_path: str) -> ToolOutputImage | ToolOutputText:
@@ -117,7 +113,7 @@ def build_skill_create_agent(
                 or note-relative as used in sources/ .md pages
                 (``"images/doc/p1_img1.png"``).
         """
-        result = _read_image_impl(image_path, wiki_root)
+        result = read_wiki_image(image_path, wiki_root)
         if result["type"] == "image":
             return ToolOutputImage(image_url=result["image_url"])
         return ToolOutputText(text=result["text"])
