@@ -52,7 +52,7 @@ dependencies = [
     "pydantic==2.14.4",
     "pymupdf==1.27.2.3",
     "openpyxl==3.1.5",
-    "pandas==3.0.3",
+    "pandas==3.1.2",
 ]
 
 [project.urls]
@@ -111,7 +111,7 @@ mutation = ["mutmut==3.10.0"]
 #                             that a later fastapi does not meet an unchecked
 #                             release such as 1.46.0.
 web = [
-    "fastapi==0.139.0",
+    "fastapi==0.168.4",
     "starlette==1.11.2",
     "uvicorn==0.58.0",
     "python-multipart==0.0.37",
