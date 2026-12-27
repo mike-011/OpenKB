@@ -44,9 +44,16 @@ export function getGraph(kb: string): Promise<GraphData> {
   return apiFetch<GraphData>("/api/v1/graph", { body: { kb } })
 }
 
+/** One wiki page. `version` goes back with an edit, see `editPage`. */
+export interface WikiPage {
+  path: string
+  content: string
+  version: string
+}
+
 /** Fetch one wiki page's Markdown. `path` is relative to `wiki/` (`.md` optional). */
-export function getPage(kb: string, path: string): Promise<{ path: string; content: string }> {
-  return apiFetch<{ path: string; content: string }>("/api/v1/page", { body: { kb, path } })
+export function getPage(kb: string, path: string): Promise<WikiPage> {
+  return apiFetch<WikiPage>("/api/v1/page", { body: { kb, path } })
 }
 
 export function getKbInventory(kb: string): Promise<KbInventory> {
@@ -109,7 +116,8 @@ export interface PageEditResult {
   content: string | null
 }
 
-/** Save new BODY for a concept/entity page (frontmatter preserved server-side). */
-export function editPage(kb: string, path: string, content: string): Promise<PageEditResult> {
-  return apiFetch<PageEditResult>("/api/v1/page", { method: "PUT", body: { kb, path, content } })
+/** Save new BODY for a concept/entity page (frontmatter preserved server-side).
+ *  A 409 means the page is no longer the `version` the edit started from. */
+export function editPage(kb: string, path: string, content: string, version: string): Promise<PageEditResult> {
+  return apiFetch<PageEditResult>("/api/v1/page", { method: "PUT", body: { kb, path, content, version } })
 }

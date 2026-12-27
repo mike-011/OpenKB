@@ -14,7 +14,7 @@ pinned down by `tests/test_task_events.py`.
 | Event | Trigger | Latency | Message |
 | --- | --- | --- | --- |
 | New issue (any assignee) | `.github/workflows/telegram-task-notify.yml`, native `issues: [opened]` | near-instant | `🆕 New issue:` |
-|| Board column move | `.github/workflows/board-watch.yml`, external 15-min cron `workflow_dispatch` + `schedule` backup | ~15 min (offset ticks at :04/:19/:34/:49 UTC), external trigger primary (see below) | `🔀 Status change:` |
+| Board column move | `.github/workflows/board-watch.yml`, external 15-min cron `workflow_dispatch` + `schedule` backup | ~15 min (offset ticks at :04/:19/:34/:49 UTC), external trigger primary (see below) | `🔀 Status change:` |
 | Repo idle 45+ days | same watcher job | daily (max 1 per 24 h) | `⚠️ Repo idle 45+ days` |
 
 ## Message formats (letter-exact, Telegram HTML — `parse_mode=HTML`)
@@ -172,6 +172,13 @@ repository as well.
 notifications of any kind (including the idle warning); the run just records
 the current board.
 
+## Pacing (#419)
+
+Messages of one run are sent **3 seconds apart** (`SEND_PACE_SECONDS` in
+`scripts/task_events.py`), below Telegram's per-chat flood limit of about
+20 messages a minute in a group. A large batch therefore does not hit
+HTTP 429 in the first place; a dry run sends nothing and does not wait.
+
 ## Send retries (#204)
 
 One sender, `scripts/telegram_send.py`, serves both the task/board alerts
@@ -193,6 +200,14 @@ the retry — or the next tick — can deliver it a second time. That duplicate
 is accepted on purpose: a repeated alert is harmless, a lost one is not. The
 reverse never happens — a message is recorded as delivered only after
 Telegram answered `ok: true`.
+
+## Failed board lookups (#775)
+
+GitHub requests go through `scripts/github_api.py`: a read timeout, a dropped
+connection, HTTP 429 and HTTP 5xx are tried up to 3 times. If the board still
+cannot be read, a **new-issue** message is sent with `⚪ no status`. The
+**board watcher** has nothing to report without the board: its run ends red, the
+state is untouched, and the next tick reports the moves.
 
 ## Inactivity guard
 
@@ -248,7 +263,12 @@ the external trigger.
   (`TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_TASKS` — the alerts group / TASKS
   topic) wired into both workflows' `env` blocks; the IDs live only in those
   secrets and are never committed (example placeholders in this doc:
-  `-1001234567890`, thread `111`).
+  `-1001234567890`, thread `111`). When Telegram refuses a message, the log
+  shows only the error code and the description of its answer, never the rest
+  (#776): the answer for a group that was upgraded to a supergroup holds the
+  **new chat id**, and GitHub masks only the stored, old one. The log then says
+  that `TELEGRAM_CHAT_ID` must be updated. Take the new id from a private
+  `getUpdates` call, not from the log.
 - Both workflows run with top-level `permissions: contents: read` (checkout
   only).
 
