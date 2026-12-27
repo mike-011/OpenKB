@@ -126,3 +126,25 @@ def test_init_does_not_wipe_a_kb_that_lost_its_settings(real_kb, monkeypatch):
         initialize_kb(real_kb)
     assert json.loads(hashes.read_text()) == {"abc": {"name": "a.md"}}
     assert index.read_text() == "# My index\n"
+
+
+@pytest.mark.parametrize("name", ["index.md", "log.md", "AGENTS.md"])
+def test_init_does_not_replace_a_wiki_next_to_a_folder_without_settings(tmp_path, home, name):
+    """No settings and no document list, but a wiki: init would write an empty one over it."""
+    kb = tmp_path / "kb"
+    (kb / ".openkb").mkdir(parents=True)
+    (kb / ".openkb" / "pageindex.db").write_bytes(b"")
+    (kb / "wiki").mkdir()
+    page = kb / "wiki" / name
+    page.write_text("мій\n", encoding="utf-8")
+
+    result = _run("--kb-dir", str(kb), "init", "--model", "gpt-4o-mini", input="\n")
+    assert f"wiki/{name}, but .openkb/config.yaml is missing" in result.output
+    with pytest.raises(FileExistsError, match="config.yaml is missing"):
+        initialize_kb(kb)
+    assert page.read_text(encoding="utf-8") == "мій\n"
+    assert not (kb / ".openkb" / "config.yaml").exists()
+
+    # The advice of the message works.
+    (kb / ".openkb" / "config.yaml").touch()
+    assert str(kb) in _run("--kb-dir", str(kb), "status").output

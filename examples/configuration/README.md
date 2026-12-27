@@ -408,7 +408,10 @@ Most commands need to know which KB they act on. Resolution order:
 
 A folder is a KB only if it has `.openkb/config.yaml`. An `.openkb/` folder
 without this file does not count, so your own skills in `~/.openkb/skills/` do
-not turn the home folder into a KB.
+not turn the home folder into a KB. `openkb init` works in such a folder, but it
+refuses when the folder has a document list (`.openkb/hashes.json`) or a wiki: this
+is a KB that lost its settings. Put `.openkb/config.yaml` back; an empty file is
+enough.
 
 ```bash
 # Run a query against a specific KB from anywhere

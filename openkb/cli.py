@@ -386,12 +386,15 @@ def _init_refusal(folder: Path) -> str | None:
     """Why ``folder`` must not be initialized, or None if it may be."""
     if _has_kb_settings(folder):
         return "Knowledge base already initialized"
-    if (folder / ".openkb" / "hashes.json").exists():
-        # A knowledge base that lost its settings: init would empty its document list.
-        return (
-            "The folder has a document list, but .openkb/config.yaml is missing; "
-            "put it back (an empty file is enough)"
-        )
+    if not (folder / ".openkb").exists():
+        return None
+    # A knowledge base that lost its settings: init would write empty files over these.
+    for name in (".openkb/hashes.json", "wiki/index.md", "wiki/log.md", "wiki/AGENTS.md"):
+        if (folder / name).exists():
+            return (
+                f"The folder has {name}, but .openkb/config.yaml is missing; "
+                "put it back (an empty file is enough)"
+            )
     return None
 
 
