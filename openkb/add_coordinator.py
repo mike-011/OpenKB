@@ -8,8 +8,10 @@ from pathlib import Path
 
 import click
 
+from openkb.add_failure import note_failure
 from openkb.locks import kb_ingest_lock_held
 from openkb.mutation import MutationSnapshot, snapshot_paths
+from openkb.removed_text import sync_search_index
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,8 @@ class AddMutationPlan:
     touched_paths: Sequence[Path]
     body: MutationBody
     post_commit_hooks: Sequence[PostCommitHook] = field(default_factory=tuple)
+    # Run after a rollback, also after a failed one: undo what is outside the KB.
+    rollback_hooks: Sequence[Callable[[], None]] = field(default_factory=tuple)
     hardlink_dirs: set[Path] = field(default_factory=set)
     staging_dirs: Sequence[Path | None] = field(default_factory=tuple)
 
@@ -77,6 +81,11 @@ def _rollback_snapshot(plan: AddMutationPlan, snapshot) -> Path | None:
             f"{snapshot.journal_path}"
         )
     _cleanup_staging_dirs(plan.staging_dirs)
+    for hook in plan.rollback_hooks:
+        try:
+            hook()
+        except Exception as exc:
+            logger.warning("Rollback hook failed for %s: %s", plan.operation, exc)
     return snapshot.journal_path if rollback_error is not None else None
 
 
@@ -109,6 +118,7 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
             # than committing more docs on top of dirty state that the next
             # recovery would roll back over.
             raise DirtyRollbackError(plan.operation, dirty_journal)
+        note_failure(exc)
         click.echo(f"  [ERROR] {plan.operation} failed{_failure_target(plan.details)}: {exc}")
         logger.debug("%s mutation failed:", plan.operation, exc_info=True)
         return False
@@ -116,7 +126,8 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
         # Interrupt (KeyboardInterrupt / SystemExit): best-effort rollback for
         # its side-effects only. Do NOT raise DirtyRollbackError — propagate the
         # interrupt so the user's abort is honored. Any retained journal or
-        # orphaned staging is recovered next run by the drain + reaper.
+        # orphaned staging is recovered next run by the drain, which also
+        # removes leftover staging folders (``remove_stale_staging``).
         _rollback_snapshot(plan, snapshot)
         raise
     finally:
@@ -127,6 +138,7 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
             hook()
         except Exception as exc:
             logger.warning("Post-commit hook failed for %s: %s", plan.operation, exc)
+    sync_search_index(kb_dir)  # the pages of an older version leave the index
 
     cleanup_error = snapshot.discard_best_effort()
     if cleanup_error is not None:

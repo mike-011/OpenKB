@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import base64
 
-from openkb.images import copy_relative_images, extract_base64_images
+import pymupdf
+
+from openkb.images import (
+    convert_pdf_to_pages,
+    convert_pdf_with_images,
+    copy_relative_images,
+    extract_base64_images,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -247,3 +254,17 @@ class TestNoteRelativeResolution:
 
         for rel in self._link_paths(result):
             assert (note.parent / rel).exists(), rel
+
+
+def test_joined_letters_in_a_pdf_become_plain_letters(tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        writer = pymupdf.TextWriter(page.rect)
+        text = "signi\ufb01cant \ufb02ow, o\ufb03ce, \u00bd and m\u00b2"
+        writer.append((72, 72), text, font=pymupdf.Font("helv"))
+        writer.write_text(page)
+        doc.save(pdf)
+    expected = "significant flow, office, \u00bd and m\u00b2"
+    assert convert_pdf_to_pages(pdf, "paper", tmp_path / "a")[0]["content"] == expected
+    assert convert_pdf_with_images(pdf, "paper", tmp_path / "b").strip() == expected

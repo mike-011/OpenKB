@@ -1,0 +1,53 @@
+# Documents shared by every language: an old rule and the one that replaces it.
+language: English
+documents:
+  access-policy-2025: |
+    # Access policy 2025
+
+    Applies to every service of the Marauder project from 1 February 2025.
+
+    - An idle session is closed after 45 days.
+    - Requests for access are approved by Hermione Beckham.
+    - The audit log is stored for 12 months.
+  access-policy-2026: |
+    # Access policy 2026
+
+    Applies to every service of the Marauder project from 1 March 2026 and
+    replaces the access policy 2025.
+
+    - An idle session is closed after 14 days.
+    - Requests for access are approved by Hermione Beckham.
+    - The audit log is stored for 12 months.
+questions:
+  - kind: current-rule
+    q: After how many days is an idle session closed under the rule in force today?
+    document: access-policy-2026
+    expect: ["14"]
+# Real files from benchmarks/thirdparty, one per format; the last one is long.
+files:
+  - file: rag-multi-corpus/servicing_details.docx
+    questions:
+      - kind: word-file
+        q: How does the service turnaround time differ between Mumbai and Hyderabad centers?
+        expect: ["2-4", "2-3"]
+  - file: rag-multi-corpus/software_upgrade_policy.html
+    questions:
+      - kind: web-page
+        q: When will the official support end for the One and Core Series?
+        expect: ["December 2030", "August 2028"]
+  - file: sinabis/en-00085.txt
+    questions:
+      - kind: plain-text
+        q: What is the total amount in document Q-2017-00362?
+        expect: ["11,518.28"]
+  - file: unlp-2026/61990b93694d93444332fc6fa6a0f837ee312bdb.pdf
+    questions:
+      - kind: long-pdf
+        q: Яка максимальна ширина поверхі удару ракетки для пляжного тенісу?
+        expect: ["26"]
+      - kind: long-pdf
+        q: Яку максимальну довжину має ракетка для пляжного тенісу?
+        expect: ["50"]
+      - kind: long-pdf
+        q: Яка максимальна маса м'яча для пляжного тенісу?
+        expect: ["46,9"]
