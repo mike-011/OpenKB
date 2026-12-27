@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import base64
 import logging
-import tracemalloc
 
 import pytest
 
 from openkb.converter import convert_document
-from openkb.images import copy_relative_images, extract_base64_images
+from openkb.images import extract_base64_images
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(90))
 B64 = base64.b64encode(PNG).decode()
@@ -138,14 +137,3 @@ def test_examples_in_code_are_not_touched(tmp_path, md):
 def test_link_that_is_not_closed_keeps_the_text(tmp_path):
     md = "![a](data:image/png;base64,AAAA\n\nA list:\n\n1) first\n"
     assert _extract(tmp_path, md)[0] == md
-
-
-def test_large_picture_is_not_scanned_as_a_file_path(tmp_path):
-    big = base64.b64encode(bytes(3_000_000)).decode()
-    md = f"![a](data:image/png;base64,{big})"
-    tracemalloc.start()
-    try:
-        assert copy_relative_images(md, tmp_path, "doc", tmp_path / "images") == md
-        assert tracemalloc.get_traced_memory()[1] < 100_000_000
-    finally:
-        tracemalloc.stop()

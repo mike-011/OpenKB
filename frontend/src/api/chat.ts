@@ -9,9 +9,9 @@ import i18n from "@/lib/i18n"
  * It is the set of wiki artifacts the agent actually *read*, reconstructed from
  * the live SSE `tool_call` stream via an explicit WHITELIST of tool names
  * (never a blacklist): only tools whose provenance we can name are surfaced;
- * every other tool name is ignored (see {@link toolCallSource}).
+ * every other tool name is ignored (see {@link toolCallSources}).
  *
- *  - kind `"page"`: a `read_file(path)` call. Clickable — the path resolves to
+ *  - kind `"page"`: a page of a `read_file` or `read_files` call. Clickable — the path resolves to
  *    a real wiki page via `/api/v1/page {kb, path}`.
  *  - kind `"doc"`: a `get_page_content(doc_name, pages)` call against a long
  *    (PageIndex) document's internal JSON metadata. No endpoint serves that, so
@@ -35,7 +35,7 @@ export interface Source {
  *
  *  - `text`: a contiguous run of `delta` text (one block of narration, or the
  *    final answer). Consecutive deltas coalesce into the same trailing step.
- *  - `tool`: one whitelisted read (`toolCallSource`). `done` flips true once a
+ *  - `tool`: one whitelisted read (`toolCallSources`). `done` flips true once a
  *    LATER tool call arrives (the previous read must have completed) or the
  *    turn settles (`final`/`done`), driving the ✅-when-resolved affordance.
  */
@@ -124,44 +124,41 @@ function sourceKey(s: Source): string {
     : `doc:${(s.docName ?? "").trim()}`
 }
 
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "")
+const pageSource = (path: string): Source => ({ kind: "page", label: path, path })
+
 /**
- * The WHITELIST. Turn a `tool_call` event's `data` into a {@link Source}, or
- * `null` to drop it.
- *
- * Only `read_file` and `get_page_content` are recognised; any other tool name
- * (`get_image`, or a tool added to the agent later) yields `null` and is
- * ignored. This is deliberately a whitelist, not a blacklist: an unknown future
- * tool never becomes a broken or misleading chip.
- *
- * `arguments` is a JSON string — parsed defensively; a parse failure or a
- * missing required field yields `null` rather than a half-formed source.
+ * The WHITELIST: the agent's tools that read a page or a document, and what each
+ * call read. Any other tool (`search`, `get_image`, or one added later) is not a
+ * source, so it never becomes a misleading chip. A new tool of the agent must be
+ * sorted in `tests/test_web_read_tools.py`.
  */
-export function toolCallSource(data: unknown): Source | null {
+const READ_TOOLS: Record<string, (args: Record<string, unknown>) => Source[]> = {
+  read_file: (args) => [text(args.path)].filter(Boolean).map(pageSource),
+  read_files: (args) =>
+    (Array.isArray(args.paths) ? args.paths : []).map(text).filter(Boolean).map(pageSource),
+  get_page_content: (args) =>
+    [text(args.doc_name)].filter(Boolean).map((name) => ({ kind: "doc", label: name, docName: name })),
+}
+
+/**
+ * The sources of one `tool_call` event, by {@link READ_TOOLS}; none for any other
+ * tool. `arguments` is a JSON string — parsed defensively: a parse failure or a
+ * missing field yields nothing rather than a half-formed source.
+ */
+export function toolCallSources(data: unknown): Source[] {
   const d = (data ?? {}) as { name?: unknown; arguments?: unknown }
-  const name = d.name
-  if (name !== "read_file" && name !== "get_page_content") return null
-
-  let args: Record<string, unknown> = {}
-  const raw = d.arguments
-  if (typeof raw === "string" && raw.trim()) {
+  if (typeof d.name !== "string" || !Object.hasOwn(READ_TOOLS, d.name)) return []
+  let args: unknown = d.arguments
+  if (typeof args === "string") {
     try {
-      args = JSON.parse(raw) as Record<string, unknown>
+      args = JSON.parse(args)
     } catch {
-      return null
+      return []
     }
-  } else if (raw && typeof raw === "object") {
-    args = raw as Record<string, unknown>
   }
-
-  if (name === "read_file") {
-    const path = typeof args.path === "string" ? args.path.trim() : ""
-    if (!path) return null
-    return { kind: "page", label: path, path }
-  }
-  // get_page_content
-  const docName = typeof args.doc_name === "string" ? args.doc_name.trim() : ""
-  if (!docName) return null
-  return { kind: "doc", label: docName, docName }
+  if (!args || typeof args !== "object") return []
+  return READ_TOOLS[d.name](args as Record<string, unknown>).reduce<Source[]>(mergeSource, [])
 }
 
 /** Append a source to a per-turn list, deduped by normalized key. First-seen
@@ -191,7 +188,7 @@ export function markToolStepsDone(steps: TurnStep[]): TurnStep[] {
 
 /** Rebuild a restored turn's TurnStep[] from its persisted trace. Text steps
  *  map directly; tool steps go through the same read-only whitelist used live
- *  (`toolCallSource`), so a non-read tool (e.g. write_file) yields null and is
+ *  (`toolCallSources`), so a non-read tool (e.g. write_file) yields nothing and is
  *  dropped — restore renders exactly what the live trace showed. Reads are
  *  already settled (done). */
 export function stepsFromTrace(trace: PersistedTraceStep[]): TurnStep[] {
@@ -200,8 +197,9 @@ export function stepsFromTrace(trace: PersistedTraceStep[]): TurnStep[] {
     if (s.kind === "text") {
       if (typeof s.text === "string" && s.text) out.push({ kind: "text", text: s.text })
     } else if (s.kind === "tool") {
-      const src = toolCallSource({ name: s.name, arguments: s.arguments })
-      if (src) out.push({ kind: "tool", source: src, done: true })
+      for (const source of toolCallSources({ name: s.name, arguments: s.arguments })) {
+        out.push({ kind: "tool", source, done: true })
+      }
     }
   }
   return out
@@ -229,8 +227,7 @@ export function sourcesFromHistory(history: unknown): Source[] | null {
       record.type === "function_call" ||
       (typeof record.name === "string" && "arguments" in record)
     if (!isCall) continue
-    const src = toolCallSource({ name: record.name, arguments: record.arguments })
-    if (src) out = mergeSource(out, src)
+    out = toolCallSources({ name: record.name, arguments: record.arguments }).reduce(mergeSource, out)
   }
   return out
 }
@@ -266,15 +263,15 @@ export function foldSseEvent(state: ChatTurnState, event: SseEvent, kb: string):
       return { ...state, answer: state.answer + text, steps: appendDelta(state.steps, text) }
     }
     case "tool_call": {
-      const src = toolCallSource(data)
-      if (!src) return state
+      const read = toolCallSources(data)
+      if (read.length === 0) return state
       // A new tool call means the previous read completed: settle prior
-      // in-flight tool steps, then push this read as the new in-flight step.
+      // in-flight tool steps, then push its reads as the new in-flight steps.
       const steps: TurnStep[] = [
         ...markToolStepsDone(state.steps),
-        { kind: "tool", source: src, done: false },
+        ...read.map((source) => ({ kind: "tool" as const, source, done: false })),
       ]
-      return { ...state, reading: src, sources: mergeSource(state.sources, src), steps }
+      return { ...state, reading: read[0], sources: read.reduce(mergeSource, state.sources), steps }
     }
     case "reset":
       // The attempt is being retried: its text and reads are not part of the
