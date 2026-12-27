@@ -376,6 +376,7 @@ def find_broken_links(wiki: Path) -> list[str]:
         List of error strings describing each broken link.
     """
     pages = _all_wiki_pages(wiki)
+    links = WikiLinks(wiki)
     errors: list[str] = []
 
     for md in wiki.rglob("*.md"):
@@ -389,8 +390,8 @@ def find_broken_links(wiki: Path) -> list[str]:
         for target in _extract_wikilinks(text):
             # Normalise target: strip leading/trailing whitespace and slashes
             target_norm = target.strip().strip("/")
-            # Check if target resolves as a key in our page map
-            if target_norm not in pages:
+            # A short name of several pages is left by --fix, so it is no fault here.
+            if target_norm not in pages and not links._is_kept(target):
                 rel = md.relative_to(wiki)
                 errors.append(f"Broken link [[{target}]] in {rel}")
 
