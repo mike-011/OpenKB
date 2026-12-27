@@ -47,7 +47,6 @@ import litellm
 
 litellm.suppress_debug_info = True
 
-from openkb.shown_value import shown
 from openkb.add_failure import (
     WARNINGS,
     add_warning,
@@ -3233,6 +3232,7 @@ async def iter_recompile(
     an async FastAPI endpoint. Reference ``compiler`` via the module so tests
     can patch ``openkb.agent.compiler.compile_*`` and see the call.
     """
+    from openkb.api_values import shown
     from openkb.state import HashRegistry
 
     openkb_dir = kb_dir / ".openkb"

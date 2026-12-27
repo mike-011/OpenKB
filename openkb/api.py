@@ -24,6 +24,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
@@ -106,7 +107,7 @@ from openkb.api_security import add_request_guards, ensure_safe_bind, unread_tok
 from openkb.api_stream import event_stream
 from openkb.api_telemetry import telemetry_config
 from openkb.api_unwritable import EXCEPTION_HANDLERS
-from openkb.api_values import init_dir
+from openkb.api_values import init_dir, invalid_setting, shown
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -125,7 +126,6 @@ from openkb.host_notice import announce_start_folder
 from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
-from openkb.shown_value import shown
 from openkb.watch_service import WatchRegistry
 
 logger = logging.getLogger(__name__)
@@ -253,10 +253,12 @@ def create_app() -> FastAPI:
                 api_key=request.api_key.get_secret_value() if request.api_key else None,
                 openai_api_base=request.openai_api_base,
             )
+        except ValidationError as exc:  # a setting; the text of the error holds its value
+            raise HTTPException(status_code=400, detail=invalid_setting(exc)) from exc
         except (ValueError, FileExistsError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=init_refusal(exc, request.kb),
+                detail=init_refusal(exc, shown(request.kb.strip())),
             ) from exc
         except Exception as exc:
             raise server_error("Init", exc) from exc

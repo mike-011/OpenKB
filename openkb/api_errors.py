@@ -7,19 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import ValidationError
 
 from openkb.add_failure import error_text
-from openkb.shown_value import shown
 
-__all__ = [
-    "error_text",
-    "init_refusal",
-    "invalid_setting",
-    "refusal_text",
-    "relative_path",
-    "server_error",
-]
+__all__ = ["error_text", "init_refusal", "refusal_text", "relative_path", "server_error"]
 
 
 def server_error(action: str, exc: Exception) -> HTTPException:
@@ -40,21 +31,12 @@ def refusal_text(action: str, exc: Exception, check: Callable[[], object]) -> st
     return error_text(action, exc)
 
 
-def invalid_setting(exc: ValidationError) -> str:
-    """Why a setting is refused. The text of ``exc`` itself holds the value (#968)."""
-    first = exc.errors(include_input=False)[0]
-    field = ".".join(str(part) for part in first["loc"]) or "config"
-    return f"Invalid value for config field '{field}': {first['msg']}"
-
-
 def init_refusal(exc: Exception, kb_name: str) -> str:
     """The ``detail`` of a ``400`` of init (#703)."""
     if isinstance(exc, FileExistsError) and exc.errno is None:  # from initialize_kb itself
-        return f"Knowledge base already initialized: {shown(kb_name.strip())}"
+        return f"Knowledge base already initialized: {kb_name.strip()}"
     if isinstance(exc, (FileExistsError, UnicodeError)):  # about a file of the server
         return error_text("Init", exc)
-    if isinstance(exc, ValidationError):
-        return invalid_setting(exc)
     return str(exc)  # a check of a value of the request
 
 
@@ -71,20 +53,15 @@ def relative_path(path: Path | str | None, kb_dir: Path) -> str | None:
         return Path(path).name
 
 
-def generation_error(action: str, exc: Exception, name: str) -> dict[str, Any]:
+def generation_error(action: str, exc: Exception) -> dict[str, Any]:
     """The ``error`` event of a deck or skill run that ended with ``exc``.
 
-    ``reason_code`` is there when the text is one for the user (#796). ``name`` is the
-    name of the deck or skill, which that text holds.
+    ``reason_code`` is there when the text is one for the user (#796).
     """
     from openkb.skill.generator import DeckCheckError
     from openkb.skill.workspace import OutputConflictError, OutputExistsError, OutputLinkError
 
-    event: dict[str, Any] = {
-        "event": "error",
-        "code": 500,
-        "message": str(exc).replace(name, shown(name)),
-    }
+    event: dict[str, Any] = {"event": "error", "code": 500, "message": str(exc)}
     if isinstance(exc, OutputConflictError):
         codes = {OutputExistsError: "exists", OutputLinkError: "link"}
         code = codes.get(type(exc), "in_use")

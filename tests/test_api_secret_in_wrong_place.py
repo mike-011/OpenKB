@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from openkb.api import create_app
-from openkb.shown_value import MAX_SHOWN, shown
+from openkb.api_values import MAX_SHOWN, shown
 
 MARKER = "sk-0MARKER0123456789"  # 20 characters, as the access key id of AWS
 JSON = {"Content-Type": "application/json"}

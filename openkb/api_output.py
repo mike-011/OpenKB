@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
-from openkb.shown_value import shown
+from openkb.api_values import shown
 
 output_router = APIRouter()
 

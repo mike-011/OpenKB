@@ -24,7 +24,6 @@ from openkb.cli import (
 from openkb.converter import _registry_path
 from openkb.locks import kb_ingest_lock
 from openkb.removed_text import own_upload_folder, release_upload_folder
-from openkb.shown_value import shown
 from openkb.state import HashRegistry
 
 P = ParamSpec("P")
@@ -95,6 +94,8 @@ def reserve_unsupported(kb_dir: Path, filename: str) -> Path:
 
 def refuse_if_nothing_supported(reserved: list[tuple[Path, str]], kb_dir: Path) -> None:
     """Refuse a request that has only files of unsupported types."""
+    from openkb.api_values import shown
+
     if not all(_is_unsupported(path) for path, _ in reserved):
         return
     for path, _ in reserved:

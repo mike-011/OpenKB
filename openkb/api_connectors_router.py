@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
-from openkb.api_values import WritableText
+from openkb.api_values import WritableText, shown
 from openkb.config import resolve_credential_bundle
 from openkb.connectors.backend import ProviderError
 from openkb.connectors.credentials import s3_credentials
@@ -23,7 +23,6 @@ from openkb.connectors.state import BUSY_MESSAGE, LOCK_TIMEOUT_SECONDS, KbBusyEr
 from openkb.connectors.store import remove_binding, upsert_binding
 from openkb.connectors.sync import binding_views, sync_bindings
 from openkb.kb_queue import QueueTimeoutError, run_for_kb_within, run_sync_for_kb
-from openkb.shown_value import shown
 
 connectors_router = APIRouter()
 
@@ -200,6 +199,10 @@ async def sync_connectors_endpoint(
         outcome = await run_sync_for_kb(_sync, kb_dir)
     except KbBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    for item in outcome.reports:
+        if request.name and not item.provider:  # there is no source of this name
+            item.name = shown(request.name)
+            item.error = f"No binding named {item.name!r}."
     return ConnectorSyncResponse(
         exit_code=outcome.exit_code,
         results=[

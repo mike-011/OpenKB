@@ -25,8 +25,8 @@ from openkb.api_models import (
     PageRequest,
     PageResponse,
 )
+from openkb.api_values import shown
 from openkb.page_ops import delete_wiki_page, edit_wiki_page, page_link_context, page_version
-from openkb.shown_value import shown
 
 pages_router = APIRouter()
 

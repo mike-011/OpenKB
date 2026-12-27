@@ -13,10 +13,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from openkb.api_errors import error_text, refusal_text
 from openkb.api_helpers import _is_kb_dir, require_bearer_token
 from openkb.api_models import KbDeleteRequest, KbDeleteResponse
+from openkb.api_values import shown
 from openkb.config import registered_kbs, resolve_kb_alias, validate_kb_name
 from openkb.kb_admin import delete_kb
 from openkb.kb_queue import run_for_kb
-from openkb.shown_value import shown
 
 kbs_router = APIRouter()
 

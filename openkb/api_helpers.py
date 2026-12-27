@@ -49,7 +49,7 @@ from openkb.api_uploads import (
     uploads_released,
     uploads_released_after_stream,
 )
-from openkb.api_values import check_credential
+from openkb.api_values import check_credential, shown
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -70,7 +70,6 @@ from openkb.config import (
 from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
-from openkb.shown_value import shown
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -667,7 +666,10 @@ async def _iter_deck(
         await gen.run()
         gen.require_good_deck()
     except Exception as exc:
-        yield generation_error("Deck generation", exc, request.name)
+        event = generation_error("Deck generation", exc)
+        # An existing or busy output is named in the text.
+        event["message"] = event["message"].replace(request.name, shown(request.name))
+        yield event
         return
     yield {
         "event": "final",
@@ -707,7 +709,10 @@ async def _iter_skill(
     try:
         await gen.run()
     except Exception as exc:
-        yield generation_error("Skill generation", exc, request.name)
+        event = generation_error("Skill generation", exc)
+        # An existing or busy output is named in the text.
+        event["message"] = event["message"].replace(request.name, shown(request.name))
+        yield event
         return
     yield {
         "event": "final",

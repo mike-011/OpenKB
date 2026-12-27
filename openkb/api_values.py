@@ -11,10 +11,31 @@ import os
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import AfterValidator
+from pydantic import AfterValidator, ValidationError
 
 from openkb.config import resolve_init_kb_dir
 from openkb.envfile import _has_expansion, _has_line_separator
+
+# One limit for the names in every refusal of the REST API. It makes an accident harmless:
+# a key of a provider, pasted into a field for a name, does not come back. It is no
+# protection for short secrets, such as the password of a gateway. What stands in a field
+# that is refused as such is therefore never repeated (``openkb/api_unwritable.py``).
+MAX_SHOWN = 16
+_START = 8
+
+
+def shown(value: str) -> str:
+    """How a refusal names ``value``: in full, or by its start and its length (#968)."""
+    if len(value) <= MAX_SHOWN:
+        return value
+    return f"{value[:_START]}… ({len(value)} characters)"
+
+
+def invalid_setting(exc: ValidationError) -> str:
+    """Why a setting is refused. The text of ``exc`` itself holds the value (#968)."""
+    first = exc.errors(include_input=False)[0]
+    field = ".".join(str(part) for part in first["loc"]) or "config"
+    return f"Invalid value for config field '{field}': {first['msg']}"
 
 
 def check_text(value: str) -> str:

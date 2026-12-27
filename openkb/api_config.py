@@ -16,7 +16,6 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from openkb import config as _config_module
-from openkb.api_errors import invalid_setting
 from openkb.api_models import (
     _KB_CONFIG_WRITABLE_KEYS,
     GlobalConfigPatchRequest,
@@ -26,7 +25,7 @@ from openkb.api_models import (
     KbConfigResponse,
     _KbConfigWritable,
 )
-from openkb.api_values import check_credential, check_kb_root
+from openkb.api_values import check_credential, check_kb_root, invalid_setting, shown
 from openkb.config import (
     DEFAULT_CONFIG,
     _atomic_yaml_dump,
@@ -40,7 +39,6 @@ from openkb.config import (
 )
 from openkb.config_files import read_mapping
 from openkb.envfile import merge_env_file
-from openkb.shown_value import shown
 
 logger = logging.getLogger(__name__)
 
