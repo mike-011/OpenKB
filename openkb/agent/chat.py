@@ -830,6 +830,9 @@ async def _handle_slash(
         except _KB_BUSY_ERRORS:
             _fmt(style, ("class:error", _KB_BUSY_MESSAGE))
             return None
+        except portalocker.LockException as exc:
+            _fmt(style, ("class:error", f"Nothing was saved; cannot lock the folder: {exc}\n"))
+            return None
         _fmt(style, ("class:slash.ok", f"Saved to {path}\n"))
         return None
 
@@ -1049,7 +1052,8 @@ async def iter_chat_turn_events(
 _LOG_WAIT_SECONDS = 0.3
 _EXIT_LOG_WAIT_SECONDS = 3.0
 _SAVE_WAIT_SECONDS = 5.0
-_KB_BUSY_ERRORS = (TimeoutError, portalocker.LockException)
+# Other lock errors, as on a file system without locks, do not mean "busy".
+_KB_BUSY_ERRORS = (TimeoutError, portalocker.AlreadyLocked)
 _KB_BUSY_MESSAGE = (
     "The knowledge base is busy (a document is being added or removed). "
     "Nothing was saved; try /save again in a moment.\n"
@@ -1067,8 +1071,21 @@ def _log_questions(kb_dir: Path, pending: list[str], *, timeout: float) -> None:
             while pending:
                 append_log(kb_dir / "wiki", "query", pending[0])
                 pending.pop(0)
-    except _KB_BUSY_ERRORS:
-        pass
+    except (TimeoutError, portalocker.LockException):
+        pass  # they stay in ``pending``; run_chat names what is left at the end
+
+
+def _tell_unlogged(pending: list[str], *, use_color: bool) -> None:
+    """Say at the end of the chat which questions are not in ``log.md`` (#606)."""
+    if not pending:
+        return
+    lines = "".join(f"  {' '.join(question.split())}\n" for question in pending)
+    text = (
+        "These questions could not be written to wiki/log.md, because the knowledge base "
+        f"is still busy or cannot be locked:\n{lines}"
+        "The answered ones are kept in the chat itself; see: openkb chat --list\n"
+    )
+    _fmt(_build_style(use_color), ("class:error", text))
 
 
 async def run_chat(
@@ -1083,6 +1100,7 @@ async def run_chat(
         await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
     finally:
         _log_questions(kb_dir, pending_log, timeout=_EXIT_LOG_WAIT_SECONDS)
+        _tell_unlogged(pending_log, use_color=_use_color(force_off=no_color))
 
 
 async def _chat_loop(

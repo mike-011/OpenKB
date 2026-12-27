@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import portalocker
 import pytest
 
 import openkb.agent.chat as chat
@@ -149,3 +150,50 @@ async def test_save_says_busy_instead_of_waiting(tmp_path, monkeypatch):
     assert elapsed < 2.0
     assert any("knowledge base is busy" in text for text in printed)
     assert not any("Saved to" in text for text in printed)
+
+
+@pytest.mark.asyncio
+async def test_questions_that_never_got_into_the_log_are_named_at_the_end(tmp_path, monkeypatch):
+    kb_dir = _kb(tmp_path)
+    monkeypatch.setattr(chat, "_EXIT_LOG_WAIT_SECONDS", 0.2)
+
+    async def run_turn(*args, **kwargs) -> None:
+        pass
+
+    with _busy(kb_dir):
+        printed = await _chat(kb_dir, _Prompt("Что такое Їжак?", "second"), run_turn)
+
+    assert _log(kb_dir) == ""
+    message = next(text for text in printed if "wiki/log.md" in text)
+    assert "  Что такое Їжак?\n  second\n" in message
+    assert "openkb chat --list" in message
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_said_when_all_questions_are_in_the_log(tmp_path):
+    kb_dir = _kb(tmp_path)
+
+    async def run_turn(*args, **kwargs) -> None:
+        pass
+
+    printed = await _chat(kb_dir, _Prompt("hello"), run_turn)
+
+    assert not any("log.md" in text for text in printed)
+
+
+@pytest.mark.asyncio
+async def test_save_does_not_say_busy_when_locks_do_not_work(tmp_path, monkeypatch):
+    kb_dir = _kb(tmp_path)
+    monkeypatch.setattr(chat, "_SAVE_WAIT_SECONDS", 0.1)
+    session = ChatSession.new(kb_dir, "fake/m", "en")
+    session.record_turn("q", "a", [])
+
+    def no_locks(*args, **kwargs) -> None:
+        raise portalocker.LockException("no locks available")
+
+    monkeypatch.setattr("openkb.locks.portalocker.lock", no_locks)
+
+    printed: list[str] = []
+    monkeypatch.setattr(chat, "_fmt", lambda style, *parts: printed.extend(p[1] for p in parts))
+    assert await chat._handle_slash("/save", kb_dir, session, None) is None
+    assert "no locks available" in printed[0] and "busy" not in printed[0]
