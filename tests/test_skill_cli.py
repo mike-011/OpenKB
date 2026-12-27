@@ -185,12 +185,16 @@ def test_skill_history_of_a_skill_that_is_not_there(tmp_path, saved, exit_code):
 
 
 @pytest.mark.parametrize(
-    ("options", "restored"),
-    [pytest.param([], "v2", id="latest"), pytest.param(["--to", "1"], "v1", id="chosen")],
+    ("saved", "options", "restored"),
+    [
+        pytest.param(["v1", "v2"], [], "v2", id="latest"),
+        pytest.param(["v1", "v2"], ["--to", "1"], "v1", id="chosen"),
+        pytest.param(["v1"], [], "v1", id="only-one"),
+    ],
 )
-def test_skill_rollback_restores_an_iteration(tmp_path, options, restored):
+def test_skill_rollback_restores_an_iteration(tmp_path, saved, options, restored):
     kb = _make_kb(tmp_path)
-    _make_iterations(kb, ["v1", "v2"])
+    _make_iterations(kb, saved)
     skill_md = _make_skill_dir(kb, description="broken") / "SKILL.md"
 
     with patch("openkb.cli._find_kb_dir", return_value=kb):
