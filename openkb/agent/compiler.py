@@ -45,7 +45,7 @@ from openkb.context_length import (
     refuse_long_document,
     resolve_context_length,
 )
-from openkb.entity_types import entity_type_title
+from openkb.entity_types import clean_entity_type, entity_type_title
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
@@ -1071,7 +1071,9 @@ def _filter_entity_items(items: object, valid_types: frozenset | None = None) ->
             continue
         title = it.get("title") if isinstance(it.get("title"), str) else name
         etype = it.get("type")
-        if not isinstance(etype, str) or etype not in valid_types:
+        # As the list was cleaned: the model may write a capital or another apostrophe.
+        etype = clean_entity_type(etype) if isinstance(etype, str) else ""
+        if etype not in valid_types:
             etype = "other"
         out.append({"name": name, "title": title, "type": etype})
     return out
@@ -1179,7 +1181,7 @@ def _read_entity_briefs(wiki_dir: Path) -> str:
         text = path.read_text(encoding="utf-8")
         fm_dict = frontmatter.parse(text)
         brief = _resolve_description(fm_dict)
-        etype = str(fm_dict.get("type") or "").strip().lower() or "other"
+        etype = clean_entity_type(str(fm_dict.get("type") or "")) or "other"
         n_sources = len(fm_dict["sources"]) if isinstance(fm_dict.get("sources"), list) else 0
         if not brief:
             parts = frontmatter.split(text)

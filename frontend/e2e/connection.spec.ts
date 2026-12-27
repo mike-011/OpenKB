@@ -57,6 +57,7 @@ test("the dialog tries a connection and saves only one that works", async ({ pag
     ["ключ", "", "The token has characters that cannot be sent."],
     [TOKEN, "127.0.0.1:8271", "The address must start with http:// or https://."],
     [TOKEN, "localhost:8271", "The address must start with http:// or https://."],
+    [TOKEN, "//localhost:8271", "The address must start with http:// or https://."],
     [TOKEN, "/127.0.0.1", "was not found at this address"],
     [TOKEN, "http://127.0.0.1:9", "No answer from this address."],
   ]) {

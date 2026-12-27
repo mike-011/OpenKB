@@ -6,7 +6,7 @@ import { X } from 'lucide-react'
  *  write, so the editor renders it as a fixed, non-removable chip. */
 const ALWAYS_INCLUDED = 'other'
 
-/** What the server drops from a type (`_clean` in `openkb/entity_types.py`). */
+/** What the server drops from a type (`clean_entity_type` in `openkb/entity_types.py`). */
 const NOT_KEPT = /[^\p{L}\p{M}\p{N}_ '-]/gu
 
 /**
@@ -35,7 +35,7 @@ export default function EntityTypesEditor({
   const add = () => {
     const seen = new Set(value.map((v) => v.toLowerCase()))
     const added: string[] = []
-    const typed = draft.normalize('NFC').replace(/[\u2019\u02bc]/g, "'").toLowerCase()
+    const typed = draft.normalize('NFC').replace(/[\u2018\u2019\u02bc`]/g, "'").toLowerCase()
     setDropped(typed.replace(/,/g, '').search(NOT_KEPT) >= 0)
     for (const part of typed.split(',')) {
       const v = part.replace(NOT_KEPT, '').replace(/^[ ']+|[ ']+$/g, '')

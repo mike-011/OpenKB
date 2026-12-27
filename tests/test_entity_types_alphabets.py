@@ -21,6 +21,8 @@ from openkb.frontmatter import parse as parse_frontmatter
         ("Об'єкт", "об'єкт"),
         ("Пам\u2019ятка", "пам'ятка"),
         ("Об\u02bcєкт", "об'єкт"),
+        ("Об`єкт", "об'єкт"),
+        ("`Проєкт`", "проєкт"),
         ("Місто України", "місто україни"),
         ("größe", "größe"),
         ("项目", "项目"),
@@ -43,6 +45,28 @@ def test_punctuation_of_every_alphabet_stays_out():
     typed = ["{проект}", "«город»: да", 'a"b\n---', "№5", "…", "'"]
     types = resolve_entity_types({"entity_types": typed})
     assert types == ["проект", "город да", "ab---", "5", "other"]
+
+
+@pytest.mark.parametrize("sign", ["'", "\u2019", "\u02bc", "\u2018", "`"])
+@pytest.mark.parametrize("word", ["пам'ятка", "Об'єкт", "ім'я файлу"])
+def test_the_model_may_write_another_apostrophe(sign, word):
+    types = resolve_entity_types({"entity_types": [word]})
+    item = {"name": "kyiv", "title": "Київ", "type": word.replace("'", sign)}
+
+    plan = _parse_entities_plan(
+        {"entities": {"create": [item], "update": [item]}}, frozenset(types)
+    )
+
+    assert plan["create"][0]["type"] == plan["update"][0]["type"] == types[0]
+
+
+@pytest.mark.parametrize("type_", ["пам'ять", "{}", "", None, 5])
+def test_an_unknown_type_is_still_other(type_):
+    items = {"entities": {"create": [{"name": "a", "type": type_}]}}
+
+    plan = _parse_entities_plan(items, frozenset({"пам'ятка", "other"}))
+
+    assert plan["create"][0]["type"] == "other"
 
 
 @pytest.fixture

@@ -96,7 +96,7 @@ export type ConnectionProblem = "address" | "tokenChars" | "needed" | "refused" 
 /** Try an API address and a token without saving them. `null`: they work. */
 export async function checkConnection(apiBase: string, token: string): Promise<ConnectionProblem | null> {
   // Without a scheme the browser takes the address for a path of this page.
-  if (apiBase && !/^(https?:\/\/|\/)/i.test(apiBase)) return "address"
+  if (apiBase && !/^(https?:\/\/|\/(?![/\\]))/i.test(apiBase)) return "address"
   // `fetch` throws on a header with other letters, such as Cyrillic ones.
   if (/[^\x20-\x7e]/.test(token)) return "tokenChars"
   try {

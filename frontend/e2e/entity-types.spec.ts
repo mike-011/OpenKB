@@ -18,6 +18,14 @@ test("entity types take every alphabet and say when characters are left out", as
   await expect(main.getByText("пам'ятка", { exact: true })).toBeVisible();
   await expect(note).toHaveCount(0);
 
+  // The same word with other signs for the apostrophe is the same type.
+  await field.fill("Пам\u02bcятка, пам`ятка, пам'ятка");
+  await field.press("Enter");
+  await expect(field).toHaveValue("");
+  await expect(main.getByText("пам'ятка", { exact: true })).toHaveCount(1);
+  await expect(main.getByText("памятка", { exact: true })).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+
   await field.fill("R&D, {}");
   await field.press("Enter");
   await expect(main.getByText("rd", { exact: true })).toBeVisible();
