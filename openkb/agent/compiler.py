@@ -49,6 +49,7 @@ from openkb.entity_types import clean_entity_type, entity_type_title
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
+from openkb.safe_names import JOINERS, blank_unsafe, keep_old_page_names
 from openkb.schema import INDEX_SEED, get_agents_md
 
 logger = logging.getLogger(__name__)
@@ -1427,9 +1428,6 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
     _update_index(wiki_dir, doc_name, [], doc_brief=description)
 
 
-_SAFE_NAME_RE = re.compile(r"[^\w\-]")
-
-
 # A file name may have 255 bytes on the usual file systems. The page adds
 # ".md", and an atomic write adds a prefix and a suffix of its own.
 _MAX_NAME_BYTES = 200
@@ -1444,11 +1442,11 @@ def _sanitize_concept_name(name: str) -> str:
     # Names that differ only in these signs must not share a file (#612):
     # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
     name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
-    sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
+    sanitized = blank_unsafe(name, european_as_before=True).replace(" ", "-").strip("-")
     if len(sanitized.encode("utf-8")) > _MAX_NAME_BYTES:
         # Cut at a character, not in the middle of one (#612).
         cut = sanitized.encode("utf-8")[:_MAX_NAME_BYTES].decode("utf-8", errors="ignore")
-        sanitized = cut.strip("-")
+        sanitized = cut.strip("-" + JOINERS)
     return sanitized or "unnamed-concept"
 
 
@@ -2283,6 +2281,12 @@ async def _compile_concepts(
         }
         entities_plan = _parse_entities_plan(parsed, valid_types)
 
+    keep_old_page_names(wiki_dir / "concepts", plan["update"] + plan["create"], plan["related"])
+    keep_old_page_names(
+        wiki_dir / "entities",
+        entities_plan["update"] + entities_plan["create"],
+        entities_plan["related"],
+    )
     _distinct_file_names([plan["update"], plan["create"]])
     _distinct_file_names([entities_plan["update"], entities_plan["create"]])
 

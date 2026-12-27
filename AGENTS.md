@@ -51,6 +51,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `kb_queue.py` — threads for work that takes the lock of a knowledge base, one per knowledge base. In the API never use `run_in_threadpool` for such work: the waiting requests would use up the pool that every request needs. A sync of cloud sources has a second thread per knowledge base.
 - **deck/, templates/, prompts/:** `deck/creator.py` — CLI/Generator wrapper around deck skills; `deck/validator.py` — deck structural validation; `templates/`, `prompts/` — template and prompt assets.
 - `deck/external_refs.py` — what a deck loads from the network.
+- `safe_names.py` — which characters stay in the name of a page.
 - `add_failure.py` — why an add failed, as a text that is safe to show to a web user; `api_errors.py` — no raw errors or full server paths in API answers.
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
