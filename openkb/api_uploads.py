@@ -93,7 +93,8 @@ def reserve_unsupported(kb_dir: Path, filename: str) -> Path:
     written to ``raw/``.
     """
     folder = kb_dir / ".openkb" / "staging" / f"{_UNSUPPORTED_PREFIX}{uuid.uuid4().hex}"
-    folder.mkdir(parents=True)
+    own_upload_folder(folder)  # first: a folder without an owner is removed
+    folder.mkdir()
     path = folder / filename
     path.touch()
     return path

@@ -48,7 +48,7 @@ export default function EntityTypesEditor({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input px-2.5 py-2">
+    <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input px-2.5 py-2 focus-within:border-accent-brand focus-within:ring-2 focus-within:ring-ring">
       {value.map((item) => (
         <span
           key={item}
