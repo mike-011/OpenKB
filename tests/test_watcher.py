@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import threading
 from unittest.mock import MagicMock
 
-from openkb.watcher import DebouncedHandler
+import pytest
+
+from openkb.watcher import DebouncedHandler, start_watch
 
 
 def _make_file_event(src_path: str, is_directory: bool = False):
@@ -123,3 +126,33 @@ class TestDebouncedHandler:
             handler._timer.cancel()
 
         assert handler._pending == {"/raw/new.pdf", "/raw/existing.md"}
+
+
+@pytest.mark.parametrize("temporary", [".report.md.X1", "report.md.crdownload"])
+def test_a_file_renamed_to_its_final_name_is_noticed(tmp_path, temporary):
+    """Real files and a real observer (#510)."""
+    batches, arrived = [], threading.Event()
+
+    def callback(paths):
+        batches.append(paths)
+        arrived.set()
+
+    observer = start_watch(tmp_path, callback, debounce=0.3)
+    try:
+        (tmp_path / temporary).write_text("text", encoding="utf-8")
+        (tmp_path / temporary).rename(tmp_path / "report.md")
+        assert arrived.wait(10)
+    finally:
+        observer.stop()
+        observer.join()
+    assert batches == [[str(tmp_path / "report.md")]]
+
+
+def test_renaming_to_a_hidden_name_drops_the_file():
+    handler = DebouncedHandler(MagicMock(), debounce_seconds=100)
+    handler.on_created(_make_file_event("/raw/a.md"))
+    event = _make_file_event("/raw/a.md")
+    event.dest_path = "/raw/.trash.md"
+    handler.on_moved(event)
+    handler._timer.cancel()
+    assert handler._pending == set()

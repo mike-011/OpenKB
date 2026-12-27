@@ -157,6 +157,35 @@ Branch protection was enabled on 2026-12-13. Direct pushes made before that
 date (among them 85bc6b8, b3e7884, 572e57d, ef5763e, 6a64c05, 7b817b7) are
 accepted history and are not rewritten to satisfy these rules (#166).
 
+## Review verdict and integration
+<a id="review-verdict"></a>
+A review states its verdict on the first line of the review body, using exactly
+one of these lines:
+
+- `## Review: ready to merge` — the reviewer looked at the change and stands behind it;
+- `## Review: needs changes` — the findings in the body must be fixed first.
+
+Only a verdict from a reviewer of record counts: the accounts
+`paskoaleks1986-prog` and `paleroyal33-cmd`. They review each other's work and
+the work of every DevTeam role, so every change has a reviewer who did not
+write it. An `APPROVED` review from the repository owner counts as well. A
+review without one of these lines is a comment, not a verdict.
+
+<a id="integration"></a>
+**Integration** is the merge of a ready pull request into `dev`; a merged
+ticket is integrated. The integrator role (`devteam-integrator`) runs it:
+
+- a pull request is ready when its latest verdict is `## Review: ready to merge`
+  (or the owner approved) and its checks are green;
+- integration merges one pull request at a time, by squash, in the order the
+  queue ticket sets — "merge after #N" first;
+- a branch behind its target gets an update to the target and a fresh green run
+  before the merge; a conflicted branch is never merged — it waits for a person;
+- no verdict, no merge: the integrator neither reviews nor edits code.
+
+The same role prepares the release: a draft `CHANGELOG.md` section, the release
+notes, and the annotated tag on `dev`.
+
 ## Docs
 - **`AGENTS.md` is a map, not a manual.** Keep it short; deep/local docs live
   under `docs/` (public) and `docs/internal/` (maintainer-local, not in git).
