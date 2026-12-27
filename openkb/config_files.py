@@ -47,6 +47,20 @@ def parse_settings(path: Path) -> Any:
         raise ConfigError(path, _reason(exc)) from exc
 
 
+def read_mapping(path: Path) -> dict[str, Any]:
+    """The settings of a file that is about to be changed or listed.
+
+    A file without ``key: value`` lines is an error here: taking it as empty
+    would let the next write replace it.
+    """
+    data = parse_settings(path)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ConfigError(path, "the file is not 'key: value' lines")
+    return data
+
+
 def _reason(exc: Exception) -> str:
     """The reason in one line, with line and column when the loader gives them."""
     mark = getattr(exc, "problem_mark", None)

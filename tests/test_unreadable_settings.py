@@ -13,6 +13,7 @@ BROKEN = {
     "impossible-date": ("model: 2026-02-30\n", "day is out of range for month"),
     "syntax": ("model: [a\nlanguage: en\n", "(line 2, column 9)"),
 }
+NO_MAPPING = "the file is not 'key: value' lines"
 
 
 @pytest.fixture(params=list(BROKEN))
@@ -161,3 +162,28 @@ def test_api_names_a_broken_global_file(kbs, broken, url):
     assert detail.startswith("Cannot read global.yaml: ") and reason in detail
     assert str(path.parent) not in response.text
     assert path.read_text(encoding="utf-8") == text
+
+
+# A file the loader reads, but which holds no settings to change (#852).
+NOT_MAPPINGS = {"list": "- a\n", "text": "just text\n", "number": "5\n", "empty-list": "[]\n"}
+
+
+@pytest.mark.parametrize("name", ["settings-patch", "sources"])
+@pytest.mark.parametrize("text", list(NOT_MAPPINGS.values()), ids=list(NOT_MAPPINGS))
+def test_api_refuses_to_change_or_list_a_file_that_is_no_mapping(kbs, text, name):
+    path = _break("config.yaml", kbs[0], text)
+
+    response = _call(TestClient(create_app(), base_url="http://localhost"), name)
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Cannot read config.yaml: " + NO_MAPPING
+    assert path.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("text", list(NOT_MAPPINGS.values()), ids=list(NOT_MAPPINGS))
+def test_source_list_ends_with_one_line_for_a_file_that_is_no_mapping(kbs, text):
+    path = _break("config.yaml", kbs[0], text)
+
+    result = CliRunner().invoke(cli, ["--kb-dir", str(kbs[0]), "source", "list"])
+
+    _assert_one_line(result, path, NO_MAPPING)

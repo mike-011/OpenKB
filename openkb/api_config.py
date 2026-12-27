@@ -36,7 +36,7 @@ from openkb.config import (
     resolve_entity_types,
     save_config,
 )
-from openkb.config_files import parse_settings
+from openkb.config_files import read_mapping
 from openkb.envfile import _has_line_separator, merge_env_file
 
 logger = logging.getLogger(__name__)
@@ -155,7 +155,7 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
         # scalar the client didn't ask to change (see resolve_effective_config
         # in config.py, which does the same raw read for its null-inherit gate).
         if config_path.exists():
-            config = parse_settings(config_path) or {}
+            config = read_mapping(config_path)
         else:
             config = {}
         # Persist the VALIDATED/coerced values (e.g. "20"→20), not the raw dict:
