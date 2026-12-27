@@ -165,11 +165,23 @@ def test_skill_new_with_yes_replaces_the_skill_and_saves_the_old_one(tmp_path):
 )
 def test_skill_history_lists_the_iterations(tmp_path, iterations, expected):
     kb = _make_kb(tmp_path)
+    _make_skill_dir(kb)
     _make_iterations(kb, iterations)
     with patch("openkb.cli._find_kb_dir", return_value=kb):
         result = CliRunner().invoke(cli, ["skill", "history", "demo"])
     assert result.exit_code == 0, result.output
     assert [text for text in expected if text not in result.output] == []
+
+
+@pytest.mark.parametrize(("saved", "exit_code"), [([], 1), (["v1"], 0)])
+def test_skill_history_of_a_skill_that_is_not_there(tmp_path, saved, exit_code):
+    """An unknown name is an error (#877); a deleted skill still has its versions."""
+    kb = _make_kb(tmp_path)
+    _make_iterations(kb, saved)
+    with patch("openkb.cli._find_kb_dir", return_value=kb):
+        result = CliRunner().invoke(cli, ["skill", "history", "demo"])
+    assert result.exit_code == exit_code
+    assert ("Skill 'demo' not found" in result.output) == (not saved)
 
 
 @pytest.mark.parametrize(
