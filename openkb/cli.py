@@ -96,6 +96,7 @@ from openkb.converter import (
     source_key,
 )
 from openkb.envfile import load_env_file
+from openkb.host_notice import announce_process_host, remember_kb_env
 from openkb.indexer import (
     _cloud_display_stem,
     _write_long_doc_artifacts,
@@ -233,7 +234,9 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if kb_dir is not None:
         env_file = kb_dir / ".env"
         if env_file.exists():
+            before = set(os.environ)
             load_env_file(env_file)
+            remember_kb_env(kb_dir, before)
 
     from openkb.config import GLOBAL_CONFIG_DIR
 
@@ -312,6 +315,8 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
     use_gateway(gateway)
+    if kb_dir is not None and gateway is None:
+        announce_process_host(kb_dir, str(model))
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
     if endpoint:
         # Ollama-scoped only: a process-global ``litellm.api_base`` would
