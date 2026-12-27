@@ -8,6 +8,13 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 (`0.6.0rc1` sorts below `0.6.0`).
 
 ## [Unreleased]
+### Changed
+
+- A command that did not do what it was asked for ends with **exit code 1** (was 0 for
+  most commands): no knowledge base, unknown document, session or knowledge base name,
+  a failed `query`, `chat` or knowledge lint, `recompile` with a document that failed, was
+  skipped or stayed partial, `skill eval` with failed grader calls. Answering "no" and
+  "nothing to do" stay 0. Check scripts that relied on 0 (#571).
 
 ### Added
 
@@ -20,6 +27,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- A `.env` above the installed packages or in or above the current folder is no longer read:
+  its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
+  start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
