@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import urllib.error
 
+import pytest
+
 import openkb.config as config
 import openkb.local_server as ls
 
@@ -376,44 +378,38 @@ class TestBundleWire:
         bundle = config.resolve_credential_bundle(kb)
         assert bundle.base_url == "http://127.0.0.1:8080"
 
-    def test_no_probe_when_only_openai_key_set(self, monkeypatch, tmp_path):
-        """#238 core repro: a user with only OPENAI_API_KEY counts as
-        configured — the probe must not run and hand their key and document
-        text to whatever answers on a probe port."""
+    @pytest.mark.parametrize(
+        ("source", "variable", "opt_in"),
+        [
+            ("environment", "OPENAI_API_KEY", False),
+            ("environment", "ANTHROPIC_API_KEY", False),
+            ("environment", "LLM_API_KEY", False),
+            ("kb/.env", "OPENAI_API_KEY", False),
+            ("kb/.env", "AWS_SECRET_ACCESS_KEY", False),
+            ("global/.env", "OPENAI_API_KEY", False),
+            ("environment", "ANTHROPIC_API_KEY", True),  # the opt-in does not override a key
+        ],
+    )
+    def test_a_cloud_key_stops_the_search_for_a_local_server(
+        self, monkeypatch, tmp_path, source, variable, opt_in
+    ):
+        """#238: otherwise the key and the text of the documents go to whatever
+        answers on a probed port. The model is local, so without the key the
+        search would start: the key is the only reason that it does not."""
         kb = self._isolate(monkeypatch, tmp_path)
-        monkeypatch.setenv("OPENAI_API_KEY", "cloud-key-example")
+        (kb / ".openkb" / "config.yaml").write_text(
+            "model: ollama_chat/llama3.2:1b\n", encoding="utf-8"
+        )
+        if opt_in:
+            monkeypatch.setenv("OPENKB_LOCAL_AUTODETECT", "1")
+        if source == "environment":
+            monkeypatch.setenv(variable, "cloud-key-example")
+        else:
+            dotenv = tmp_path / source
+            dotenv.parent.mkdir(exist_ok=True)
+            dotenv.write_text(f"{variable}=cloud-key-example\n", encoding="utf-8")
         self._no_probe(monkeypatch)
-        bundle = config.resolve_credential_bundle(kb)
-        assert bundle.base_url is None
-
-    def test_no_probe_when_only_anthropic_key_set(self, monkeypatch, tmp_path):
-        kb = self._isolate(monkeypatch, tmp_path)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "cloud-key-example")
-        self._no_probe(monkeypatch)
-        bundle = config.resolve_credential_bundle(kb)
-        assert bundle.base_url is None
-
-    def test_no_probe_when_cloud_key_in_kb_dotenv(self, monkeypatch, tmp_path):
-        kb = self._isolate(monkeypatch, tmp_path)
-        (kb / ".env").write_text("OPENAI_API_KEY=cloud...ample\n", encoding="utf-8")
-        self._no_probe(monkeypatch)
-        bundle = config.resolve_credential_bundle(kb)
-        assert bundle.base_url is None
-
-    def test_no_probe_even_with_opt_in_when_cloud_key_set(self, monkeypatch, tmp_path):
-        kb = self._isolate(monkeypatch, tmp_path)
-        monkeypatch.setenv("OPENKB_LOCAL_AUTODETECT", "1")
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "cloud-key-example")
-        self._no_probe(monkeypatch)
-        bundle = config.resolve_credential_bundle(kb)
-        assert bundle.base_url is None
-
-    def test_no_probe_when_key_configured(self, monkeypatch, tmp_path):
-        kb = self._isolate(monkeypatch, tmp_path)
-        monkeypatch.setenv("LLM_API_KEY", "sk-test")
-        self._no_probe(monkeypatch)
-        bundle = config.resolve_credential_bundle(kb)
-        assert bundle.base_url is None
+        assert config.resolve_credential_bundle(kb).base_url is None
 
     def test_no_probe_when_base_configured(self, monkeypatch, tmp_path):
         kb = self._isolate(monkeypatch, tmp_path)
@@ -421,22 +417,6 @@ class TestBundleWire:
         self._no_probe(monkeypatch)
         bundle = config.resolve_credential_bundle(kb)
         assert bundle.base_url == "https://cloud.example/v1"
-
-    def test_no_probe_when_cloud_key_only_in_global_dotenv(self, monkeypatch, tmp_path):
-        """The global ``.env`` is a credential source like the other two: a
-        cloud key that lives only there must still suppress the probe (found
-        by mutation in the #387 review — dropping the global layer from the
-        gate's sources left the suite green)."""
-        kb = self._isolate(monkeypatch, tmp_path)
-        (kb / ".openkb" / "config.yaml").write_text(
-            "model: ollama_chat/llama3.2:1b\n", encoding="utf-8"
-        )
-        global_dir = tmp_path / "global"
-        global_dir.mkdir(parents=True, exist_ok=True)
-        (global_dir / ".env").write_text("OPENAI_API_KEY=cloud-key-example\n", encoding="utf-8")
-        self._no_probe(monkeypatch)
-        bundle = config.resolve_credential_bundle(kb)
-        assert bundle.base_url is None
 
     def test_probe_runs_with_pageindex_key_and_opt_in(self, monkeypatch, tmp_path):
         """#387 review repro: PAGEINDEX_API_KEY plus the explicit opt-in used
@@ -453,13 +433,3 @@ class TestBundleWire:
         )
         bundle = config.resolve_credential_bundle(kb)
         assert bundle.base_url == "http://127.0.0.1:11434"
-
-    def test_no_probe_when_aws_secret_in_kb_dotenv(self, monkeypatch, tmp_path):
-        kb = self._isolate(monkeypatch, tmp_path)
-        (kb / ".openkb" / "config.yaml").write_text(
-            "model: ollama_chat/llama3.2:1b\n", encoding="utf-8"
-        )
-        (kb / ".env").write_text("AWS_SECRET_ACCESS_KEY=example-secret\n", encoding="utf-8")
-        self._no_probe(monkeypatch)
-        bundle = config.resolve_credential_bundle(kb)
-        assert bundle.base_url is None

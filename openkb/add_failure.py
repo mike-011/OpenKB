@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import openai
 
+from openkb.login_links import traceback_without_logins
+
 
 @dataclass(frozen=True)
 class TooLong:
@@ -55,8 +57,11 @@ _kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
 
 
 def error_text(action: str, exc: BaseException) -> str:
-    """Log ``exc`` in full and return the fixed text for an API client (#689)."""
-    logging.getLogger(__name__).error("%s failed", action, exc_info=exc)
+    """Log ``exc`` in full and return the fixed text for an API client (#689).
+
+    Only a login in a link is cut out of the log (#888).
+    """
+    logging.getLogger(__name__).error("%s failed\n%s", action, traceback_without_logins(exc))
     too_long = _too_long_of(exc)
     reason = too_long.text if too_long else REASONS[_classify(exc, reading=False)]
     return f"{action} failed: {reason}"

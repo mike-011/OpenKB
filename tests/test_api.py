@@ -417,6 +417,7 @@ def test_init_endpoint_rejects_existing_kb(monkeypatch, tmp_path):
     root = tmp_path / "api-kbs"
     kb_dir = root / "existing-kb"
     (kb_dir / ".openkb").mkdir(parents=True)
+    (kb_dir / ".openkb" / "config.yaml").touch()
     monkeypatch.setenv("OPENKB_KB_ROOT", str(root))
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_PATH", tmp_path / "global.yaml")
     monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", tmp_path)
@@ -2028,6 +2029,19 @@ def test_graph_endpoint_returns_build_graph_shape(monkeypatch, kb_dir):
     assert {n["id"] for n in body["nodes"]} == {"concepts/a", "concepts/b"}
     assert body["edges"] == [{"source": "concepts/a", "target": "concepts/b"}]
     assert body["types"] == ["concept"]
+
+
+def test_graph_endpoint_lists_a_page_with_an_impossible_date(monkeypatch, kb_dir):
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    concepts = kb_dir / "wiki" / "concepts"
+    (concepts / "дата.md").write_text("---\ndate: 2026-02-30\n---\nТекст", encoding="utf-8")
+    (concepts / "good.md").write_text("---\ntype: Concept\n---\nText", encoding="utf-8")
+
+    response = client.post("/api/v1/graph", json={"kb": kb}, headers=_auth())
+
+    assert response.status_code == 200
+    assert {n["id"] for n in response.json()["nodes"]} == {"concepts/дата", "concepts/good"}
 
 
 def test_graph_endpoint_empty_wiki_returns_empty_shape(monkeypatch, kb_dir):
