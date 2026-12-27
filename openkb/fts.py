@@ -14,6 +14,8 @@ Design notes:
   into overlapping bigrams ("川普 普政 政府") before indexing and apply the
   same transform to query terms (classic CJK bigram trick, no external
   segmenter dependency).
+- Thai has no spaces either: the same bigrams, made of letters with their marks.
+- Vowel signs of the scripts of India, Sinhala and Thai are parts of a word.
 - Spelling: the index and the query go through the same ``_normalize``, so one
   word written in two ways (е/ё, the kinds of apostrophe) is one term. The page
   text for the snippet is stored as it was written.
@@ -46,8 +48,22 @@ from pathlib import Path
 # CJK Unified Ideographs (+ ext A, compat). Runs of these get bigram-ised.
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff〇]+")
 
+# Thai is written without spaces too. Its unit is a letter with its marks.
+_THAI = "\u0e01-\u0e3a\u0e40-\u0e4e"
+_NGRAM_RE = re.compile(f"{_CJK_RE.pattern}|[{_THAI}]+")
+_UNIT_RE = re.compile(r".[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]*", re.DOTALL)
+_THAI_RE = re.compile(f"[{_THAI}]")
+
+# The vowel signs and other marks of the scripts of India, of Sinhala and of Thai.
+# FTS5 and ``\w`` cut a word at them, so both are told that they are letters (#701).
+_MARKS = "".join(
+    c for c in map(chr, range(0x0900, 0x0E80)) if unicodedata.category(c) in ("Mn", "Mc")
+)
+# A joiner inside a word of these scripts only changes how it looks.
+_JOINER_RE = re.compile("[\u200c\u200d](?<=[\u0900-\u0dff].)")
+
 # Punctuation runs split query tokens (FTS5 syntax chars, quotes, parens...).
-_PUNCT_RE = re.compile(r"[^\w一-鿿豈-﫿]+")
+_PUNCT_RE = re.compile(rf"[^\w一-鿿豈-﫿{_MARKS}]+")
 
 # The characters used as an apostrophe inside Ukrainian words. FTS5 takes the
 # letter-like one as a part of the word and cuts the word at the others.
@@ -72,7 +88,7 @@ _LAST_VOWEL_RE = re.compile(r"([оеі])(?=[^аеиоуыэюяєії]$)")
 
 # Increase it when the text that goes into the index changes: an index with
 # another number is thrown away and built again on the next search.
-_INDEX_VERSION = 1
+_INDEX_VERSION = 2
 
 # A longer query is cut down to its rarest words, measured in #722.
 _MAX_WORDS = 40
@@ -94,16 +110,28 @@ def fts_db_path(kb_dir: Path) -> Path:
     return kb_dir / ".openkb" / "fts.db"
 
 
-def _bigramize(text: str) -> str:
-    """Replace each CJK run with space-joined overlapping bigrams."""
+def _runs(text: str) -> re.Pattern:
+    """The pattern for the runs to cut into bigrams, the quick one without Thai."""
+    return _NGRAM_RE if _THAI_RE.search(text) else _CJK_RE
+
+
+def _bigramize(text: str, *, to_end: bool = False) -> str:
+    """Replace each CJK and Thai run with space-joined overlapping bigrams.
+
+    With *to_end* a Thai run also gets its last letter alone, so that a search
+    for one letter with its marks finds it at the end of a run too.
+    """
 
     def repl(m: re.Match) -> str:
-        s = m.group(0)
-        if len(s) == 1:
-            return s
-        return " ".join(s[i : i + 2] for i in range(len(s) - 1))
+        units = _UNIT_RE.findall(m.group(0))
+        if len(units) == 1:
+            return units[0]
+        grams = [units[i] + units[i + 1] for i in range(len(units) - 1)]
+        if to_end and _THAI_RE.match(units[-1]):
+            grams.append(units[-1])
+        return " ".join(grams)
 
-    return _CJK_RE.sub(repl, text)
+    return _runs(text).sub(repl, text)
 
 
 def _clean(text: str) -> str:
@@ -114,6 +142,7 @@ def _clean(text: str) -> str:
 def _normalize(text: str) -> str:
     """Write a word in one way, for the index and for the query alike."""
     text = _STRESS_RE.sub("", _clean(text)).replace("ё", "е").replace("Ё", "Е")
+    text = _JOINER_RE.sub("", text)
     return _APOSTROPHE_RE.sub("", text)
 
 
@@ -176,7 +205,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     con.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("
         "content, raw UNINDEXED, kind UNINDEXED, path UNINDEXED, page UNINDEXED,"
-        " tokenize='unicode61')"
+        f" tokenize=\"unicode61 tokenchars '{_MARKS}'\")"
     )
     con.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER)")
     return con
@@ -217,8 +246,9 @@ def _iter_targets(wiki_root: Path):
 
 
 def _row_for(rel: str, kind: str, page, text: str):
-    # Spaces around Chinese text: the query is cut there too ("ETA公司").
-    content = _bigramize(_CJK_RE.sub(r" \g<0> ", _normalize(text)))
+    # Spaces around Chinese and Thai text: the query is cut there too ("ETA公司").
+    text_of_index = _normalize(text)
+    content = _bigramize(_runs(text_of_index).sub(r" \g<0> ", text_of_index), to_end=True)
     return (content, _clean(text), kind, rel, page)
 
 
@@ -339,21 +369,22 @@ def _fts_expr(query: str, *, other_forms: bool = False) -> tuple[str, str, list[
         pieces = [p for p in _PUNCT_RE.split(tok) if p]
         raw_terms.extend(pieces)
         parts: list[str] = []
-        n_cjk = 0
+        n_ngram = 0
         for piece in pieces:
             subs: list[tuple[str, str]] = []
             pos = 0
-            for m in _CJK_RE.finditer(piece):
+            for m in _NGRAM_RE.finditer(piece):
                 if m.start() > pos:
                     subs.append(("latin", piece[pos : m.start()]))
-                subs.append(("cjk", m.group(0)))
+                subs.append(("ngram", m.group(0)))
                 pos = m.end()
             if pos < len(piece):
                 subs.append(("latin", piece[pos:]))
-            for kind, s in subs:
-                if kind == "cjk":
-                    parts.append(_bigramize(s))
-                    n_cjk += 1
+            for i, (kind, s) in enumerate(subs, 1):
+                if kind == "ngram":
+                    # A run that something follows ends there, as in the index.
+                    parts.append(_bigramize(s, to_end=i < len(subs)))
+                    n_ngram += 1
                 else:
                     parts.append(s)
 
@@ -361,7 +392,10 @@ def _fts_expr(query: str, *, other_forms: bool = False) -> tuple[str, str, list[
             continue
         if len(parts) == 1:
             # Quoting keeps FTS5 keywords (AND/OR/NOT) as literal words.
-            expr = f'"{parts[0]}"' if n_cjk else f'"{_word_start(parts[0])}"*'
+            expr = f'"{parts[0]}"' if n_ngram else f'"{_word_start(parts[0])}"*'
+            if n_ngram and _THAI_RE.match(parts[0]) and len(_UNIT_RE.findall(parts[0])) == 1:
+                # One Thai letter with its marks: the bigrams that begin with it.
+                expr += "*"
             if other_forms and (forms := _other_forms(parts[0])):
                 # Whole words only: "ключа" finds "ключ", but not "ключица".
                 expr = f"({expr} OR " + " OR ".join(f'"{form}"' for form in forms) + ")"
@@ -369,7 +403,7 @@ def _fts_expr(query: str, *, other_forms: bool = False) -> tuple[str, str, list[
             # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
             # adjacency phrase, no prefix star.
             expr = '"' + " ".join(parts) + '"'
-            if not n_cjk and len(parts[-1]) >= 4 and parts[-1].isalpha():
+            if not n_ngram and len(parts[-1]) >= 4 and parts[-1].isalpha():
                 # Ends in a word ("VPN-сервера"): find its other forms too.
                 expr = '"' + " ".join([*parts[:-1], _without_ending(parts[-1])]) + '"*'
         clauses_and.append(expr)
