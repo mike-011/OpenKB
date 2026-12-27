@@ -117,6 +117,10 @@ def test_update_of_a_page_with_no_closing_line_keeps_its_sources(tmp_path, page_
         ("---\nsources:\n- a\n\n- bullet", ["a"]),
         ("---\nsources:\n- a\n\n# Title\n- bullet", ["a"]),
         ("---\nsources:\n- a\nBody", ["a"]),
+        # ... or with an indented block of code.
+        ("---\nsources:\n  - a\n  - b\n\n    openkb add x\n\nBody", ["a", "b"]),
+        ("---\nsources:\n- a\n\n\t# comment\n\tls -l\n- bullet", ["a"]),
+        ("---\nsources:\n- a\n\n    --flag", ["a"]),
         ("---\nsources:\n- >-\n  a\n\nBody", []),  # not understood
         ("---\ntype: x\n\nBody", []),
     ],

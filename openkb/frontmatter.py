@@ -122,18 +122,28 @@ def recover_list(text: str, key: str) -> list[str]:
     """The items of the list ``key`` in a page whose frontmatter has no closing ``---``.
 
     The body may follow the list at once, so the list ends at the first line that
-    cannot belong to it. After a blank line only an indented line can: a bullet
-    or a heading at the start of a line is body text. Returns ``[]`` when there
-    is no such list or :func:`find_list` does not understand it.
+    cannot belong to it. After a blank line only an indented item can: a bullet
+    or a heading at the start of a line and an indented block are body text.
+    Returns ``[]`` when there is no such list or :func:`find_list` does not
+    understand it.
     """
     lines = text.split("\n")
     start = next((i for i, line in enumerate(lines) if is_key_line(line, key)), len(lines))
     end = start + 1
+    after_blank = False  # since the last item
     for i in range(start + 1, len(lines)):
-        if not lines[i].strip():
+        entry = lines[i].strip()
+        if not entry:
+            after_blank = True
             continue
-        if not (lines[i][0].isspace() or (lines[i][0] in "-#" and i == end)):
+        if after_blank and not lines[i][0].isspace():
             break
+        if entry == "-" or entry.startswith("- "):
+            after_blank = False
+        elif entry.startswith("#"):
+            continue
+        elif after_blank or not lines[i][0].isspace():
+            break  # the body, also when it starts with an indented block
         end = i + 1
     found = find_list(lines[start:end], key)
     return found[2] if found else []
