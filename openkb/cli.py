@@ -380,17 +380,42 @@ def _display_type(raw_type: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _has_kb_settings(folder: Path) -> bool:
+    """Whether ``folder`` is a knowledge base: ``.openkb`` with its settings file.
+
+    The folder name alone is not enough: ``~/.openkb/skills/`` holds the user's
+    own skills and must not turn the home folder into a knowledge base (#567).
+    """
+    return (folder / ".openkb" / "config.yaml").is_file()
+
+
+def _init_refusal(folder: Path) -> str | None:
+    """Why ``folder`` must not be initialized, or None if it may be."""
+    if _has_kb_settings(folder):
+        return "Knowledge base already initialized"
+    if not (folder / ".openkb").exists():
+        return None
+    # A knowledge base that lost its settings: init would write empty files over these.
+    for name in (".openkb/hashes.json", "wiki/index.md", "wiki/log.md", "wiki/AGENTS.md"):
+        if (folder / name).exists():
+            return (
+                f"The folder has {name}, but .openkb/config.yaml is missing; "
+                "put it back (an empty file is enough)"
+            )
+    return None
+
+
 def _find_kb_dir(override: Path | None = None) -> Path | None:
     """Find the KB root: explicit override → walk up from cwd → global default_kb."""
     # 0. Explicit override (--kb-dir or OPENKB_DIR)
     if override is not None:
-        if (override / ".openkb").is_dir():
+        if _has_kb_settings(override):
             return override
         return None
     # 1. Walk up from cwd
     current = Path.cwd().resolve()
     while True:
-        if (current / ".openkb").is_dir():
+        if _has_kb_settings(current):
             return current
         parent = current.parent
         if parent == current:
@@ -401,7 +426,7 @@ def _find_kb_dir(override: Path | None = None) -> Path | None:
     default = gc.get("default_kb")
     if default:
         p = Path(default)
-        if (p / ".openkb").is_dir():
+        if _has_kb_settings(p):
             return p
     return None
 
@@ -1658,7 +1683,7 @@ def _typed_path(raw: str) -> Path:
 def use(ctx, path):
     """Set PATH as the default knowledge base."""
     target = _typed_path(path).resolve()
-    if not (target / ".openkb").is_dir():
+    if not _has_kb_settings(target):
         click.echo(f"Not a knowledge base: {target}")
         ctx.exit(1)
     register_kb(target)
@@ -1801,8 +1826,10 @@ def init(ctx, model, language):
     root = ctx.obj.get("kb_dir_override") or Path.cwd()
     openkb_dir = root / ".openkb"
     if openkb_dir.exists():
-        click.echo("Knowledge base already initialized.")
-        return
+        refusal = _init_refusal(openkb_dir.parent)
+        if refusal:
+            click.echo(f"{refusal}.")
+            return
 
     # Offer what applies without a value of its own: the global default, else
     # the built-in one. Enter returns "", so only a real choice is stored (#572).
@@ -1849,7 +1876,7 @@ def init(ctx, model, language):
         click.echo(f"Already there, kept as they are: {', '.join(kept)}")
 
     # Create .openkb/ state directory
-    openkb_dir.mkdir()
+    openkb_dir.mkdir(exist_ok=True)
     config = {
         "model": model,
         "language": language,
@@ -4584,13 +4611,14 @@ def initialize_kb(
     """
     kb_dir = kb_dir.expanduser().resolve()
     openkb_dir = kb_dir / ".openkb"
-    if openkb_dir.exists():
-        raise FileExistsError(f"Knowledge base already initialized: {kb_dir}")
+    refusal = _init_refusal(kb_dir)
+    if refusal:
+        raise FileExistsError(f"{refusal}: {kb_dir}")
 
     kb_dir.mkdir(parents=True, exist_ok=True)
     kept = _create_wiki(kb_dir)
 
-    openkb_dir.mkdir()
+    openkb_dir.mkdir(exist_ok=True)
     # Seed config.yaml: an explicit model wins; otherwise inherit the
     # operator's project-root config.yaml (model/language/optional blocks)
     # so a KB created via the REST UI matches the deployed setup. Nothing else
