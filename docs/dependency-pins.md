@@ -100,7 +100,7 @@ metadata only (the extra's specifiers), no resolved version changes, so
 
 ## Enforcement
 
-`tests/test_dependency_pins.py` makes the exact-pin rule mechanical for every
+`tests/test_dependency_policy.py` makes the exact-pin rule mechanical for every
 install-time requirement: each entry of `project.dependencies` and
 `project.optional-dependencies` must carry a single `==<version>` clause. The
 self-referential `openkb[web]` alias (the `api` extra pointing at the `web`
