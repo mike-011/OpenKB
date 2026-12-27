@@ -25,13 +25,16 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.shortcuts import CompleteStyle, print_formatted_text
 from prompt_toolkit.styles import Style
 
+from openkb import frontmatter
 from openkb.agent.chat_session import ChatSession
 from openkb.agent.query import (
     MAX_TURNS,
+    STREAM_RETRY_NOTICE,
     build_chat_agent,
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
 _STYLE_DICT: dict[str, str] = {
@@ -383,56 +386,45 @@ async def _run_turn(
     style: Style,
     *,
     use_color: bool = True,
+    config: dict | None = None,
 ) -> None:
-    """Run one agent turn with streaming output and persist the new history."""
-    from agents import (
-        RawResponsesStreamEvent,
-        RunItemStreamEvent,
-        Runner,
-    )
-    from openai.types.responses import ResponseTextDeltaEvent
+    """Run one agent turn with streaming output and persist the new history.
 
-    new_input = session.history + [{"role": "user", "content": user_input}]
-
-    result = Runner.run_streamed(agent, new_input, max_turns=MAX_TURNS)
-
+    Takes the same way to the model as the web chat, which knows how to deal
+    with Ollama (#558).
+    """
     print()
-    collected: list[str] = []
     last_was_text = False
     need_blank_before_text = False
-
     try:
-        async for event in result.stream_events():
-            if isinstance(event, RawResponsesStreamEvent):
-                if isinstance(event.data, ResponseTextDeltaEvent):
-                    text = event.data.delta
-                    if text:
-                        if need_blank_before_text:
-                            sys.stdout.write("\n")
-                            need_blank_before_text = False
-                        collected.append(text)
-                        last_was_text = True
-                        sys.stdout.write(text)
-                        sys.stdout.flush()
-            elif isinstance(event, RunItemStreamEvent):
-                item = event.item
-                if item.type == "tool_call_item":
-                    if last_was_text:
-                        sys.stdout.write("\n")
-                        sys.stdout.flush()
-                        last_was_text = False
-                    raw_item = item.raw_item
-                    name = getattr(raw_item, "name", "?")
-                    args = getattr(raw_item, "arguments", "") or ""
-                    _fmt(style, ("class:tool", _format_tool_line(name, args) + "\n"))
-                    need_blank_before_text = True
+        async for event in iter_chat_turn_events(agent, session, user_input, config=config):
+            kind, data = event["event"], event["data"]
+            if kind == "delta":
+                if need_blank_before_text:
+                    sys.stdout.write("\n")
+                    need_blank_before_text = False
+                last_was_text = True
+                sys.stdout.write(data["text"])
+                sys.stdout.flush()
+            elif kind in ("tool_call", "reset"):
+                if last_was_text:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    last_was_text = False
+                line = (
+                    _format_tool_line(data["name"], data["arguments"])
+                    if kind == "tool_call"
+                    else STREAM_RETRY_NOTICE
+                )
+                _fmt(style, ("class:tool", line + "\n"))
+                need_blank_before_text = kind == "tool_call"
     finally:
         print()
 
-    answer = "".join(collected).strip()
-    if not answer:
-        answer = (result.final_output or "").strip()
-    session.record_turn(user_input, answer, result.to_input_list())
+
+def _session_of(transcript: Path) -> object:
+    """The id of the chat that a saved transcript belongs to, if any."""
+    return frontmatter.parse(transcript.read_text("utf-8", "replace")).get("session")
 
 
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
@@ -442,9 +434,14 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     explore_dir.mkdir(parents=True, exist_ok=True)
 
     base = name or session.title or (session.user_turns[0] if session.user_turns else session.id)
-    slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:60] or session.id
+    slug = re.sub(r"[\W_]+", "-", base.lower()).strip("-")[:60] or session.id
     date = session.created_at[:10].replace("-", "")
     path = explore_dir / f"{slug}-{date}.md"
+    # Saving again updates this chat's own file; any other file stays (#562).
+    counter = 1
+    while path.exists() and _session_of(path) != session.id:
+        path = explore_dir / f"{slug}-{date}-{counter}.md"
+        counter += 1
 
     # Strip ghost wikilinks from assistant responses (the agent's
     # instructions encourage [[wikilinks]] but it can reference pages
@@ -475,7 +472,7 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
             lines.append("_(no response recorded)_")
         lines.append("")
 
-    path.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines))
     return path
 
 
@@ -507,6 +504,11 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _FolderAdd,
     )
     from openkb.config import resolve_effective_config
+    from openkb.url_ingest import LOGIN_IN_LINK, has_login, hide_login
+
+    if has_login(arg):  # the message below would show the password
+        _fmt(style, ("class:error", f"{LOGIN_IN_LINK}\n"))
+        return False
 
     target = Path(arg).expanduser()
     if not target.is_absolute():
@@ -514,7 +516,7 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
     target = target.resolve()
 
     if not target.exists():
-        _fmt(style, ("class:error", f"Path does not exist: {arg}\n"))
+        _fmt(style, ("class:error", f"Path does not exist: {hide_login(arg)}\n"))
         return False
 
     config = resolve_effective_config(kb_dir)[0]
@@ -1104,7 +1106,7 @@ async def run_chat(
         with kb_ingest_lock(kb_dir / ".openkb"):
             append_log(kb_dir / "wiki", "query", user_input)
         try:
-            await _run_turn(agent, session, user_input, style, use_color=use_color)
+            await _run_turn(agent, session, user_input, style, use_color=use_color, config=config)
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:
