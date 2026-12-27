@@ -78,7 +78,8 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   add and an import go on to the last page, and a warning names the missing ones (#958).
 - A value in `config.yaml` or `global.yaml` that cannot be used, such as an entity type with half
   of a character, no longer makes the settings unreadable. It is ignored, and a warning names the
-  key and the way out (#968).
+  key and the way out. For `model` both settings routes answer 409 with the reason: another
+  model never stands in for it (#968).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an

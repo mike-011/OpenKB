@@ -21,7 +21,7 @@ def _warn_damaged(path: Path, mtime_ns: int, key: str) -> None:
     )
 
 
-def _is_text(value: Any) -> bool:
+def is_text(value: Any) -> bool:
     if not isinstance(value, str) or "\0" in value:
         return False
     try:
@@ -38,9 +38,12 @@ def usable_settings(data: dict[str, Any], path: Path) -> dict[str, Any]:
     settings unreadable. The layer below stands in for it, and of ``entity_types`` the
     other items stay. A warning names the key, once per version of the file. The file is
     not changed. Use this for reading only: what is written back must hold every key.
+
+    ``model`` is not among them: it decides which provider gets the documents, so another
+    model must never stand in for it in silence.
     """
     result = dict(data)
-    for key in ("model", "language", "kb_root", "pageindex_threshold", "entity_types"):
+    for key in ("language", "kb_root", "pageindex_threshold", "entity_types"):
         value = data.get(key)
         if value is None:
             continue
@@ -49,8 +52,8 @@ def usable_settings(data: dict[str, Any], path: Path) -> dict[str, Any]:
             if isinstance(value, float):
                 usable = math.ceil(value) if math.isfinite(value) else None
         elif key == "entity_types":
-            usable = [v for v in value if _is_text(v)] if isinstance(value, list) else None
-        elif not _is_text(value):
+            usable = [v for v in value if is_text(v)] if isinstance(value, list) else None
+        elif not is_text(value):
             usable = None
         if usable == value:
             continue

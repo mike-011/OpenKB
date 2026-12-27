@@ -15,7 +15,6 @@ from openkb.config import resolve_effective_config
 CONFIG, KB_CONFIG = "/api/v1/config", "/api/v1/kb/config"
 HALF = "a\ud800"
 DAMAGED = {
-    "model": [HALF, 5, ["m"], {"a": 1}],
     "language": [HALF, 5, ["en"]],
     "pageindex_threshold": ["many", [], float("nan"), float("inf"), True, HALF],
     "entity_types": [HALF, 5, {"a": 1}, "person"],
@@ -97,7 +96,31 @@ def test_a_threshold_with_a_fraction_still_counts(client):
 
 
 def test_the_command_line_reads_the_same(client):
-    _store(config.GLOBAL_CONFIG_PATH, model=[HALF], entity_types=["animal", HALF])
+    _store(config.GLOBAL_CONFIG_PATH, language=[HALF], entity_types=["animal", HALF])
     effective, sources = resolve_effective_config(config.kb_root_dir() / "k")
     assert effective["entity_types"] == ["animal"]
-    assert isinstance(effective["model"], str) and sources["model"] != "global"
+    assert isinstance(effective["language"], str) and sources["language"] != "global"
+
+
+@pytest.mark.parametrize("model", [HALF, 5, ["m"], {"a": 1}])
+def test_no_other_model_stands_in_for_a_damaged_one(client, model):
+    """The model decides which provider gets the documents."""
+    path = config.kb_root_dir() / "k" / ".openkb" / "config.yaml"
+    _store(path, model=None)
+    _store(config.GLOBAL_CONFIG_PATH, model=model)
+    for answer in (client.get(CONFIG), client.get(KB_CONFIG, params={"kb": "k"})):
+        assert answer.status_code == 409, answer.text
+        assert "'model' in global.yaml must be text" in answer.json()["detail"]
+        assert str(config.GLOBAL_CONFIG_DIR) not in answer.text
+
+    # One of the knowledge base itself wins, as always.
+    _store(path, model="openai/own")
+    assert client.get(KB_CONFIG, params={"kb": "k"}).json()["model"] == "openai/own"
+    _store(path, model=model)
+    answer = client.get(KB_CONFIG, params={"kb": "k"})
+    assert (answer.status_code, "'model' in config.yaml" in answer.text) == (409, True)
+
+    # The way out that the answer names.
+    body = {"config": {"model": "openai/new"}}
+    assert client.patch(CONFIG, json=body).status_code == 200
+    assert client.patch(KB_CONFIG, json={"kb": "k", **body}).json()["model"] == "openai/new"
