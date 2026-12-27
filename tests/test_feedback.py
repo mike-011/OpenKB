@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from click.testing import CliRunner
 
 from openkb.cli import (
@@ -63,23 +64,11 @@ def test_build_url_title_uses_first_line_only():
     assert params["title"] == "[feature] short title"
 
 
-def test_build_url_label_set_for_bug():
-    url = _build_feedback_url("x", "bug", {})
-    params = _parse(url)
-    assert params["labels"] == "bug"
-
-
-def test_build_url_label_mapped_for_feature():
-    """Feature → 'enhancement' (GitHub's conventional label)."""
-    url = _build_feedback_url("x", "feature", {})
-    params = _parse(url)
-    assert params["labels"] == "enhancement"
-
-
-def test_build_url_no_label_for_other():
-    url = _build_feedback_url("x", "other", {})
-    params = _parse(url)
-    assert "labels" not in params
+@pytest.mark.parametrize("feedback_type", ["bug", "feature", "question", "other"])
+def test_build_url_sets_no_labels(feedback_type):
+    """GitHub answers 404 when the person has no permission to set labels."""
+    url = _build_feedback_url("x", feedback_type, {})
+    assert "labels" not in _parse(url)
 
 
 def test_build_url_diagnostics_attached_when_provided():
@@ -152,7 +141,7 @@ def test_feedback_one_liner_opens_browser_with_url():
     assert result.exit_code == 0, result.output
     mock_open.assert_called_once()
     called_url = mock_open.call_args[0][0]
-    assert called_url.startswith("https://github.com/VectifyAI/OpenKB/issues/new?")
+    assert called_url.startswith("https://github.com/mike-011/OpenKB/issues/new?")
     # The URL is also printed so the user has a copy if auto-open fails.
     assert called_url in result.output
 
@@ -177,9 +166,9 @@ def test_feedback_prompts_for_type_when_not_given_via_flag():
         )
 
     assert result.exit_code == 0
-    # The URL printed for fallback-copy carries the chosen type's label.
+    # The URL printed for fallback-copy carries the chosen type in the title.
     url_line = [ln for ln in result.output.splitlines() if "issues/new" in ln][-1]
-    assert "labels=enhancement" in url_line
+    assert "title=%5Bfeature%5D" in url_line
 
 
 # ---------------------------------------------------------------------------

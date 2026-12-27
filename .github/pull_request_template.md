@@ -7,7 +7,7 @@ Fixes #
 
 - [ ] **Ticket** linked above (`Fixes #N` / `Refs #N`)
 - [ ] **Tests** added/updated for the new behavior; regression test for bug fixes (proven to fail without the fix)
-- [ ] **Documentation** updated (`docs/`, README, config examples, test counts)
+- [ ] **Documentation** updated (`docs/`, README, config examples)
 - [ ] **Commit(s)** conventional, one logical change each, ticket referenced
 - [ ] **Evidence** CI run link(s) + test counts pasted below
 

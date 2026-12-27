@@ -45,14 +45,24 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   not exist, a login is shown as `***`.
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
+- **Only public addresses:** a link to this computer or to the local network is
+  refused, also when a public server redirects there. To add such a link on
+  purpose, set `OPENKB_ALLOW_PRIVATE_URLS=1`, for example
+  `OPENKB_ALLOW_PRIVATE_URLS=1 openkb add http://192.168.0.17/paper.pdf`.
+  Behind a proxy, the name is checked on this computer; the proxy makes the
+  connection. A host in an unusual spelling (`0x7f.1`, `2130706433`) is refused
+  there. A name that only the proxy can resolve cannot be checked: it is refused
+  when it has no dot or a local ending such as `.local` or `.internal`, and any
+  other name goes to the proxy. Block private addresses in the proxy itself if
+  its network has such names.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
   [`pageindex-cloud/`](../pageindex-cloud/).
 - **Files without text** are skipped, and this is not a failure: an empty file, or
   a PDF that is only pictures of pages (a scan). After a folder add, the empty
   files are listed under the summary. Run text recognition (OCR) on a scan first.
-- **A password in a link typed in `openkb chat`** is cut out before the line is
-  written to the chat history, the saved session, `/save` transcripts and
-  `wiki/log.md`.
+- **A password in a link typed in `openkb chat` or `openkb query`** is cut out
+  before the line is written to the chat history, the saved session, `/save`
+  transcripts, answers saved with `--save`, and `wiki/log.md`.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
@@ -145,7 +155,12 @@ openkb lint --fix      # repair broken wikilinks first, then report
 Checks broken `[[wikilinks]]`, orphaned pages, raw files with no wiki entry,
 `index.md` drift, and invalid frontmatter, plus an LLM-driven knowledge pass.
 Reports are written to `wiki/reports/lint_<timestamp>.md`. `--fix` fuzzy-matches
-broken links or strips them to plain text when there's no match.
+broken links or strips them to plain text when there's no match. A short link such
+as `[[attention]]` becomes `[[concepts/attention]]` when one page has this name; when
+several pages have it, the link stays as it is. Files in `sources/` and `reports/`
+count only when no wiki page has the name, so the name of a document means its page in
+`summaries/`. The same rule applies when a page is saved in the editor, by
+`query --save`, by `/save` in a chat and by the compiler.
 
 ---
 
@@ -196,7 +211,10 @@ openkb feedback "add support for EPUB" --type feature
 openkb feedback                      # interactive
 ```
 
-Opens a **prefilled** GitHub issue (title, body, non-sensitive diagnostics like
-OpenKB/Python version and platform) in your browser — you file it with your own
-account. `--type` is one of `bug`, `feature`, `question`, `other`. Safe in
+Opens a **prefilled** issue in the [OpenKB CE tracker](https://github.com/mike-011/OpenKB/issues)
+(title, body, non-sensitive diagnostics like OpenKB CE/Python version and
+platform) in your browser — you file it with your own account. OpenKB CE started
+from [VectifyAI/OpenKB](https://github.com/VectifyAI/OpenKB), with thanks to its
+authors; send reports about OpenKB CE here, not there. `--type` is one of `bug`, `feature`, `question`, `other`, and is written in front
+of the title. Safe in
 non-interactive shells (it won't hang on the type prompt).
