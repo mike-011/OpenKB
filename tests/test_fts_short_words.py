@@ -77,6 +77,32 @@ def test_pages_with_a_part_of_the_words_fill_the_list_at_the_end(tmp_path):
     assert _found(kb_dir, "сервер ключа") == ["c", "b", "a"]
 
 
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("Новый ключ и ключица.", "ключа сервер"),
+        ("Один файл", "файлу нигде"),
+        ("Новий ключ", "ключі сервер"),
+        ("Старий дім", "дому ніде"),
+    ],
+)
+def test_other_case_is_found_next_to_a_word_that_is_on_no_page(tmp_path, text, query):
+    """The page has only some of the words, and one of them in another form (#832)."""
+    assert _found(_kb(tmp_path, a=text), query) == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("other_form", "exact", "query"),
+    [
+        ("Новый ключ", "Сервер работает.", "ключа сервер"),
+        ("Новий ключ", "Сервер працює.", "ключі сервер"),
+    ],
+)
+def test_part_of_the_words_as_written_comes_before_another_form(tmp_path, other_form, exact, query):
+    kb_dir = _kb(tmp_path, b=other_form, d=exact)
+    assert _found(kb_dir, query) == ["d", "b"]
+
+
 def test_limit_holds_for_exact_and_other_forms_together(tmp_path):
     kb_dir = _kb(tmp_path, a="Нет ключа", b="Ключ", c="Ключи")
     assert len(search(kb_dir, "ключа", limit=2)) == 2

@@ -29,6 +29,10 @@
 
 **Score: 22/26** · add: ok (3125.72 s)
 
+> Recounted: 22/26 (#806, 2026-12-26). No question changes.
+> 5 of the 26 questions cannot be judged again, because only the end of the answer is stored;
+> they keep the verdict below.
+
 | Question | Lang | Cited | Facts | Latency s | Note |
 |---|---|---|---|---|---|
 | What is the free disk space alarm threshold?… | en | ✅ | ✅ | 107.0 | cited: ['server-setup.md'] |
@@ -61,6 +65,9 @@
 ## Group: context recall (fact retention — SCU / FActScore style)
 
 **Retention: 9/10** — control facts surviving wiki generation (must live on a page, not just the index)
+
+> Recounted: 9/10 (#773, 2026-12-26). The number above and the ✅ marks below also count
+> `wiki/sources/`, a copy of the input. By the present rule every fact marked ✅ is on a page the model wrote.
 
 | Fact | Source | Retained | Found in |
 |---|---|---|---|
