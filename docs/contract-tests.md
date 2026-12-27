@@ -22,6 +22,7 @@ production code uses.
 | `tests/contract/test_llm_gateway.py` | LLM gateway — the real `litellm` and Agents SDK against an HTTP stub of one OpenAI-compatible gateway: where each request goes and which model id it carries |
 | `tests/contract/test_llm_gateway_hosts.py` | the same for the command line as a process of its own, with a second stub for a provider: every command and every provider prefix asks the gateway and no other host |
 | `tests/contract/test_host_notice_requests.py` | a knowledge base that names a host in `config.yaml`, in the `litellm:` block or in its `.env`: the request arrives there, the notice names the host once, nothing waits for input (#932) |
+| `tests/contract/test_host_notice_proxy.py` | a knowledge base that brings a proxy, a switched-off certificate check or `USE_LITELLM_PROXY`: a local proxy reads the request with the key, and the notice names every host that got a request (#937) |
 | `tests/contract/test_server_credentials.py` | `litellm`, the Agents SDK and `pageindex` in one API server with three knowledge bases — every REST action that asks a model sends the request to the address, with the key and the headers, of its own knowledge base and changes no setting of the process (#909) |
 | `tests/contract/server_of_many.py` | the server process of that test, with a stub for every address |
 | `tests/contract/contract_utils.py` | reusable helpers: the call-site kwarg audit and `require_sdk` |

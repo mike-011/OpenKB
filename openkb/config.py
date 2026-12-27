@@ -11,7 +11,7 @@ from typing import Any, Iterator
 
 import yaml
 
-from openkb.config_files import _as_threshold, _read_yaml
+from openkb.config_files import ConfigError, _as_threshold, _read_yaml
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
@@ -547,6 +547,10 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
             if key in GLOBAL_SCALAR_KEYS:
                 sources[key] = "kb"
 
+    if not isinstance(effective["model"], str):
+        path = kb_path if sources["model"] == "kb" else GLOBAL_CONFIG_PATH
+        kind = type(effective["model"]).__name__
+        raise ConfigError(path, f"'model' must be text such as 'openai/gpt-5.4', not {kind}")
     return effective, sources
 
 

@@ -1,9 +1,10 @@
-"""Say once where a knowledge base sends its model requests (#932, decision in #903).
+"""Say once where a knowledge base sends its model requests (#932, #937, decision in #903).
 
 The settings of a knowledge base may name the host that gets the documents, the
 questions and the key. That is by design: a gateway is a proxy for model
-requests. So nothing here asks, waits or refuses. One warning per run and
-knowledge base names the host, and the request follows at once.
+requests. So nothing here asks, waits or refuses. One line per run and
+knowledge base names the host, and the request follows at once. On the command
+line the same line names a proxy and a switched-off certificate check.
 
 Only what the folder of the knowledge base brings is reported: ``config.yaml``
 and its ``.env``. An address from the shell, from the global ``.env`` or from
@@ -12,13 +13,21 @@ the environment of the API server is the user's own setting.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 from pathlib import Path
 from threading import Lock
+from typing import NamedTuple
 from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 logger = logging.getLogger(__name__)
+
+# The level for an address on this computer. The console shows WARNING and above, so
+# INFO would hide the line; the label WARNING is too strong for a local Ollama (#937).
+NOTICE = logging.WARNING + 1
+logging.addLevelName(NOTICE, "NOTICE")
 
 _announced: set[tuple[Path, str]] = set()
 _lock = Lock()
@@ -29,22 +38,44 @@ _from_kb_env: dict[tuple[Path, str], str] = {}
 # does not use ``litellm.api_base`` for them.
 _SIGN_IN_PROVIDERS = ("github_copilot", "chatgpt")
 
+_WEB = ("http", "https")
+_PROXY = (*_WEB, "socks4", "socks5", "socks5h")
+_LONGEST_HOST = 64
 
-def upstream_host(value: str) -> str | None:
+
+class _Target(NamedTuple):
+    """An address of model requests; without *source* it is not from the knowledge base."""
+
+    address: str
+    source: str | None = None
+
+
+class _Way(NamedTuple):
+    """What the knowledge base changes on the way to an address, as parts of the line."""
+
+    proxy: str = ""
+    check: str = ""
+    reader: str = ""  # who can read the requests because of it
+    local: bool = True  # nothing here leaves this computer
+
+
+def upstream_host(value: str, schemes: tuple[str, ...] = _WEB) -> str | None:
     """``host[:port]`` of an http(s) URL, or ``None`` when *value* is not one."""
     try:
         url = urlsplit(value)
         host, port = url.hostname, url.port
     except ValueError:  # an unclosed IPv6 bracket, a port that is no number
         return None
-    if url.scheme not in ("http", "https") or not host:
+    if url.scheme not in schemes or not host:
         return None
+    if ":" in host:
+        host = f"[{host}]"
     return host if port is None else f"{host}:{port}"
 
 
-def _shown_host(address: str) -> str | None:
+def _shown_host(address: str, schemes: tuple[str, ...] = _WEB) -> str | None:
     """The host of *address* for a message; ``None`` when it could be a part of a login."""
-    host = upstream_host(address)
+    host = upstream_host(address, schemes)
     if host is None or not host.isprintable():
         return None
     # "/" in a password ends the host early: https://user:12/34@host names "user:12".
@@ -53,19 +84,48 @@ def _shown_host(address: str) -> str | None:
     return None if any(sign in rest for sign in "@\uff20\ufe6b") else host
 
 
+def _shorten(host: str) -> str:
+    """A long host with its middle left out; its end says who owns it."""
+    return host if len(host) <= _LONGEST_HOST else f"{host[:16]}...{host[-45:]}"
+
+
+def _is_local(address: str) -> bool:
+    """Whether *address* names this computer."""
+    try:
+        host = urlsplit(address).hostname or ""
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:  # a name, or no address at all
+        return False
+
+
+def _target_text(target: _Target) -> str:
+    host = _shown_host(target.address)
+    shown = _shorten(host) if host else "an address that is not a plain http(s) URL"
+    return f"{shown} ({target.source})"
+
+
+def _is_news(keys: list[tuple[Path, str]]) -> bool:
+    """Whether one of *keys* was not said in this run; all of them count as said now."""
+    with _lock:
+        new = not _announced.issuperset(keys)
+        _announced.update(keys)
+    return new
+
+
+def _host_key(kb_dir: Path, target: _Target) -> tuple[Path, str]:
+    return kb_dir, _shown_host(target.address) or str(target.source)
+
+
 def announce_host(kb_dir: Path, address: str, source: str) -> bool:
     """Log the host of *address* once per run and knowledge base; True when it was logged.
 
     The host only: a login, the path and the query part may hold a secret.
     """
-    host = _shown_host(address.strip())
-    key = (kb_dir, host or source)
-    with _lock:
-        if key in _announced:
-            return False
-        _announced.add(key)
-    shown = host or "an address that is not a plain http(s) URL"
-    logger.warning("LLM requests of %s go to %s (%s).", kb_dir, shown, source)
+    target = _Target(address.strip(), source)
+    if not _is_news([_host_key(kb_dir, target)]):
+        return False
+    level = NOTICE if _is_local(target.address) else logging.WARNING
+    logger.log(level, "LLM requests of %s go to %s.", kb_dir, _target_text(target))
     return True
 
 
@@ -75,53 +135,175 @@ def remember_kb_env(kb_dir: Path, before: set[str]) -> None:
         _from_kb_env[kb_dir, name] = os.environ[name]
 
 
-def announce_process_host(kb_dir: Path, model: str) -> None:
-    """The notice of a CLI process, after ``cli._setup_llm_key`` has applied the settings.
+def announce_process_host(kb_dir: Path, model: str, gateway: str | None = None) -> bool:
+    """The line of a CLI process, once ``cli._setup_llm_key`` has applied the settings.
 
-    A gateway (``gateway_api_base``) has its own notice, see ``llm_endpoint``.
+    It names the hosts, a proxy and a certificate check that is not the usual one,
+    as far as the knowledge base brought them. True when it was logged.
     """
-    found = _process_address(kb_dir, model)
-    if found is not None:
-        announce_host(kb_dir, *found)
+    targets = _process_targets(kb_dir, model, gateway)
+    ways = [_way(kb_dir, target.address) for target in targets]
+    way = next((w for w in ways if w.proxy or w.check), _Way())
+    own = {_host_key(kb_dir, target): target for target in reversed(targets) if target.source}
+    keys = [*own]
+    if way.proxy or way.check:
+        keys.append((kb_dir, f"way: {way}"))
+    if not keys or not _is_news(keys):
+        return False
+    texts = " and ".join(_target_text(target) for target in reversed(own.values()))
+    line = f" to {texts}" if texts else ""
+    line = (line + way.proxy or " out") + way.check + way.reader
+    local = way.local and all(_is_local(target.address) for target in own.values())
+    logger.log(NOTICE if local else logging.WARNING, "LLM requests of %s go%s.", kb_dir, line)
+    return True
 
 
-def _process_address(kb_dir: Path, model: str) -> tuple[str, str] | None:
-    """The address LiteLLM will use and its source, when the knowledge base brought it."""
+def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Target]:
+    """Where the requests of this CLI process go, as LiteLLM routes them.
+
+    More than one only with LiteLLM's switch ``USE_LITELLM_PROXY``: it sends each
+    request without an address of its own to ``LITELLM_PROXY_API_BASE``. Those are the
+    questions, the chat and the other agents. ``llm_route`` gives the compiler the
+    address of a gateway or of an Ollama server, and that one stays.
+    """
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
     from openkb.llm_endpoint import address_vars
 
-    provider, picked = model.split("/")[0].lower(), None
+    given = _Target(gateway, "gateway_api_base in config.yaml") if gateway else None
+    if not litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default():
+        return [given or _direct_target(kb_dir, model)]
+    if given is None and is_ollama_backend(model):
+        given = _env_target(kb_dir, address_vars(model))
+    switched = _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
+    if switched is None and gateway is None:
+        # LiteLLM goes on as for an OpenAI model.
+        switched = _block_target("api_base") or _env_target(kb_dir, _provider_vars("openai"))
+        switched = switched or _Target("")
+    if switched and given and given.source:
+        given = given._replace(source=f"{given.source}, for compiling documents")
+    return [target for target in (switched, given) if target]
+
+
+def _env_target(kb_dir: Path, names: list[str] | tuple[str, ...]) -> _Target | None:
+    """The address in the first of the variables *names* that is set."""
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            # A variable of the user wins over the file and is no news to them.
+            return _Target(value, f"{name} in .env" if _is_own(kb_dir, name) else None)
+    return None
+
+
+def _block_target(*keys: str) -> _Target | None:
+    """The address from the ``litellm:`` block; only the config sets these attributes."""
+    import litellm
+
+    for key in keys:
+        value = getattr(litellm, key, None)
+        if isinstance(value, str) and value.strip():
+            return _Target(value.strip(), f"litellm: {key} in config.yaml")
+    return None
+
+
+def _direct_target(kb_dir: Path, model: str) -> _Target:
+    """The address LiteLLM will use for *model*; an empty one when it is not known here."""
+    import litellm
+
+    from openkb.agent.ollama_adapter import is_ollama_backend
+    from openkb.llm_endpoint import address_vars
+
+    provider, picked, default = model.split("/")[0].lower(), None, ""
     if is_ollama_backend(model):
-        names = list(address_vars(model))
+        names, default = list(address_vars(model)), "http://localhost:11434"
     elif provider in _SIGN_IN_PROVIDERS:
         names = [f"{provider.upper()}_API_BASE"]
     else:
         try:
             _, provider, _, picked = litellm.get_llm_provider(model)
         except Exception:  # an unknown model name: the request itself reports it
-            return None
+            return _Target("")
         names = _provider_vars(provider)
+        default = "https://api.openai.com/v1" if provider == "openai" else ""
 
     if picked:
         # For some providers (Mistral, Groq) LiteLLM has picked the address by now, from
         # a variable or its own default, and ``litellm.api_base`` is not used.
-        host, prefix = upstream_host(picked), f"{provider.upper()}_"
+        host, prefix, default = upstream_host(picked), f"{provider.upper()}_", picked
         same = [n for n in sorted(os.environ) if n.startswith(prefix)]
         same = [n for n in same if host and upstream_host(os.environ[n]) == host]
         names = sorted(same, key=lambda name: _is_own(kb_dir, name))
     elif provider not in _SIGN_IN_PROVIDERS:
-        for key in (f"{provider}_api_base", "api_base"):
-            value = getattr(litellm, key, None)
-            if isinstance(value, str) and value.strip():  # only the config sets it
-                return value, f"litellm: {key} in config.yaml"
-    for name in names:
-        value = os.environ.get(name)
-        if value:
-            # A variable of the user wins over the file and is no news to them.
-            return (value, f"{name} in .env") if _is_own(kb_dir, name) else None
-    return None
+        block = _block_target(f"{provider}_api_base", "api_base")
+        if block:
+            return block
+    return _env_target(kb_dir, names) or _Target(default)
+
+
+def _way(kb_dir: Path, address: str) -> _Way:
+    """The proxy and the certificate check of requests to *address*.
+
+    Only for a CLI process: the API server does not take these settings from a
+    knowledge base. An unknown address counts as an https one.
+    """
+    try:
+        url = urlsplit(address)
+        plain, host = url.scheme == "http", url.hostname or ""
+    except ValueError:
+        plain, host = False, ""
+    proxy, source = _proxy(kb_dir, "http" if plain else "https", host)
+    text, local = "", True
+    if proxy and source:
+        proxy = proxy if "://" in proxy else f"http://{proxy}"
+        shown = _shown_host(proxy, _PROXY)
+        shown = _shorten(shown) if shown else "with an address that is not a plain URL"
+        text, local = f" through the proxy {shown} ({source})", _is_local(proxy)
+    off, check = (False, "") if plain else _certificate_check(kb_dir)
+    if not check and not (text and (plain or off)):
+        return _Way(text, local=local)
+    reader = f": {'the proxy' if proxy else 'a host on the way'} can read them and the key"
+    return _Way(text, check, reader, local and not check)
+
+
+def _proxy(kb_dir: Path, scheme: str, host: str) -> tuple[str | None, str | None]:
+    """The proxy of requests to *host*, and its source when the knowledge base brought it.
+
+    The clients of LiteLLM, httpx and aiohttp, both use ``getproxies``: a variable in
+    any case, the lower-case one first, then ``ALL_PROXY``. On macOS and Windows it
+    also gives the proxy of the system, which no variable names.
+    """
+    found = getproxies()
+    key = next((key for key in (scheme, "all") if found.get(key)), None)
+    if key is None or proxy_bypass(host):
+        return None, None
+    value = found[key]
+    names = [n for n in os.environ if n.lower() == f"{key}_proxy" and os.environ[n] == value]
+    if not names or not all(_is_own(kb_dir, name) for name in names):
+        return value, None
+    return value, f"{names[0]} in .env"
+
+
+def _certificate_check(kb_dir: Path) -> tuple[bool, str]:
+    """Whether the check is off, and the text when the knowledge base changed it."""
+    import litellm
+    from litellm.llms.custom_httpx.http_handler import get_ssl_verify
+
+    off, setting = get_ssl_verify() is False, os.environ.get("SSL_VERIFY", litellm.ssl_verify)
+    if off or (isinstance(setting, str) and os.path.exists(setting)):
+        name, source = "SSL_VERIFY", "litellm: ssl_verify in config.yaml"
+    elif os.path.exists(os.environ.get("SSL_CERT_FILE", "")):
+        name, source = "SSL_CERT_FILE", ""
+    else:
+        return False, ""
+    if name in os.environ:
+        source = f"{name} in .env" if _is_own(kb_dir, name) else ""
+    if not source:
+        return off, ""
+    return (
+        off,
+        f" with{'out a certificate check' if off else ' its own certificate file'} ({source})",
+    )
 
 
 def _is_own(kb_dir: Path, name: str) -> bool:
@@ -156,3 +338,18 @@ def announce_request_host(kb_dir: Path) -> None:
             return
         if resolve_env_value(name, kb_dir):
             return
+
+
+def announce_start_folder() -> None:
+    """Say in the server log that the start folder is a knowledge base (#937).
+
+    The server takes the ``.env`` of that folder as its own environment, so the
+    addresses and keys in it also count for every other knowledge base.
+    """
+    folder = Path.cwd()
+    if (folder / ".openkb" / "config.yaml").is_file():
+        logger.warning(
+            "The server was started in the folder of a knowledge base: %s. The .env of "
+            "this folder is the environment of the server and counts for all knowledge bases.",
+            folder,
+        )

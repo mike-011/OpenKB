@@ -90,6 +90,13 @@ If it starts without a token and finds one in a folder above, near the installed
 package or in `~/.config/openkb/.env`, the start message names that file and says
 where to put the token.
 
+Start the server in a folder of its own, not in the folder of a knowledge base. The whole
+`.env` of the start folder becomes the environment of the server. The key and the model
+address in it count for all knowledge bases that do not set their own, and a proxy in it
+counts for all. If the start folder is a knowledge base, one line in the server log says
+so at the start.
+See [SECURITY.md](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
+
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
 `/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
 its scripts cannot reach the API, and no network, so it uses only what is inside

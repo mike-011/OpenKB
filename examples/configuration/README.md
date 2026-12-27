@@ -376,7 +376,8 @@ LLM_API_KEY=your-gateway-key
 - Your key is sent to whatever `gateway_api_base` names. This is by design: open only
   knowledge bases you trust, and read `config.yaml` and `.env` before using one that
   someone else gave you. OpenKB CE names the host once per run and never blocks, also
-  for an address from the `litellm:` block or from the `.env` of the knowledge base. See
+  for an address from the `litellm:` block or from the `.env` of the knowledge base, and
+  on the command line for a proxy and a switched-off certificate check. See
   [A knowledge base decides where your data goes](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 ## 3. API keys & providers
@@ -461,6 +462,11 @@ The REST server (`openkb-web`) is one process for many KBs, so there the
 first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
+
+> **Do not start the server inside the folder of a knowledge base.** The `.env` of that
+> folder then is the environment of the server and counts for **all** knowledge bases:
+> its key, its addresses, its proxy. The server log says so in one line at the start. See
+> [SECURITY.md](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 The server also reads the `.env` of the folder it is started in, and no other
 one: not a `.env` in a folder above it, and not one of a checkout when it is
