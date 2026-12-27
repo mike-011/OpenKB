@@ -104,8 +104,9 @@ jobs:
       - name: Mypy
         run: uv run --no-sync mypy openkb
 
+      # Four processes, one for each core of the runner (#818).
       - name: Pytest
-        run: uv run --no-sync pytest
+        run: uv run --no-sync pytest -n 4
         env:
           # tests/test_message_lint.py: on pull_request events lint the PR
           # title and the PR's own commits. Both are empty outside PR events -
@@ -152,7 +153,7 @@ jobs:
         run: uv run --no-sync python -c "import sys, openkb, litellm; print(sys.version)"
 
       - name: Pytest
-        run: uv run --no-sync pytest
+        run: uv run --no-sync pytest -n 4
 
   # Contract tests against the REAL pinned dependency surface (tests/contract,
   # #227). The `check` job's dev+api install has no connector SDKs, so the
