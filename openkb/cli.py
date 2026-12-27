@@ -92,6 +92,7 @@ from openkb.converter import (
     _sanitize_stem,
     convert_document,
     is_empty_file,
+    publish_raw_copy,
     resolve_doc_name_from_key,
     source_key,
 )
@@ -1105,6 +1106,7 @@ def _add_single_file_locked_impl(
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
     changed_raw = final_raw
+    raw_to_write: Path | None = None  # staged copy
     if staging_dir is not None and final_raw is not None:
         staged_raw = staging_dir / "raw" / final_raw.name
         if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
@@ -1112,10 +1114,30 @@ def _add_single_file_locked_impl(
             # rollback, would make a running watch start the next add (#687).
             staged_raw.unlink(missing_ok=True)
             changed_raw = None
+        elif staged_raw.is_file():
+            raw_to_write = staged_raw
+            if not result.replaces_raw:
+                # Not in the snapshot: a rollback would delete or rewrite a file that
+                # the user puts there. It is tracked once it is written (#712).
+                changed_raw = None
+
+    def write_raw(snapshot) -> None:
+        nonlocal final_raw
+        if raw_to_write is None or final_raw is None:
+            return
+        raw_hash = HashRegistry.hash_file(raw_to_write)
+        created = False
+        if not result.replaces_raw:
+            final_raw, created = publish_raw_copy(
+                raw_to_write, raw_hash, doc_name, file_path, identity, kb_dir
+            )
+        if created or result.replaces_raw:  # a new version is written by publish_staged_tree
+            snapshot.note_written(final_raw, raw_hash)
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
     def commit_body(snapshot) -> None:
+        write_raw(snapshot)
         nonlocal index_result, compile_outcome
         _remove_old_version(kb_dir, doc_name, result.is_long_doc, staging_dir is not None)
         publish_staged_tree(staging_dir, kb_dir)
@@ -1866,7 +1888,7 @@ def add(ctx, path, from_pageindex_cloud):
         # Keep staged conversion enabled so converted source artifacts do not touch
         # the live KB before the mutation snapshot exists. The tri-state outcome
         # still lets us clean up the just-downloaded raw file on dedup.
-        from openkb.url_ingest import looks_like_url, fetch_url_to_raw
+        from openkb.url_ingest import looks_like_url, fetch_url_to_raw, hide_login
 
         if looks_like_url(path):
             fetched = fetch_url_to_raw(path, kb_dir)
@@ -1891,7 +1913,7 @@ def add(ctx, path, from_pageindex_cloud):
 
         target = _typed_path(path)
         if not target.exists():
-            click.echo(f"Path does not exist: {path}")
+            click.echo(f"Path does not exist: {hide_login(path)}")
             ctx.exit(1)
 
     if target.is_dir():
@@ -4153,6 +4175,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
         click.echo("No knowledge base found. Run `openkb init` first.", err=True)
         ctx.exit(1)
 
+    err = _validate_skill_name(name)
+    if err:
+        click.echo(f"[ERROR] {err}", err=True)
+        ctx.exit(1)
+
     skill_dir = _skill_dir(kb_dir, name)
     if not skill_dir.is_dir():
         click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
@@ -4168,7 +4195,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     eval_set: list[EvalPrompt] | None = None
     if eval_set_path:
-        eval_set = load_eval_set(Path(eval_set_path))
+        try:
+            eval_set = load_eval_set(Path(eval_set_path))
+        except RuntimeError as exc:
+            click.echo(f"[ERROR] {exc}", err=True)
+            ctx.exit(1)
         click.echo(f"Loaded eval set from {eval_set_path} ({len(eval_set)} prompts).")
     else:
         click.echo(f"Generating eval set for '{name}' (count={count} per side)...")
@@ -4212,6 +4243,15 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
             tail = f" — {gap.reason}" if gap.reason else ""
             click.echo(f"  - {gap.prompt.question}{tail}")
 
+    if result.trigger_ambiguous:
+        click.echo(
+            f"\n[WARN] The trigger grader gave no clear answer on "
+            f"{len(result.trigger_ambiguous)} prompt(s) — excluded from "
+            f"the trigger score. Try a more capable model:"
+        )
+        for prompt in result.trigger_ambiguous:
+            click.echo(f"  - {prompt.question}")
+
     if result.coverage_ambiguous:
         click.echo(
             f"\n[WARN] Coverage grader returned unparseable output on "
@@ -4235,6 +4275,7 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     if (
         not result.misses
+        and not result.trigger_ambiguous
         and not result.coverage_misses
         and not result.coverage_ambiguous
         and not result.trigger_errors

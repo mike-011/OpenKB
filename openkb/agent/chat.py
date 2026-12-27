@@ -292,7 +292,6 @@ def _make_prompt_session(
     session: ChatSession, style: Style, use_color: bool, kb_dir: Path
 ) -> PromptSession:
     from prompt_toolkit.filters import has_completions
-    from prompt_toolkit.history import FileHistory
     from prompt_toolkit.key_binding import KeyBindings
 
     kb = KeyBindings()
@@ -319,6 +318,8 @@ def _make_prompt_session(
         buf = event.current_buffer
         buf.start_completion()
 
+    from openkb.login_links import login_free_history
+
     history_path = kb_dir / ".openkb" / "chat_history"
     return PromptSession(
         message=FormattedText([("class:prompt", ">>> ")]),
@@ -327,7 +328,7 @@ def _make_prompt_session(
         complete_style=CompleteStyle.MULTI_COLUMN,
         complete_while_typing=False,
         key_bindings=kb,
-        history=FileHistory(str(history_path)),
+        history=login_free_history(history_path),
         bottom_toolbar=(lambda: _bottom_toolbar(session)) if use_color else None,
     )
 
@@ -510,6 +511,11 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _FolderAdd,
     )
     from openkb.config import resolve_effective_config
+    from openkb.url_ingest import LOGIN_IN_LINK, has_login, hide_login
+
+    if has_login(arg):  # the message below would show the password
+        _fmt(style, ("class:error", f"{LOGIN_IN_LINK}\n"))
+        return False
 
     target = Path(arg).expanduser()
     if not target.is_absolute():
@@ -517,7 +523,7 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
     target = target.resolve()
 
     if not target.exists():
-        _fmt(style, ("class:error", f"Path does not exist: {arg}\n"))
+        _fmt(style, ("class:error", f"Path does not exist: {hide_login(arg)}\n"))
         return False
 
     config = resolve_effective_config(kb_dir)[0]
@@ -1046,10 +1052,7 @@ async def run_chat(
 
     config = resolve_effective_config(kb_dir)[0]
     language = session.language or config.get("language", "en")
-    generation_params: dict | None = config.get("generation") or None
-    agent = build_chat_agent(
-        kb_dir, session.model, language=language, generation_params=generation_params
-    )
+    agent = build_chat_agent(kb_dir, session.model, language=language)
 
     _print_header(session, kb_dir, style)
     if session.turn_count > 0:
@@ -1089,17 +1092,13 @@ async def run_chat(
                 return
             if action == "new_session":
                 session = ChatSession.new(kb_dir, session.model, session.language)
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
                 prompt_session = _make_prompt_session(session, style, use_color, kb_dir)
             elif action == "rebuild_agent":
                 # /add changed the wiki: rebuild so the pre-loaded catalog in
                 # the system prompt is not stale (#199). Session history lives
                 # in ``session``, so the conversation continues seamlessly.
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
             continue
 
         from openkb.locks import kb_ingest_lock

@@ -1,11 +1,11 @@
-# E2E responsive pass (1920/1280/820) — #97
+# E2E responsive pass (1920/1280/820/390) — #97, #771
 
 For every page — and both dialogs (`CreateKbDialog`, `KbSettingsSheet`) — the
-layout measurement runs at 1920, 1280 and 820 px via Playwright viewport
+layout measurement runs at 1920, 1280, 820 and 390 px via Playwright viewport
 emulation. Source: `frontend/e2e/responsive.spec.ts` (fixtures/mocks from
 `frontend/e2e/helpers.ts`); runs in CI job `web-e2e`.
 
-## The measurement (three metrics per width)
+## The measurement (four metrics per width)
 
 1. **Leaf fit** — no leaf text node wider than its box. A leaf element with a
    layout box and `overflow-x: visible` must contain its own text
@@ -20,10 +20,17 @@ emulation. Source: `frontend/e2e/responsive.spec.ts` (fixtures/mocks from
    rounded container) must lie within the card's own rectangle (±2px).
 3. **Document scroll** — no horizontal document scroll: `scrollWidth` of the
    document must never exceed the visible client width.
+4. **Controls reachable** — no button, field or link is cut off at the side of
+   the window. The app root hides what is too wide, so the document check cannot
+   see it.
 
-Surfaces (11 tests × 3 widths): Home, ChatSession (restored session), KbList,
+Surfaces (11 tests × 4 widths): Home, ChatSession (restored session), KbList,
 KbDetail (index + pages-list section), the four Settings tabs, CreateKbDialog
 (name + revealed custom path) and KbSettingsSheet.
+
+Below 768 px the side bar is closed and opens with a button. `narrow.spec.ts`
+uses the interface at 390 px: the side bar, creating a knowledge base, the graph
+panel over the chat and a long list of pages.
 
 ## Harness notes
 

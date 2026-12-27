@@ -27,7 +27,7 @@ Optional environment variables:
 
 > **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 
-Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it manually to point the UI at a remote API base.) The Workbench then provides:
+Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it under Settings → General → Change connection to point the UI at a remote API base. The dialog tries the connection before it saves it.) The Workbench then provides:
 
 - **Overview** — index/concept/summary/report stat cards, clickable concept chips, recent documents, and last-compile/lint activity.
 - **Documents** — drag-and-drop multi-file upload with per-file SSE progress, hash table, and delete with confirmation.
@@ -83,9 +83,29 @@ variable:
   A missing or wrong token is rejected with `401`.
 
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
-`/api/v1/graph/html`) is answered with
-`Content-Security-Policy: sandbox allow-scripts`, so its scripts cannot reach
-the API when the page is opened directly in a browser.
+`/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
+its scripts cannot reach the API, and no network, so it uses only what is inside
+the file. The same policy is the first element of the page, because a copy of
+the page (the web interface shows one, and a download is one) has no headers. A
+browser that opens the address itself gets the page inside a frame, so that a
+script cannot send the tab to another address.
+
+A downloaded page opened from the disk keeps the policy, but not the sandbox and
+the frame: a script in it can still send the reader to another address.
+
+What is left:
+
+- Two things have no rule in a `Content-Security-Policy`: WebRTC in a frame that
+  the page makes from its own text, and the hints `preconnect` and `dns-prefetch`,
+  which reach another server without a request (a host name can carry text). The
+  answer has the header `Connection-Allowlist: ()`, which stops both when the
+  address itself is opened. Chrome knows it since version 152; other browsers may
+  ignore it. A copy, in the web interface or on the disk, has no headers, so both
+  are still possible there.
+- Print of a page opened at its address gives only what is visible in the window,
+  so a long page comes out as one sheet. To print all of it, open the file
+  itself in `output/`, or the one that the download button of the web interface
+  gives. "Save as" of the browser keeps the frame, so it does not help.
 
 > **Exposing the server?** A non-loopback bind (e.g. `--host 0.0.0.0`)
 > requires `OPENKB_API_TOKEN`: without one, `openkb-api` refuses to start
@@ -603,8 +623,10 @@ files copied while watching was off. A file whose content was already added is
 left alone, also under another name. A changed file updates its document.
 `my paper.md` and its renamed copy `my-paper.md` are one document: a change of
 either updates it, and a removal deletes both and lists them. If `my-paper.md` is
-another file, it stays as it is: the copy gets a longer name, and the message of
-the add names both. A removal also deletes other files in `raw/` with the same
+another file, also one that appears during the add, it stays as it is: the copy
+gets a longer name, and the message of the add names both. If an add fails, a
+file that you put in place of the copy meanwhile stays, and the message names it.
+A removal also deletes other files in `raw/` with the same
 content and lists them. Of a link in `raw/` it deletes the link, never the file
 the link points to. A file
 kept with `remove --keep-raw` is no longer in the list of documents, so the next
