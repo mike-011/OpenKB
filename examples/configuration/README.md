@@ -354,7 +354,9 @@ LLM_API_KEY=your-gateway-key
   knows as a model of OpenAI's Responses API only, such as `gpt-5.4-pro`,
   `gpt-5-codex` or `o1-pro`: it goes to `<gateway_api_base>/responses`, because OpenAI does
   not serve it over chat completions. If your gateway has no such path, give the
-  model a name of its own there, for example `cloud/codex`.
+  model a name of its own there, for example `cloud/codex`. Over REST, with
+  `USE_LITELLM_PROXY` on in the environment of the server, such a name goes to
+  `<gateway_api_base>/chat/completions` instead: LiteLLM would send it to its proxy.
 - For a name with `huggingface/` in front, LiteLLM also reads the public model card
   from `huggingface.co`. It sends the model name there, no key and no text. Give the
   model another name on the gateway if that is not wanted.
@@ -363,6 +365,12 @@ LLM_API_KEY=your-gateway-key
 - `gateway_api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
+- `gateway_api_base` also wins over the settings of LiteLLM that send requests elsewhere:
+  the proxy switch (`USE_LITELLM_PROXY=true` with `LITELLM_PROXY_API_BASE`, or
+  `use_litellm_proxy` in the `litellm:` block) and, in the `litellm:` block,
+  `model_fallbacks` and `model_alias_map`. They are ignored for this knowledge base, and
+  the log says so once. Set up other models and names on the gateway. To use a LiteLLM
+  proxy as the gateway, write its address into `gateway_api_base`.
 - `LLM_API_KEY` is sent to `gateway_api_base` only. It is not copied to the key variables
   of other providers. Without `LLM_API_KEY` the gateway gets `OPENAI_API_KEY`.
 - `gateway_api_base` must be an `http://` or `https://` URL without a user name or a
@@ -376,7 +384,8 @@ LLM_API_KEY=your-gateway-key
 - Your key is sent to whatever `gateway_api_base` names. This is by design: open only
   knowledge bases you trust, and read `config.yaml` and `.env` before using one that
   someone else gave you. OpenKB CE names the host once per run and never blocks, also
-  for an address from the `litellm:` block or from the `.env` of the knowledge base. See
+  for an address from the `litellm:` block or from the `.env` of the knowledge base, and
+  on the command line for a proxy and a switched-off certificate check. See
   [A knowledge base decides where your data goes](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 ## 3. API keys & providers
@@ -474,6 +483,11 @@ The REST server (`openkb-web`) is one process for many KBs, so there the
 first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
+
+> **Do not start the server inside the folder of a knowledge base.** The `.env` of that
+> folder then is the environment of the server and counts for **all** knowledge bases:
+> its key, its addresses, its proxy. The server log says so in one line at the start. See
+> [SECURITY.md](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 The server also reads the `.env` of the folder it is started in, and no other
 one: not a `.env` in a folder above it, and not one of a checkout when it is

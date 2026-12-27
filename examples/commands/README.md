@@ -40,7 +40,8 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   lists them. A hidden file that you name directly is added.
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
   .txt .csv .sh .bat .cmd` (plus URLs). When an `.xls` file cannot be read as an old
-  Excel file, a warning gives the reason and MarkItDown reads it instead.
+  Excel file, a warning gives the reason and MarkItDown tries to read it instead. If
+  that fails too, save the file as `.xlsx` in Excel or LibreOffice and add that one.
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
   the file yourself and add it by its path. In the message for a path that does
   not exist, a login is shown as `***`.
