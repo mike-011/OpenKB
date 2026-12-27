@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -1777,31 +1779,41 @@ def test_concurrent_same_kb_lint_serialized(monkeypatch, kb_dir):
     assert max_seen == 1, f"expected max 1 concurrent lint, got {max_seen} (lock not serializing)"
 
 
+_MEET_SECONDS = 20  # only a real block takes this long
+
+
+async def _meet(both: threading.Barrier) -> bool:
+    """Wait for the other request; False if it did not come in time.
+
+    A thread barrier, because each recompile runs in an event loop of its own.
+    Once one side gave up, the barrier is broken and the other side does not wait.
+    """
+    try:
+        await asyncio.to_thread(both.wait, _MEET_SECONDS)
+    except threading.BrokenBarrierError:
+        return False
+    return True
+
+
 def test_concurrent_readonly_lint_not_serialized(monkeypatch, kb_dir):
     """Two concurrent read-only lint (fix=False) requests to the same KB may overlap.
 
     Only fix=True takes the per-KB mutation lock; read-only lint is a report
     and must not be serialized, otherwise read-only lint is over-constrained.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
     _use_named_kb(monkeypatch, kb_dir)
 
-    active = 0
-    max_seen = 0
+    both = threading.Barrier(2)
+    met: list[bool] = []
 
-    async def slow_lint(kb_dir_arg, *, fix, **kwargs):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+    async def meeting_lint(kb_dir_arg, *, fix, **kwargs):
+        met.append(await _meet(both))
         return {"skipped": False, "message": "ok"}
 
-    monkeypatch.setattr("openkb.api.run_lint_report", slow_lint)
+    monkeypatch.setattr("openkb.api.run_lint_report", meeting_lint)
 
     app = create_app()
 
@@ -1817,8 +1829,8 @@ def test_concurrent_readonly_lint_not_serialized(monkeypatch, kb_dir):
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 2, (
-        f"expected max 2 concurrent read-only lint, got {max_seen} (over-serialized)"
+    assert met == [True, True], (
+        f"two read-only lints did not run at the same time: {met} (over-serialized)"
     )
 
 
@@ -1953,11 +1965,9 @@ def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_fac
     """Concurrent recompiles on different KBs must not serialize against each other.
 
     The per-KB lock is keyed by KB name, so two distinct KBs should run
-    concurrently (max_seen == 2). This guards against an accidental single
-    global lock that would serialize cross-KB traffic.
+    concurrently: each recompile waits for the other one. This guards against
+    an accidental single global lock that would serialize cross-KB traffic.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
@@ -1972,20 +1982,16 @@ def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_fac
 
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", resolve)
 
-    active = 0
-    max_seen = 0
+    both = threading.Barrier(2)
+    met: list[bool] = []
 
-    async def slow_iter_recompile(
+    async def meeting_iter_recompile(
         kb_dir_arg, doc_name, *, all_docs, dry_run, refresh_schema, **kwargs
     ):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+        met.append(await _meet(both))
         yield {"event": "final", "recompiled": 0, "skipped": 0}
 
-    monkeypatch.setattr("openkb.api.iter_recompile", slow_iter_recompile)
+    monkeypatch.setattr("openkb.api.iter_recompile", meeting_iter_recompile)
 
     app = create_app()
 
@@ -2005,8 +2011,8 @@ def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_fac
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 2, (
-        f"expected 2 concurrent cross-KB recompiles, got {max_seen} (cross-KB serialized)"
+    assert met == [True, True], (
+        f"recompiles of two KBs did not run at the same time: {met} (cross-KB serialized)"
     )
 
 
