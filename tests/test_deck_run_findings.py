@@ -78,8 +78,20 @@ def _file(kb: Path) -> str:
         _deck("patched", kinds=("cover", "thesis", "quote", "data", "closing")),
         _deck("patched <img src='https://foreign.example/a.png'>"),
         "",
+        _deck(""),
+        _deck("<style>.patched{}</style><p>&nbsp;</p>"),
+        _deck("patched").replace(">patched<", "><", 1),
     ],
-    ids=["cut off early", "no end", "fewer slides", "foreign picture", "empty"],
+    ids=[
+        "cut off early",
+        "no end",
+        "fewer slides",
+        "foreign picture",
+        "empty",
+        "empty slides",
+        "slides without a text",
+        "one empty slide",
+    ],
 )
 def test_worse_result_of_the_critic_is_thrown_away(kb: Path, critic: str):
     result, _ = _run(kb, "--critique", critic=critic)
@@ -87,6 +99,15 @@ def test_worse_result_of_the_critic_is_thrown_away(kb: Path, critic: str):
     assert result.exit_code == 0, result.output
     assert "[WARN] The critic changed nothing" in result.output
     assert "first" in _file(kb) and "patched" not in _file(kb)
+
+
+def test_slides_with_only_a_picture_are_not_empty(kb: Path):
+    picture = "<img alt='patched' src='data:image/gif;base64,R0lGODlhAQABAAAAACw='>"
+
+    result, _ = _run(kb, "--critique", critic=_deck(picture))
+
+    assert "critic changed nothing" not in result.output
+    assert "patched" in _file(kb)
 
 
 def test_good_result_of_the_critic_is_kept(kb: Path):

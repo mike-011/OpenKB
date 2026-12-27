@@ -10,7 +10,8 @@ This module also owns two single-source-of-truth helpers consumed by
 every submodule:
 
 * path construction — ``skill_dir`` / ``skills_root`` / ``skill_workspace_dir``
-* SKILL.md frontmatter parsing — ``extract_frontmatter`` / ``extract_description``
+* SKILL.md frontmatter parsing — ``extract_frontmatter`` / ``load_frontmatter`` /
+  ``extract_description``
 
 Keeping them at the package root avoids both circular imports and the
 "five files independently hardcode the same path" drift problem.
@@ -30,6 +31,7 @@ __all__ = [
     "skill_dir",
     "skill_workspace_dir",
     "extract_frontmatter",
+    "load_frontmatter",
     "extract_body",
     "extract_description",
 ]
@@ -87,6 +89,20 @@ def extract_frontmatter(text: str) -> str | None:
     return None if end is None else "\n".join(lines[1:end])
 
 
+def load_frontmatter(frontmatter: str) -> object:
+    """The value of a YAML frontmatter; ``ValueError`` with the reason if it has none.
+
+    Everything that reads a SKILL.md goes through here. For a wrong value PyYAML
+    raises whatever its constructor hits, not a ``YAMLError``: ``ValueError`` for
+    the date 2026-02-30, ``KeyError`` for ``!!bool x``, ``RecursionError`` for a
+    list that is nested too deep.
+    """
+    try:
+        return yaml.safe_load(frontmatter)
+    except Exception as exc:
+        raise ValueError(f"the frontmatter is not valid YAML: {exc}") from exc
+
+
 def extract_body(text: str) -> str:
     """Return the body of a SKILL.md — everything after the closing ``---``.
 
@@ -114,8 +130,8 @@ def extract_description(skill_md: Path) -> str:
     if fm is None:
         return ""
     try:
-        meta = yaml.safe_load(fm)
-    except yaml.YAMLError:
+        meta = load_frontmatter(fm)
+    except ValueError:
         meta = None
     if isinstance(meta, dict) and isinstance(meta.get("description"), str):
         return meta["description"].strip()

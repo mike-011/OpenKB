@@ -54,6 +54,10 @@ class OutputExistsError(OutputConflictError):
     """The name is taken, and nobody asked to overwrite it."""
 
 
+class OutputLinkError(OutputConflictError):
+    """The folder is a link or leads out of the knowledge base."""
+
+
 def _output_dir(kb_dir: Path, name: str, kind: Kind) -> Path:
     return skill_dir(kb_dir, name) if kind == "skills" else deck_dir(kb_dir, name)
 
@@ -68,7 +72,7 @@ def _refuse_links(kb_dir: Path, target: Path) -> None:
     # The mutation journal covers real folders inside the knowledge base only.
     if target.is_symlink() or not target.resolve().is_relative_to(kb_dir.resolve()):
         place = target.relative_to(kb_dir).as_posix()
-        raise OutputConflictError(
+        raise OutputLinkError(
             f"{place} is a link or leads out of the knowledge base. Replace the link by a folder."
         )
 
