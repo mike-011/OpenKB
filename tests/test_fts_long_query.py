@@ -26,6 +26,14 @@ def test_the_rarest_words_of_a_long_query_are_kept(kb_dir, rare):
     assert hits[0]["words_left_out"] > 0
 
 
+@pytest.mark.parametrize(("text", "word"), [("Новый ключ", "ключа"), ("Новий ключ", "ключі")])
+def test_a_word_that_is_found_only_in_another_case_is_kept(kb_dir, text, word):
+    """It is on a page, so it is not left out as a word that cannot find one (#832)."""
+    (kb_dir / "wiki" / "summaries" / "rare.md").write_text(text, encoding="utf-8")
+    hits = search(kb_dir, f"{word} {COMMON}", limit=30)
+    assert "summaries/rare.md" in [hit["path"] for hit in hits]
+
+
 def test_the_result_says_that_words_were_left_out(kb_dir):
     # 60 common words, one rare word and one that is on no page: 40 are kept.
     hits = search(kb_dir, f"{COMMON} {COMMON} ключ нигде")

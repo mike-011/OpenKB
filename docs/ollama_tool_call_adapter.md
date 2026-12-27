@@ -32,8 +32,8 @@ which supports `tools` natively (Ollama >= 0.4). This is the **primary
 fix** — without it, LiteLLM falls back to prompt injection and tool calls
 never work.
 
-Applied in `build_query_agent()`, `build_run_config_from_bundle()`, and
-all 12 model-resolution sites in `cli.py`.
+Applied in `build_query_agent()`, `build_skill_create_agent()`,
+`build_run_config_from_bundle()`, and all 12 model-resolution sites in `cli.py`.
 
 ### 2. Retry on tool-name hallucination
 

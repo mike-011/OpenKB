@@ -101,7 +101,7 @@ export default function CreateKbDialog({ children }: { children: ReactNode }) {
             <div className="fixed inset-0 z-50 grid place-items-center p-4">
               <Dialog.Content asChild forceMount>
                 <motion.div
-                  className="w-full max-w-[440px] glass border border-[hsl(var(--glass-border))] shadow-glass-lg rounded-apple-lg p-6"
+                  className="w-full max-w-[440px] max-h-[calc(100dvh-2rem)] overflow-y-auto glass border border-[hsl(var(--glass-border))] shadow-glass-lg rounded-apple-lg p-6"
                   initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
                   animate={reduce ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
                   exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}

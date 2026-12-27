@@ -1866,7 +1866,7 @@ def add(ctx, path, from_pageindex_cloud):
         # Keep staged conversion enabled so converted source artifacts do not touch
         # the live KB before the mutation snapshot exists. The tri-state outcome
         # still lets us clean up the just-downloaded raw file on dedup.
-        from openkb.url_ingest import looks_like_url, fetch_url_to_raw
+        from openkb.url_ingest import looks_like_url, fetch_url_to_raw, hide_login
 
         if looks_like_url(path):
             fetched = fetch_url_to_raw(path, kb_dir)
@@ -1891,7 +1891,7 @@ def add(ctx, path, from_pageindex_cloud):
 
         target = _typed_path(path)
         if not target.exists():
-            click.echo(f"Path does not exist: {path}")
+            click.echo(f"Path does not exist: {hide_login(path)}")
             ctx.exit(1)
 
     if target.is_dir():
@@ -4153,6 +4153,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
         click.echo("No knowledge base found. Run `openkb init` first.", err=True)
         ctx.exit(1)
 
+    err = _validate_skill_name(name)
+    if err:
+        click.echo(f"[ERROR] {err}", err=True)
+        ctx.exit(1)
+
     skill_dir = _skill_dir(kb_dir, name)
     if not skill_dir.is_dir():
         click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
@@ -4168,7 +4173,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     eval_set: list[EvalPrompt] | None = None
     if eval_set_path:
-        eval_set = load_eval_set(Path(eval_set_path))
+        try:
+            eval_set = load_eval_set(Path(eval_set_path))
+        except RuntimeError as exc:
+            click.echo(f"[ERROR] {exc}", err=True)
+            ctx.exit(1)
         click.echo(f"Loaded eval set from {eval_set_path} ({len(eval_set)} prompts).")
     else:
         click.echo(f"Generating eval set for '{name}' (count={count} per side)...")
@@ -4212,6 +4221,15 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
             tail = f" — {gap.reason}" if gap.reason else ""
             click.echo(f"  - {gap.prompt.question}{tail}")
 
+    if result.trigger_ambiguous:
+        click.echo(
+            f"\n[WARN] The trigger grader gave no clear answer on "
+            f"{len(result.trigger_ambiguous)} prompt(s) — excluded from "
+            f"the trigger score. Try a more capable model:"
+        )
+        for prompt in result.trigger_ambiguous:
+            click.echo(f"  - {prompt.question}")
+
     if result.coverage_ambiguous:
         click.echo(
             f"\n[WARN] Coverage grader returned unparseable output on "
@@ -4235,6 +4253,7 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     if (
         not result.misses
+        and not result.trigger_ambiguous
         and not result.coverage_misses
         and not result.coverage_ambiguous
         and not result.trigger_errors
