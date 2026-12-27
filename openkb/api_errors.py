@@ -2,15 +2,65 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import JSONResponse, Response
 
 from openkb.add_failure import error_text
 
-__all__ = ["error_text", "init_refusal", "refusal_text", "relative_path", "server_error"]
+__all__ = [
+    "EXCEPTION_HANDLERS",
+    "error_text",
+    "init_refusal",
+    "refusal_text",
+    "relative_path",
+    "server_error",
+]
+
+
+def _writable(value: Any) -> Any:
+    """``value`` with the parts that an answer cannot hold written as plain text.
+
+    A request can hold NaN, infinity and half of a surrogate pair (``"\\ud800"``);
+    an answer in UTF-8 and strict JSON cannot.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {_writable(key): _writable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_writable(item) for item in value]
+    return value
+
+
+async def _invalid_request(request: Request, exc: Exception) -> JSONResponse:
+    """The ``422`` of ``fastapi``. It repeats the refused value."""
+    assert isinstance(exc, RequestValidationError)
+    return JSONResponse({"detail": _writable(jsonable_encoder(exc.errors()))}, status_code=422)
+
+
+async def _refused_request(request: Request, exc: Exception) -> Response:
+    """The answer to an ``HTTPException``. Its text can name a value of the request."""
+    assert isinstance(exc, StarletteHTTPException)
+    exc.detail = _writable(exc.detail)
+    return await http_exception_handler(request, exc)
+
+
+# For ``FastAPI()``: an answer that cannot be written became a 500 (#945).
+EXCEPTION_HANDLERS: dict[Any, Any] = {
+    RequestValidationError: _invalid_request,
+    StarletteHTTPException: _refused_request,
+}
 
 
 def server_error(action: str, exc: Exception) -> HTTPException:
