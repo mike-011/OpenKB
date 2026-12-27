@@ -48,6 +48,8 @@ import litellm
 litellm.suppress_debug_info = True
 
 from openkb.add_failure import (
+    WARNINGS,
+    add_warning,
     failure_code,
     failure_message,
     forget_failure,
@@ -223,12 +225,15 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         PROCESS_FIRST,
         configured_gateway_api_base,
         resolve_llm_endpoint,
+        switch_off_reroutes,
         use_gateway,
+        warn_ignored_addresses,
     )
 
     # First, so that a wrong ``gateway_api_base`` stops here with nothing changed. A gateway
     # that is gone from the config must not hide an address in a .env file.
-    gateway = configured_gateway_api_base(kb_dir)
+    # Its host is named further down, together with a proxy from the .env (#937).
+    gateway = configured_gateway_api_base(kb_dir, announce=False)
     if gateway is None:
         use_gateway(None)
 
@@ -275,7 +280,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     set_context_length(context_length)
     set_parallel_tool_calls(parallel_tool_calls, parallel_tool_calls_explicit)
     if gateway:
-        litellm_settings.pop("api_base", None)
+        switch_off_reroutes(kb_dir, litellm_settings)
     _apply_litellm_settings(litellm_settings)
 
     if not api_key:
@@ -315,9 +320,9 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
+    if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
+        warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
-    if kb_dir is not None and gateway is None:
-        announce_process_host(kb_dir, str(model))
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
     if endpoint:
         # Ollama-scoped only: a process-global ``litellm.api_base`` would
@@ -1133,6 +1138,9 @@ def _add_single_file_locked_impl(
     except Exception as exc:
         click.echo(f"  [ERROR] Conversion failed: {shown_error(exc)}")
         note_failure(exc, reading=True)
+        if file_path.suffix.lower() == ".xls" and failure_code() == "unreadable":
+            note_failure("xls_unreadable")
+            click.echo(f"  {failure_message(file_path.name)}.")
         logger.debug("Conversion traceback:", exc_info=True)
         _cleanup_staging_dirs([staging_dir])
         return "failed"
@@ -1388,6 +1396,7 @@ class AddFileResult:
     reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
     reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
     cloud_failed: list[str] = field(default_factory=list)  # ids not deleted in the cloud
+    warning_code: str | None = None  # what to check in it, a key of add_failure.WARNINGS
 
 
 def _add_for_api(
@@ -1420,7 +1429,10 @@ def _add_for_api(
         )
     else:
         message = f"Added: {file_path.name}"
+    warning = add_warning() if status_str in ("added", "added_partial") else None
     if status_str in ("added", "added_partial"):
+        if warning:
+            message = f"{message}. {WARNINGS[warning]}."
         message = " ".join(filter(None, [message, _raw_name_note_of(file_path, kb_dir)]))
     return AddFileResult(
         original_name=file_path.name,
@@ -1430,6 +1442,7 @@ def _add_for_api(
         reason_code=failure_code() if status_str == "failed" else not_processed,
         reason_details=reason_details() if status_str in ("failed", "skipped") else None,
         cloud_failed=cloud_failed,
+        warning_code=warning,
     )
 
 

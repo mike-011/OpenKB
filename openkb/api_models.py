@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 
+from openkb.api_values import check_text
+
 
 class QueryRequest(BaseModel):
     kb: str = Field(..., min_length=1)
@@ -124,6 +126,8 @@ class AddFileItem(BaseModel):
     reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
     # Ids of PageIndex Cloud documents that are no longer used but were not deleted.
     cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+    # What to check in a file that was added, a key of ``add_failure.WARNINGS``.
+    warning_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
 
 
 class AddResponse(BaseModel):
@@ -478,7 +482,7 @@ class _KbConfigWritable(BaseModel):
             raise ValueError(exc.message) from exc
         if cleaned is None or cleaned.splitlines() != [cleaned]:
             raise ValueError(f"{info.field_name} must be one line of text")
-        return cleaned
+        return check_text(cleaned)
 
 
 # Single source of truth for the writable config keys (derived from the model

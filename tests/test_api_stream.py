@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import time
 
 import pytest
 
@@ -19,15 +20,28 @@ def _short_interval(monkeypatch):
 
 
 async def test_a_silent_stream_pings_and_loses_nothing():
+    intervals = 0
+
     async def events():
+        nonlocal intervals
         yield "a"
-        await asyncio.sleep(0.3)
+        while got.count(": ping\n\n") < 3 and intervals < 50:
+            await asyncio.sleep(api_stream.PING_SECONDS)
+            intervals += 1
         yield "b"
 
-    got = [chunk async for chunk in _keep_alive(events())]
-    assert [c for c in got if c != ": ping\n\n"] == ["a", "b"]
-    assert 1 <= len(got) - 2 <= 6
-    assert (got[0], got[-1]) == ("a", "b")
+    got: list[str] = []
+    start = time.monotonic()
+    async for chunk in _keep_alive(events()):
+        got.append(chunk)
+    seconds = time.monotonic() - start
+
+    pings = len(got) - 2
+    assert got == ["a", *[": ping\n\n"] * pings, "b"]
+    # Both count in one event loop, so a slow machine delays the pings and the intervals.
+    assert pings >= 3 and intervals <= 6, f"{intervals} intervals for {pings} pings"
+    # A slow machine makes the pauses longer, never shorter.
+    assert seconds >= pings * api_stream.PING_SECONDS * 0.99, f"{pings} pings in {seconds:.3f} s"
 
 
 async def test_a_busy_stream_sends_no_ping():

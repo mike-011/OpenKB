@@ -16,6 +16,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   skipped or stayed partial, `skill eval` with failed grader calls. Answering "no" and
   "nothing to do" stay 0. Check scripts that relied on 0 (#571).
 
+- The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1` is set.
+  `FASTAPI_OTEL_AUTO_CONFIGURE=true` or a provider set up by another library, such as
+  LiteLLM with `callbacks: [otel]`, no longer turns it on (#945).
+
 ### Added
 
 - `openkb source add s3 --endpoint-url` binds S3-compatible storage — Cloudflare R2, MinIO,
@@ -27,9 +31,18 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- The REST API refuses a key, a model address, a folder or a name that it cannot store,
+  with a 4xx and the reason. Most of them ended in a 500, and a model name with half of a
+  character made the settings unreadable. A key with `${...}` is refused at init too: it was
+  stored and read back as something else (#958).
 - Long PDFs added to two knowledge bases at the same time could end the server with a
   segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
   the model still run in parallel (#911).
+- `openkb watch` looks through `raw/` again when the system dropped file events, so a document
+  is no longer left out in silence (#947).
+- A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
+  read instead (#947). The Workbench shows it with the result of the upload, and a file that
+  nothing could read gets the advice to save it as `.xlsx` (#958).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
@@ -55,6 +68,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
   `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
   (#749).
+- With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
+  cloud; one request for all pages was refused. When the cloud has no text for some pages, an
+  add and an import go on to the last page, and a warning names the missing ones (#958).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
@@ -67,10 +83,16 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   the status; an unknown host name and a dead port have different errors (#750).
 - `gateway_api_base` in a knowledge base's `config.yaml` puts it behind one
   OpenAI-compatible LLM gateway (#423). Every model call goes there, whatever
-  the model name starts with, and the key of the gateway goes to no other host.
+  the model name starts with, and the key of the gateway goes to no other host. It also
+  wins over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), `model_fallbacks` and
+  `model_alias_map`, which sent questions past the gateway (#944).
 - When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
   the `litellm:` block, its `.env`), one warning per run says which host, on the command
-  line and in the server log. It never asks and never blocks (#932).
+  line and in the server log. It never asks and never blocks (#932). On the command line it
+  also names a proxy and a switched-off certificate check from the knowledge base, and the
+  right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
+  base says so in its log (#937).
+- `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
 
 ### Changed
 - Only a model name that starts with `ollama/` or `ollama_chat/` (optionally

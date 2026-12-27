@@ -111,7 +111,7 @@ LLM_API_KEY=your_llm_api_key
 
 Subscription-based providers that authenticate via OAuth device flow (e.g. `chatgpt/*`, `github_copilot/*`) need no API key; OpenKB skips the missing-key warning for them.
 
-**Where your data goes.** The settings of a knowledge base decide which host gets your documents, your questions and your key: `gateway_api_base` and the `litellm:` block in `.openkb/config.yaml`, and the addresses in its `.env`. This is by design, because a gateway such as LiteLLM or OmniRoute is a proxy for model requests. So **open only knowledge bases you trust**, and read these two files first when you got the folder from someone else. When the requests go to a host that the knowledge base itself names, OpenKB CE says so once per run, on the command line and in the server log. It does not ask and does not stop. More in [SECURITY.md](SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
+**Where your data goes.** The settings of a knowledge base decide which host gets your documents, your questions and your key: `gateway_api_base` and the `litellm:` block in `.openkb/config.yaml`, and the addresses in its `.env`. This is by design, because a gateway such as LiteLLM or OmniRoute is a proxy for model requests. So **open only knowledge bases you trust**, and read these two files first when you got the folder from someone else. When the requests go to a host that the knowledge base itself names, OpenKB CE says so once per run, on the command line and in the server log. On the command line it also names a proxy and a switched-off certificate check from these files: together they let the proxy read everything. It does not ask and does not stop. More in [SECURITY.md](SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 ### Knowledge Workbench (Web UI)
 
@@ -262,7 +262,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | <code>openkb&nbsp;add&nbsp;[file_or_dir_or_URL]</code>       | Add files, directories, or URLs and compile to wiki (URL content type is auto-detected); omit the argument to process `raw/` recursively with a summary |
 | `openkb list`                                                | List indexed documents and concepts                                                     |
 | `openkb status`                                              | Show knowledge base stats                                                               |
-| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start also the files in `raw/` that were never added; hidden files and folders are skipped |
+| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start, and when the system lost file events, also the files in `raw/` that were never added; hidden files and folders are skipped |
 | `openkb lint`                                                | Run structural and knowledge health checks                                              |
 
 <details>

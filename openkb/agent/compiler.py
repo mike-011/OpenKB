@@ -607,6 +607,7 @@ def _set_connection(kwargs: dict, route: LlmRoute, bundle) -> None:
     if bundle is not None:
         kwargs.setdefault("api_key", route.api_key)
         kwargs.setdefault("base_url", route.api_base)
+        kwargs.update(route.extra or {})
     elif "api_base" not in kwargs:
         if route.api_base:
             kwargs["api_base"] = route.api_base
