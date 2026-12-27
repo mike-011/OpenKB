@@ -9,37 +9,92 @@ from __future__ import annotations
 import ast
 import re
 import threading
-import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 
 import pymupdf
 import pytest
 
 import openkb
-from openkb import context_length, converter, indexer
+from openkb import context_length, converter, indexer, library_lock
 from openkb.library_lock import pdfium_until_first_request, uses_pymupdf
 
 THREADS = 4
 
 
 class _OneThreadOnly:
-    """Stands for a library: notes when a second thread comes in."""
+    """Stands for a library: notes when a second thread comes in.
 
-    def __init__(self) -> None:
-        self._busy = threading.Lock()
-        self.visits = 0
+    A visitor stays until every other thread that still has a visit to make waits
+    for the lock, or has come in past it. So a missing lock is always noticed.
+    """
+
+    def __init__(self, monkeypatch, lock: str, visits_per_thread: int = 1) -> None:
+        self._changed = threading.Condition()
+        self._visits_per_thread = visits_per_thread
+        self._visits_of: Counter[int] = Counter()
+        self._busy = False
+        self._kept_out = 0
         self.overlaps = 0
+        self.alone = 0  # visits that no other thread came to disturb
+        monkeypatch.setattr(library_lock, lock, _Door(self, getattr(library_lock, lock)))
+
+    def _all_here(self) -> bool:
+        me = threading.get_ident()
+        done = sum(
+            count == self._visits_per_thread
+            for thread, count in self._visits_of.items()
+            if thread != me
+        )
+        return bool(self.overlaps or self.alone) or self._kept_out == THREADS - 1 - done
+
+    def kept_out(self, change: int) -> None:
+        with self._changed:
+            self._kept_out += change
+            self._changed.notify_all()
 
     def __enter__(self) -> None:
-        self.visits += 1
-        if not self._busy.acquire(blocking=False):
-            self.overlaps += 1
-            raise AssertionError("two threads in the library at once")
-        time.sleep(0.01)  # lets the other threads run into it
+        with self._changed:
+            self._visits_of[threading.get_ident()] += 1
+            if self._busy:
+                self.overlaps += 1
+                self._changed.notify_all()
+                raise AssertionError("two threads in the library at once")
+            self._busy = True
+            if not self._changed.wait_for(self._all_here, timeout=20):
+                self.alone += 1
 
     def __exit__(self, *_error) -> None:
-        self._busy.release()
+        with self._changed:
+            self._busy = False
+
+    def check(self) -> None:
+        assert self.overlaps == 0, "two threads in the library at once"
+        assert self.alone == 0, "the other threads did not come to the lock"
+        assert self._visits_of.total() == THREADS * self._visits_per_thread
+
+
+class _Door:
+    """The real lock of a library; tells the stand-in who has to wait for it."""
+
+    def __init__(self, library: _OneThreadOnly, lock) -> None:
+        self._library = library
+        self._lock = lock
+        self.release = lock.release
+
+    def acquire(self) -> None:
+        if self._lock.acquire(blocking=False):
+            return
+        self._library.kept_out(+1)
+        self._lock.acquire()
+        self._library.kept_out(-1)
+
+    __enter__ = acquire
+
+    def __exit__(self, *_error) -> None:
+        self.release()
 
 
 def _together(function) -> list:
@@ -70,7 +125,8 @@ def test_pymupdf_is_used_by_one_thread_at_a_time(tmp_path, monkeypatch, call):
     with pymupdf.open() as doc:
         doc.new_page().insert_text((72, 72), "Some text")
         doc.save(pdf)
-    library = _OneThreadOnly()
+    calls = [call] if call else list(CALLS.values())
+    library = _OneThreadOnly(monkeypatch, "_pymupdf", len(calls))
     real_open = pymupdf.open
 
     class Watched:
@@ -87,12 +143,10 @@ def test_pymupdf_is_used_by_one_thread_at_a_time(tmp_path, monkeypatch, call):
             library.__exit__(*error)
 
     monkeypatch.setattr(pymupdf, "open", Watched)
-    calls = [call] if call else list(CALLS.values())
 
     _together(lambda n: [c(pdf, tmp_path / str(n)) for c in calls])
 
-    assert library.visits == THREADS * len(calls)
-    assert library.overlaps == 0
+    library.check()
 
 
 def test_every_use_of_pymupdf_is_guarded():
@@ -125,13 +179,13 @@ def test_a_guarded_function_may_call_another_one():
     assert outer() == 2
 
 
-def test_pdfium_is_free_again_from_the_first_request_on():
-    library = _OneThreadOnly()
+def test_pdfium_is_free_again_from_the_first_request_on(monkeypatch):
+    library = _OneThreadOnly(monkeypatch, "_pdfium")
     asking = threading.Barrier(THREADS)
 
     def index(_number: int) -> None:
         with pdfium_until_first_request() as on_request:
-            with library:
+            with suppress(AssertionError), library:  # library.check() reports it
                 pass
             on_request({"model": "m"})
             on_request({"model": "m"})
@@ -139,7 +193,7 @@ def test_pdfium_is_free_again_from_the_first_request_on():
 
     _together(index)
 
-    assert (library.visits, library.overlaps) == (THREADS, 0)
+    library.check()
 
 
 def test_another_thread_may_make_the_first_request():

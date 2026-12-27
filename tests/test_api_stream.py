@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import time
 
 import pytest
 
@@ -19,15 +20,28 @@ def _short_interval(monkeypatch):
 
 
 async def test_a_silent_stream_pings_and_loses_nothing():
+    third_ping = asyncio.Event()
+
     async def events():
         yield "a"
-        await asyncio.sleep(0.3)
+        try:
+            await asyncio.wait_for(third_ping.wait(), 20)
+        except TimeoutError:
+            raise AssertionError(f"no third ping in 20 seconds of silence: {got}") from None
         yield "b"
 
-    got = [chunk async for chunk in _keep_alive(events())]
-    assert [c for c in got if c != ": ping\n\n"] == ["a", "b"]
-    assert 1 <= len(got) - 2 <= 6
-    assert (got[0], got[-1]) == ("a", "b")
+    got = []
+    start = time.monotonic()
+    async for chunk in _keep_alive(events()):
+        got.append(chunk)
+        if got.count(": ping\n\n") == 3:
+            third_ping.set()
+    seconds = time.monotonic() - start
+
+    pings = len(got) - 2
+    assert got == ["a", *[": ping\n\n"] * pings, "b"]
+    # A slow machine makes the pauses longer, never shorter.
+    assert seconds >= pings * api_stream.PING_SECONDS * 0.99, f"{pings} pings in {seconds:.3f} s"
 
 
 async def test_a_busy_stream_sends_no_ping():
