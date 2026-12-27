@@ -27,7 +27,7 @@ Optional environment variables:
 
 > **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 
-Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it manually to point the UI at a remote API base.) The Workbench then provides:
+Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it under Settings → General → Change connection to point the UI at a remote API base. The dialog tries the connection before it saves it.) The Workbench then provides:
 
 - **Overview** — index/concept/summary/report stat cards, clickable concept chips, recent documents, and last-compile/lint activity.
 - **Documents** — drag-and-drop multi-file upload with per-file SSE progress, hash table, and delete with confirmation.
@@ -35,7 +35,7 @@ Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it
 - **Chat** — multi-turn streaming with a persisted session list: load history, resume a session, delete it.
 - **Maintenance** — lint (with optional auto-fix), recompile (all or single doc, SSE log), and a file-watcher toggle.
 
-A right-pane **Inspector** timeline shows the vectorless retrieval & reasoning steps for every streamed operation. Creating a new KB from the Workbench inherits the project-root `config.yaml` and LLM credentials (`.env`) so it runs queries out of the box. The UI is responsive — on narrow screens the three panes collapse to a single column with a hamburger nav.
+A right-pane **Inspector** timeline shows the vectorless retrieval & reasoning steps for every streamed operation. A KB created from the Workbench gets a copy of the `config.yaml` in the server's folder, if there is one. Its credentials are not copied: the server uses its own, so the KB runs queries out of the box. The UI is responsive — on narrow screens the three panes collapse to a single column with a hamburger nav.
 
 SPA routing: an unknown path without a file extension (deep link, browser
 refresh) serves the app shell so client-side routes survive a reload, while a
@@ -83,9 +83,29 @@ variable:
   A missing or wrong token is rejected with `401`.
 
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
-`/api/v1/graph/html`) is answered with
-`Content-Security-Policy: sandbox allow-scripts`, so its scripts cannot reach
-the API when the page is opened directly in a browser.
+`/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
+its scripts cannot reach the API, and no network, so it uses only what is inside
+the file. The same policy is the first element of the page, because a copy of
+the page (the web interface shows one, and a download is one) has no headers. A
+browser that opens the address itself gets the page inside a frame, so that a
+script cannot send the tab to another address.
+
+A downloaded page opened from the disk keeps the policy, but not the sandbox and
+the frame: a script in it can still send the reader to another address.
+
+What is left:
+
+- Two things have no rule in a `Content-Security-Policy`: WebRTC in a frame that
+  the page makes from its own text, and the hints `preconnect` and `dns-prefetch`,
+  which reach another server without a request (a host name can carry text). The
+  answer has the header `Connection-Allowlist: ()`, which stops both when the
+  address itself is opened. Chrome knows it since version 152; other browsers may
+  ignore it. A copy, in the web interface or on the disk, has no headers, so both
+  are still possible there.
+- Print of a page opened at its address gives only what is visible in the window,
+  so a long page comes out as one sheet. To print all of it, open the file
+  itself in `output/`, or the one that the download button of the web interface
+  gives. "Save as" of the browser keeps the frame, so it does not help.
 
 > **Exposing the server?** A non-loopback bind (e.g. `--host 0.0.0.0`)
 > requires `OPENKB_API_TOKEN`: without one, `openkb-api` refuses to start
@@ -129,7 +149,11 @@ Common status codes across all endpoints:
   for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
   run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
   current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
-  A run that fails changes nothing.
+  A run that fails changes nothing. The `error` event of these two has a `reason_code`
+  when the text is one for the user: `exists`, `in_use` (another run is writing the name),
+  `link` (the folder is a link or leads out of the knowledge base; nothing is written)
+  or `check_failed` (`500`: the new deck did not pass the check; the text has the reasons
+  and the folder of the deck).
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
@@ -295,10 +319,16 @@ Request (`InitRequest`):
 is created; secret values are not echoed back in the response. The KB gets a
 `.gitignore` keeping `.env` out of version control.
 
-When `model`, `api_key`, and `openai_api_base` are all omitted (the Workbench's
-default), the new KB inherits the operator's project-root `config.yaml` and LLM
-credentials from the server's working-directory `.env` (server-level `OPENKB_*`
-vars are filtered out), so a KB created from the UI runs queries out of the box.
+When `model` is omitted (the Workbench's default), the new KB gets a copy of the
+`config.yaml` in the server's working directory, if there is one. Without that
+file it starts with default settings.
+
+The server's `.env` is not copied into the KB. The KB's own `.env` gets only the
+`api_key` and `openai_api_base` of the request. For a value that is not there,
+the server uses its environment (which includes the `.env` of its working
+directory) and then `~/.config/openkb/.env`, so a KB created from the UI runs
+queries out of the box. To use such a KB from the `openkb` command line too, put
+the key in `~/.config/openkb/.env`.
 
 Response (`InitResponse`, `200`): `kb` (string), `created` (bool, `false` if the
 KB already existed), `env_written` (`{api_key: bool, openai_api_base: bool}`),
@@ -603,8 +633,10 @@ files copied while watching was off. A file whose content was already added is
 left alone, also under another name. A changed file updates its document.
 `my paper.md` and its renamed copy `my-paper.md` are one document: a change of
 either updates it, and a removal deletes both and lists them. If `my-paper.md` is
-another file, it stays as it is: the copy gets a longer name, and the message of
-the add names both. A removal also deletes other files in `raw/` with the same
+another file, also one that appears during the add, it stays as it is: the copy
+gets a longer name, and the message of the add names both. If an add fails, a
+file that you put in place of the copy meanwhile stays, and the message names it.
+A removal also deletes other files in `raw/` with the same
 content and lists them. Of a link in `raw/` it deletes the link, never the file
 the link points to. A file
 kept with `remove --keep-raw` is no longer in the list of documents, so the next
@@ -645,5 +677,12 @@ the same name is created, call `watch/start` again.
 `max_events` (int, `>=1`, stop after N events), `timeout_seconds` (float, `>=0`,
 stop after this many seconds). Stream events: `start`, the watcher's own events
 (e.g. `added`, `updated`, `failed`, `final`), `error`, `done`.
+
+While watching runs, a file that is renamed inside `raw/` is added under its new
+name, so a tool that writes a temporary name first works. The files of a folder
+that is moved into `raw/` or renamed there are added too. A move out of `raw/`
+adds nothing and removes nothing from the wiki. Hidden files and files in hidden
+folders are skipped, at the start and while watching; they are added once they
+get a visible name or place.
 
 The full OpenAPI schema is at [`/openapi.json`](http://127.0.0.1:7566/openapi.json) — importable into Postman or any OpenAPI-compatible client.
