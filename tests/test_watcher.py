@@ -162,3 +162,13 @@ def test_renaming_to_a_hidden_name_drops_the_file():
     handler.on_moved(event)
     handler._timer.cancel()
     assert handler._pending == set()
+
+
+def test_renaming_before_the_debounce_ends_drops_the_temporary_name():
+    handler = DebouncedHandler(MagicMock(), debounce_seconds=100)
+    handler.on_created(_make_file_event("/raw/report.md.crdownload"))
+    event = _make_file_event("/raw/report.md.crdownload")
+    event.dest_path = "/raw/report.md"
+    handler.on_moved(event)
+    handler._timer.cancel()
+    assert handler._pending == {"/raw/report.md"}
