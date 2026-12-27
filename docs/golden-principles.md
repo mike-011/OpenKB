@@ -158,8 +158,9 @@ show that a remaining test fails.
   2. **Tests** — automated tests for the new/expected behavior. A bug fix
      needs a regression test proven to FAIL without the fix (run it against
      the old behavior first). Never delete or weaken a test for a green run.
-  3. **Docs** — update `docs/`, README, config examples, and test counts
-     whenever behavior or interfaces change.
+  3. **Docs** — update `docs/`, README and config examples whenever behavior
+     or interfaces change. No test counts there: they are wrong after the next
+     change.
   4. **Commit** — conventional message of one of the
      [commit types](#commit-types), one logical change per commit, the
      ticket referenced in the body ([placement](#ticket-reference)).
