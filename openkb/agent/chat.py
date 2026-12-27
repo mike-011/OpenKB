@@ -9,12 +9,14 @@ stdout to preserve the existing ``query`` visual.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
+import signal
 import sys
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable, Coroutine, ParamSpec, TypeVar
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
@@ -23,13 +25,16 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.shortcuts import CompleteStyle, print_formatted_text
 from prompt_toolkit.styles import Style
 
+from openkb import frontmatter
 from openkb.agent.chat_session import ChatSession
 from openkb.agent.query import (
     MAX_TURNS,
+    STREAM_RETRY_NOTICE,
     build_chat_agent,
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
 _STYLE_DICT: dict[str, str] = {
@@ -168,6 +173,8 @@ def _print_header(session: ChatSession, kb_dir: Path, style: Style) -> None:
 
 
 def _print_resume_view(session: ChatSession, style: Style) -> None:
+    from openkb.agent.chat_session import unfinished_note
+
     turns = list(zip(session.user_turns, session.assistant_texts))
     if not turns:
         return
@@ -203,6 +210,8 @@ def _print_resume_view(session: ChatSession, style: Style) -> None:
                 ("class:resume.turn", f"[{i}] "),
                 ("class:resume.assistant", f"    {preview}{extra}\n"),
             )
+        if note := unfinished_note(session, i - 1):
+            _fmt(style, ("class:resume.turn", f"[{i}]     ({note})\n"))
     print()
 
 
@@ -323,12 +332,53 @@ def _make_prompt_session(
     )
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _stops_on_ctrl_c(
+    func: Callable[_P, Coroutine[Any, Any, _T]],
+) -> Callable[_P, Coroutine[Any, Any, _T]]:
+    """Make Ctrl-C stop only ``func`` and raise ``KeyboardInterrupt`` to its caller.
+
+    ``asyncio.run`` answers Ctrl-C by cancelling the main task, which is the
+    whole chat (#559). So ``func`` gets its own task, and Ctrl-C cancels that
+    one. A second Ctrl-C, when the task does not stop, ends the program.
+    """
+
+    @functools.wraps(func)
+    async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(func(*args, **kwargs))
+        pressed = False
+
+        def on_ctrl_c(signum: int, frame: Any) -> None:
+            nonlocal pressed
+            if pressed:
+                raise KeyboardInterrupt
+            pressed = True
+            loop.call_soon_threadsafe(task.cancel)
+
+        previous = signal.signal(signal.SIGINT, on_ctrl_c)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if pressed:
+                raise KeyboardInterrupt from None
+            raise
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+    return wrapper
+
+
 def _make_rich_console() -> Any:
     from rich.console import Console
 
     return Console()
 
 
+@_stops_on_ctrl_c
 async def _run_turn(
     agent: Any,
     session: ChatSession,
@@ -336,56 +386,45 @@ async def _run_turn(
     style: Style,
     *,
     use_color: bool = True,
+    config: dict | None = None,
 ) -> None:
-    """Run one agent turn with streaming output and persist the new history."""
-    from agents import (
-        RawResponsesStreamEvent,
-        RunItemStreamEvent,
-        Runner,
-    )
-    from openai.types.responses import ResponseTextDeltaEvent
+    """Run one agent turn with streaming output and persist the new history.
 
-    new_input = session.history + [{"role": "user", "content": user_input}]
-
-    result = Runner.run_streamed(agent, new_input, max_turns=MAX_TURNS)
-
+    Takes the same way to the model as the web chat, which knows how to deal
+    with Ollama (#558).
+    """
     print()
-    collected: list[str] = []
     last_was_text = False
     need_blank_before_text = False
-
     try:
-        async for event in result.stream_events():
-            if isinstance(event, RawResponsesStreamEvent):
-                if isinstance(event.data, ResponseTextDeltaEvent):
-                    text = event.data.delta
-                    if text:
-                        if need_blank_before_text:
-                            sys.stdout.write("\n")
-                            need_blank_before_text = False
-                        collected.append(text)
-                        last_was_text = True
-                        sys.stdout.write(text)
-                        sys.stdout.flush()
-            elif isinstance(event, RunItemStreamEvent):
-                item = event.item
-                if item.type == "tool_call_item":
-                    if last_was_text:
-                        sys.stdout.write("\n")
-                        sys.stdout.flush()
-                        last_was_text = False
-                    raw_item = item.raw_item
-                    name = getattr(raw_item, "name", "?")
-                    args = getattr(raw_item, "arguments", "") or ""
-                    _fmt(style, ("class:tool", _format_tool_line(name, args) + "\n"))
-                    need_blank_before_text = True
+        async for event in iter_chat_turn_events(agent, session, user_input, config=config):
+            kind, data = event["event"], event["data"]
+            if kind == "delta":
+                if need_blank_before_text:
+                    sys.stdout.write("\n")
+                    need_blank_before_text = False
+                last_was_text = True
+                sys.stdout.write(data["text"])
+                sys.stdout.flush()
+            elif kind in ("tool_call", "reset"):
+                if last_was_text:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    last_was_text = False
+                line = (
+                    _format_tool_line(data["name"], data["arguments"])
+                    if kind == "tool_call"
+                    else STREAM_RETRY_NOTICE
+                )
+                _fmt(style, ("class:tool", line + "\n"))
+                need_blank_before_text = kind == "tool_call"
     finally:
         print()
 
-    answer = "".join(collected).strip()
-    if not answer:
-        answer = (result.final_output or "").strip()
-    session.record_turn(user_input, answer, result.to_input_list())
+
+def _session_of(transcript: Path) -> object:
+    """The id of the chat that a saved transcript belongs to, if any."""
+    return frontmatter.parse(transcript.read_text("utf-8", "replace")).get("session")
 
 
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
@@ -399,9 +438,14 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     explore_dir.mkdir(parents=True, exist_ok=True)
 
     base = name or session.title or (session.user_turns[0] if session.user_turns else session.id)
-    slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")[:60] or session.id
+    slug = re.sub(r"[\W_]+", "-", base.lower()).strip("-")[:60] or session.id
     date = session.created_at[:10].replace("-", "")
     path = explore_dir / f"{slug}-{date}.md"
+    # Saving again updates this chat's own file; any other file stays (#562).
+    counter = 1
+    while path.exists() and _session_of(path) != session.id:
+        path = explore_dir / f"{slug}-{date}-{counter}.md"
+        counter += 1
 
     # Strip ghost wikilinks from assistant responses (the agent's
     # instructions encourage [[wikilinks]] but it can reference pages
@@ -422,7 +466,9 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
         f"# Chat transcript  {session.title or session.id}",
         "",
     ]
-    for i, (u, a) in enumerate(zip(session.user_turns, session.assistant_texts), 1):
+    from openkb.agent.chat_session import answers_with_notes
+
+    for i, (u, a) in enumerate(zip(session.user_turns, answers_with_notes(session)), 1):
         lines.append(f"## [{i}] {u}")
         lines.append("")
         if a:
@@ -432,8 +478,23 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
             lines.append("_(no response recorded)_")
         lines.append("")
 
-    path.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines))
     return path
+
+
+async def _add_in_thread(path: Path, kb_dir: Path, style: Style) -> tuple[Any, str | None]:
+    """Add one file; return the outcome, and why the file was too long if it was."""
+    from openkb.add_failure import too_long_text
+    from openkb.cli import add_single_file
+
+    try:
+        return await asyncio.to_thread(lambda: (add_single_file(path, kb_dir), too_long_text()))
+    except asyncio.CancelledError:
+        # A thread cannot be stopped: the document is finished behind the prompt.
+        _fmt(
+            style, ("class:slash.help", f"\n{path.name} is still being added in the background.\n")
+        )
+        raise
 
 
 async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
@@ -442,7 +503,13 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
     Returns True when at least one document was ingested (the KB catalog
     changed and the caller should rebuild the agent).
     """
-    from openkb.cli import SUPPORTED_EXTENSIONS, add_single_file
+    from openkb.cli import (
+        SUPPORTED_EXTENSIONS,
+        _delete_if_auto_cleanup_enabled,
+        _files_to_add,
+        _FolderAdd,
+    )
+    from openkb.config import resolve_effective_config
 
     target = Path(arg).expanduser()
     if not target.is_absolute():
@@ -453,26 +520,28 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _fmt(style, ("class:error", f"Path does not exist: {arg}\n"))
         return False
 
+    config = resolve_effective_config(kb_dir)[0]
     if target.is_dir():
-        files = [
-            f
-            for f in sorted(target.rglob("*"))
-            if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
-        ]
+        files = _files_to_add(target, kb_dir)
         if not files:
             _fmt(style, ("class:error", f"No supported files found in {arg}.\n"))
             return False
         total = len(files)
         _fmt(style, ("class:slash.help", f"Found {total} supported file(s) in {arg}.\n"))
+        folder_add = _FolderAdd(kb_dir, config)
         for i, f in enumerate(files, 1):
             _fmt(style, ("class:slash.help", f"\n[{i}/{total}] "))
-            await asyncio.to_thread(add_single_file, f, kb_dir)
+            outcome, too_long = await _add_in_thread(f, kb_dir, style)
+            await asyncio.to_thread(folder_add.record, f, outcome, too_long)
+        summary = await asyncio.to_thread(folder_add.finish)
+        _fmt(style, ("class:slash.help", f"\n\n{summary}\n"))
         return True
     else:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             _fmt(style, ("class:error", f"Unsupported file type: {target.suffix}\n"))
             return False
-        await asyncio.to_thread(add_single_file, target, kb_dir)
+        outcome, _ = await _add_in_thread(target, kb_dir, style)
+        await asyncio.to_thread(_delete_if_auto_cleanup_enabled, target, outcome, config, kb_dir)
         return True
 
 
@@ -707,6 +776,7 @@ async def _handle_slash_deck(arg: str, kb_dir: Path, style: Style) -> None:
     )
 
 
+@_stops_on_ctrl_c
 async def _handle_slash(
     cmd: str,
     kb_dir: Path,
@@ -850,6 +920,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
             kb_dir=kb_dir,
             model=model,
             max_turns=40,
+            output_file=target,
         )
     except SkillNotFoundError as exc:
         _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
@@ -1036,7 +1107,7 @@ async def run_chat(
         with kb_ingest_lock(kb_dir / ".openkb"):
             append_log(kb_dir / "wiki", "query", user_input)
         try:
-            await _run_turn(agent, session, user_input, style, use_color=use_color)
+            await _run_turn(agent, session, user_input, style, use_color=use_color, config=config)
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:

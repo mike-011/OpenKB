@@ -8,16 +8,19 @@ import {
   ShieldCheck, Clock, Radio,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { deleteKb, getKbConfig, patchKbConfig, type KbConfig, type ConfigSource } from '@/api/kb'
+import { deleteKb, getKbCloudDocuments, getKbConfig, patchKbConfig, type KbConfig, type ConfigSource } from '@/api/kb'
 import {
   watchStart, watchStop, watchStatus, runRecompile, runLint, type WatchStatus,
 } from '@/api/maintenance'
 import type { SseEvent } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
+import CloudIdList from '@/components/CloudIdList'
+import { toastCloudFailed } from '@/lib/cloudFailed'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -29,14 +32,12 @@ export default function KbSettingsSheet({
   open,
   onClose,
   docCount,
-  onChanged,
   onDeleted,
 }: {
   kb: string
   open: boolean
   onClose: () => void
   docCount: number
-  onChanged?: () => void
   onDeleted?: () => void
 }) {
   const { t } = useTranslation(['kbSettings', 'common'])
@@ -117,7 +118,7 @@ export default function KbSettingsSheet({
 
                 <div className="flex-1 min-h-0 overflow-y-auto scroll-edge-top px-4 py-4 space-y-6">
                   <KbConfigSection kb={kb} />
-                  <KbMaintenanceSection kb={kb} open={open} docCount={docCount} onChanged={onChanged} />
+                  <KbMaintenanceSection kb={kb} open={open} docCount={docCount} />
                   <KbDangerSection kb={kb} onDeleted={onDeleted} />
                 </div>
               </motion.aside>
@@ -160,15 +161,15 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        const next = await patchKbConfig(kb, { config: { [field]: value } })
-        apply(next)
+        // Not apply(): a typed, not yet saved key or address stays.
+        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, apply, t],
+    [kb, t],
   )
 
   // Persist the entity-types override (list) or revert to inherited (null).
@@ -177,14 +178,14 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (value: string[] | null) => {
       setBusy(true)
       try {
-        apply(await patchKbConfig(kb, { config: { entity_types: value } }))
+        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, apply, t],
+    [kb, t],
   )
 
   const saveCredentials = useCallback(async () => {
@@ -353,7 +354,11 @@ function OverrideRow({
   const { t } = useTranslation(['kbSettings', 'common'])
   const overridden = source === 'kb'
   const [draft, setDraft] = useState(effective)
-  useEffect(() => setDraft(effective), [effective])
+  const [draftOf, setDraftOf] = useState(effective)
+  if (draftOf !== effective) {
+    setDraftOf(effective)
+    setDraft(effective)
+  }
 
   // The language row shows names, never raw codes (helpers show names — design
   // contract): both the inherited badge and the override picker map the stored
@@ -563,35 +568,25 @@ function foldRecompile(s: RecompileState, ev: SseEvent, t: TFunction): Recompile
 }
 
 /** 维护: watch/recompile/lint controls, moved verbatim from KbDetail's 任务
- *  tab (behavior unchanged). Two deltas from the original: the watch-status
- *  poll re-gates from `tab === 'jobs'` to the sheet's `open` prop, and
- *  `startRecompile` calls `onChanged?.()` instead of KbDetail's own
- *  `refreshInventory` (KbDetail still owns the inventory fetch; it re-fetches
- *  via `onChanged`). */
+ *  tab. The watch-status poll is gated on the sheet's `open` prop. The
+ *  recompile state is in `useKbState`; KbDetail watches it and re-fetches the
+ *  inventory when a run ends. */
 function KbMaintenanceSection({
-  kb, open, docCount, onChanged,
+  kb, open, docCount,
 }: {
   kb: string
   open: boolean
   docCount: number
-  onChanged?: () => void
 }) {
   const { t } = useTranslation(['kbSettings', 'common'])
   const [watch, setWatch] = useState<WatchStatus | null>(null)
   const [watchError, setWatchError] = useState<string | null>(null)
   const [watchBusy, setWatchBusy] = useState(false)
-  const [recompile, setRecompile] = useState<RecompileState>(initialRecompile)
-  const [recompileRunning, setRecompileRunning] = useState(false)
+  const [recompile, setRecompile] = useKbState(kb, 'recompile', initialRecompile)
+  const [recompileRunning, setRecompileRunning] = useKbState<boolean>(kb, 'recompile:running', false)
+  const [confirmRecompile, setConfirmRecompile] = useState(false)
   const [lintBusy, setLintBusy] = useState(false)
   const [lintResult, setLintResult] = useState<string | null>(null)
-
-  // AbortController for the in-flight recompile SSE. Aborted when the sheet
-  // closes/unmounts so the stream doesn't keep the (long, LLM-driven) recompile
-  // running with nothing listening. startRecompile owns setting/clearing it.
-  const recompileAbortRef = useRef<AbortController | null>(null)
-  useEffect(() => {
-    return () => recompileAbortRef.current?.abort()
-  }, [])
 
   // Poll watcher status while the sheet is open so counters reflect reality
   // (added/skipped/failed tick up as the watcher ingests files).
@@ -637,31 +632,21 @@ function KbMaintenanceSection({
     if (recompileRunning) return
     setRecompileRunning(true)
     setRecompile({ status: 'running', docs: [], summary: null, error: null })
-    // Fresh controller for this run — aborted on sheet close/unmount.
-    const controller = new AbortController()
-    recompileAbortRef.current = controller
+    // Not aborted on close or unmount: the run goes on and reports to useKbState.
     try {
-      for await (const ev of runRecompile(kb, undefined, controller.signal)) {
+      for await (const ev of runRecompile(kb)) {
         setRecompile((s) => foldRecompile(s, ev, t))
       }
     } catch (e) {
-      // An abort (sheet closed / unmounted) is a clean stop: no error toast, no
-      // error status — the finally settles it to `done`. Real failures surface.
-      const aborted = controller.signal.aborted || (e as { name?: string })?.name === 'AbortError'
-      if (!aborted) {
-        const message = errMsg(e)
-        setRecompile((s) => ({ ...s, status: 'error', error: s.error ?? message }))
-        toast.error(t('kbSettings:recompileErrorToast', { error: message }))
-      }
+      const message = errMsg(e)
+      setRecompile((s) => ({ ...s, status: 'error', error: s.error ?? message }))
+      toast.error(t('kbSettings:recompileErrorToast', { error: message }))
     } finally {
-      if (recompileAbortRef.current === controller) recompileAbortRef.current = null
       // A stream that ended without a terminal `final`/`error` still settles.
       setRecompile((s) => (s.status === 'running' ? { ...s, status: s.error ? 'error' : 'done' } : s))
       setRecompileRunning(false)
-      // Recompiled pages change the wiki tree; keep the browse/来源 lists fresh.
-      onChanged?.()
     }
-  }, [kb, recompileRunning, onChanged, t])
+  }, [kb, recompileRunning, setRecompile, setRecompileRunning, t])
 
   const runStructuralLint = useCallback(async () => {
     if (lintBusy) return
@@ -762,7 +747,7 @@ function KbMaintenanceSection({
       {/* 维护动作 */}
       <div className="flex items-center gap-2">
         <button
-          onClick={startRecompile}
+          onClick={() => setConfirmRecompile(true)}
           disabled={recompileRunning || docCount === 0}
           title={docCount === 0 ? t('kbSettings:noCompiledDocs') : undefined}
           className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground text-[12.5px] font-medium hover:bg-primary/90 transition-colors disabled:opacity-50"
@@ -779,6 +764,32 @@ function KbMaintenanceSection({
           {t('kbSettings:lint')}
         </button>
       </div>
+
+      {confirmRecompile && !recompileRunning && (
+        <div className="rounded-2xl border border-[hsl(var(--glass-border))] glass-2 px-4 py-3.5 space-y-2.5">
+          <p className="text-[13px] font-medium text-foreground">
+            {t('kbSettings:recompileConfirm', { count: docCount })}
+          </p>
+          <p className="text-[12.5px] text-muted-foreground">{t('kbSettings:recompileConfirmNote')}</p>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setConfirmRecompile(false)
+                void startRecompile()
+              }}
+              className="inline-flex items-center h-8 px-3 rounded-lg bg-primary text-primary-foreground text-[12.5px] font-medium hover:bg-primary/90 transition-colors"
+            >
+              {t('kbSettings:recompileConfirmButton')}
+            </button>
+            <button
+              onClick={() => setConfirmRecompile(false)}
+              className="inline-flex items-center h-8 px-3 rounded-lg border border-[hsl(var(--glass-border))] text-[12.5px] font-medium text-muted-foreground hover:bg-accent transition-colors"
+            >
+              {t('common:actions.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {lintResult && (
         <div className="rounded-2xl border border-[hsl(var(--glass-border))] glass-2 px-4 py-3 text-[12.5px] text-muted-foreground whitespace-pre-wrap">
@@ -851,6 +862,24 @@ function KbMaintenanceSection({
   )
 }
 
+type CloudCheck = { doc_ids: string[]; readable: boolean; error?: string }
+
+/** The cloud documents that go with the KB, named before the user confirms. */
+function CloudNotice({ cloud }: { cloud: CloudCheck | null }) {
+  const { t } = useTranslation('kbSettings')
+  const text = 'text-[12px] text-red-600 dark:text-red-400'
+  if (!cloud) return <p className="text-[12px] text-muted-foreground">{t('dangerCloudChecking')}</p>
+  if (cloud.error) return <p className={text}>{t('dangerCloudCheckError', { error: cloud.error })}</p>
+  if (!cloud.readable) return <p className={text}>{t('dangerCloudUnreadable')}</p>
+  if (cloud.doc_ids.length === 0) return null
+  return (
+    <div className="space-y-1">
+      <p className={text}>{t('dangerCloudDocs', { count: cloud.doc_ids.length })}</p>
+      <CloudIdList ids={cloud.doc_ids} />
+    </div>
+  )
+}
+
 /** Danger zone: permanently delete this KB. A type-the-name confirmation gates
  *  POST /api/v1/kb/delete; on success the parent (KbDetail) navigates away. */
 function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void }) {
@@ -858,20 +887,34 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
   const [confirming, setConfirming] = useState(false)
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
+  // What the deletion takes from PageIndex Cloud; null while it is being asked.
+  const [cloud, setCloud] = useState<CloudCheck | null>(null)
   const matches = typed.trim() === kb
 
+  const askToDelete = () => {
+    setConfirming(true)
+    setCloud(null)
+    getKbCloudDocuments(kb)
+      .then(setCloud)
+      .catch((e) => setCloud({ doc_ids: [], readable: true, error: errMsg(e) }))
+  }
+
   const doDelete = useCallback(async () => {
-    if (!matches || busy) return
+    if (!matches || busy || !cloud) return
     setBusy(true)
     try {
-      await deleteKb(kb, kb)
-      toast.success(t('kbSettings:dangerDeletedToast', { kb }))
+      const { path, kept, cloud_failed } = await deleteKb(kb, kb)
+      toast.success(
+        t('kbSettings:dangerDeletedToast', { kb }),
+        kept?.length ? { description: t('kbSettings:dangerFilesKept', { path }) } : undefined,
+      )
+      toastCloudFailed(t, cloud_failed)
       onDeleted?.()
     } catch (e) {
       toast.error(t('kbSettings:dangerDeleteError', { error: errMsg(e) }))
       setBusy(false)
     }
-  }, [kb, matches, busy, onDeleted, t])
+  }, [kb, matches, busy, cloud, onDeleted, t])
 
   return (
     <div className="space-y-3 pt-2">
@@ -882,7 +925,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
         <p className="text-[12.5px] text-muted-foreground">{t('kbSettings:dangerDesc')}</p>
         {!confirming ? (
           <button
-            onClick={() => setConfirming(true)}
+            onClick={askToDelete}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-red-300 dark:border-red-500/40 text-[12.5px] font-medium text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/10 transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -890,6 +933,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
           </button>
         ) : (
           <div className="space-y-2">
+            <CloudNotice cloud={cloud} />
             <label className="block text-[12px] text-muted-foreground">
               {t('kbSettings:dangerConfirmPrompt', { kb })}
             </label>
@@ -904,7 +948,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
             <div className="flex items-center gap-2">
               <button
                 onClick={doDelete}
-                disabled={busy || !matches}
+                disabled={busy || !matches || !cloud}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-red-600 text-white text-[12.5px] font-medium hover:bg-red-700 transition-colors disabled:opacity-50"
               >
                 {busy ? (
