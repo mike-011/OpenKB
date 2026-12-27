@@ -39,6 +39,33 @@ test("the side bar opens with a button and closes on navigation", async ({ page 
   await expect(menu).toHaveCount(0);
 });
 
+test("Back does not open the side bar again", async ({ page }) => {
+  await open(page, "/#/");
+  const bar = page.locator("aside");
+  await page.getByRole("button", { name: "Menu" }).click();
+  await bar.getByRole("button", { name: KB_BRAVO }).click();
+  const title = page.getByRole("heading", { name: KB_BRAVO, exact: true });
+  await expect(title).toBeVisible();
+  await expect(bar).toHaveCount(0);
+
+  await page.goBack();
+  await expect(title).toHaveCount(0);
+  await page.waitForTimeout(500);
+  await expect(bar).toHaveCount(0);
+
+  // Back also closes the side bar that is open, and Forward leaves it closed.
+  await page.goForward();
+  await expect(title).toBeVisible();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await expect(bar).toBeVisible();
+  await page.goBack();
+  await expect(bar).toHaveCount(0);
+  await page.goForward();
+  await expect(title).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(bar).toHaveCount(0);
+});
+
 test("a knowledge base can be created from the opened side bar", async ({ page }) => {
   await open(page, "/#/");
   await page.getByRole("button", { name: "Menu" }).click();

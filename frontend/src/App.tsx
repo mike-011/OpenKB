@@ -29,9 +29,13 @@ export default function App() {
   const { t } = useTranslation("common")
   const location = useLocation()
   const isMobile = useIsMobile()
-  // The entry of the history the side bar was opened on: any navigation closes it.
-  const [menuAt, setMenuAt] = useState<string | null>(null)
-  const menuOpen = menuAt === location.key
+  // Any navigation closes the side bar, also Back to the entry it was opened on.
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [shownKey, setShownKey] = useState(location.key)
+  if (shownKey !== location.key) {
+    setShownKey(location.key)
+    setMenuOpen(false)
+  }
 
   const isDesktopShell =
     typeof (window as { __OPENKB_DESKTOP__?: unknown }).__OPENKB_DESKTOP__ !== "undefined"
@@ -47,7 +51,7 @@ export default function App() {
         <ErrorBoundary>
           <div className="flex flex-1 min-h-0 w-full">
             {isMobile ? (
-              <Sheet open={menuOpen} onOpenChange={(open) => setMenuAt(open ? location.key : null)}>
+              <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
                 <SheetContent side="left" aria-describedby={undefined} className="w-auto gap-0 border-0 bg-transparent shadow-none">
                   <SheetTitle className="sr-only">{t("nav.menu")}</SheetTitle>
                   <AppSidebar className="bg-background" />
@@ -74,7 +78,7 @@ export default function App() {
                 {isMobile && (
                   <button
                     type="button"
-                    onClick={() => setMenuAt(location.key)}
+                    onClick={() => setMenuOpen(true)}
                     aria-label={t("nav.menu")}
                     title={t("nav.menu")}
                     className="mr-auto grid h-8 w-8 place-items-center rounded-lg text-muted-foreground hover:text-foreground transition-colors"
