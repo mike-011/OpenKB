@@ -703,6 +703,9 @@ def test_transient_failure_does_not_resend_delivered_messages(monkeypatch, tmp_p
         f"#{8} {TITLE_TWO}</a>\n\n\U0001f7e2 Backlog -> \U0001f7e1 In progress"
     )
 
+    # The pause is for Telegram's flood limit (#419); here it is recorded, not waited for.
+    pauses: list[float] = []
+    monkeypatch.setattr(te.time, "sleep", pauses.append)
     run1: list[str] = []
     monkeypatch.setattr(te, "send_message", _recording_send(run1, fail_on=2))
     try:
@@ -710,6 +713,7 @@ def test_transient_failure_does_not_resend_delivered_messages(monkeypatch, tmp_p
     except SystemExit:
         pass  # the simulated transient failure surfaces exactly as in CI
     assert run1 == [msg_one]
+    assert pauses == [te.SEND_PACE_SECONDS]  # one pause, between the two messages
 
     run2: list[str] = []
     monkeypatch.setattr(te, "send_message", _recording_send(run2))
@@ -1221,7 +1225,7 @@ def test_send_message_http_error_exits_without_the_bot_token(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     with pytest.raises(SystemExit) as excinfo:
-        te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "", "hi"))
+        te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "", "hi"), sleep=lambda _s: None)
     assert "sendMessage failed: HTTP 500 upstream boom" in str(excinfo.value)
     assert BOT_TOKEN not in str(excinfo.value)
 
@@ -1232,7 +1236,7 @@ def test_send_message_url_error_exits_without_the_bot_token(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     with pytest.raises(SystemExit) as excinfo:
-        te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "", "hi"))
+        te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "", "hi"), sleep=lambda _s: None)
     assert "sendMessage failed: connection refused" in str(excinfo.value)
     assert BOT_TOKEN not in str(excinfo.value)
 
