@@ -92,6 +92,7 @@ from openkb.converter import (
     _sanitize_stem,
     convert_document,
     is_empty_file,
+    publish_raw_copy,
     resolve_doc_name_from_key,
     source_key,
 )
@@ -1105,6 +1106,7 @@ def _add_single_file_locked_impl(
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
     changed_raw = final_raw
+    raw_to_write: Path | None = None  # staged copy
     if staging_dir is not None and final_raw is not None:
         staged_raw = staging_dir / "raw" / final_raw.name
         if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
@@ -1112,10 +1114,30 @@ def _add_single_file_locked_impl(
             # rollback, would make a running watch start the next add (#687).
             staged_raw.unlink(missing_ok=True)
             changed_raw = None
+        elif staged_raw.is_file():
+            raw_to_write = staged_raw
+            if not result.replaces_raw:
+                # Not in the snapshot: a rollback would delete or rewrite a file that
+                # the user puts there. It is tracked once it is written (#712).
+                changed_raw = None
+
+    def write_raw(snapshot) -> None:
+        nonlocal final_raw
+        if raw_to_write is None or final_raw is None:
+            return
+        raw_hash = HashRegistry.hash_file(raw_to_write)
+        created = False
+        if not result.replaces_raw:
+            final_raw, created = publish_raw_copy(
+                raw_to_write, raw_hash, doc_name, file_path, identity, kb_dir
+            )
+        if created or result.replaces_raw:  # a new version is written by publish_staged_tree
+            snapshot.note_written(final_raw, raw_hash)
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
     def commit_body(snapshot) -> None:
+        write_raw(snapshot)
         nonlocal index_result, compile_outcome
         _remove_old_version(kb_dir, doc_name, result.is_long_doc, staging_dir is not None)
         publish_staged_tree(staging_dir, kb_dir)
@@ -1713,6 +1735,10 @@ def init(ctx, model, language):
         click.echo("Knowledge base already initialized.")
         return
 
+    # Offer what applies without a value of its own: the global default, else
+    # the built-in one. Enter returns "", so only a real choice is stored (#572).
+    defaults = resolve_effective_config(openkb_dir.parent)[0]
+
     # Interactive prompts
     click.echo("Pick an LLM in `provider/model` LiteLLM format:")
     click.echo("  OpenAI:    gpt-5.4, gpt-5.4-mini")
@@ -1724,13 +1750,11 @@ def init(ctx, model, language):
     if model is None and _stdin_is_tty():
         model = _coerce_model(
             click.prompt(
-                f"Model (enter for default {DEFAULT_CONFIG['model']})",
-                default=DEFAULT_CONFIG["model"],
+                f"Model (enter for default {defaults['model']})",
+                default="",
                 show_default=False,
             )
         )
-    if not model:
-        model = DEFAULT_CONFIG["model"]
     api_key = click.prompt(
         "LLM API Key (saved to .env, enter to skip)",
         default="",
@@ -1740,13 +1764,11 @@ def init(ctx, model, language):
     if language is None and _stdin_is_tty():
         language = _coerce_language(
             click.prompt(
-                f"Wiki language (enter for default {DEFAULT_CONFIG['language']})",
-                default=DEFAULT_CONFIG["language"],
+                f"Wiki language (enter for default {defaults['language']})",
+                default="",
                 show_default=False,
             )
         )
-    if not language:
-        language = DEFAULT_CONFIG["language"]
     # Create directory structure
     (root / "raw").mkdir(exist_ok=True)
     (root / "wiki/sources/images").mkdir(parents=True, exist_ok=True)
@@ -1764,9 +1786,9 @@ def init(ctx, model, language):
     config = {
         "model": model,
         "language": language,
-        "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
     }
-    save_config(openkb_dir / "config.yaml", config)
+    # Values written here win over the global ones, so write only the chosen ones.
+    save_config(openkb_dir / "config.yaml", {k: v for k, v in config.items() if v})
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Keep .env out of git: API keys and refresh tokens land there
@@ -4156,6 +4178,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
         click.echo("No knowledge base found. Run `openkb init` first.", err=True)
         ctx.exit(1)
 
+    err = _validate_skill_name(name)
+    if err:
+        click.echo(f"[ERROR] {err}", err=True)
+        ctx.exit(1)
+
     skill_dir = _skill_dir(kb_dir, name)
     if not skill_dir.is_dir():
         click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
@@ -4171,7 +4198,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     eval_set: list[EvalPrompt] | None = None
     if eval_set_path:
-        eval_set = load_eval_set(Path(eval_set_path))
+        try:
+            eval_set = load_eval_set(Path(eval_set_path))
+        except RuntimeError as exc:
+            click.echo(f"[ERROR] {exc}", err=True)
+            ctx.exit(1)
         click.echo(f"Loaded eval set from {eval_set_path} ({len(eval_set)} prompts).")
     else:
         click.echo(f"Generating eval set for '{name}' (count={count} per side)...")
@@ -4215,6 +4246,15 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
             tail = f" — {gap.reason}" if gap.reason else ""
             click.echo(f"  - {gap.prompt.question}{tail}")
 
+    if result.trigger_ambiguous:
+        click.echo(
+            f"\n[WARN] The trigger grader gave no clear answer on "
+            f"{len(result.trigger_ambiguous)} prompt(s) — excluded from "
+            f"the trigger score. Try a more capable model:"
+        )
+        for prompt in result.trigger_ambiguous:
+            click.echo(f"  - {prompt.question}")
+
     if result.coverage_ambiguous:
         click.echo(
             f"\n[WARN] Coverage grader returned unparseable output on "
@@ -4238,6 +4278,7 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     if (
         not result.misses
+        and not result.trigger_ambiguous
         and not result.coverage_misses
         and not result.coverage_ambiguous
         and not result.trigger_errors
@@ -4452,25 +4493,15 @@ def initialize_kb(
     openkb_dir.mkdir()
     # Seed config.yaml: an explicit model wins; otherwise inherit the
     # operator's project-root config.yaml (model/language/optional blocks)
-    # so a KB created via the REST UI matches the deployed setup instead of
-    # the hardcoded DEFAULT_CONFIG (gpt-5.4 / en). Defaults are the last resort.
+    # so a KB created via the REST UI matches the deployed setup. Nothing else
+    # is written: the global and built-in defaults then stay in effect (#572).
     template_config = Path.cwd() / "config.yaml"
     if model is not None:
-        config = {
-            "model": model,
-            "language": DEFAULT_CONFIG["language"],
-            "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
-        }
-        save_config(openkb_dir / "config.yaml", config)
+        save_config(openkb_dir / "config.yaml", {"model": model})
     elif template_config.exists():
         shutil.copy2(template_config, openkb_dir / "config.yaml")
     else:
-        config = {
-            "model": DEFAULT_CONFIG["model"],
-            "language": DEFAULT_CONFIG["language"],
-            "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
-        }
-        save_config(openkb_dir / "config.yaml", config)
+        save_config(openkb_dir / "config.yaml", {})
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Seed KB-local .env: inherit LLM credentials from the project-root .env so
