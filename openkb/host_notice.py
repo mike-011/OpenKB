@@ -131,10 +131,14 @@ def _announce(kb_dir: Path, targets: list[_Target]) -> bool:
     way to it. A line that would say nothing new in this run is left out.
     """
     hosts: dict[_Way, dict[tuple[Path, str], str]] = {}  # the same way: said once
+    of_user: set[_Way] = set()
     for target in targets:
-        named = hosts.setdefault(_way(kb_dir, target.address), {})
+        way = _way(kb_dir, target.address)
+        named = hosts.setdefault(way, {})
         if target.source:
             named.setdefault(_host_key(kb_dir, target), _target_text(target))
+        else:
+            of_user.add(way)
     keys = [key for named in hosts.values() for key in named]
     keys += [(kb_dir, f"way: {way}") for way in hosts if way.proxy or way.check]
     if not keys or not _is_news(keys):
@@ -143,6 +147,8 @@ def _announce(kb_dir: Path, targets: list[_Target]) -> bool:
     for way, named in hosts.items():
         if named:
             parts.append(f"to {' and '.join(named.values())}{way.proxy}{way.check}{way.reader}")
+            if way in of_user and (way.proxy or way.check):
+                others.append("the same way")
         elif way.proxy or way.check:
             others.append(f"{way.proxy.strip() or 'out'}{way.check}{way.reader}")
     line = "; all others go ".join(["; ".join(parts), *others] if parts else others)

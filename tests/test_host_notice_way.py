@@ -215,6 +215,7 @@ def test_the_switch_of_litellm_names_the_real_hosts(tmp_path, caplog, config, en
 
 
 SECURE_A = "LITELLM_PROXY_API_BASE=https://a.example.com"
+SECURE_B = B.replace("http:", "https:")
 FOR_B = f"{FROM_B[:-1]}, for compiling documents)"
 OTHER = "http://other.example.net:3128"
 READ = READS[:-1]
@@ -255,6 +256,24 @@ READ = READS[:-1]
             "a host on the way can read them and the key; "
             f"all others go {THROUGH} (HTTP_PROXY in .env){READ}.",
         ),
+        # Both on the same way: the line says so for the address of the user as well.
+        (
+            [ON, SECURE_A],
+            [SECURE_B, f"ALL_PROXY={PROXY}", "SSL_VERIFY=False"],
+            f"go to {FOR_B} {THROUGH} (ALL_PROXY in .env) without a certificate check "
+            f"(SSL_VERIFY in .env){READ}; all others go the same way.",
+        ),
+        (
+            [ON, SECURE_A],
+            [SECURE_B, f"HTTPS_PROXY={PROXY}"],
+            f"go to {FOR_B} {THROUGH} (HTTPS_PROXY in .env); all others go the same way.",
+        ),
+        (
+            [B],
+            [ON, A, f"HTTP_PROXY={PROXY}"],
+            f"go to {FROM_A} {THROUGH} (HTTP_PROXY in .env){READ}; all others go the same way.",
+        ),
+        ([ON, SECURE_A], [SECURE_B], f"go to {FOR_B}."),  # nothing is changed on the way
     ],
 )
 def test_two_addresses_have_each_their_own_way(tmp_path, caplog, monkeypatch, shell, env, line):
