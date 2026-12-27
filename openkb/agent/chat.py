@@ -510,6 +510,7 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _delete_if_auto_cleanup_enabled,
         _files_to_add,
         _FolderAdd,
+        _hidden_note,
     )
     from openkb.config import resolve_effective_config
     from openkb.url_ingest import LOGIN_IN_LINK, has_login, hide_login
@@ -529,7 +530,9 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
 
     config = resolve_effective_config(kb_dir)[0]
     if target.is_dir():
-        files = _files_to_add(target, kb_dir)
+        files, hidden = _files_to_add(target, kb_dir)
+        if hidden:
+            _fmt(style, ("class:slash.help", f"{_hidden_note(hidden)}\n"))
         if not files:
             _fmt(style, ("class:error", f"No supported files found in {arg}.\n"))
             return False
@@ -884,12 +887,25 @@ async def _handle_slash(
     return None
 
 
+def _deck_of(path: Path, kb_dir: Path) -> str | None:
+    """The name of the deck whose ``index.html`` is ``path``; not of a saved version."""
+    from openkb.deck import decks_root
+
+    root = decks_root(kb_dir).resolve()
+    if path.name != "index.html" or path.parent.parent != root:
+        return None
+    return None if path.parent.name.endswith("-workspace") else path.parent.name
+
+
 async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     """``/critique <path>`` — run the openkb-html-critic skill on a file.
 
     The skill reads the HTML, fixes CSS specificity bugs / missing nav /
     self-containment violations, and writes the corrected file back. It
     will not touch slide content (numbers, names, quotes).
+
+    A deck of this KB goes through :func:`openkb.deck.creator.critique_deck`:
+    the result is checked and the version from before is saved.
     """
     path = arg.strip()
     if not path:
@@ -909,6 +925,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
         run_skill,
     )
     from openkb.config import DEFAULT_CONFIG, resolve_effective_config
+    from openkb.deck.creator import critique_deck
 
     config = resolve_effective_config(kb_dir)[0]
     model = config.get("model", DEFAULT_CONFIG["model"])
@@ -928,6 +945,13 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     _fmt(style, ("class:slash.ok", f"Critiquing {rel_str}...\n"))
 
     try:
+        if deck_name := _deck_of(target, kb_dir):
+            saved = await critique_deck(kb_dir=kb_dir, deck_name=deck_name, model=model)
+            if saved is None:
+                _fmt(style, ("class:slash.ok", "The critic found nothing to change.\n"))
+            else:
+                _fmt(style, ("class:slash.ok", f"Previous version: {saved.relative_to(kb_dir)}\n"))
+            return
         await run_skill(
             skill_name="openkb-html-critic",
             intent=f"Critique and patch the HTML file at: {rel_str}",
@@ -1132,10 +1156,7 @@ async def _chat_loop(
 
     config = resolve_effective_config(kb_dir)[0]
     language = session.language or config.get("language", "en")
-    generation_params: dict | None = config.get("generation") or None
-    agent = build_chat_agent(
-        kb_dir, session.model, language=language, generation_params=generation_params
-    )
+    agent = build_chat_agent(kb_dir, session.model, language=language)
 
     _print_header(session, kb_dir, style)
     if session.turn_count > 0:
@@ -1175,17 +1196,13 @@ async def _chat_loop(
                 return
             if action == "new_session":
                 session = ChatSession.new(kb_dir, session.model, session.language)
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
                 prompt_session = _make_prompt_session(session, style, use_color, kb_dir)
             elif action == "rebuild_agent":
                 # /add changed the wiki: rebuild so the pre-loaded catalog in
                 # the system prompt is not stale (#199). Session history lives
                 # in ``session``, so the conversation continues seamlessly.
-                agent = build_chat_agent(
-                    kb_dir, session.model, language=language, generation_params=generation_params
-                )
+                agent = build_chat_agent(kb_dir, session.model, language=language)
             continue
 
         pending_log.append(user_input)

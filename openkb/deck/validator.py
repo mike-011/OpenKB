@@ -180,7 +180,7 @@ def validate_deck(
     index = deck_dir / "index.html"
 
     if not index.is_file():
-        result.errors.append(f"index.html not found at {index}")
+        result.errors.append(f"index.html not found in {deck_dir.name}/")
         return result
 
     size = index.stat().st_size
@@ -229,6 +229,15 @@ def validate_deck(
         _apply_grammar_checks(parser.slide_kinds, grammar, result)
 
     return result
+
+
+def grammar_of(html: str) -> DeckGrammar | None:
+    """The grammar that a deck keeps to when its skill is not known, or ``None``."""
+    parser = _DeckParser(kind_attr=EDITORIAL_MONOCLE_GRAMMAR["kind_attr"])
+    parser.feed(html)
+    result = ValidationResult()
+    _apply_grammar_checks(parser.slide_kinds, EDITORIAL_MONOCLE_GRAMMAR, result)
+    return EDITORIAL_MONOCLE_GRAMMAR if result.ok else None
 
 
 def _apply_grammar_checks(
