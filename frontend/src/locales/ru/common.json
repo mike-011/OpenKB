@@ -21,6 +21,14 @@
     "removeAria": "Удалить тип {{type}}",
     "always": "всегда включён"
   },
+  "cloudDelete": {
+    "failed_one": "{{count}} документ не удалён из PageIndex Cloud",
+    "failed_few": "{{count}} документа не удалены из PageIndex Cloud",
+    "failed_many": "{{count}} документов не удалены из PageIndex Cloud",
+    "failed_other": "{{count}} документа не удалено из PageIndex Cloud",
+    "byHand": "Для удаления вручную в PageIndex Cloud:",
+    "listLabel": "ID документов PageIndex Cloud"
+  },
   "errors": {
     "requestFailed": "Запрос не выполнен",
     "uploadFailed": "Загрузка не удалась: {{detail}}"
@@ -63,13 +71,17 @@
     "remove": "Удалить",
     "name": "Название",
     "region": "Регион",
+    "regionHint": "Пусто при заданном эндпоинте — auto (Cloudflare R2)",
     "bucket": "Бакет",
     "prefix": "Префикс",
     "prefixHint": "Пустой префикс — весь бакет",
+    "endpointUrl": "Адрес эндпоинта",
+    "endpointUrlHint": "Пусто для Amazon S3. Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com",
     "notSynced": "Не синхронизировано с момента изменения",
     "synced": "Синхронизировано",
     "save": "Сохранить привязку",
     "saving": "Сохранение…",
+    "serverAnswer": "Ответ сервера",
     "needKb": "Откройте базу знаний, чтобы подключить Amazon S3.",
     "needKbDrive": "Откройте базу знаний, чтобы подключить Google Drive.",
     "folder": "Папка",

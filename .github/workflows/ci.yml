@@ -203,6 +203,12 @@ jobs:
           npm ci
           npm run build
 
+      # The lint was red for weeks without anyone seeing it (#651). The build
+      # step above has installed the packages.
+      - name: Lint the frontend
+        working-directory: frontend
+        run: npm run lint
+
       # Supply-chain gate (#190): frontend dependencies are pinned exactly
       # and package-lock.json is committed, so any production advisory means
       # a pin was bumped or a new advisory landed — either is a vetting

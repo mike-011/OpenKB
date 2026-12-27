@@ -621,3 +621,140 @@ def test_snapshot_add_paths_excludes_blob_store(tmp_path):
     assert (tmp_path / ".openkb" / "files") not in paths
     # hashes.json / pageindex.db are still snapshotted eagerly.
     assert (tmp_path / ".openkb" / "hashes.json") in paths
+
+
+# --- #613: a rollback stays inside the KB folder it runs in --------------------
+
+
+def _kb_with_interrupted_add(root: Path) -> Path:
+    """A KB where an add wrote half a summary and the process then stopped."""
+    kb_dir = root / "kb"
+    (kb_dir / ".openkb").mkdir(parents=True)
+    (kb_dir / ".openkb" / "hashes.json").write_text('{"h1": {}}', encoding="utf-8")
+    summary = kb_dir / "wiki" / "summaries" / "doc.md"
+    summary.parent.mkdir(parents=True)
+    snapshot_paths(kb_dir, [kb_dir / ".openkb" / "hashes.json", summary], operation="add")
+    summary.write_text("half written", encoding="utf-8")
+    return kb_dir
+
+
+def test_recovery_in_a_copy_leaves_the_original_alone(tmp_path):
+    import shutil
+
+    kb_dir = _kb_with_interrupted_add(tmp_path)
+    copy = tmp_path / "copy"
+    shutil.copytree(kb_dir, copy)
+    # The original recovers, and the document is then added for good.
+    recover_pending_journals(kb_dir)
+    (kb_dir / "wiki" / "summaries" / "doc.md").write_text("good", encoding="utf-8")
+    (kb_dir / ".openkb" / "hashes.json").write_text('{"h1": {}, "h2": {}}', encoding="utf-8")
+
+    messages = recover_pending_journals(copy)
+
+    assert any("Rolled back interrupted add journal" in m for m in messages)
+    assert (kb_dir / "wiki" / "summaries" / "doc.md").read_text(encoding="utf-8") == "good"
+    assert "h2" in (kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8")
+    assert not (copy / "wiki" / "summaries" / "doc.md").exists()
+    assert (copy / ".openkb" / "hashes.json").read_text(encoding="utf-8") == '{"h1": {}}'
+
+
+def test_recovery_follows_a_moved_kb(tmp_path):
+    kb_dir = _kb_with_interrupted_add(tmp_path)
+    moved = tmp_path / "elsewhere" / "kb"
+    moved.parent.mkdir()
+    kb_dir.rename(moved)
+
+    messages = recover_pending_journals(moved)
+
+    assert any("Rolled back interrupted add journal" in m for m in messages)
+    assert not (moved / "wiki" / "summaries" / "doc.md").exists()
+    assert not kb_dir.exists()  # nothing is recreated at the old path
+    assert not any((moved / ".openkb" / "staging").glob("rollback-*"))
+
+
+def _write_v1_journal(kb_dir: Path, old_kb_dir: Path, entries: list[dict]) -> Path:
+    import json
+
+    journal = kb_dir / ".openkb" / "journal" / "abc.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "operation": "add",
+                "status": "active",
+                "kb_dir": str(old_kb_dir),
+                "backup_dir": str(old_kb_dir / ".openkb" / "staging" / "rollback-abc"),
+                "entries": entries,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return journal
+
+
+def test_recovery_maps_an_old_format_journal_into_the_current_folder(tmp_path):
+    """Version 1 journals hold absolute paths of the folder the KB had then."""
+    old = tmp_path / "old-place"
+    kb_dir = tmp_path / "kb"
+    backup = kb_dir / ".openkb" / "staging" / "rollback-abc" / "wiki" / "index.md"
+    backup.parent.mkdir(parents=True)
+    backup.write_text("before", encoding="utf-8")
+    (kb_dir / "wiki").mkdir()
+    (kb_dir / "wiki" / "index.md").write_text("after", encoding="utf-8")
+    (kb_dir / "wiki" / "new.md").write_text("new", encoding="utf-8")
+    _write_v1_journal(
+        kb_dir,
+        old,
+        [
+            {
+                "target": str(old / "wiki" / "index.md"),
+                "backup": str(old / ".openkb" / "staging" / "rollback-abc" / "wiki" / "index.md"),
+            },
+            {"target": str(old / "wiki" / "new.md"), "backup": None},
+        ],
+    )
+
+    recover_pending_journals(kb_dir)
+
+    assert (kb_dir / "wiki" / "index.md").read_text(encoding="utf-8") == "before"
+    assert not (kb_dir / "wiki" / "new.md").exists()
+    assert not old.exists()
+
+
+@pytest.mark.parametrize("form", ["absolute", "dotdot", "symlink", "backup"])
+def test_recovery_refuses_a_journal_that_points_outside(tmp_path, form):
+    import json
+
+    outside = tmp_path / "outside"
+    (outside / "docs").mkdir(parents=True)
+    (outside / "docs" / "keep.txt").write_text("keep", encoding="utf-8")
+    (outside / "profile").write_text("mine", encoding="utf-8")
+    kb_dir = tmp_path / "kb"
+    (kb_dir / ".openkb" / "journal").mkdir(parents=True)
+    (kb_dir / "wiki").mkdir()
+    (kb_dir / "payload").write_text("other", encoding="utf-8")
+    if form == "absolute":
+        entries = [{"target": str(outside / "docs"), "backup": None}]
+    elif form == "dotdot":
+        entries = [{"target": "../outside/docs", "backup": None}]
+    elif form == "symlink":
+        (kb_dir / "wiki" / "link").symlink_to(outside)
+        entries = [{"target": "wiki/link/docs", "backup": None}]
+    else:  # a backup that is not in the staging folder is not a backup
+        entries = [{"target": "wiki/x.md", "backup": "payload"}]
+    journal = kb_dir / ".openkb" / "journal" / "abc.json"
+    journal.write_text(
+        json.dumps({"version": 2, "operation": "add", "status": "active", "entries": entries}),
+        encoding="utf-8",
+    )
+
+    messages = recover_pending_journals(kb_dir)
+
+    assert any("Refused mutation journal" in m for m in messages)
+    assert (outside / "docs" / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert (outside / "profile").read_text(encoding="utf-8") == "mine"
+    assert not (kb_dir / "wiki" / "x.md").exists()
+    assert not journal.exists()
+    assert journal.with_suffix(".refused").exists()
+    assert recover_pending_journals(kb_dir) == []  # it is not tried again

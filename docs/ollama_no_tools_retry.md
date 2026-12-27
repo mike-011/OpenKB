@@ -32,13 +32,13 @@ documents exist, then answer the question.
 ```
 You MUST use the read_file tool. Do NOT answer without reading files
 first. Start with read_file(path='index.md').
-Available tools: search, read_file, get_page_content, get_image.
+Available tools: search, read_file, read_files, list_directory, get_page_content, get_image.
 ```
 
 ### Attempt 3 (final)
 ```
 IMPORTANT: Your previous answer was not grounded in the wiki.
-Call read_file now. The available tools are: search, read_file, get_page_content, get_image.
+Call read_file now. The available tools are: search, read_file, read_files, list_directory, get_page_content, get_image.
 Do not answer until you have called a tool.
 ```
 
