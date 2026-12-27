@@ -2,7 +2,7 @@
 
 Opinionated, mechanical rules that keep this agent-generated codebase legible
 and consistent for future agent runs. Enforced by CI where possible - the
-repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dep_pins.py`,
+repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dependency_policy.py`,
 `tests/test_message_lint.py`, `tests/test_workflow_lint.py`,
 `tests/test_docs_workflow.py`) checks size, pins, commit/PR-title shape,
 workflow hygiene and docs-vs-CI claims on every run; the rest are honored by
