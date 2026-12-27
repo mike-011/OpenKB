@@ -23,7 +23,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
@@ -101,7 +101,7 @@ from openkb.api_models import (
     WatchStartRequest,
     WatchStatusResponse,
 )
-from openkb.api_output import ARTIFACT_HEADERS, output_router
+from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind
 from openkb.api_stream import event_stream
@@ -134,7 +134,7 @@ def create_app() -> FastAPI:
     set_tracing_disabled(True)
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     litellm.suppress_debug_info = True
-    load_dotenv()
+    load_dotenv(".env")  # of the folder the server runs in
 
     registry = WatchRegistry()
 
@@ -625,6 +625,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/v1/deck/{name}")
     async def deck_download_endpoint(
+        request: Request,
         name: str,
         kb: str = Query(...),
         _: None = Depends(require_bearer_token),
@@ -641,7 +642,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Invalid deck name.")
         if not os.path.isfile(index):
             raise HTTPException(status_code=404, detail=f"Deck not found: {name}")
-        return FileResponse(index, media_type="text/html", headers=ARTIFACT_HEADERS)
+        return await artifact_file(index, request)
 
     @app.post("/api/v1/skill", response_model=SkillResponse)
     async def skill_endpoint(
