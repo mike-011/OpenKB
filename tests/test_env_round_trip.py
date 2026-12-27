@@ -26,6 +26,7 @@ VALUES = {
     "starts with a comment": "#abc",
     "single quotes": "a'b'",
     "quoted as a whole": "'abc'",
+    "opening quote": "'q",
     "double quotes": '"abc"',
     "dollar": "a$HOME$b",
     "open brace": "a${b",
