@@ -48,6 +48,11 @@ openkb init -m gpt-5.4 -l ru
 > terminal, `init` uses the defaults instead of hanging, so
 > `printf 'gpt-5.4\n\nen\n' | openkb init` works in a script.
 
+The model and language that `init` offers come from the global defaults in
+`~/.config/openkb/global.yaml`, or are the built-in ones. Only a value you type or
+pass as a flag is written to `.openkb/config.yaml`. The rest is left out, so a later
+change of the global defaults reaches the knowledge base.
+
 `init` creates: `raw/`, `wiki/{summaries,concepts,entities,sources/images}`,
 `wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, `.openkb/config.yaml`, and a
 `.gitignore` that keeps `.env` — where API keys and refresh tokens land — out
@@ -93,14 +98,6 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 #           for Amazon Bedrock Claude, which rejects the request when
 #           parallel_tool_calls is sent at all (any value). See #175.
 # parallel_tool_calls: null
-
-# Optional: sampling parameters sent with the request body of `openkb query`,
-# `openkb chat` and the non-streaming REST /query. Not applied to compilation,
-# lint, skills, REST /chat or streaming REST requests. Use names your provider
-# accepts.
-# generation:
-#   temperature: 0.2
-#   top_p: 0.9
 
 # Optional: override the entity-type vocabulary used for entity pages.
 # Omit this key to use the default 7 types
@@ -165,7 +162,6 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | `entity_types` | 7 defaults | Custom vocabulary for entity pages, in any alphabet: letters, digits, spaces, `_`, `-` and the apostrophe (`’`, `ʼ` and `` ` `` are written as `'`, also in the answer of the model). Other characters are dropped. `other` is always kept. |
 | `debug` | `false` | Enable per-file debug logging to `logs/<file>.log` (see below) without needing `-v` on every command. |
 | `litellm:` | – | A pass-through block for LiteLLM. See below. |
-| `generation` | unset | A mapping of sampling parameters sent in the request body by `openkb query`, `openkb chat` and the non-streaming REST `/query`. Compilation, lint, skills, REST `/chat` and streaming REST requests ignore it. |
 | `ollama:` | – | `timeout` and `tool_call_retries` for `ollama/` and `ollama_chat/` models. |
 | `auto_delete_added_files` | `false` | **Destructive.** `openkb add` deletes a file under `raw/` after it was added completely; never after a skip, a partial compile or a failure, and never outside `raw/`. Must be a real YAML boolean. |
 
