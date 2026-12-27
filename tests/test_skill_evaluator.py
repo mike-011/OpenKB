@@ -149,13 +149,13 @@ async def test_grade_one_handles_space_variant():
 
 
 @pytest.mark.asyncio
-async def test_grade_one_defaults_to_no_trigger_on_ambiguous_output():
+async def test_grade_one_reports_ambiguous_on_unclear_output():
     async def fake_runner(*args, **kwargs):
         return SimpleNamespace(final_output="hmm not sure")
 
     with patch("openkb.skill.evaluator.Runner.run", new=AsyncMock(side_effect=fake_runner)):
         out = await grade_one("desc", "question?", model="gpt-4o-mini")
-    assert out == "no-trigger"
+    assert out == "ambiguous"
 
 
 # -------- run_eval ------------------------------------------------------------

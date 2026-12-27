@@ -35,8 +35,14 @@ openkb add https://arxiv.org/pdf/2509.11420        # a URL
 openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud doc
 ```
 
+- **Hidden files** and files in hidden folders (the name starts with a dot) are
+  skipped when you add a folder, as in `openkb watch`; `openkb -v add <folder>`
+  lists them. A hidden file that you name directly is added.
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
   .txt .csv .sh .bat .cmd` (plus URLs).
+- **Links with a login** (`https://user:password@host/…`) are refused. Download
+  the file yourself and add it by its path. In the message for a path that does
+  not exist, a login is shown as `***`.
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
@@ -44,6 +50,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Files without text** are skipped, and this is not a failure: an empty file, or
   a PDF that is only pictures of pages (a scan). After a folder add, the empty
   files are listed under the summary. Run text recognition (OCR) on a scan first.
+- **A password in a link typed in `openkb chat`** is cut out before the line is
+  written to the chat history, the saved session, `/save` transcripts and
+  `wiki/log.md`.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
@@ -127,7 +136,9 @@ openkb lint --fix      # repair broken wikilinks first, then report
 Checks broken `[[wikilinks]]`, orphaned pages, raw files with no wiki entry,
 `index.md` drift, and invalid frontmatter, plus an LLM-driven knowledge pass.
 Reports are written to `wiki/reports/lint_<timestamp>.md`. `--fix` fuzzy-matches
-broken links or strips them to plain text when there's no match.
+broken links or strips them to plain text when there's no match. A short link such
+as `[[attention]]` becomes `[[concepts/attention]]` when one page has this name; when
+several pages have it, the link stays as it is.
 
 ---
 

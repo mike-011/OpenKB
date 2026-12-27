@@ -131,6 +131,18 @@ async def test_slash_add_single_file(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_slash_add_does_not_show_the_login_of_a_link(tmp_path):
+    kb_dir = _setup_kb(tmp_path)
+    p, collected = _collect_fmt()
+    with p:
+        added = await _run_add("https://harry:s3cret@noname099.xyz/a.pdf", kb_dir, _STYLE)
+    assert added is False
+    output = "".join(collected)
+    assert "A login in a link" in output
+    assert "s3cret" not in output
+
+
+@pytest.mark.asyncio
 async def test_slash_add_directory_with_progress(tmp_path):
     kb_dir = _setup_kb(tmp_path)
     docs_dir = tmp_path / "docs"
