@@ -29,6 +29,8 @@ def _xlsx_sheets(path: Path) -> Iterator[tuple[str, Iterable[Iterable[object]]]]
 
 
 def _xls_sheets(path: Path) -> Iterator[tuple[str, Iterable[Iterable[object]]]]:
+    # pandas 3.1 deprecates this engine. The console hides that warning (``cli.py``);
+    # ``tests/test_xls_reader.py`` fails when the engine is gone (#947, #948).
     import pandas as pd
 
     sheets = pd.read_excel(
@@ -63,12 +65,23 @@ def excel_to_markdown(path: Path) -> str | None:
     """Each sheet as a heading and a table; its first row with content is the header.
 
     ``None`` when the file cannot be read this way, for example a web page that
-    was saved as ``.xls``. MarkItDown knows some of these cases.
+    was saved as ``.xls``. MarkItDown knows some of these cases. For an ``.xls``
+    file a warning says so, on the console and in the log of the server: its reader
+    can also be missing, and then no such file is read as intended (#947).
     """
     sheets = _xlsx_sheets(path) if path.suffix.lower() == ".xlsx" else _xls_sheets(path)
     try:
         parts = [f"## {name}\n\n{_table(rows)}".strip() for name, rows in sheets]
-    except Exception:
+    except Exception as exc:  # the readers raise many types for a file they do not know
+        if path.suffix.lower() == ".xls":
+            cause = " ".join(str(exc).split())[:200].rstrip(".") or type(exc).__name__
+            logger.warning(
+                "%s: the reader for .xls files could not be used (%s). MarkItDown reads "
+                "the file instead. Check the result: empty rows and columns are kept, and "
+                "dates and numbers can look different.",
+                path.name,
+                cause,
+            )
         logger.info("Not read as Excel, left to MarkItDown: %s", path.name, exc_info=True)
         return None
     return "\n\n".join(parts) + "\n"
