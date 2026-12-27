@@ -123,7 +123,7 @@ def _scalar(text: str) -> str:
     """One YAML scalar as text (quotes removed); the raw text if it is not one."""
     try:
         value = yaml.safe_load(text)
-    except yaml.YAMLError:
+    except Exception:  # an impossible date is a ValueError, not a YAMLError
         return text.strip()
     return text.strip() if isinstance(value, (list, dict)) or value is None else str(value)
 
