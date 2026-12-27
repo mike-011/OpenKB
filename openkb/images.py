@@ -15,12 +15,19 @@ import pymupdf
 
 logger = logging.getLogger(__name__)
 
+# A group with a repeat, ``(?:...)*``, keeps about 160 bytes for each round, so a
+# crafted text of many million characters would take gigabytes. The possessive "*+"
+# keeps nothing. Use it, or a limit, for every such group here (see #892).
+
+# No usual file system takes a longer path. ``_RELATIVE_RE`` has the same limit.
+_MAX_TARGET = 4096
+
 # The parts of an embedded picture: ``data:image/<type>[;params];base64,<data>``.
-_DATA_HEAD = r"""data:image/(?P<{0}>[\w.+-]+)(?:;[^;,\s()<>"']+)*;base64,"""
+_DATA_HEAD = r"""data:image/(?P<{0}>[\w.+-]+)(?:;(?!base64,)[^;,\s()<>"']+)*+;base64,"""
 _DATA_TOKEN = r"""[^\s()<>"']*"""
 # Base64 may be wrapped over lines. A blank line ends it.
-_DATA_WRAPPED = _DATA_TOKEN + r"(?:(?:[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*)[A-Za-z0-9+/=%]+)*"
-_TITLE = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
+_DATA_WRAPPED = _DATA_TOKEN + r"(?:(?:[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*)[A-Za-z0-9+/=%]+)*+"
+_TITLE = r"""(?:"(?:\\.|[^"\\\n]++)*+"|'(?:\\.|[^'\\\n]++)*+')"""
 # Code blocks and code spans. Examples in them are not pictures.
 _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
@@ -60,8 +67,8 @@ _TYPE_SUFFIXES = {
 _RELATIVE_RE = re.compile(
     r"!\[(?P<alt>[^\]]*)\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
-    r"(?:[^()\s]|\((?:[^()\n]|\([^()\n]*\))*\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))+?))"
-    r"""(?P<title>\s+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\)))?"""
+    r"(?:[^()\s]|\((?:[^()\n]++|\([^()\n]*\))*+\)|(?<![^\S\n])[^\S\n]+(?![^\S\n])){1,4096}?))"
+    r"""(?P<title>\s+(?:"(?:\\.|[^"\\\n]++)*+"|'(?:\\.|[^'\\\n]++)*+'|\((?:\\.|[^()\\\n]++)*+\)))?"""
     r"\s*\)"
 )
 
@@ -283,7 +290,10 @@ def copy_relative_images(
     def rewrite(match: re.Match[str]) -> str:
         angle = match["angle"]
         target = (match["bare"] if angle is None else angle).strip()
-        if target.startswith(("http://", "https://", "data:")):
+        if target[:8].lower().startswith(("http://", "https://", "data:")):
+            return match[0]
+        if len(target) > _MAX_TARGET:
+            logger.warning("Image path is too long: %s...; leaving original link.", target[:80])
             return match[0]
         src = _find_linked_file(target, source_dir)
         if src is None or (pictures_only and src.suffix.lower() not in _PICTURE_SUFFIXES):
