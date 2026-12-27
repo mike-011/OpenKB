@@ -222,6 +222,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         PROCESS_FIRST,
         configured_gateway_api_base,
         resolve_llm_endpoint,
+        switch_off_reroutes,
         use_gateway,
     )
 
@@ -274,7 +275,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     set_context_length(context_length)
     set_parallel_tool_calls(parallel_tool_calls, parallel_tool_calls_explicit)
     if gateway:
-        litellm_settings.pop("api_base", None)
+        switch_off_reroutes(kb_dir, litellm_settings)
     _apply_litellm_settings(litellm_settings)
 
     if not api_key:

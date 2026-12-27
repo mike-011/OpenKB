@@ -396,6 +396,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     from openkb.host_notice import announce_request_host
     from openkb.llm_endpoint import (
         configured_gateway_api_base,
+        gateway_request_key,
         resolve_env_value,
         resolve_llm_endpoint,
     )
@@ -403,7 +404,9 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
     gateway = configured_gateway_api_base(kb_dir) is not None
-    if not gateway:
+    if gateway:
+        key = gateway_request_key(kb_dir, key)
+    else:
         announce_request_host(kb_dir)
 
     extra_headers: dict[str, str] = {}

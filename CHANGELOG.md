@@ -65,7 +65,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   the status; an unknown host name and a dead port have different errors (#750).
 - `gateway_api_base` in a knowledge base's `config.yaml` puts it behind one
   OpenAI-compatible LLM gateway (#423). Every model call goes there, whatever
-  the model name starts with, and the key of the gateway goes to no other host.
+  the model name starts with, and the key of the gateway goes to no other host. It also
+  wins over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), `model_fallbacks` and
+  `model_alias_map`, which sent questions past the gateway (#944).
 - When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
   the `litellm:` block, its `.env`), one warning per run says which host, on the command
   line and in the server log. It never asks and never blocks (#932).
