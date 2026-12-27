@@ -14,7 +14,7 @@ anywhere once a KB is initialized.
 
 | Command | Purpose | Key flags |
 | --- | --- | --- |
-| `add <path\|dir\|URL>` | Ingest documents | `--from-pageindex-cloud` |
+| `add <path\|dir\|URL>` | Ingest documents | `--from-pageindex-cloud`, `--overwrite-raw` |
 | `query <question>` | One-off question | `--save` |
 | `remove <id>` | Delete a document | `--keep-raw`, `--keep-empty`, `--dry-run`, `--yes` |
 | `recompile [doc]` | Re-run the compile pipeline | `--all`, `--dry-run`, `--yes`, `--refresh-schema` |
@@ -50,6 +50,11 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
+- **Edited by hand:** `raw/` holds a copy of every document. When you add a
+  changed document again and its copy was edited since the last add, the update
+  stops, names the file and changes nothing. Move the file out of `raw/` to keep
+  your edit, or replace it with `openkb add --overwrite-raw <file>`. `watch`, the
+  chat, uploads and cloud sources stop in the same way.
 - **Too long for the model:** with `context_length` set, a document that does not
   fit is skipped before any model call. The message names its size and the limit;
   after a folder, all such files are listed under the summary. See

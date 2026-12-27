@@ -339,6 +339,7 @@ Authorization: Bearer test-token
 | `stream` | Text | `true` or `false`     |
 | `files`  | File | one or more documents |
 | `on_conflict` | Text | `keep_both` (default) or `replace` |
+| `overwrite_raw` | Text | `true` or `false` (default) |
 
 Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
 `.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`, `.sh`, `.bat`, `.cmd`. `stream: true` emits per-file
@@ -351,6 +352,11 @@ makes it the new version of that document; if adding it fails, the old version
 stays. `replace` answers `failed` for that file and changes nothing when several
 documents have the name, or when the document comes from a connected source.
 A file sent again after a failed upload uses its original name.
+
+`replace` also answers `failed`, with the `reason_code` `raw_edited`, when the
+copy of the document in `raw/` was edited by hand since the last add. Nothing is
+changed then. Move that file out of `raw/` to keep the edit, or send
+`overwrite_raw` = `true` to replace it.
 
 Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
 MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)
@@ -370,8 +376,8 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
-`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial` or
-`internal`. The texts are fixed: they
+`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial`,
+`raw_edited` or `internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
 
@@ -623,8 +629,10 @@ files copied while watching was off. A file whose content was already added is
 left alone, also under another name. A changed file updates its document.
 `my paper.md` and its renamed copy `my-paper.md` are one document: a change of
 either updates it, and a removal deletes both and lists them. If `my-paper.md` is
-another file, it stays as it is: the copy gets a longer name, and the message of
-the add names both. A removal also deletes other files in `raw/` with the same
+another file, also one that appears during the add, it stays as it is: the copy
+gets a longer name, and the message of the add names both. If an add fails, a
+file that you put in place of the copy meanwhile stays, and the message names it.
+A removal also deletes other files in `raw/` with the same
 content and lists them. Of a link in `raw/` it deletes the link, never the file
 the link points to. A file
 kept with `remove --keep-raw` is no longer in the list of documents, so the next
