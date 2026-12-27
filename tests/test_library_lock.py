@@ -17,7 +17,7 @@ import pymupdf
 import pytest
 
 import openkb
-from openkb import context_length, converter, indexer
+from openkb import context_length, converter, indexer, library_lock
 from openkb.library_lock import pdfium_until_first_request, uses_pymupdf
 
 THREADS = 4
@@ -95,22 +95,72 @@ def test_pymupdf_is_used_by_one_thread_at_a_time(tmp_path, monkeypatch, call):
     assert library.overlaps == 0
 
 
+# Reads a PDF with PyMuPDF; "fitz" is its old name.
+READS_A_PDF = re.compile(
+    r"\b(?:pymupdf|fitz)\.(?:open|Document)\b|(?<!\w)convert_pdf_(?:to_pages|with_images)\("
+)
+# Imports that hide a use from the pattern above, and PDFium, which only PageIndex uses.
+HIDDEN_IMPORT = re.compile(
+    r"\bfrom\s+(?:pymupdf|fitz)\b|\bimport\s+(?:pymupdf|fitz)\s+as\b"
+    r"|\b(?:from|import)\s+pypdfium2\b"
+)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "code"),
+    [
+        (READS_A_PDF, "pymupdf.open(path)"),
+        (READS_A_PDF, "pymupdf.Document(path)"),
+        (READS_A_PDF, "images.convert_pdf_to_pages(path)"),
+        (HIDDEN_IMPORT, "from pymupdf import open"),
+        (HIDDEN_IMPORT, "import pymupdf as mu"),
+        (HIDDEN_IMPORT, "import pypdfium2 as pdfium"),
+        (HIDDEN_IMPORT, "from pypdfium2 import PdfDocument"),
+    ],
+)
+def test_the_search_for_unguarded_code_knows_each_way_to_use_a_library(pattern, code):
+    assert pattern.search(code)
+
+
 def test_every_use_of_pymupdf_is_guarded():
     """Each function that reads a PDF is decorated; images.py leaves it to its callers."""
-    reads_a_pdf = re.compile(r"pymupdf\.open\(|(?<!\w)convert_pdf_(?:to_pages|with_images)\(")
     found = []
     for path in Path(openkb.__file__).parent.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
-        assert "import pypdfium2" not in text, path
+        assert not HIDDEN_IMPORT.search(text), path
         if path.name == "images.py":
             continue
         for node in ast.parse(text).body:
-            if not reads_a_pdf.search(ast.get_source_segment(text, node) or ""):
+            if not READS_A_PDF.search(ast.get_source_segment(text, node) or ""):
                 continue
             assert isinstance(node, ast.FunctionDef), path
             assert any("uses_pymupdf" in ast.unparse(d) for d in node.decorator_list), node.name
             found.append(node.name)
     assert len(found) == 6, found
+
+
+def test_after_an_error_the_page_is_freed_under_the_lock():
+    freed_under_the_lock = []
+
+    class Page:
+        def __del__(self) -> None:
+            freed_under_the_lock.append(library_lock._pymupdf._is_owned())
+
+    def read(page: Page) -> None:
+        try:
+            raise ValueError("damaged font")
+        except ValueError:
+            raise RuntimeError("damaged page") from None
+
+    @uses_pymupdf
+    def pages() -> None:
+        read(Page())
+
+    with pytest.raises(RuntimeError, match="damaged page") as error:
+        pages()
+
+    assert freed_under_the_lock == [True]
+    assert error.traceback[-1].name == "read"  # the log still shows where it failed
 
 
 def test_a_guarded_function_may_call_another_one():
@@ -133,8 +183,8 @@ def test_pdfium_is_free_again_from_the_first_request_on():
         with pdfium_until_first_request() as on_request:
             with library:
                 pass
-            on_request({"model": "m"})
-            on_request({"model": "m"})
+            on_request()
+            on_request()
             asking.wait(timeout=20)  # passes only if all of them ask the model at once
 
     _together(index)
@@ -144,7 +194,7 @@ def test_pdfium_is_free_again_from_the_first_request_on():
 
 def test_another_thread_may_make_the_first_request():
     with pdfium_until_first_request() as on_request:
-        thread = threading.Thread(target=on_request, args=({},))
+        thread = threading.Thread(target=on_request)
         thread.start()
         thread.join()
         with pdfium_until_first_request():
