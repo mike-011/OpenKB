@@ -380,6 +380,11 @@ LLM_API_KEY=your-key-here
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
 
+The command line reads no other `.env` file: not one of the current folder
+outside the knowledge base, and not one near the installed package. The
+libraries it uses do not read one either: OpenKB CE sets
+`PYTHON_DOTENV_DISABLED=1` for itself and for the programs it starts.
+
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
 `OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local
@@ -392,7 +397,9 @@ first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
 
-The server also reads the `.env` of the folder it is started in. A knowledge
+The server also reads the `.env` of the folder it is started in, and no other
+one: not a `.env` in a folder above it, and not one of a checkout when it is
+started from another folder. A knowledge
 base created in the web interface does not get a copy of that file: its own
 `.env` holds only the key and endpoint typed for it, so a key changed on the
 server reaches it. To use such a knowledge base from the command line too, put
