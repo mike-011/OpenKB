@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { NavLink, useNavigate } from "react-router"
+import { NavLink, useMatch, useNavigate } from "react-router"
 import { useTranslation } from "react-i18next"
 import { MessageSquare, Library, Settings2, Plus } from "lucide-react"
 import { listKbs, type KbSummary } from "@/api/kb"
@@ -46,14 +46,15 @@ function NavItem({
   )
 }
 
-export default function AppSidebar() {
+export default function AppSidebar({ className }: { className?: string }) {
   const navigate = useNavigate()
   const { t } = useTranslation("common")
   const [kbs, setKbs] = useState<KbSummary[]>([])
+  const openKb = useMatch("/kb/:id")?.params.id
 
-  // Fetch on mount, and re-fetch whenever a KB is created elsewhere (the
-  // `openkb:reload-kbs` window event dispatched by CreateKbDialog) so a new KB
-  // shows up without a full reload.
+  // Fetch on mount, and re-fetch whenever a KB is created or deleted or its
+  // documents change (the `openkb:reload-kbs` window event), so names and
+  // numbers are right without a full reload.
   useEffect(() => {
     let cancelled = false
     const load = () => {
@@ -74,7 +75,7 @@ export default function AppSidebar() {
   }, [])
 
   return (
-    <aside className="glass m-2 mr-0 w-[236px] shrink-0 flex flex-col rounded-apple-lg px-3 pb-3 pt-2">
+    <aside className={cn("glass m-2 mr-0 w-[236px] shrink-0 min-h-0 flex flex-col rounded-apple-lg px-3 pb-3 pt-2", className)}>
       {/* 品牌 */}
       <div className="flex items-center gap-2 px-2 h-10 mb-1">
         <div className="w-6 h-6 rounded-apple-sm bg-accent-brand text-white grid place-items-center text-[13px] font-extrabold tracking-tighter">
@@ -108,7 +109,13 @@ export default function AppSidebar() {
           <button
             key={kb.name}
             onClick={() => navigate(`/kb/${encodeURIComponent(kb.name)}`)}
-            className="w-full flex items-center gap-2.5 px-3 h-9 rounded-apple-sm text-[13.5px] text-muted-foreground hover:bg-accent/60 hover:text-foreground transition-colors duration-fast ease-out-apple active:scale-[0.98]"
+            aria-current={kb.name === openKb ? "page" : undefined}
+            className={cn(
+              "w-full flex items-center gap-2.5 px-3 h-9 rounded-apple-sm text-[13.5px] transition-colors duration-fast ease-out-apple active:scale-[0.98]",
+              kb.name === openKb
+                ? "bg-accent text-accent-foreground font-medium"
+                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+            )}
           >
             <span className={cn("w-2 h-2 rounded-full shrink-0", dotFor(i))} />
             <span className="truncate min-w-0" title={kb.name}>{kb.name}</span>

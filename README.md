@@ -22,7 +22,7 @@
 
 The idea is based on a [concept](https://x.com/karpathy/status/2039805659525644595) described by Andrej Karpathy: LLMs generate summaries, concept pages, and cross-references, all maintained automatically. Knowledge compounds over time instead of being re-derived on every query.
 
-This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
+This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026 — thank you to its authors for the origin of this project; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
 
 ### Why not traditional RAG?
 
@@ -103,13 +103,15 @@ OpenKB supports [multiple LLM providers](https://docs.litellm.ai/docs/providers)
 
 Set your model during `openkb init` or in [`.openkb/config.yaml`](#configuration) using the `provider/model` LiteLLM format (e.g. `anthropic/claude-sonnet-4-6`). OpenAI models can omit the prefix (e.g. `gpt-5.4`).
 
-Create a `.env` file with your LLM API key:
+Create a `.env` file with your LLM API key in the knowledge base folder, or in `~/.config/openkb/` for all knowledge bases:
 
 ```bash
 LLM_API_KEY=your_llm_api_key
 ```
 
 Subscription-based providers that authenticate via OAuth device flow (e.g. `chatgpt/*`, `github_copilot/*`) need no API key; OpenKB skips the missing-key warning for them.
+
+**Where your data goes.** The settings of a knowledge base decide which host gets your documents, your questions and your key: `gateway_api_base` and the `litellm:` block in `.openkb/config.yaml`, and the addresses in its `.env`. This is by design, because a gateway such as LiteLLM or OmniRoute is a proxy for model requests. So **open only knowledge bases you trust**, and read these two files first when you got the folder from someone else. When the requests go to a host that the knowledge base itself names, OpenKB CE says so once per run, on the command line and in the server log. On the command line it also names a proxy and a switched-off certificate check from these files: together they let the proxy read everything. It does not ask and does not stop. More in [SECURITY.md](SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 ### Knowledge Workbench (Web UI)
 
@@ -228,7 +230,7 @@ What the cloud connectors read, where tokens and copies are kept, what is sent t
 
 Short documents are read in full by the LLM. Long PDFs are processed by [PageIndex](https://github.com/VectifyAI/PageIndex) into a hierarchical tree index. The LLM reads the tree instead of the full text, enabling accurate and scalable retrieval for long documents.
 
-**Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
+**Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. A function written inside a comment, a string or a here-document is not counted as one. A `#` line inside a string or a here-document is not listed as a comment. If the quotes of a shell script cannot be read for certain, nothing in it is left out. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
 
 A script of more than 60,000 characters is split into pages at its functions. The LLM reads an outline of functions and comments and opens the pages it needs, as with a long PDF; PageIndex is not used for this.
 
@@ -260,7 +262,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | <code>openkb&nbsp;add&nbsp;[file_or_dir_or_URL]</code>       | Add files, directories, or URLs and compile to wiki (URL content type is auto-detected); omit the argument to process `raw/` recursively with a summary |
 | `openkb list`                                                | List indexed documents and concepts                                                     |
 | `openkb status`                                              | Show knowledge base stats                                                               |
-| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start also the files in `raw/` that were never added |
+| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start, and when the system lost file events, also the files in `raw/` that were never added; hidden files and folders are skipped |
 | `openkb lint`                                                | Run structural and knowledge health checks                                              |
 
 <details>
@@ -271,7 +273,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, files in `raw/`, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
 | <code>openkb&nbsp;recompile&nbsp;[&lt;doc&gt;]&nbsp;[--all]</code> | Re-run the compile pipeline on already-indexed docs without re-indexing. Regenerates summaries and rewrites concept pages; manual edits are overwritten (`--dry-run` to preview, `--refresh-schema` to also update `wiki/AGENTS.md`) |
-| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to tag it)                                                                                                                                          |
+| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to mark it)                                                                                                                                          |
 
 </details>
 
@@ -283,6 +285,12 @@ other document, and a targeted retry — re-adding the file, re-running the
 import, or `openkb recompile <doc>` — re-runs just the document's compile (no
 re-conversion, no re-indexing) until a pass completes. The registry entry
 records which concept/entity updates are still missing along the way.
+
+**Exit codes.** A command ends with 0 when it did what you asked for, when there
+was nothing to do, or when you answered "no" to its question. Otherwise it ends
+with another code (1, or 2 for a wrong option), so a script or a scheduled job
+can notice the failure. Problems that `openkb lint` finds in the wiki are its
+result, not a failure: the code stays 0.
 
 → **Example:** the everyday loop walked through end to end — [`examples/commands/`](examples/commands/).
 
@@ -313,7 +321,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/help`: list available commands
 - `/status`: show knowledge base status
 - `/list`: list all documents
-- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/` are left out, and a summary is printed at the end
+- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/`, hidden files and hidden folders are left out, and a summary is printed at the end
 - `/skill new <skill-name> "<intent>"`: compile a skill from this chat (see below)
 - `/deck new <name> "<intent>"`: generate an HTML slide deck from the wiki
 - `/critique <path>`: run the HTML critic over an existing deck
@@ -348,7 +356,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 
 ### Settings
 
-OpenKB settings are initialized by `openkb init` and stored in `.openkb/config.yaml`:
+OpenKB settings are stored in `.openkb/config.yaml`. `openkb init` writes only the values you choose; for the rest the global defaults in `~/.config/openkb/global.yaml` apply, then the built-in ones shown here:
 
 ```yaml
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)

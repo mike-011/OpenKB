@@ -597,6 +597,8 @@ def test_cli_non_interactive_add_does_not_save(tmp_path, monkeypatch):
     _isolate(monkeypatch, tmp_path)
     kb = _kb(tmp_path)
     _client_env(kb)
+    settings = kb / ".openkb" / "config.yaml"
+    settings.touch()
     monkeypatch.chdir(kb)
     result = CliRunner().invoke(
         cli,
@@ -613,7 +615,7 @@ def test_cli_non_interactive_add_does_not_save(tmp_path, monkeypatch):
     )
     assert result.exit_code != 0
     assert "Sign-in is required" in result.output
-    assert not (kb / ".openkb" / "config.yaml").exists()
+    assert settings.read_text(encoding="utf-8") == ""
 
 
 def test_api_add_is_non_interactive(tmp_path, monkeypatch):

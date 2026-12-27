@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
+from openkb.api_values import WritableText
+from openkb.config import resolve_credential_bundle
 from openkb.connectors.backend import ProviderError
 from openkb.connectors.credentials import s3_credentials
 from openkb.connectors.gdrive import prepare_gdrive_binding
@@ -63,7 +65,7 @@ class ConnectorRemoveRequest(BaseModel):
 
 class ConnectorSyncRequest(BaseModel):
     kb: str = Field(..., min_length=1)
-    name: str | None = None
+    name: WritableText | None = None  # the answer repeats it
 
 
 class NotProcessedView(BaseModel):
@@ -188,6 +190,7 @@ async def sync_connectors_endpoint(
             kb_dir,
             name=request.name,
             non_interactive=True,
+            bundle=resolve_credential_bundle(kb_dir),
         )
 
     try:

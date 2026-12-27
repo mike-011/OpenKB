@@ -12,7 +12,6 @@ import logging
 import os
 from pathlib import Path
 
-import yaml
 from fastapi import HTTPException
 from pydantic import ValidationError
 
@@ -26,6 +25,7 @@ from openkb.api_models import (
     KbConfigResponse,
     _KbConfigWritable,
 )
+from openkb.api_values import check_credential, check_kb_root
 from openkb.config import (
     DEFAULT_CONFIG,
     _atomic_yaml_dump,
@@ -37,42 +37,35 @@ from openkb.config import (
     resolve_entity_types,
     save_config,
 )
-from openkb.envfile import _has_line_separator, merge_env_file
+from openkb.config_files import read_mapping
+from openkb.envfile import merge_env_file
 
 logger = logging.getLogger(__name__)
 
 
-def _reject_credential_newlines(
+def _reject_bad_credentials(
     request: KbConfigPatchRequest | GlobalConfigPatchRequest,
 ) -> None:
-    """Reject a line separator in a credential value BEFORE it reaches ``.env``.
+    """Reject a credential value that ``.env`` cannot hold BEFORE it gets there.
 
     ``.env`` is line-oriented (``KEY=VALUE\\n``), so an ``api_key`` or
     ``openai_api_base`` containing any character the ``.env`` parser splits on
-    (see :func:`_has_line_separator`) would inject extra KEY=VALUE lines. Raise a
-    400 naming the offending field (the value is never logged). Merge-patch
+    (see :func:`openkb.api_values.check_credential`) would inject extra KEY=VALUE
+    lines. Raise a 400 naming the offending field (the value is never logged). Merge-patch
     semantics: only fields the client actually sent are checked
     (``model_fields_set``); an explicit ``null`` (clear) carries no value.
     """
-    fields_set = request.model_fields_set
-    if (
-        "api_key" in fields_set
-        and request.api_key is not None
-        and _has_line_separator(request.api_key.get_secret_value())
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="api_key must not contain newline characters",
-        )
-    if (
-        "openai_api_base" in fields_set
-        and request.openai_api_base is not None
-        and _has_line_separator(request.openai_api_base)
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="openai_api_base must not contain newline characters",
-        )
+    secret = request.api_key
+    values = {
+        "api_key": None if secret is None else secret.get_secret_value(),
+        "openai_api_base": request.openai_api_base,
+    }
+    for name, value in values.items():
+        if name in request.model_fields_set and value is not None:
+            try:
+                check_credential(name, value)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _merge_patch_env(env_path: Path, updates: dict[str, str | None]) -> None:
@@ -126,6 +119,8 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
     400 (not a silent no-op). Credential values are never logged.
     """
     fields_set = request.model_fields_set
+    # First of all: a refused request must not change half of the settings.
+    _reject_bad_credentials(request)
 
     if request.config is not None:
         unknown = set(request.config) - _KB_CONFIG_WRITABLE_KEYS
@@ -155,8 +150,7 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
         # scalar the client didn't ask to change (see resolve_effective_config
         # in config.py, which does the same raw read for its null-inherit gate).
         if config_path.exists():
-            with config_path.open("r", encoding="utf-8") as fh:
-                config = yaml.safe_load(fh) or {}
+            config = read_mapping(config_path)
         else:
             config = {}
         # Persist the VALIDATED/coerced values (e.g. "20"→20), not the raw dict:
@@ -175,10 +169,7 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
         save_config(config_path, config)
 
     if "api_key" in fields_set or "openai_api_base" in fields_set:
-        # Reject newline/CR injection in credential VALUES before touching disk:
-        # a value with \n/\r would inject extra KEY=VALUE lines into .env (400,
-        # never persisted). The shared writer does the secure atomic 0o600 write.
-        _reject_credential_newlines(request)
+        # The shared writer does the secure atomic 0o600 write.
         updates: dict[str, str | None] = {}
         if "api_key" in fields_set:
             updates["LLM_API_KEY"] = (
@@ -267,18 +258,17 @@ def apply_global_config_patch(request: GlobalConfigPatchRequest) -> None:
     # Reject newline/CR injection in credential VALUES before the lock is touched
     # (a bad value is a 400 that never acquires the lock or writes disk).
     if write_env:
-        _reject_credential_newlines(request)
+        _reject_bad_credentials(request)
 
     # A non-empty kb_root MUST be absolute — mirrors resolve_init_kb_dir / the
     # /init `path` guard. A relative root would resolve against the server's cwd
     # (unstable), so reject it with a 400 before the lock. Empty/whitespace (and
     # explicit null) still clear it (handled in the write section below).
     if write_kb_root and request.kb_root is not None and request.kb_root.strip():
-        if not Path(request.kb_root).expanduser().is_absolute():
-            raise HTTPException(
-                status_code=400,
-                detail="kb_root must be an absolute directory",
-            )
+        try:
+            check_kb_root(request.kb_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Validate scalar VALUE types before touching disk (a wrong type is a 400,
     # never persisted). Done outside the lock.
@@ -341,7 +331,7 @@ def _write_global_env(request: GlobalConfigPatchRequest, fields_set: set[str]) -
     read-modify-write). RFC 7386: an explicit ``null`` removes the key while an
     absent field is left unchanged (``model_fields_set`` distinguishes them).
     Newline rejection has already happened at the request-validation layer
-    (:func:`_reject_credential_newlines`, before the lock). The shared writer
+    (:func:`_reject_bad_credentials`, before the lock). The shared writer
     does the secure atomic 0o600 write; the key VALUE is never logged.
     """
     updates: dict[str, str | None] = {}

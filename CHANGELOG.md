@@ -8,6 +8,17 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 (`0.6.0rc1` sorts below `0.6.0`).
 
 ## [Unreleased]
+### Changed
+
+- A command that did not do what it was asked for ends with **exit code 1** (was 0 for
+  most commands): no knowledge base, unknown document, session or knowledge base name,
+  a failed `query`, `chat` or knowledge lint, `recompile` with a document that failed, was
+  skipped or stayed partial, `skill eval` with failed grader calls. Answering "no" and
+  "nothing to do" stay 0. Check scripts that relied on 0 (#571).
+
+- The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1` is set.
+  `FASTAPI_OTEL_AUTO_CONFIGURE=true` or a provider set up by another library, such as
+  LiteLLM with `callbacks: [otel]`, no longer turns it on (#945).
 
 ### Added
 
@@ -20,6 +31,21 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- The REST API refuses a key, a model address, a folder or a name that it cannot store,
+  with a 4xx and the reason. Most of them ended in a 500, and a model name with half of a
+  character made the settings unreadable. A key with `${...}` is refused at init too: it was
+  stored and read back as something else (#958).
+- Long PDFs added to two knowledge bases at the same time could end the server with a
+  segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
+  the model still run in parallel (#911).
+- `openkb watch` looks through `raw/` again when the system dropped file events, so a document
+  is no longer left out in silence (#947).
+- A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
+  read instead (#947). The Workbench shows it with the result of the upload, and a file that
+  nothing could read gets the advice to save it as `.xlsx` (#958).
+- A `.env` above the installed packages or in or above the current folder is no longer read:
+  its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
+  start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
@@ -29,6 +55,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   carries raw exception text or a server path; the full error goes to the log (#526, #703).
 - An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
   cloud metadata address) is refused on the command line and over REST (#526).
+- A source sync over the REST API (`POST /api/v1/connectors/sync`) no longer sets the
+  model address, key and headers of its knowledge base for the whole server. Until the
+  next restart, questions of other knowledge bases without an address of their own went to
+  that address, with their own key (#909).
 - Two S3 bindings with the same bucket name at different endpoints and overlapping prefixes
   no longer replace and delete each other's documents: the second one is refused, and two
   that are saved already are not synced until one of them is removed (#742).
@@ -38,14 +68,47 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
   `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
   (#749).
+- With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
+  cloud; one request for all pages was refused. When the cloud has no text for some pages, an
+  add and an import go on to the last page, and a warning names the missing ones (#958).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
   hour; a redirect gets a clear error; the 512 MiB limit per file holds for S3 too; an entry
   of `config.yaml` that cannot be used is reported instead of left out (#746).
+- When a request fails, the error no longer shows the password of a proxy or model address
+  that has a login in it: console, logs, REST answers and saved files (#950).
 - S3 source: a listing that contradicts itself no longer removes documents; an error shows
   the code of the remote answer only when it is a plain word; every failed sync is saved in
   the status; an unknown host name and a dead port have different errors (#750).
+- `gateway_api_base` in a knowledge base's `config.yaml` puts it behind one
+  OpenAI-compatible LLM gateway (#423). Every model call goes there, whatever
+  the model name starts with, and the key of the gateway goes to no other host. It also
+  wins over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), `model_fallbacks` and
+  `model_alias_map`, which sent questions past the gateway (#944).
+- When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
+  the `litellm:` block, its `.env`), one warning per run says which host, on the command
+  line and in the server log. It never asks and never blocks (#932). On the command line it
+  also names a proxy and a switched-off certificate check from the knowledge base, and the
+  right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
+  base says so in its log (#937).
+- `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
+
+### Changed
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
+  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
+  in the name did (#423).
+
+### Removed
+
+- The `generation:` setting of `config.yaml`. OpenKB CE adds no sampling parameter
+  (`temperature`, `top_p`, `seed` and the like) to a request: providers do not accept
+  them in one common form, and Ollama ignored the documented form. A `config.yaml`
+  that still has the key loads with one warning and the key is ignored. Nothing
+  under it is sent any more, also not other request fields that were written there
+  (`options.num_ctx`, `keep_alive`, `think`). Set such values on the model server;
+  for Ollama: `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_KEEP_ALIVE` or a Modelfile
+  `PARAMETER`. A request of a knowledge base without the key is unchanged.
 
 ## [0.6.0-rc1] — 2026-12-23
 

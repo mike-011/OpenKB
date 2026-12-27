@@ -14,6 +14,7 @@ from openkb.agent.ollama_adapter import (
     rewrite_ollama_model,
     run_streamed_with_retry,
 )
+from openkb.agent.picture_messages import with_picture_messages
 from openkb.agent.tools import (
     artifact_event_from_write,
     get_wiki_page_content,
@@ -24,6 +25,7 @@ from openkb.agent.tools import (
 )
 from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.context_length import context_guard
+from openkb.llm_endpoint import llm_route, request_model
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
@@ -177,7 +179,6 @@ def build_query_agent(
     model: str,
     language: str = "en",
     bundle: "LlmCredentialBundle | None" = None,
-    generation_params: dict | None = None,
 ) -> Agent:
     """Build and return the Q&A agent."""
     schema_md = get_agents_md(Path(wiki_root))
@@ -281,17 +282,26 @@ def build_query_agent(
         }
     else:
         model_settings = resolve_model_settings()
-    if generation_params:
-        model_settings = {**model_settings, "extra_body": generation_params}
 
     return Agent(
         name="wiki-query",
         hooks=context_guard(model, bundle),
         instructions=instructions,
         tools=[search, read_file, read_files, list_directory, get_page_content, get_image],
-        model=f"litellm/{rewrite_ollama_model(model)}",
+        model=f"litellm/{rewrite_ollama_model(request_model(model, bundle))}",
         model_settings=ModelSettings(**model_settings),
     )
+
+
+def _apart(before: list[str], text: str) -> str:
+    """*text*, with an empty line in front if it would run into *before*.
+
+    For the first text after a tool call: the model starts a new message there
+    and writes no space of its own.
+    """
+    if before and not before[-1][-1].isspace() and not text[0].isspace():
+        return "\n\n" + text
+    return text
 
 
 def _resolve_tool_call_id(raw_item: Any) -> str | None:
@@ -335,6 +345,7 @@ async def iter_agent_response_events(
     from agents import RawResponsesStreamEvent, RunItemStreamEvent
     from openai.types.responses import ResponseTextDeltaEvent
 
+    run_config = with_picture_messages(run_config)
     if is_ollama_backend(getattr(agent, "model", "")):
         result = run_streamed_with_retry(
             agent,
@@ -344,13 +355,10 @@ async def iter_agent_response_events(
             config=config,
         )
     else:
-        result = (
-            Runner.run_streamed(agent, input_data, max_turns=max_turns, run_config=run_config)
-            if run_config
-            else Runner.run_streamed(agent, input_data, max_turns=max_turns)
-        )
+        result = Runner.run_streamed(agent, input_data, max_turns=max_turns, run_config=run_config)
     collected: list[str] = []
     pending_calls: dict[str, tuple[str, str]] = {}
+    after_tool = False
 
     async for event in result.stream_events():
         if isinstance(event, AttemptResetEvent):
@@ -361,11 +369,14 @@ async def iter_agent_response_events(
             if isinstance(event.data, ResponseTextDeltaEvent):
                 text = event.data.delta
                 if text:
+                    if after_tool:
+                        text, after_tool = _apart(collected, text), False
                     collected.append(text)
                     yield {"event": "delta", "data": {"text": text}}
         elif isinstance(event, RunItemStreamEvent):
             item = event.item
             if item.type == "tool_call_item":
+                after_tool = True
                 raw_item = item.raw_item
                 name = getattr(raw_item, "name", "?")
                 arguments = getattr(raw_item, "arguments", "") or ""
@@ -402,7 +413,6 @@ def build_chat_agent(
     model: str,
     language: str = "en",
     bundle: "LlmCredentialBundle | None" = None,
-    generation_params: dict | None = None,
 ) -> Agent:
     """Build the chat agent: query agent + a write tool restricted to
     ``<kb>/wiki/explorations/**`` and ``<kb>/output/**`` + a ``ShellTool``
@@ -421,9 +431,7 @@ def build_chat_agent(
     """
     wiki_root = str(kb_dir / "wiki")
     kb_root = str(kb_dir)
-    base = build_query_agent(
-        wiki_root, model, language=language, bundle=bundle, generation_params=generation_params
-    )
+    base = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
     @function_tool
     def write_file(path: str, content: str) -> str:
@@ -570,14 +578,13 @@ async def run_query(
 
     config = resolve_effective_config(kb_dir)[0]
     language: str = config.get("language", "en")
-    generation_params: dict | None = config.get("generation") or None
 
     wiki_root = str(kb_dir / "wiki")
 
-    agent = build_query_agent(
-        wiki_root, model, language=language, bundle=bundle, generation_params=generation_params
-    )
+    model = request_model(model, bundle)
+    agent = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
+    run_config = with_picture_messages(run_config)
     if not stream:
         if is_ollama_backend(model):
             result = await arun_with_retry(
@@ -588,11 +595,7 @@ async def run_query(
                 config=config,
             )
         else:
-            result = (
-                await Runner.run(agent, question, max_turns=MAX_TURNS, run_config=run_config)
-                if run_config
-                else await Runner.run(agent, question, max_turns=MAX_TURNS)
-            )
+            result = await Runner.run(agent, question, max_turns=MAX_TURNS, run_config=run_config)
         return result.final_output or ""
 
     import os
@@ -618,11 +621,7 @@ async def run_query(
             config=config,
         )
     else:
-        result = (
-            Runner.run_streamed(agent, question, max_turns=MAX_TURNS, run_config=run_config)
-            if run_config
-            else Runner.run_streamed(agent, question, max_turns=MAX_TURNS)
-        )
+        result = Runner.run_streamed(agent, question, max_turns=MAX_TURNS, run_config=run_config)
     collected: list[str] = []
     try:
         async for event in result.stream_events():
@@ -638,10 +637,12 @@ async def run_query(
                 if isinstance(event.data, ResponseTextDeltaEvent):
                     text = event.data.delta
                     if text:
+                        collected.append(
+                            _apart(collected, text) if need_blank_before_text else text
+                        )
                         if need_blank_before_text:
                             sys.stdout.write("\n")
                             need_blank_before_text = False
-                        collected.append(text)
                         last_was_text = True
                         sys.stdout.write(text)
                         sys.stdout.flush()
@@ -681,12 +682,15 @@ def build_run_config_from_bundle(model: str, bundle: "LlmCredentialBundle | None
     """
     if bundle is None:
         return None
-    from agents import RunConfig
+    from agents import ModelSettings, RunConfig
     from agents.extensions.models.litellm_model import LitellmModel
 
+    route = llm_route(model, bundle)
     litellm_model = LitellmModel(
-        model=rewrite_ollama_model(model),
-        base_url=bundle.base_url,
-        api_key=bundle.api_key,
+        model=rewrite_ollama_model(route.model),
+        base_url=route.api_base,
+        api_key=route.api_key,
     )
-    return RunConfig(model=litellm_model)
+    # The settings of the agent stay; the runner adds these arguments to them.
+    settings = ModelSettings(extra_args=route.extra) if route.extra else None
+    return RunConfig(model=litellm_model, model_settings=settings)
