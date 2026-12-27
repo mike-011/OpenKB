@@ -72,9 +72,9 @@ Why the numbers changed:
 | qwen3-14b | - |
 | qwen3.5-9b | disk-15, uk-service-friday-2300, pl-konserwacja-sat-0300 |
 
-The report of qwen3-14b says "add: ok", but its log says `Added: 7` and
-`Failed: 1`: one of the eight documents failed. This is not corrected in its
-scores.
+The report of qwen3-14b said "add: ok", but its log says `Added: 7` and
+`Failed: 1`: one of the eight documents failed. The report says so now (#873).
+Its scores are not changed.
 
 **Harness commits.** The rows above come from four harness versions, recorded
 as `harness_sha` in each `results.json`, so they are not strictly comparable.
