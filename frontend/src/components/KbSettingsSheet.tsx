@@ -22,6 +22,7 @@ import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
 import CloudIdList from '@/components/CloudIdList'
 import { toastCloudFailed } from '@/lib/cloudFailed'
+import WatchCloudFailed from '@/components/WatchCloudFailed'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -744,6 +745,7 @@ function KbMaintenanceSection({
             ))}
           </div>
         )}
+        <WatchCloudFailed events={watch?.recent_events} />
       </div>
 
       {/* 维护动作 */}

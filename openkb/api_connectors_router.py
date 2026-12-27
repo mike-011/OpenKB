@@ -84,6 +84,8 @@ class BindingSyncView(BaseModel):
     removed: int
     error: str | None = None
     not_processed: list[NotProcessedView] = Field(default_factory=list)
+    # Ids of PageIndex Cloud documents that are no longer used but were not deleted.
+    cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
 
 
 class ConnectorSyncResponse(BaseModel):
@@ -208,6 +210,7 @@ async def sync_connectors_endpoint(
                 removed=item.removed,
                 error=item.error,
                 not_processed=[NotProcessedView(**vars(entry)) for entry in item.not_processed],
+                cloud_failed=item.cloud_failed,
             )
             for item in outcome.reports
         ],

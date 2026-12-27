@@ -71,6 +71,8 @@ class BindingReport:
     error: str | None = None
     stale: bool = False
     not_processed: list[NotProcessed] = field(default_factory=list)
+    # Ids of cloud documents that are no longer used but could not be deleted.
+    cloud_failed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -380,7 +382,25 @@ def _sync_binding(
     add: AddFn,
     remove: RemoveFn,
 ) -> BindingReport:
-    """Sync one binding; any failure stays in this binding's report row."""
+    """Sync one binding; any failure stays in this binding's report row.
+
+    The row also names the cloud documents that could not be deleted (#867).
+    """
+    from openkb.indexer import failed_cloud_deletes
+
+    with failed_cloud_deletes() as cloud_failed:
+        report = _sync_or_fail(kb_dir, binding, backend_factory, add, remove)
+    report.cloud_failed = cloud_failed
+    return report
+
+
+def _sync_or_fail(
+    kb_dir: Path,
+    binding: Binding,
+    backend_factory: Callable[[], ObjectBackend],
+    add: AddFn,
+    remove: RemoveFn,
+) -> BindingReport:
     try:
         return _sync_one(kb_dir, binding, backend_factory(), add, remove)
     except Exception as exc:

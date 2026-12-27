@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { toastCloudFailed } from "@/lib/cloudFailed"
 import { uploadReason, type ReasonDetails } from "@/lib/uploadReason"
 import { ApiError, apiFetch } from "@/api/client"
 
@@ -134,11 +135,14 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     setError(null)
     setNotProcessed([])
     try {
-      const body = await apiFetch<{ results: { not_processed: NotProcessed[] }[] }>("/api/v1/connectors/sync", {
+      const body = await apiFetch<{
+        results: { not_processed: NotProcessed[]; cloud_failed?: string[] }[]
+      }>("/api/v1/connectors/sync", {
         method: "POST",
         body: { kb, name: bindingName, non_interactive: true },
       })
       setNotProcessed(body.results.flatMap((result) => result.not_processed))
+      toastCloudFailed(t, body.results.flatMap((result) => result.cloud_failed ?? []))
       await reload()
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
