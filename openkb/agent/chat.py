@@ -292,7 +292,6 @@ def _make_prompt_session(
     session: ChatSession, style: Style, use_color: bool, kb_dir: Path
 ) -> PromptSession:
     from prompt_toolkit.filters import has_completions
-    from prompt_toolkit.history import FileHistory
     from prompt_toolkit.key_binding import KeyBindings
 
     kb = KeyBindings()
@@ -319,6 +318,8 @@ def _make_prompt_session(
         buf = event.current_buffer
         buf.start_completion()
 
+    from openkb.login_links import login_free_history
+
     history_path = kb_dir / ".openkb" / "chat_history"
     return PromptSession(
         message=FormattedText([("class:prompt", ">>> ")]),
@@ -327,7 +328,7 @@ def _make_prompt_session(
         complete_style=CompleteStyle.MULTI_COLUMN,
         complete_while_typing=False,
         key_bindings=kb,
-        history=FileHistory(str(history_path)),
+        history=login_free_history(history_path),
         bottom_toolbar=(lambda: _bottom_toolbar(session)) if use_color else None,
     )
 
