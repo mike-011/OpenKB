@@ -35,11 +35,11 @@ openkb add https://arxiv.org/pdf/2509.11420        # a URL
 openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud doc
 ```
 
-- **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
-  .txt .csv .sh .bat .cmd` (plus URLs).
 - **Hidden files** and files in hidden folders (the name starts with a dot) are
   skipped when you add a folder, as in `openkb watch`; `openkb -v add <folder>`
   lists them. A hidden file that you name directly is added.
+- **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
+  .txt .csv .sh .bat .cmd` (plus URLs).
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
   the file yourself and add it by its path. In the message for a path that does
   not exist, a login is shown as `***`.

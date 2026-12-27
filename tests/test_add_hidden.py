@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from unittest.mock import patch
 
@@ -59,7 +60,12 @@ def test_folder_add_takes_what_watch_takes(kb_dir, docs):
 
 
 def test_verbose_lists_the_hidden_files(kb_dir, docs):
-    _, output = _cli_add(kb_dir, "-v", "add", str(docs))
+    logger = logging.getLogger("openkb")
+    level = logger.level
+    try:
+        _, output = _cli_add(kb_dir, "-v", "add", str(docs))
+    finally:
+        logger.setLevel(level)  # -v changes it for the whole process
     for name in HIDDEN:
         assert f"  - {docs / name}\n" in output
     assert ".env" not in output  # not a document, so nothing was skipped
