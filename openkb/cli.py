@@ -2477,8 +2477,11 @@ def _execute_remove_plan(
 
     uploaded_before = uploaded_documents(kb_dir)
     try:
-        with removed_text.all_or_nothing(kb_dir, name, [*backup, *rewritten]):
+        paths = [*backup, *rewritten]
+        with removed_text.all_or_nothing(kb_dir, name, paths, late) as snapshot:
             result = remove_files(registry)
+            if result.status == "removed":
+                removed_text.note_finish(snapshot, kb_dir, late)
     except removed_text.RemovalFailedError as exc:
         if not exc.no_space:
             raise
@@ -2489,12 +2492,9 @@ def _execute_remove_plan(
         except Exception as cause:
             state = "It is removed in part; run the command again to finish."
             raise removed_text.RemovalFailedError(name, cause, state) from cause
+        if result.status == "removed":
+            removed_text.finish_removal(kb_dir, name, late)
     if result.status == "removed":
-        removed_text.delete_after_removal(late)
-        try:
-            append_log(wiki_dir, "remove", name)
-        except OSError as exc:
-            click.echo(f"  [WARN] The document is removed, but wiki/log.md has no entry: {exc}")
         release_cloud_documents(kb_dir, uploaded_before)
     return result
 
