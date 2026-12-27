@@ -128,21 +128,48 @@ The Workbench UI speaks English and Russian — switch languages with the globe 
 
 > Working on the UI itself? Run the Vite dev server with `cd frontend && npm install && npm run dev` (it proxies `/api` to a running `openkb-web`), or `npm run build` to regenerate the bundled `openkb/web/`.
 
-### Amazon S3
+### S3 and S3-compatible storage
 
-Bind a bucket prefix and compile those objects into the local wiki. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`.
+Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 works out of the box; any S3-compatible service — Cloudflare R2, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi and others — is reached through its endpoint with `--endpoint-url`. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`. Keys are read only from those variables and never written to the binding or the sync status.
 
 ```bash
 pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env
 # OPENKB_S3_ACCESS_KEY_ID=...
 # OPENKB_S3_SECRET_ACCESS_KEY=...
+```
 
+**Amazon S3** — no endpoint, the region is required:
+
+```bash
 openkb source add s3 --name papers --region us-east-1 --bucket my-bucket --prefix papers/
 openkb source sync papers
 ```
 
-An empty `--prefix` is the bucket root. `openkb source remove` deletes the binding and leaves compiled pages in place.
+**Cloudflare R2** — the endpoint carries your account id, and the region is `auto` (the default whenever `--endpoint-url` is given without `--region`):
+
+```bash
+openkb source add s3 --name r2docs \
+  --endpoint-url https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
+  --bucket my-bucket --prefix docs/
+openkb source sync r2docs
+openkb source list    # r2docs  s3  s3://my-bucket/docs/ at https://<ACCOUNT_ID>.r2.cloudflarestorage.com  synced
+```
+
+A bucket created with a jurisdiction uses its own endpoint, for example `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com` ([R2 authentication](https://developers.cloudflare.com/r2/api/tokens/)). Other providers take their documented endpoint and, where they name one, their region: `--endpoint-url http://127.0.0.1:9000` for a local MinIO, `--endpoint-url https://<provider-endpoint> --region <provider-region>` elsewhere.
+
+A read-only R2 key pair for one bucket ([R2 authentication](https://developers.cloudflare.com/r2/api/tokens/)):
+
+1. In the Cloudflare dashboard open **R2 Object Storage** → **Overview** and create the bucket (**Create bucket**; lowercase letters, digits and hyphens, 3–63 characters — [Create new buckets](https://developers.cloudflare.com/r2/buckets/create-buckets/)). Buckets are private by default; leave them so.
+2. Upload the files into a folder of the bucket, for example `docs/` (bucket → **Upload**, [Upload objects](https://developers.cloudflare.com/r2/objects/upload-objects/)).
+3. Back on **Overview**, under **Account Details** select **Manage** next to **API Tokens**, then **Create Account API token** (or **Create User API token**).
+4. Under **Permissions** choose **Object Read only** — read and list objects, nothing else — and scope the token to specific buckets, selecting only this bucket.
+5. Create the token and copy **Access Key ID** and **Secret Access Key** at once — the secret is shown only this one time. They go into `OPENKB_S3_ACCESS_KEY_ID` / `OPENKB_S3_SECRET_ACCESS_KEY`; the API token value itself is not needed.
+6. Your account id is shown on the same **Overview** page (**Account Details**); the endpoint is `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
+
+The endpoint must be `http(s)://host[:port]` — no bucket path, query, embedded credentials or link-local address; anything else is refused when the binding is saved. Link-local means `169.254.0.0/16` and `fe80::/10`, where cloud metadata answers, in every spelling (`http://2852039166` is `169.254.169.254`). A host name is looked up at sync: its link-local addresses are never connected to, and the sync fails when it has no other. Behind an HTTP proxy from the environment the proxy looks the name up, so this check does not apply. Loopback and private addresses are allowed, for example for a local MinIO. `http://` to any other host is saved with a warning, on the command line and in the REST answer: the documents are then not encrypted on the way. It is stored in the binding (`.openkb/config.yaml`) together with the bucket and prefix, and is deliberately not read from an environment variable: it says *where* a binding points, so a global setting would silently re-point every S3 binding of the knowledge base. For the same reason `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and an `endpoint_url` in the AWS config file have no effect: a binding without an endpoint always reads Amazon S3. If you used one of them to reach another server, add the binding again with `--endpoint-url`. With an endpoint, OpenKB signs with SigV4, uses path-style addressing (`https://host/bucket/key`) and sends checksums only where an operation requires them, so self-hosted servers without per-bucket DNS names work too. Bindings saved before endpoints existed keep pointing at Amazon S3 unchanged.
+
+An empty `--prefix` is the bucket root. `openkb source remove` deletes the binding and leaves compiled pages in place. Pages are identified as `s3://<bucket>/<key>` whatever the endpoint. A second binding with the same bucket name, another endpoint and an overlapping prefix is therefore refused, and two such bindings from an older version are not synced until one is removed ([details](docs/connectors-sync.md#two-buckets-of-the-same-name)).
 
 ### Google Drive
 
@@ -180,6 +207,8 @@ openkb source sync papers
 
 `openkb source sync` compiles what changed since the last sync (ETag / modifiedTime / eTag change tokens), propagates remote deletions through the regular remove pipeline, keeps each provider's failures to its own report row, and renews an expired access token mid-run. Google Drive files are identified by file id, so same-named files never overwrite each other. The full contract — counters, identity rules, busy-KB behavior — is in [docs/connectors-sync.md](docs/connectors-sync.md).
 
+What the cloud connectors read, where tokens and copies are kept, what is sent to the model provider and how to revoke access: [Privacy Policy](PRIVACY.md).
+
 # 🧩 How OpenKB Works
 
 ### Architecture
@@ -198,6 +227,12 @@ openkb source sync papers
 | **Result**    | summary + concepts         | summary + concepts                 |
 
 Short documents are read in full by the LLM. Long PDFs are processed by [PageIndex](https://github.com/VectifyAI/PageIndex) into a hierarchical tree index. The LLM reads the tree instead of the full text, enabling accurate and scalable retrieval for long documents.
+
+**Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
+
+A script of more than 60,000 characters is split into pages at its functions. The LLM reads an outline of functions and comments and opens the pages it needs, as with a long PDF; PageIndex is not used for this.
+
+**Old encodings.** Russian and Ukrainian `.txt` and `.md` files in cp1251, cp866, KOI8-R and KOI8-U are recognised as well. Save other `.md` files as UTF-8.
 
 ### Knowledge Compilation
 
@@ -221,11 +256,11 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 
 | Command                                                      | Description                                                                             |
 | ------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `openkb init`                                                | Initialize a new knowledge base (interactive)                                           |
+| `openkb init`                                                | Initialize a new knowledge base (interactive) here, or in `--kb-dir`                    |
 | <code>openkb&nbsp;add&nbsp;[file_or_dir_or_URL]</code>       | Add files, directories, or URLs and compile to wiki (URL content type is auto-detected); omit the argument to process `raw/` recursively with a summary |
 | `openkb list`                                                | List indexed documents and concepts                                                     |
 | `openkb status`                                              | Show knowledge base stats                                                               |
-| `openkb watch`                                               | Watch `raw/` and auto-compile new files                                                 |
+| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start also the files in `raw/` that were never added |
 | `openkb lint`                                                | Run structural and knowledge health checks                                              |
 
 <details>
@@ -234,7 +269,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 
 | Command                                                            | Description                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
+| <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, files in `raw/`, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
 | <code>openkb&nbsp;recompile&nbsp;[&lt;doc&gt;]&nbsp;[--all]</code> | Re-run the compile pipeline on already-indexed docs without re-indexing. Regenerates summaries and rewrites concept pages; manual edits are overwritten (`--dry-run` to preview, `--refresh-schema` to also update `wiki/AGENTS.md`) |
 | <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to tag it)                                                                                                                                          |
 
@@ -284,7 +319,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/help`: list available commands
 - `/status`: show knowledge base status
 - `/list`: list all documents
-- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately)
+- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/` are left out, and a summary is printed at the end
 - `/skill new <skill-name> "<intent>"`: compile a skill from this chat (see below)
 - `/deck new <name> "<intent>"`: generate an HTML slide deck from the wiki
 - `/critique <path>`: run the HTML critic over an existing deck
@@ -327,6 +362,8 @@ language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
 auto_delete_added_files: false   # Raw/ inbox hygiene: delete consumed files under raw/ after a fully successful add (real YAML bool only)
 ```
+
+**Local models:** set `context_length` (for example `65536`) to the length your model server was started with. A document that does not fit is refused when you add it, with a message that says why, instead of being cut by the server. OpenKB CE does not pass the number to the server, so keep the two in step yourself: [how to set it on Ollama, llama.cpp and LM Studio](examples/configuration/README.md#context-length-of-a-local-model).
 
 The full settings reference — `entity_types`, OAuth providers (`chatgpt/*`, `github_copilot/*`), and LiteLLM tuning (timeouts for slow local runtimes like Ollama / LM Studio, `drop_params`, GitHub Copilot headers, install notes) — is in **[`examples/configuration/`](examples/configuration/)**.
 
