@@ -1679,7 +1679,7 @@ def test_cors_wildcard_disables_credentials(monkeypatch):
     monkeypatch.setenv("OPENKB_CORS_ORIGINS", "*")
     from fastapi import FastAPI
 
-    from openkb.api import _configure_cors
+    from openkb.api_helpers import _configure_cors
 
     app = FastAPI()
     _configure_cors(app)
@@ -1699,7 +1699,7 @@ def test_cors_explicit_origins_keep_credentials(monkeypatch):
     monkeypatch.setenv("OPENKB_CORS_ORIGINS", "http://localhost:3000")
     from fastapi import FastAPI
 
-    from openkb.api import _configure_cors
+    from openkb.api_helpers import _configure_cors
 
     app = FastAPI()
     _configure_cors(app)

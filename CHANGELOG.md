@@ -63,6 +63,17 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - S3 source: a listing that contradicts itself no longer removes documents; an error shows
   the code of the remote answer only when it is a plain word; every failed sync is saved in
   the status; an unknown host name and a dead port have different errors (#750).
+- `gateway_api_base` in a knowledge base's `config.yaml` puts it behind one
+  OpenAI-compatible LLM gateway (#423). Every model call goes there, whatever
+  the model name starts with, and the key of the gateway goes to no other host.
+- When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
+  the `litellm:` block, its `.env`), one warning per run says which host, on the command
+  line and in the server log. It never asks and never blocks (#932).
+
+### Changed
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
+  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
+  in the name did (#423).
 
 ### Removed
 

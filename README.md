@@ -111,6 +111,8 @@ LLM_API_KEY=your_llm_api_key
 
 Subscription-based providers that authenticate via OAuth device flow (e.g. `chatgpt/*`, `github_copilot/*`) need no API key; OpenKB skips the missing-key warning for them.
 
+**Where your data goes.** The settings of a knowledge base decide which host gets your documents, your questions and your key: `gateway_api_base` and the `litellm:` block in `.openkb/config.yaml`, and the addresses in its `.env`. This is by design, because a gateway such as LiteLLM or OmniRoute is a proxy for model requests. So **open only knowledge bases you trust**, and read these two files first when you got the folder from someone else. When the requests go to a host that the knowledge base itself names, OpenKB CE says so once per run, on the command line and in the server log. It does not ask and does not stop. More in [SECURITY.md](SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
+
 ### Knowledge Workbench (Web UI)
 
 OpenKB ships a web UI, served by the REST API at `/`. The built UI is not stored in git, so build it once from a checkout (needs Node.js 22.22+), then start the server — no configuration needed:
