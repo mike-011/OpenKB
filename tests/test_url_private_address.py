@@ -56,12 +56,17 @@ def serve():
                 self.end_headers()
                 self.wfile.write(body)
 
+            def do_CONNECT(self):  # what a proxy gets for an https link
+                requests.append(f"CONNECT {self.path}")
+                self.send_error(502)
+
             def log_message(self, *args):
                 pass
 
         server = ThreadingHTTPServer((host, 0), Handler)
         servers.append(server)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        # A short poll: shutdown() waits for the next one.
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         return f"http://{host}:{server.server_port}", requests
 
     yield start
@@ -71,7 +76,7 @@ def serve():
 
 
 def _saved(tmp_path):
-    return [p.name for p in (tmp_path / "raw").iterdir()]
+    return [p.name for p in tmp_path.glob("raw/*")]
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
@@ -160,6 +165,123 @@ def test_proxy_on_a_private_address_still_serves_public_links(tmp_path, monkeypa
     assert requests == ["http://8.8.8.8/paper.pdf"]
 
 
+# Other spellings of 127.0.0.1 and of a private address that some URL readers accept.
+SPELLINGS = [
+    "127.0.0.1",
+    "127%2e0%2e0%2e1",
+    "127%2E0%2E0%2E1",
+    "%31%32%37.0.0.1",
+    "127%252e0%252e0%252e1",
+    "2130706433",
+    "0x7f000001",
+    "0X7F.1",
+    "0177.0.0.1",
+    "010.0.0.1",
+    "127.1",
+    "127.0.0.1.",
+    "127%2e0%2e0%2e1%2e",
+    "localhost",
+    "LOCALHOST.",
+    "[::1]",
+    "[::ffff:127.0.0.1]",
+    "[::ffff:7f00:1]",
+    "%5B::1%5D",
+    "[fe80::1%25eth0]",
+    "%EF%BC%91%EF%BC%92%EF%BC%97.0.0.1",  # full-width digits
+    "127%E3%80%820%E3%80%820%E3%80%821",  # ideographic full stops
+    "127.0.0%C2%AD.1",  # a soft hyphen, which IDNA drops
+    "127.0.0.1%5C@8.8.8.8",
+    "8.8.8.8@127.0.0.1",
+]
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("redirect", [False, True], ids=["typed", "redirect"])
+@pytest.mark.parametrize("host", SPELLINGS)
+def test_proxy_is_not_asked_for_another_spelling(
+    tmp_path, capsys, monkeypatch, serve, host, redirect, scheme
+):
+    link = f"{scheme}://{host}/secret.pdf"
+    proxy, requests = serve(location=link if redirect else None)
+    monkeypatch.setenv("http_proxy", proxy)
+    monkeypatch.setenv("https_proxy", proxy)
+    first = "http://8.8.8.8/paper.pdf"
+
+    assert fetch_url_to_raw(first if redirect else link, tmp_path) is None
+
+    assert requests == ([first] if redirect else [])
+    assert _saved(tmp_path) == []
+    error = capsys.readouterr().err
+    assert "OPENKB_ALLOW_PRIVATE_URLS=1" in error or "A login in a link" in error
+
+
+@pytest.mark.parametrize("typed", ["１２７.0.0.1", "①②⑦。0。0。1"])
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_proxy_is_not_asked_for_full_width_digits(tmp_path, monkeypatch, serve, typed, scheme):
+    proxy, requests = serve()
+    monkeypatch.setenv(f"{scheme}_proxy", proxy)
+
+    assert fetch_url_to_raw(f"{scheme}://{typed}/secret.pdf", tmp_path) is None
+    assert requests == []
+
+
+def test_a_login_in_a_redirect_is_not_shown(tmp_path, capsys, monkeypatch, serve):
+    proxy, _ = serve(location="https://bob:hunter2@files.example.org/a.pdf")
+    monkeypatch.setenv("http_proxy", proxy)
+    monkeypatch.setenv("https_proxy", proxy)
+
+    assert fetch_url_to_raw("http://8.8.8.8/paper.pdf", tmp_path) is None
+    assert "hunter2" not in capsys.readouterr().err
+
+
+@pytest.fixture
+def no_dns(monkeypatch):
+    """This computer resolves no name, as in a network where only the proxy does."""
+    import socket
+
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host != "127.0.0.1":
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+@pytest.mark.parametrize("name", ["intranet", "wiki.corp", "nas.local", "a.invalid", "x.LOCALHOST"])
+def test_proxy_is_not_asked_for_a_local_name(tmp_path, capsys, monkeypatch, serve, no_dns, name):
+    proxy, requests = serve()
+    monkeypatch.setenv("http_proxy", proxy)
+
+    assert fetch_url_to_raw(f"http://{name}/paper.pdf", tmp_path) is None
+    assert requests == []
+    assert f"{name.lower()} is not a public name" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("link", "asked"),
+    [
+        ("http://files.example.org:8080/a%20b.pdf?q=1", None),
+        ("http://files%2Eexample.org/a.pdf", "http://files.example.org/a.pdf"),
+        ("http://приклад.укр/a.pdf", "http://xn--80aikifvh.xn--j1amh/a.pdf"),
+        ("https://files.example.org/a.pdf", "CONNECT files.example.org:443"),
+        ("https://files%2Eexample.org:8443/a.pdf", "CONNECT files.example.org:8443"),
+    ],
+)
+def test_a_public_name_that_only_the_proxy_resolves(
+    tmp_path, monkeypatch, serve, no_dns, link, asked
+):
+    """The proxy gets the spelling that was checked."""
+    proxy, requests = serve()
+    monkeypatch.setenv("http_proxy", proxy)
+    monkeypatch.setenv("https_proxy", proxy)
+
+    fetch_url_to_raw(link, tmp_path)
+
+    assert requests == [asked or link]
+
+
 def test_downloader_names_openkb_ce(tmp_path):
     from unittest.mock import patch
 
@@ -182,6 +304,13 @@ def test_downloader_names_openkb_ce(tmp_path):
         ("fe80::1%eth0", False),
         ("fd00::1", False),
         ("::ffff:127.0.0.1", False),
+        ("::127.0.0.1", False),
+        ("64:ff9b::7f00:1", False),
+        ("64:ff9b::c0a8:1", False),
+        ("fec0::1", False),
+        ("ff02::1", False),
+        ("224.0.0.1", False),
+        ("64:ff9b::808:808", True),
         ("8.8.8.8", True),
         ("2001:4860:4860::8888", True),
     ],

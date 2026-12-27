@@ -47,7 +47,11 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   purpose, set `OPENKB_ALLOW_PRIVATE_URLS=1`, for example
   `OPENKB_ALLOW_PRIVATE_URLS=1 openkb add http://192.168.0.17/paper.pdf`.
   Behind a proxy, the name is checked on this computer; the proxy makes the
-  connection.
+  connection. A host in an unusual spelling (`0x7f.1`, `2130706433`) is refused
+  there. A name that only the proxy can resolve cannot be checked: it is refused
+  when it has no dot or a local ending such as `.local` or `.internal`, and any
+  other name goes to the proxy. Block private addresses in the proxy itself if
+  its network has such names.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
   [`pageindex-cloud/`](../pageindex-cloud/).
 - **Files without text** are skipped, and this is not a failure: an empty file, or
