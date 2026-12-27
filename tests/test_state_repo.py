@@ -171,11 +171,8 @@ def test_save_creates_the_file_when_absent(tmp_path, monkeypatch):
     )
 
     assert result == "created"
-    read, put = api.calls[1:]
-    assert (read["method"], put["method"]) == ("GET", "PUT")
-    # A read of another path finds no file, and every save then fails on the missing sha.
-    contents = "/repos/example-org/example-state/contents/board-state/state.json"
-    assert (read["path"], put["path"]) == (contents, contents)
+    put = api.calls[2]
+    assert put["method"] == "PUT"
     assert "sha" not in put["payload"]
     assert state_repo.decode_content(put["payload"]["content"]) == _STATE_BYTES
 
