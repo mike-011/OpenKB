@@ -46,7 +46,6 @@ logging.getLogger("LiteLLM").addFilter(_SuppressLiteLLMPreloadWarnings())
 import litellm
 
 litellm.suppress_debug_info = True
-from dotenv import load_dotenv
 
 from openkb.add_failure import (
     failure_code,
@@ -96,6 +95,7 @@ from openkb.converter import (
     resolve_doc_name_from_key,
     source_key,
 )
+from openkb.envfile import load_env_file
 from openkb.indexer import (
     _cloud_display_stem,
     _write_long_doc_artifacts,
@@ -112,8 +112,6 @@ from openkb.script_text import SCRIPT_LANGUAGES
 import warnings
 
 warnings.filterwarnings("ignore")
-
-load_dotenv()  # load from cwd (covers running inside the KB dir)
 
 logger = logging.getLogger(__name__)
 
@@ -222,13 +220,13 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if kb_dir is not None:
         env_file = kb_dir / ".env"
         if env_file.exists():
-            load_dotenv(env_file, override=False)
+            load_env_file(env_file)
 
     from openkb.config import GLOBAL_CONFIG_DIR
 
     global_env = GLOBAL_CONFIG_DIR / ".env"
     if global_env.exists():
-        load_dotenv(global_env, override=False)
+        load_env_file(global_env)
 
     api_key = os.environ.get("LLM_API_KEY", "")
 
@@ -3698,6 +3696,8 @@ def print_status(kb_dir: Path) -> None:
             count = len(list(path.glob("*.md")))
         else:
             count = 0
+        if subdir == "sources":  # the source of a long document is JSON
+            count += len(list(path.glob("*.json")))
         click.echo(f"  {subdir:<20} {count:<10}")
 
     # Raw files
