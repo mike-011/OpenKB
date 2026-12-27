@@ -15,6 +15,7 @@ import openkb.agent.compiler as compiler
 from openkb.agent.chat import _save_transcript
 from openkb.agent.chat_session import ChatSession
 from openkb.converter import _sanitize_stem
+from openkb.safe_names import keep_old_page_names
 
 HINDI = "हिन्दी भाषा"
 HINDI_PAGE = "हिन्दी-भाषा"
@@ -173,3 +174,12 @@ def test_a_readable_sign_name_does_not_fall_back_to_an_old_page(tmp_path, monkey
     _compile(tmp_path, monkeypatch, _plan("create", "C++")[0])
 
     assert _pages(tmp_path, "concepts") == ["C", "Cpp"]
+
+
+@pytest.mark.parametrize("name", ["हिन्दी" * 60, "می\u200cشود" * 40])
+def test_a_very_long_name_with_marks_is_no_error(tmp_path, name):
+    items, related = [{"name": name}], [name]
+
+    keep_old_page_names(tmp_path, items, related)
+
+    assert items == [{"name": name}] and related == [name]

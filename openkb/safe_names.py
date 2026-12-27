@@ -73,11 +73,15 @@ def keep_old_page_names(pages_dir: Path, items: list[dict], related: list[str]) 
     name comes first.
     """
 
+    def exists(stem: str) -> bool:
+        try:
+            return (pages_dir / f"{stem}.md").exists()
+        except OSError:  # the name is too long for a file
+            return False
+
     def old_page(name: str, new: str) -> str | None:
         old = _old_page_name(name)
-        if old and not (pages_dir / f"{new}.md").exists() and (pages_dir / f"{old}.md").exists():
-            return old
-        return None
+        return old if old and not exists(new) and exists(old) else None
 
     def new_name(name: str) -> str:
         cleaned = blank_unsafe(unicodedata.normalize("NFKC", name), european_as_before=True)
