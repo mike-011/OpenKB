@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
   CONCEPT_1,
   CONCEPT_2,
@@ -66,12 +66,20 @@ const restingDistance = async (page: Page) => {
   return distanceToEnd(page);
 };
 
+/** Wait until a long answer is on the page and the view is at its end. The box
+ *  counts as at its end while it is still empty, and the app's own scroll down
+ *  passes every distance on the way: wait for the text first (#835). */
+async function atEndOf(page: Page, lastLine: Locator): Promise<void> {
+  await expect(lastLine).toBeAttached();
+  await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
+}
+
 // #810: the text is there before the box has moved and said so.
 for (const [how, wheel] of [["far", -900], ["a little", -30]] as const) {
   test(`text that arrives with the wheel does not pull the reader back (${how})`, async ({ page }) => {
     await openChat(page);
     await feedSse(page, "delta", { text: "Line\n\n".repeat(60) });
-    await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
+    await atEndOf(page, page.getByText("Line", { exact: true }).nth(59));
     expect(await restingDistance(page)).toBeLessThan(5);
     await page.evaluate(() => {
       const chat = (window as unknown as {
@@ -96,7 +104,7 @@ for (const how of ["a key", "a finger", "the scrollbar"] as const) {
   test(`text that arrives with ${how} does not pull the reader back`, async ({ page }) => {
     await openChat(page);
     await feedSse(page, "delta", { text: "Line\n\n".repeat(60) });
-    await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
+    await atEndOf(page, page.getByText("Line", { exact: true }).nth(59));
     expect(await restingDistance(page)).toBeLessThan(5);
     await page.evaluate((how) => {
       const chat = (window as unknown as {
@@ -128,7 +136,7 @@ test("the reader of a long answer can scroll up while it is written", async ({ p
       text: Array.from({ length: 60 }, (_, i) => `Line ${from + i}\n\n`).join(""),
     });
   await more(0);
-  await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
+  await atEndOf(page, page.getByText("Line 59", { exact: true }));
 
   await page.mouse.move(600, 300);
   await page.mouse.wheel(0, -900);
@@ -140,6 +148,8 @@ test("the reader of a long answer can scroll up while it is written", async ({ p
   // Back at the end, the view follows again.
   await page.mouse.wheel(0, 100_000);
   await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
+  // The app learns of the move from the scroll event, which comes a frame later.
+  expect(await restingDistance(page)).toBeLessThan(5);
   await more(120);
   await expect(page.getByText("Line 179", { exact: true })).toBeAttached();
   await expect.poll(() => distanceToEnd(page)).toBeLessThan(5);
