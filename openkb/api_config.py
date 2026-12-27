@@ -25,7 +25,7 @@ from openkb.api_models import (
     KbConfigResponse,
     _KbConfigWritable,
 )
-from openkb.api_values import check_credential, check_dir
+from openkb.api_values import check_credential, check_kb_root
 from openkb.config import (
     DEFAULT_CONFIG,
     _atomic_yaml_dump,
@@ -266,7 +266,7 @@ def apply_global_config_patch(request: GlobalConfigPatchRequest) -> None:
     # explicit null) still clear it (handled in the write section below).
     if write_kb_root and request.kb_root is not None and request.kb_root.strip():
         try:
-            check_dir("kb_root", request.kb_root)
+            check_kb_root(request.kb_root)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

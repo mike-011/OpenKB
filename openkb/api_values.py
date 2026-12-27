@@ -48,29 +48,26 @@ def check_credential(name: str, value: str) -> None:
     _check_characters(name, value)
 
 
-def check_dir(name: str, value: str) -> None:
-    """Refuse a ``value`` that cannot name an absolute folder. It need not exist."""
-    _check_characters(name, value)
+def init_dir(kb_name: str, path: str | None, name: str = "KB path") -> Path:
+    """The folder of a new knowledge base. ``name`` is what a refusal calls ``path``."""
+    if path is not None:
+        _check_characters(name, path)
     try:
-        path = Path(value).expanduser()
-        if not path.is_absolute():
-            raise ValueError(f"{name} must be an absolute directory")
-        path = path.resolve()
+        kb_dir = resolve_init_kb_dir(kb_name, path)
+    except ValueError:  # its only one, with the name of the init field
+        raise ValueError(f"{name} must be an absolute directory") from None
     except RuntimeError:  # from ``expanduser``, or from links in a circle
         raise ValueError(
             f"{name} cannot be used: the home folder after '~' is not known, "
             "or links lead in a circle"
         ) from None
-    _check_length(name, path)
-
-
-def init_dir(kb_name: str, path: str | None) -> Path:
-    """The folder of a new knowledge base."""
-    if path is not None:
-        check_dir("KB path", path)
-    kb_dir = resolve_init_kb_dir(kb_name, path)
-    _check_length("KB name", kb_dir)
+    _check_length("KB name" if path is None else name, kb_dir)
     return kb_dir
+
+
+def check_kb_root(value: str) -> None:
+    """Refuse a folder for new knowledge bases that could not hold one."""
+    init_dir("", value, name="kb_root")
 
 
 def _check_length(name: str, path: Path) -> None:
