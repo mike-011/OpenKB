@@ -2062,14 +2062,17 @@ def save_exploration(kb_dir: Path, question: str, answer: str) -> Path | None:
     Shared by the CLI ``query --save`` path and the REST ``/query?save`` path
     so both behave identically. Strips ghost wikilinks, generates a unique
     slug (with a CJK-safe fallback), and escapes the question for YAML
-    frontmatter.
+    frontmatter. A login in a link is cut out of the question and the answer.
     """
     import re
     import hashlib
     from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
+    from openkb.login_links import without_logins
 
     if not answer:
         return None
+    # No password in the file name, the ``query:`` field or the text (#888).
+    question, answer = without_logins([question, answer])
     # Path allocation and the write share the KB mutation lock: otherwise two
     # concurrent REST saves can both select the same unused suffix and one
     # answer silently overwrites the other.
