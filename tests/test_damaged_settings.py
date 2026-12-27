@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import logging
 
+import pymupdf
 import pytest
 import yaml
+from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
 from openkb import config
 from openkb.api import create_app
+from openkb.cli import cli
 from openkb.config import resolve_effective_config
+from openkb.converter import convert_document
+from openkb.stored_settings import NEVER
 
 CONFIG, KB_CONFIG = "/api/v1/config", "/api/v1/kb/config"
 HALF = "a\ud800"
 DAMAGED = {
     "language": [HALF, 5, ["en"]],
-    "pageindex_threshold": ["many", [], float("nan"), float("inf"), True, HALF],
     "entity_types": [HALF, 5, {"a": 1}, "person"],
-    "kb_root": [HALF, 5, ["/x"], "a\0b"],
+    "kb_root": [HALF, 5, ["/x"], "a\0b", "~nosuchuser-968/x"],
 }
 CASES = [(key, value) for key, values in DAMAGED.items() for value in values]
 
@@ -89,10 +93,64 @@ def test_another_change_keeps_the_damaged_value_and_a_new_one_repairs_it(client)
     assert stored()["entity_types"] == ["x"]
 
 
-def test_a_threshold_with_a_fraction_still_counts(client):
-    _store(config.GLOBAL_CONFIG_PATH, pageindex_threshold=7.5)
-    general, kb = _read(client)
-    assert (general["pageindex_threshold"], kb["global_values"]["pageindex_threshold"]) == (8, 8)
+# A stored threshold is never replaced by one that sends more documents to PageIndex.
+NUMBERS = [
+    (7.5, 8),
+    ("7.5", 8),
+    (" 20 ", 20),
+    (0, 0),
+    (-5, 0),
+    (float("inf"), NEVER),
+    (".inf", None),
+    ("inf", NEVER),
+    (1e30, NEVER),
+    (10**400, NEVER),
+    (float("nan"), None),
+    ("many", None),
+    (HALF, None),
+    (True, None),
+    ([], None),
+    ({"a": 1}, None),
+]
+
+
+@pytest.mark.parametrize(("value", "pages"), NUMBERS)
+@pytest.mark.parametrize("level", ["global", "kb"])
+def test_a_threshold_never_sends_more_than_the_stored_one(client, caplog, level, value, pages):
+    kb = config.kb_root_dir() / "k" / ".openkb" / "config.yaml"
+    path = config.GLOBAL_CONFIG_PATH if level == "global" else kb
+    _store(kb, pageindex_threshold=None)
+    _store(path, pageindex_threshold=value)
+    caplog.set_level(logging.WARNING)
+    general, own = _read(client)
+    expected = NEVER if pages is None else pages
+    assert own["pageindex_threshold"] == expected
+    if level == "global":
+        assert general["pageindex_threshold"] == expected
+        assert own["global_values"]["pageindex_threshold"] == expected
+    lines = [r.getMessage() for r in caplog.records if "threshold" in r.getMessage()]
+    assert len(lines) == (pages is None)
+    if lines:  # said once: the key, the file, what happens now, and the way out
+        assert "'pageindex_threshold'" in lines[0] and str(path) in lines[0]
+        assert "PageIndex is not used for long PDFs. Set it again in the settings" in lines[0]
+
+
+@pytest.mark.parametrize("value", [float("inf"), 1e30, float("nan"), "many", 31])
+def test_a_long_pdf_stays_on_the_short_path(client, tmp_path, monkeypatch, value):
+    """With a key of PageIndex the long path uploads the whole file."""
+    monkeypatch.setenv("PAGEINDEX_API_KEY", "pi-dummy")
+    pdf = tmp_path / "long.pdf"
+    with pymupdf.open() as doc:
+        for number in range(30):
+            doc.new_page().insert_text((72, 72), f"Page {number}")
+        doc.save(pdf)
+    kb = config.kb_root_dir() / "k"
+    _store(kb / ".openkb" / "config.yaml", pageindex_threshold=value)
+    assert not convert_document(pdf, kb).is_long_doc
+    _store(kb / ".openkb" / "config.yaml", pageindex_threshold=30)
+    pdf2 = tmp_path / "again.pdf"
+    pdf2.write_bytes(pdf.read_bytes() + b"\n")
+    assert convert_document(pdf2, kb).is_long_doc
 
 
 def test_the_command_line_reads_the_same(client):
@@ -102,7 +160,10 @@ def test_the_command_line_reads_the_same(client):
     assert isinstance(effective["language"], str) and sources["language"] != "global"
 
 
-@pytest.mark.parametrize("model", [HALF, 5, ["m"], {"a": 1}])
+DAMAGED_MODELS = [HALF, "a\0b", 5, ["m"], {"a": 1}]
+
+
+@pytest.mark.parametrize("model", DAMAGED_MODELS)
 def test_no_other_model_stands_in_for_a_damaged_one(client, model):
     """The model decides which provider gets the documents."""
     path = config.kb_root_dir() / "k" / ".openkb" / "config.yaml"
@@ -110,7 +171,8 @@ def test_no_other_model_stands_in_for_a_damaged_one(client, model):
     _store(config.GLOBAL_CONFIG_PATH, model=model)
     for answer in (client.get(CONFIG), client.get(KB_CONFIG, params={"kb": "k"})):
         assert answer.status_code == 409, answer.text
-        assert "'model' in global.yaml must be text" in answer.json()["detail"]
+        assert "Cannot use global.yaml: 'model' must be text" in answer.json()["detail"]
+        assert "Set it again in the settings" in answer.json()["detail"]
         assert str(config.GLOBAL_CONFIG_DIR) not in answer.text
 
     # One of the knowledge base itself wins, as always.
@@ -118,9 +180,43 @@ def test_no_other_model_stands_in_for_a_damaged_one(client, model):
     assert client.get(KB_CONFIG, params={"kb": "k"}).json()["model"] == "openai/own"
     _store(path, model=model)
     answer = client.get(KB_CONFIG, params={"kb": "k"})
-    assert (answer.status_code, "'model' in config.yaml" in answer.text) == (409, True)
+    assert (answer.status_code, "Cannot use config.yaml" in answer.text) == (409, True)
 
     # The way out that the answer names.
     body = {"config": {"model": "openai/new"}}
     assert client.patch(CONFIG, json=body).status_code == 200
     assert client.patch(KB_CONFIG, json={"kb": "k", **body}).json()["model"] == "openai/new"
+
+
+@pytest.mark.parametrize("model", DAMAGED_MODELS)
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_routes_that_use_a_model_say_the_same(client, model, stream):
+    _store(config.kb_root_dir() / "k" / ".openkb" / "config.yaml", model=model)
+    upload = {
+        "data": {"kb": "k", "stream": str(stream).lower()},
+        "files": {"files": ("a.md", b"# Luna\n")},
+    }
+    same = {"kb": "k", "stream": stream}
+    for path, request in {
+        "query": {"json": {**same, "question": "q"}},
+        "chat": {"json": {**same, "message": "q"}},
+        "deck": {"json": {**same, "name": "d", "intent": "i"}},
+        "skill": {"json": {**same, "name": "d", "intent": "i"}},
+        "add": upload,
+    }.items():
+        answer = client.post(f"/api/v1/{path}", **request)
+        assert "Cannot use config.yaml: 'model' must be text" in answer.text, (path, answer.text)
+        assert "provider returned an error" not in answer.text
+        assert str(config.GLOBAL_CONFIG_DIR) not in answer.text
+
+
+@pytest.mark.parametrize("model", DAMAGED_MODELS)
+def test_the_command_line_says_the_same(client, tmp_path, model):
+    kb = config.kb_root_dir() / "k"
+    _store(kb / ".openkb" / "config.yaml", model=model)
+    (tmp_path / "a.md").write_text("# Luna\n", encoding="utf-8")
+    for command in (["query", "q"], ["add", str(tmp_path / "a.md")]):
+        result = CliRunner().invoke(cli, ["--kb-dir", str(kb), *command])
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert "'model' must be text" in result.output

@@ -11,11 +11,11 @@ from typing import Any, Iterator
 
 import yaml
 
-from openkb.config_files import ConfigError, _as_threshold, _read_yaml
+from openkb.config_files import UnusableModelError, _read_yaml
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
-from openkb.stored_settings import usable_settings
+from openkb.stored_settings import is_text, usable_settings
 
 logger = logging.getLogger(__name__)
 
@@ -449,10 +449,8 @@ def load_config(config_path: Path) -> dict[str, Any]:
     if config_path.exists():
         data = _read_yaml(config_path) or {}
         config.update(usable_settings(data, config_path))
-        threshold = _as_threshold(config["pageindex_threshold"])
-        config["pageindex_threshold"] = (
-            DEFAULT_CONFIG["pageindex_threshold"] if threshold is None else threshold
-        )
+        if config["pageindex_threshold"] is None:
+            config["pageindex_threshold"] = DEFAULT_CONFIG["pageindex_threshold"]
     return config
 
 
@@ -525,8 +523,6 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
     global_config = load_global_config()
     for key in GLOBAL_SCALAR_KEYS:
         value = global_config.get(key)
-        if key == "pageindex_threshold":
-            value = _as_threshold(value)
         if value is not None:
             effective[key] = value
             sources[key] = "global"
@@ -541,8 +537,6 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         kb_config = usable_settings(kb_config, kb_path)
         _warn_ignored_keys(kb_path, kb_config)
         for key, value in kb_config.items():
-            if key == "pageindex_threshold":
-                value = _as_threshold(value)
             # A GLOBAL_SCALAR_KEYS value explicitly nulled — or an empty
             # entity_types list, since an empty vocabulary is meaningless —
             # means "inherit": don't clobber the global/default layer, and keep
@@ -554,10 +548,8 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
             if key in GLOBAL_SCALAR_KEYS:
                 sources[key] = "kb"
 
-    if not isinstance(effective["model"], str):
-        path = kb_path if sources["model"] == "kb" else GLOBAL_CONFIG_PATH
-        kind = type(effective["model"]).__name__
-        raise ConfigError(path, f"'model' must be text such as 'openai/gpt-5.4', not {kind}")
+    if not is_text(effective["model"]):
+        raise UnusableModelError(kb_path if sources["model"] == "kb" else GLOBAL_CONFIG_PATH)
     return effective, sources
 
 

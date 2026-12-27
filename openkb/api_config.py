@@ -37,7 +37,7 @@ from openkb.config import (
     resolve_entity_types,
     save_config,
 )
-from openkb.config_files import _as_threshold, _read_yaml, read_mapping
+from openkb.config_files import UnusableModelError, read_mapping
 from openkb.envfile import merge_env_file
 from openkb.stored_settings import is_text
 
@@ -78,24 +78,6 @@ def _merge_patch_env(env_path: Path, updates: dict[str, str | None]) -> None:
     merge_env_file(env_path, updates)
 
 
-def _refuse_damaged_model(*paths: Path) -> None:
-    """Name the file whose ``model`` is in use and cannot be used; the first one wins (#968).
-
-    No other model stands in for it: the model decides which provider gets the documents.
-    """
-    for path in paths:
-        model = (_read_yaml(path) or {}).get("model") if path.exists() else None
-        if model is None:
-            continue
-        if not is_text(model):
-            raise HTTPException(
-                status_code=409,
-                detail=f"'model' in {path.name} must be text such as 'openai/gpt-5.4'. Correct or "
-                "delete it in that file, or set a new one with a PATCH request to this address.",
-            )
-        return
-
-
 def read_kb_config(kb_dir: Path) -> KbConfigResponse:
     """Build the config response for a KB.
 
@@ -105,7 +87,6 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
     (openai_api_base plaintext + has_api_key presence flag) are bundle-resolved
     and unchanged; the API key value is NEVER exposed.
     """
-    _refuse_damaged_model(kb_dir / ".openkb" / "config.yaml", _config_module.GLOBAL_CONFIG_PATH)
     effective, sources = resolve_effective_config(kb_dir)
     bundle = resolve_credential_bundle(kb_dir)
     global_config = load_global_config()
@@ -123,7 +104,7 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
         global_values=GlobalConfigValues(
             model=global_model if is_text(global_model) else None,
             language=global_config.get("language"),
-            pageindex_threshold=_as_threshold(global_config.get("pageindex_threshold")),
+            pageindex_threshold=global_config.get("pageindex_threshold"),
             entity_types=global_config.get("entity_types"),
         ),
     )
@@ -217,9 +198,9 @@ def read_global_config() -> GlobalConfigResponse:
     """
     from dotenv import dotenv_values
 
-    _refuse_damaged_model(_config_module.GLOBAL_CONFIG_PATH)
     gc = load_global_config()
-    threshold = _as_threshold(gc.get("pageindex_threshold"))
+    if not is_text(gc.get("model", "")):
+        raise UnusableModelError(_config_module.GLOBAL_CONFIG_PATH)
     # GLOBAL_CONFIG_DIR is read through the module object (not imported by name)
     # because tests monkeypatch openkb.config.GLOBAL_CONFIG_DIR per test.
     env_path = _config_module.GLOBAL_CONFIG_DIR / ".env"
@@ -229,9 +210,7 @@ def read_global_config() -> GlobalConfigResponse:
     return GlobalConfigResponse(
         model=gc.get("model", DEFAULT_CONFIG["model"]),
         language=gc.get("language", DEFAULT_CONFIG["language"]),
-        pageindex_threshold=(
-            DEFAULT_CONFIG["pageindex_threshold"] if threshold is None else threshold
-        ),
+        pageindex_threshold=gc.get("pageindex_threshold", DEFAULT_CONFIG["pageindex_threshold"]),
         # Effective global vocabulary (cleaned; defaults to DEFAULT_ENTITY_TYPES).
         entity_types=resolve_entity_types(gc, warn=False),
         # Report the EFFECTIVE root (env > global.yaml kb_root > default) via the
