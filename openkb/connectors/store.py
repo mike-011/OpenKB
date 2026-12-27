@@ -33,6 +33,7 @@ from openkb.connectors.state import (
     read_state,
     state_path,
 )
+from openkb.doc_names import all_names
 from openkb.locks import atomic_write_json, kb_lock
 from openkb.state import HashRegistry
 
@@ -127,8 +128,8 @@ def _count_remote_pages(kb_dir: Path, binding: Binding) -> int:
     needle = binding.page_prefix()
     count = 0
     for meta in registry.all_entries().values():
-        path = meta.get("path")
-        if isinstance(path, str) and path.startswith(needle):
+        paths = [record.get("path") for record in all_names(meta)]
+        if any(isinstance(path, str) and path.startswith(needle) for path in paths):
             count += 1
     return count
 

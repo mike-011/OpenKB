@@ -19,6 +19,7 @@ from openkb.excel import EXCEL_EXTENSIONS, excel_to_markdown
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.mutation import publish_new_file
+from openkb.raw_guard import refuse_if_edited
 from openkb.script_pages import is_long_script
 from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
@@ -37,6 +38,7 @@ class ConvertResult:
     file_hash: str | None = None  # For deferred hash registration
     doc_name: str | None = None  # Stable wiki name (collision-resistant)
     replaces_raw: bool = False  # raw_path is a new version of the document's own file
+    old_raw_hash: str | None = None  # checksum of that own file at the last add
 
 
 def _registry_path(path: Path, kb_dir: Path) -> str:
@@ -129,17 +131,20 @@ def source_key(src: Path, kb_dir: Path, registry: HashRegistry) -> str:
     return key
 
 
-def _own_raw_name(doc_name: str, suffix: str, kb_dir: Path, registry: HashRegistry) -> str | None:
-    """Name of the file in raw/ that the document has already; it keeps that name."""
+def _own_raw_file(
+    doc_name: str, suffix: str, kb_dir: Path, registry: HashRegistry
+) -> tuple[str | None, str | None]:
+    """Name of the file in raw/ that the document has already, and its checksum at
+    the last add. The file keeps its name."""
     raw_dir = kb_dir / "raw"
-    for meta in registry.all_entries().values():
+    for file_hash, meta in registry.all_entries().items():
         if (meta.get("doc_name") or Path(meta.get("name", "")).stem) != doc_name:
             continue
         # Entries of older releases have no raw_path: the file has its own name.
         own_file = kb_dir / (meta.get("raw_path") or f"raw/{meta.get('name')}")
         if own_file.suffix == suffix and own_file.parent.resolve() == raw_dir.resolve():
-            return own_file.name
-    return None
+            return own_file.name, file_hash
+    return None, None
 
 
 def _new_raw_name(
@@ -382,27 +387,39 @@ def convert_document(
                 file_hash=file_hash,
                 doc_name=stored.get("doc_name") or Path(stored.get("name", src.name)).stem,
             )
-        doc_name = resolve_doc_name(
-            src,
-            kb_dir,
-            registry,
-            persist_legacy=staging_dir is None,
-            path_key=identity,
-        )
+        from openkb import doc_names
+
+        shared = doc_names.shared_name(registry, identity or src_key)
+        if shared is not None:
+            # The other names keep the document, this one gets its own (#874).
+            doc_name = doc_names.free_doc_name(src.stem, identity or src_key, registry)
+        else:
+            doc_name = resolve_doc_name(
+                src,
+                kb_dir,
+                registry,
+                persist_legacy=staging_dir is None,
+                path_key=identity,
+            )
 
         # ------------------------------------------------------------------
         # 2. Copy to raw/
         # ------------------------------------------------------------------
         raw_dir = artifact_root / "raw"
         raw_dir.mkdir(parents=True, exist_ok=True)
-        replaces_raw = False
+        replaces_raw, old_hash = False, None
         if staging_dir is None and src.resolve().is_relative_to(raw_dir.resolve()):
             # Watch mode: the file already lives in raw/ — don't copy/rename.
             raw_dest = src
         else:
             suffix = src.suffix.lower()
-            own_name = _own_raw_name(doc_name, suffix, kb_dir, registry)
-            replaces_raw = own_name is not None and os.path.lexists(kb_dir / "raw" / own_name)
+            if shared is not None:
+                own_name, old_hash = doc_names.own_raw_file(shared[1], shared[0], suffix)
+            else:
+                own_name, old_hash = _own_raw_file(doc_name, suffix, kb_dir, registry)
+            if own_name is not None:
+                refuse_if_edited(kb_dir / "raw" / own_name, kb_dir, old_hash, file_hash)
+                replaces_raw = os.path.lexists(kb_dir / "raw" / own_name)
             raw_dest = raw_dir / (
                 own_name
                 or _new_raw_name(doc_name, suffix, file_hash, identity or src_key, kb_dir, registry)
@@ -430,6 +447,7 @@ def convert_document(
                     file_hash=file_hash,
                     doc_name=doc_name,
                     replaces_raw=replaces_raw,
+                    old_raw_hash=old_hash,
                 )
 
         if src.suffix.lower() in SCRIPT_LANGUAGES and is_long_script(src):
@@ -439,6 +457,7 @@ def convert_document(
                 file_hash=file_hash,
                 doc_name=doc_name,
                 replaces_raw=replaces_raw,
+                old_raw_hash=old_hash,
             )
 
         # ------------------------------------------------------------------
@@ -498,4 +517,5 @@ def convert_document(
             file_hash=file_hash,
             doc_name=doc_name,
             replaces_raw=replaces_raw,
+            old_raw_hash=old_hash,
         )

@@ -44,12 +44,9 @@ class HashRegistry:
         never match.
         """
         for metadata in self._data.values():
-            if path in (
-                metadata.get("path"),
-                metadata.get("raw_path"),
-                metadata.get("source_path"),
-            ):
-                return metadata
+            for record in (metadata, *metadata.get("names", ())):  # further names (#874)
+                if path in (record.get("path"), record.get("raw_path"), record.get("source_path")):
+                    return metadata
         return None
 
     @staticmethod

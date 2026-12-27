@@ -966,6 +966,7 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
         {
             "hash": "abc123",
             "name": "paper.pdf",
+            "names": ["paper.pdf"],
             "type": "pdf",
             "display_type": "short",
             "pages": 12,
@@ -976,6 +977,7 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
         {
             "hash": "def456",
             "name": "notes.md",
+            "names": ["notes.md"],
             "type": "md",
             "display_type": "short",
             "pages": None,
