@@ -363,6 +363,12 @@ LLM_API_KEY=your-gateway-key
 - `gateway_api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
+- `gateway_api_base` also wins over the settings of LiteLLM that send requests elsewhere:
+  the proxy switch (`USE_LITELLM_PROXY=true` with `LITELLM_PROXY_API_BASE`, or
+  `use_litellm_proxy` in the `litellm:` block) and, in the `litellm:` block,
+  `model_fallbacks` and `model_alias_map`. They are ignored for this knowledge base, and
+  the log says so once. Set up other models and names on the gateway. To use a LiteLLM
+  proxy as the gateway, write its address into `gateway_api_base`.
 - `LLM_API_KEY` is sent to `gateway_api_base` only. It is not copied to the key variables
   of other providers. Without `LLM_API_KEY` the gateway gets `OPENAI_API_KEY`.
 - `gateway_api_base` must be an `http://` or `https://` URL without a user name or a

@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import click
 
@@ -241,6 +241,83 @@ _GATEWAY_VARS = ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE")
 # What the gateway took the place of; the key ``None`` holds ``litellm.api_base``.
 _replaced: dict[str | None, str | None] = {}
 
+# LiteLLM can send a request elsewhere than to the address it was given (#944):
+# this switch sends all of them to LITELLM_PROXY_API_BASE, whatever the model.
+_PROXY_SWITCH = "USE_LITELLM_PROXY"
+# The keys of the ``litellm:`` block that do such a thing, with the value for "off":
+# the same switch, other models to try after an error, other models for a name.
+_REROUTES: dict[str, Any] = {
+    "use_litellm_proxy": False,
+    "model_fallbacks": None,
+    "model_alias_map": {},
+}
+# Their values, and the switch, from before the gateway.
+_reroutes_before: dict[str, Any] = {}
+_ignored: set[tuple[Path | None, str]] = set()
+
+
+def _say_ignored(kb_dir: Path | None, name: str) -> None:
+    """Log once per run and knowledge base that the gateway wins over *name*."""
+    if (kb_dir, name) not in _ignored:
+        _ignored.add((kb_dir, name))
+        logger.warning("%s is ignored: gateway_api_base in config.yaml takes its place.", name)
+
+
+def _proxy_switch_is_on() -> bool:
+    import litellm
+
+    return litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default()
+
+
+def switch_off_reroutes(kb_dir: Path | None, settings: dict[str, Any]) -> None:
+    """Let nothing in LiteLLM lead past the gateway of this CLI process.
+
+    *settings* is the ``litellm:`` block of the config, before it is applied: what
+    would send a request to another host is taken out of it. ``use_gateway(None)``
+    puts back what the process had. The API server must never get here, see there.
+    """
+    import litellm
+
+    settings.pop("api_base", None)
+    for key in _REROUTES:
+        if settings.pop(key, None):
+            _say_ignored(kb_dir, f"litellm: {key}")
+    if not _reroutes_before:
+        if _proxy_switch_is_on() and not litellm.use_litellm_proxy:
+            _say_ignored(kb_dir, _PROXY_SWITCH)
+        _reroutes_before.update({key: getattr(litellm, key) for key in _REROUTES})
+        _reroutes_before[_PROXY_SWITCH] = os.environ.get(_PROXY_SWITCH)
+    for key, off in _REROUTES.items():
+        setattr(litellm, key, off)
+    # Not deleted: the next look into the .env file would bring it back.
+    os.environ[_PROXY_SWITCH] = "false"
+
+
+def _restore_reroutes() -> None:
+    import litellm
+
+    if _reroutes_before:
+        switch = _reroutes_before.pop(_PROXY_SWITCH)
+        if switch is None:
+            os.environ.pop(_PROXY_SWITCH, None)
+        else:
+            os.environ[_PROXY_SWITCH] = switch
+        for key, value in _reroutes_before.items():
+            setattr(litellm, key, value)
+        _reroutes_before.clear()
+
+
+def gateway_request_key(kb_dir: Path, api_key: str | None) -> str | None:
+    """The key of a REST request to the gateway of *kb_dir*.
+
+    With LiteLLM's proxy switch in the environment of the server, a request without
+    a key would carry LITELLM_PROXY_API_KEY, which is for another host.
+    """
+    if not _proxy_switch_is_on():
+        return api_key
+    _say_ignored(kb_dir, _PROXY_SWITCH)
+    return api_key or os.environ.get("OPENAI_API_KEY") or "no-key"
+
 
 def use_gateway(api_base: str | None) -> None:
     """Make *api_base* the only LLM host of this CLI process.
@@ -257,6 +334,8 @@ def use_gateway(api_base: str | None) -> None:
     global _process_gateway
     import litellm
 
+    if not api_base:
+        _restore_reroutes()
     if api_base:
         # No moment without a gateway in between: a chat asks questions while a
         # document is being added, and each added document comes here again.
@@ -301,6 +380,20 @@ def request_model(model: str, bundle: LlmCredentialBundle | None = None) -> str:
     return gateway_model(model) if behind_gateway else model
 
 
+def sent_model(model: str, bundle: LlmCredentialBundle | None = None) -> str:
+    """:func:`request_model` for a request that carries the address and the key itself.
+
+    The proxy switch of the server counts for all its knowledge bases, so it stays on.
+    With it LiteLLM keeps the address and the key of such a request but also sends
+    ``openai/`` as a part of the name. ``litellm_proxy/`` in front is the one prefix
+    that it removes then, and the protocol is the same (#944).
+    """
+    model = request_model(model, bundle)
+    if bundle is not None and bundle.gateway is True and _proxy_switch_is_on():
+        return "litellm_proxy/" + model.removeprefix(_OPENAI)
+    return model
+
+
 def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute:
     """The one decision where a request for *model* goes and with which key.
 
@@ -308,7 +401,7 @@ def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute
     An ``api_base`` or ``api_key`` of ``None`` leaves the choice to LiteLLM. The
     key of a CLI process is always left to it: ``cli._setup_llm_key`` has set it.
     """
-    model = request_model(model, bundle)
+    model = sent_model(model, bundle)
     if bundle is not None:
         return LlmRoute(model, bundle.base_url, bundle.api_key)
     if _process_gateway is not None:
