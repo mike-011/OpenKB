@@ -398,18 +398,39 @@ def _init_refusal(folder: Path) -> str | None:
     return None
 
 
+class InitRefusedError(FileExistsError):
+    """``initialize_kb`` changed nothing; ``reason`` holds no path of the server."""
+
+    def __init__(self, reason: str, folder: Path) -> None:
+        super().__init__(f"{reason}: {folder}")
+        self.reason = reason
+
+
+def _warn_lost_settings(folder: Path) -> None:
+    """Say, once in a command, why ``folder`` with a document list is passed over (#877)."""
+    if not (folder / ".openkb" / "hashes.json").is_file():
+        return
+    ctx = click.get_current_context(silent=True)
+    told = ctx.meta.setdefault("openkb.lost_settings", set()) if ctx else set()
+    if folder not in told:
+        told.add(folder)
+        click.echo(f"[WARN] {folder} is not used: {_init_refusal(folder)}.", err=True)
+
+
 def _find_kb_dir(override: Path | None = None) -> Path | None:
     """Find the KB root: explicit override → walk up from cwd → global default_kb."""
     # 0. Explicit override (--kb-dir or OPENKB_DIR)
     if override is not None:
         if _has_kb_settings(override):
             return override
+        _warn_lost_settings(override)
         return None
     # 1. Walk up from cwd
     current = Path.cwd().resolve()
     while True:
         if _has_kb_settings(current):
             return current
+        _warn_lost_settings(current)
         parent = current.parent
         if parent == current:
             break
@@ -421,6 +442,7 @@ def _find_kb_dir(override: Path | None = None) -> Path | None:
         p = Path(default)
         if _has_kb_settings(p):
             return p
+        _warn_lost_settings(p)
     return None
 
 
@@ -4461,7 +4483,7 @@ def initialize_kb(
     openkb_dir = kb_dir / ".openkb"
     refusal = _init_refusal(kb_dir)
     if refusal:
-        raise FileExistsError(f"{refusal}: {kb_dir}")
+        raise InitRefusedError(refusal, kb_dir)
 
     kb_dir.mkdir(parents=True, exist_ok=True)
     (kb_dir / "raw").mkdir(exist_ok=True)

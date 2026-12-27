@@ -33,7 +33,8 @@ def refusal_text(action: str, exc: Exception, check: Callable[[], object]) -> st
 def init_refusal(exc: Exception, kb_name: str) -> str:
     """The ``detail`` of a ``400`` of init (#703)."""
     if isinstance(exc, FileExistsError) and exc.errno is None:  # from initialize_kb itself
-        return f"Knowledge base already initialized: {kb_name.strip()}"
+        reason = getattr(exc, "reason", "Knowledge base already initialized")
+        return f"{reason}: {kb_name.strip()}"
     if isinstance(exc, (FileExistsError, UnicodeError)):  # about a file of the server
         return error_text("Init", exc)
     return str(exc)  # a check of a value of the request
