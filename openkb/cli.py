@@ -2145,6 +2145,13 @@ def query(ctx, question, save):
         click.echo(f"\nSaved to {save_exploration(kb_dir, question, answer)}")
 
 
+def _pageindex_files(openkb_dir: Path, doc_id: str | None) -> list[Path]:
+    """The copy of the PDF and its images that an older OpenKB CE kept."""
+    from glob import escape
+
+    return list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*")) if doc_id else []
+
+
 def _cleanup_pageindex(
     openkb_dir: Path,
     kb_dir: Path,
@@ -2167,9 +2174,7 @@ def _cleanup_pageindex(
     if not doc_id:
         return False, "no PageIndex doc to delete"
 
-    from glob import escape
-
-    leftovers = list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*"))
+    leftovers = _pageindex_files(openkb_dir, doc_id)
     for path in leftovers:
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
@@ -2446,17 +2451,50 @@ def _execute_remove_plan(
     keep_empty: bool,
 ) -> RemoveResult:
     """Carry out a remove plan, or leave the KB as it is (``RemovalFailedError``)."""
+    from openkb import removed_text
     from openkb.indexer import release_cloud_documents, uploaded_documents
-    from openkb.removed_text import all_or_nothing
+    from openkb.state import HashRegistry
 
-    wiki_dir = kb_dir / "wiki"
-    pages = [plan.summary_path, plan.source_md, plan.source_json, plan.images_dir]
-    pages += [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
+    wiki_dir, openkb_dir, name = kb_dir / "wiki", kb_dir / ".openkb", plan.name
+    removed_text.refuse_linked_wiki(kb_dir, name)
+    # The files that go are listed once: this is what is backed up and what is deleted.
+    wiki_files = [plan.summary_path, plan.source_md, plan.source_json, plan.images_dir]
     raw_files = [path for path in [plan.raw_path, *plan.other_raw_files] if path]
+    deleted = [*wiki_files, *raw_files]
+    if plan.cleanup_pageindex:
+        deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
+    late = removed_text.without_backup(deleted, kb_dir)
+    backup = [path for path in deleted if path not in late]
+    rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
+    rewritten.append(openkb_dir / "hashes.json")
+    wiki_files = [path for path in wiki_files if path not in late]
+    raw_files = [path for path in raw_files if path not in late]
+
+    def remove_files(registry) -> RemoveResult:
+        return _remove_document_files(
+            kb_dir, plan, registry, wiki_files, raw_files, keep_empty=keep_empty
+        )
+
     uploaded_before = uploaded_documents(kb_dir)
-    with all_or_nothing(kb_dir, plan.name, pages, raw_files):
-        result = _remove_document_files(kb_dir, plan, registry, keep_empty=keep_empty)
+    try:
+        with removed_text.all_or_nothing(kb_dir, name, [*backup, *rewritten]):
+            result = remove_files(registry)
+    except removed_text.RemovalFailedError as exc:
+        if not exc.no_space:
+            raise
+        click.echo("  [WARN] Not enough free space for a backup: removing without one.")
+        try:
+            # The failed try may have taken the entry out of the registry in memory.
+            result = remove_files(HashRegistry(openkb_dir / "hashes.json"))
+        except Exception as cause:
+            state = "It is removed in part; run the command again to finish."
+            raise removed_text.RemovalFailedError(name, cause, state) from cause
     if result.status == "removed":
+        removed_text.delete_after_removal(late)
+        try:
+            append_log(wiki_dir, "remove", name)
+        except OSError as exc:
+            click.echo(f"  [WARN] The document is removed, but wiki/log.md has no entry: {exc}")
         release_cloud_documents(kb_dir, uploaded_before)
     return result
 
@@ -2465,6 +2503,8 @@ def _remove_document_files(
     kb_dir: Path,
     plan: RemovePlan,
     registry,
+    wiki_files: list[Path],
+    raw_files: list[Path],
     *,
     keep_empty: bool,
 ) -> RemoveResult:
@@ -2483,18 +2523,15 @@ def _remove_document_files(
         remove_doc_from_index,
     )
     from openkb.lint import fix_broken_links
-    from openkb.removed_text import purge_search_index, scrub_pageindex_db
+    from openkb.removed_text import delete_path, purge_search_index, scrub_pageindex_db
 
     wiki_dir = kb_dir / "wiki"
     openkb_dir = kb_dir / ".openkb"
     doc_name = plan.doc_name
     name = plan.name
 
-    plan.summary_path.unlink(missing_ok=True)
-    plan.source_md.unlink(missing_ok=True)
-    plan.source_json.unlink(missing_ok=True)
-    if plan.images_dir.is_dir():
-        shutil.rmtree(plan.images_dir, ignore_errors=True)
+    for path in wiki_files:
+        delete_path(path)
 
     concept_result = remove_doc_from_concept_pages(wiki_dir, doc_name, keep_empty=keep_empty)
     entity_result = remove_doc_from_entity_pages(wiki_dir, doc_name, keep_empty=keep_empty)
@@ -2543,9 +2580,8 @@ def _remove_document_files(
             )
 
     registry.remove_by_hash(plan.file_hash)
-    for raw_file in filter(None, [plan.raw_path, *plan.other_raw_files]):
-        raw_file.unlink(missing_ok=True)  # of a link only the link, not its target
-    append_log(wiki_dir, "remove", name)
+    for path in raw_files:
+        delete_path(path)
     return RemoveResult(
         status="removed",
         name=name,

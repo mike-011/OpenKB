@@ -168,7 +168,7 @@ class MutationSnapshot:
     details: dict = field(default_factory=dict)
     entries: dict[Path, Path | None] = field(default_factory=dict)
     attempts: int = 0
-    # Dirs whose backup was hardlinked (in-process only; not persisted, so a
+    # Dirs (and files) whose backup was hardlinked (in-process only; not persisted, so a
     # crash-rebuilt snapshot leaves this empty and rollback falls back to the
     # safe full-copy path). Drives O(touched) rollback via inode-diff restore.
     hardlinked_dirs: set[Path] = field(default_factory=set)
@@ -309,7 +309,9 @@ class MutationSnapshot:
                 continue  # a hard link: the file was not replaced
             target.parent.mkdir(parents=True, exist_ok=True)
             if backup.is_dir():
-                _restore_dir_by_swap(backup, target)
+                _restore_dir_by_swap(backup, target, link=target in self.hardlinked_dirs)
+            elif target in self.hardlinked_dirs and not target.is_dir():
+                _restore_linked_file(backup, target)
             else:
                 if target.is_dir():
                     shutil.rmtree(target, ignore_errors=True)
@@ -378,8 +380,21 @@ def _finish_stopped_swap(target: Path) -> None:
             shutil.rmtree(stale, ignore_errors=True)
 
 
-def _restore_dir_by_swap(backup: Path, target: Path) -> None:
+def _restore_linked_file(backup: Path, target: Path) -> None:
+    """Put ``target`` back as a hard link: that works on a full disk too (#894)."""
+    fresh = target.with_name(f".{target.name}.restore-new-{uuid.uuid4().hex[:8]}")
+    try:
+        _hardlink_or_copy(str(backup), str(fresh))
+        os.replace(fresh, target)
+        _fsync_directory(target.parent)
+    finally:
+        fresh.unlink(missing_ok=True)
+
+
+def _restore_dir_by_swap(backup: Path, target: Path, *, link: bool = False) -> None:
     """Replace ``target`` with a copy of ``backup``, complete or not at all.
+
+    With ``link`` the files are hard links where that works, as in the backup.
 
     The copy is built next to ``target`` and renamed into place. If the copy
     fails (a full disk), ``target`` is left as it was. A process killed at any
@@ -389,7 +404,7 @@ def _restore_dir_by_swap(backup: Path, target: Path) -> None:
     tag = uuid.uuid4().hex[:8]
     fresh = target.with_name(f".{target.name}.restore-new-{tag}")
     try:
-        shutil.copytree(backup, fresh)
+        shutil.copytree(backup, fresh, copy_function=_hardlink_or_copy if link else shutil.copy2)
     except BaseException:
         shutil.rmtree(fresh, ignore_errors=True)
         raise
@@ -566,6 +581,7 @@ def snapshot_paths(
                     shutil.copytree(target, backup)
             elif target in hardlink_resolved:
                 _hardlink_or_copy(str(target), str(backup))
+                snapshot.hardlinked_dirs.add(target)
             else:
                 _copy_file_atomic(target, backup)
             snapshot.entries[target] = backup
