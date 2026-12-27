@@ -35,6 +35,7 @@ from openkb.deck import deck_dir
 from openkb.deck.creator import DEFAULT_DECK_SKILL, run_deck_create
 from openkb.deck.validator import ValidationResult as DeckValidationResult
 from openkb.locks import kb_ingest_lock
+from openkb.login_links import traceback_without_logins
 from openkb.skill import skill_dir
 from openkb.skill.creator import run_skill_create
 from openkb.skill.marketplace import regenerate_marketplace
@@ -53,6 +54,11 @@ from openkb.skill.workspace import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class DeckCheckError(RuntimeError):
+    """The new deck failed the check. The text names files of the KB only by relative paths."""
+
 
 TargetType = Literal["skill", "deck"]
 AnyValidationResult = Union[SkillValidationResult, DeckValidationResult]
@@ -133,7 +139,7 @@ class Generator:
             try:
                 await self._create(draft)
             except Exception as exc:
-                logger.debug("%s run failed", self.target_type, exc_info=True)
+                logger.debug("%s run failed\n%s", self.target_type, traceback_without_logins(exc))
                 text = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}"
                 raise RuntimeError(text.rstrip(".") + "." + self._unchanged()) from exc
             if (
@@ -143,7 +149,7 @@ class Generator:
                 and self.output_dir.exists()
             ):
                 failed = keep_failed_draft(self.kb_dir, self.name, kind, draft)
-                raise RuntimeError(
+                raise DeckCheckError(
                     f"The new deck failed validation: {' '.join(self.validation.errors)} "
                     f"It is in {failed.relative_to(self.kb_dir).as_posix()}/." + self._unchanged()
                 )
@@ -157,6 +163,14 @@ class Generator:
                 await publish
                 raise
         return self.output_dir
+
+    def require_good_deck(self) -> None:
+        """Raise ``DeckCheckError`` for a first deck that was kept although it failed the check."""
+        if self.target_type == "deck" and self.validation is not None and self.validation.errors:
+            raise DeckCheckError(
+                f"The deck failed validation: {' '.join(self.validation.errors)} "
+                f"It is in {self.output_dir.relative_to(self.kb_dir).as_posix()}/."
+            )
 
     async def _create(self, draft: Path) -> None:
         if self.target_type == "skill":
