@@ -24,9 +24,14 @@ _BARE_START_RE = re.compile(r"(?:\[\s*)?\{")
 _FIRST_KEY_RE = re.compile(rf"\{{\s*(?:{_COMMENT}\s*)*[\"'“]?(?:content|description)\b")
 _KEY_RE = re.compile(r"\b(?:content|description)\b")
 _QUOTED_CONTENT_RE = re.compile(r"content[\"'”]?(?:\s*:\s*|\s+)[\"'“]")
-_THINKING_RE = re.compile(r"\A\s*(?:<think(?:ing)?>)?.*?</think(?:ing)?>\s*", re.S | re.I)
+_THINK_START_RE = re.compile(r"<think(?:ing)?>", re.I)
+_THINK_END_RE = re.compile(r"</think(?:ing)?>\s*", re.I)
+# What may stand behind a block without its opening tag. Behind a tag that a text
+# only mentions there is a closing quote, a backtick or the next word.
+_AFTER_THINKING_RE = re.compile(r"[\[{<]|[`~]{3}")
 _FENCE_BEFORE_RE = re.compile(r"[`~]{3,}[ \t]*\w*\s*\Z")
 _LEFT_OVER = "`~]};, \t\r\n"  # a closing fence or bracket too many
+_FENCE_RE = re.compile(r"^ {0,3}(?:`{3}|~{3})", re.M)
 _HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]", re.M)
 _MAX_REMARK = 300
 _MAX_INTRODUCTION = 2000
@@ -115,18 +120,44 @@ def _is_the_answer(found: _Found) -> bool:
     return outside <= max(_MAX_REMARK, found.size)
 
 
-def read_answer(raw: str) -> tuple[bool, Any]:
-    """Return ``(is_json, value)`` for the answer of a model; never raises.
+def _without_thinking(text: str) -> str:
+    """Cut the reasoning in front of the answer, or return ``text`` as it is.
 
-    ``value`` is a dict or a list; ``[{...}]`` is unwrapped. For prose the
-    result is ``(False, None)``.
+    A page about language models may hold ``</think>`` in its own text, so a tag
+    that may stand inside an object is no end of the reasoning.
     """
-    text = _THINKING_RE.sub("", raw.lstrip("\ufeff"), count=1).strip()
+    while end := _THINK_END_RE.search(text):
+        rest = text[end.end() :]
+        if not _THINK_START_RE.match(text) and not (
+            _AFTER_THINKING_RE.match(rest) and _is_reasoning(text[: end.start()], rest)
+        ):
+            break
+        text = rest
+    return text
+
+
+def _is_reasoning(before: str, rest: str) -> bool:
+    """Whether the text in front of a ``</think>`` without its start is reasoning."""
+    if _HEADING_RE.search(before):
+        return False  # a page
+    if _is_complete(_single(_strict(rest)[1])):
+        return True
+    return _BARE_START_RE.search(before) is None and _FENCE_RE.search(before) is None
+
+
+def _strict(text: str) -> tuple[bool, Any]:
+    """``_strict_whole``, also for a text in one code fence."""
+    return _strict_whole(_without_fence(text))
+
+
+def _without_fence(text: str) -> str:
     if fence := re.match(r"```(?:json)?[ \t]*\r?\n", text, re.I):
-        text = text[fence.end() :].removesuffix("```").strip()
-    is_json, value = _strict_whole(text)
-    if is_json:
-        return True, _single(value)
+        return text[fence.end() :].removesuffix("```").strip()
+    return text
+
+
+def _search(text: str) -> tuple[bool, Any]:
+    """Find the answer object in a text that is more than JSON, or broken JSON."""
     starts, known, bare = (
         [m.start() for m in islice(pattern.finditer(text), _MAX_CANDIDATES)]
         for pattern in (_OBJECT_START_RE, _FIRST_KEY_RE, _BARE_START_RE)
@@ -140,4 +171,30 @@ def read_answer(raw: str) -> tuple[bool, Any]:
         if version and _is_complete(version.value):
             return True, version.value  # the later of two versions
         return True, found.value
+    return False, None
+
+
+def read_answer(raw: str) -> tuple[bool, Any]:
+    """Return ``(is_json, value)`` for the answer of a model; never raises.
+
+    ``value`` is a dict or a list; ``[{...}]`` is unwrapped. For prose the
+    result is ``(False, None)``.
+
+    The order counts: first the answer as it is, and only if that is no JSON,
+    without its fence, then without the reasoning, and last the search for an
+    object. Whatever is cut off may be a part of the page.
+    """
+    whole = raw.lstrip("\ufeff").strip()
+    for text in (whole, _without_fence(whole)):
+        is_json, value = _strict_whole(text)
+        if is_json:
+            return True, _single(value)
+    answer = _without_thinking(whole)
+    is_json, value = _strict(answer)
+    if is_json:
+        return True, _single(value)
+    for text in dict.fromkeys((answer, whole)):
+        is_json, value = _search(_without_fence(text))
+        if is_json:
+            return True, value
     return False, None
