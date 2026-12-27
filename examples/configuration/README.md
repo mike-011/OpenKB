@@ -391,6 +391,10 @@ Set one universal key and OpenKB routes it to the right provider based on your
 LLM_API_KEY=your-key-here
 ```
 
+A key with `#`, a space, a quote or a backslash needs single quotes when you write the file
+by hand: `LLM_API_KEY='abc #def'`. Otherwise the part after ` #` is lost. `openkb init` and
+the web interface set the quotes themselves.
+
 - **Provider auto-detection:** `model: anthropic/claude-sonnet-4-6` → your
   `LLM_API_KEY` is exported as `ANTHROPIC_API_KEY` automatically.
 - **OAuth providers** (`chatgpt/*`, `github_copilot/*`) need **no** key — OpenKB
