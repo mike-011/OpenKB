@@ -174,6 +174,38 @@ def test_picture_that_does_not_exist(kb, server):
     assert "not found" in asked[1][-1]["content"]
 
 
+NOT_AN_OBJECT = ["null", "[]", '"a.png"', "5"]
+
+
+def _bad_look(arguments: str) -> dict:
+    call = _look(SCHEME)
+    call["tool_calls"][0]["id"] = "call_bad"  # the SDK refuses an id used twice
+    call["tool_calls"][0]["function"]["arguments"] = arguments
+    return call
+
+
+@pytest.mark.parametrize("arguments", NOT_AN_OBJECT)
+def test_question_when_the_arguments_are_not_an_object(kb, server, arguments):
+    """The model gets the error back and can go on; the question is not lost."""
+    answers, asked, _ = server
+    answers += [_bad_look(arguments), _look(SCHEME), ANSWER]
+    answer = asyncio.run(query.run_query("What is it?", kb, MODEL))
+    assert answer == ANSWER["content"]
+    assert type(asked[1][-1]["content"]) is str
+    _check(asked[2], SCHEME)
+
+
+@pytest.mark.parametrize("arguments", NOT_AN_OBJECT)
+def test_chat_is_saved_when_the_arguments_are_not_an_object(kb, server, arguments):
+    answers, _, _ = server
+    answers += [_bad_look(arguments), ANSWER]
+    session = ChatSession.new(kb, MODEL, "en")
+    _turn(kb, session, "What is it?")
+    loaded = load_session(kb, session.id)
+    assert loaded.user_turns == ["What is it?"]
+    assert loaded.assistant_texts == [ANSWER["content"]]
+
+
 def _turn(kb, session: ChatSession, text: str) -> None:
     agent = chat.build_chat_agent(kb, session.model)
     asyncio.run(chat._run_turn(agent, session, text, chat._build_style(False), config={}))
