@@ -17,6 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from openkb import kb_queue
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
 from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
@@ -25,7 +26,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.api_detached import detached_stream
-from openkb.api_errors import error_text, relative_path, server_error
+from openkb.api_errors import error_text, refusal_text, relative_path, server_error
 from openkb.api_models import (
     AddFileItem,
     AddResponse,
@@ -63,9 +64,11 @@ from openkb.config import (
     register_kb_alias,
     resolve_effective_config,
     resolve_kb_alias,
+    validate_kb_name,
 )
 from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
+from openkb.own_thread import in_own_thread
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -150,10 +153,8 @@ def _resolve_kb(value: str) -> Path:
     try:
         kb_dir = resolve_kb_alias(value)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+        detail = refusal_text("Knowledge base lookup", exc, lambda: validate_kb_name(value))
+        raise HTTPException(status_code=400, detail=detail) from exc
     if not _is_kb_dir(kb_dir):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -170,13 +171,7 @@ def _init_kb_for_api(
     api_key: str | None,
     openai_api_base: str | None,
 ) -> dict:
-    """Run ``initialize_kb`` + ``register_kb_alias`` off the event loop.
-
-    Both touch file locks (``register_kb_alias`` holds the global-config
-    lock); running them in a threadpool gives each request its own
-    ``threading.local`` so ``kb_ingest_lock``'s reentrancy bookkeeping is
-    correct, and avoids blocking the event loop.
-    """
+    """Run ``initialize_kb`` + ``register_kb_alias``; not on the event loop (file locks)."""
     # Each value becomes one line of ``.env``; a line break would add more lines.
     for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
         if value is not None and "".join(value.splitlines()) != value:
@@ -360,9 +355,10 @@ async def _run_add_uploads(
     *,
     bundle=None,
 ) -> AddResponse:
-    results = []
-    for saved_path, original_name in saved_uploads:
-        results.append(await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle))
+    results = [
+        await kb_queue.run_for_kb(_add_saved_file, kb_dir, saved_path, original_name, bundle=bundle)
+        for saved_path, original_name in saved_uploads
+    ]
     return _summarize_add_results(kb, results)
 
 
@@ -390,7 +386,9 @@ async def _stream_add_uploads(
                 "file_start",
                 {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
-            item = await _add_saved_file(kb_dir, saved_path, original_name, bundle=bundle)
+            item = await kb_queue.run_for_kb(
+                _add_saved_file, kb_dir, saved_path, original_name, bundle=bundle
+            )
             results.append(item)
             yield _sse("file_done", _model_payload(item))
         final = _summarize_add_results(kb, results)
@@ -402,13 +400,13 @@ async def _stream_add_uploads(
     yield _sse("done", {})
 
 
-async def _add_saved_file(
+def _add_saved_file(
     kb_dir: Path, saved_path: Path, original_name: str, *, bundle=None
 ) -> AddFileItem:
-    result = await run_in_threadpool(replace_document, saved_path, kb_dir, bundle=bundle)
+    result = replace_document(saved_path, kb_dir, bundle=bundle)
     if result is None:
-        saved_path = await run_in_threadpool(settle_upload, saved_path, original_name, kb_dir)
-        result = await run_in_threadpool(_add_for_api, saved_path, kb_dir, bundle=bundle)
+        saved_path = settle_upload(saved_path, original_name, kb_dir)
+        result = _add_for_api(saved_path, kb_dir, bundle=bundle)
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
     if item.status == "skipped":
@@ -469,12 +467,12 @@ async def _stream_query(
                 # drops at the last moment must not lose the write. Only the
                 # client-facing SSE frame is skipped when disconnected.
                 final_answer = data["answer"]
-                saved_path = (
-                    _save_query_answer(kb_dir, request.question, final_answer)
-                    if request.save
-                    else None
-                )
                 append_log(kb_dir / "wiki", "query", request.question)
+                saved_path = None
+                if request.save:
+                    saved_path = await kb_queue.run_for_kb(
+                        _save_query_answer, kb_dir, request.question, final_answer
+                    )
                 if await fastapi_request.is_disconnected():
                     break
                 yield _sse(
@@ -535,7 +533,7 @@ async def _stream_remove(
     """
     yield _sse("start", {"endpoint": "remove", "identifier": request.identifier})
     try:
-        result = await run_in_threadpool(
+        result = await kb_queue.run_for_kb(
             run_remove_for_api,
             kb_dir,
             request.identifier,
@@ -589,12 +587,12 @@ async def _stream_recompile(
     they happen, without waiting on an HTTP error.
     """
     yield _sse("start", {"endpoint": "recompile"})
-    # Hold the per-KB asyncio.Lock for the entire stream so concurrent
-    # same-KB recompiles are serialized before kb_ingest_lock (which uses
-    # threading.local and miscounts reentrancy on the event-loop thread).
+    # Hold the per-KB asyncio.Lock for the entire stream: the recompiles of
+    # one KB wait here, not each in a thread of its own.
     async with mutation_lock:
         try:
-            async for event in iter_recompile(
+            async for event in in_own_thread(
+                iter_recompile,
                 kb_dir,
                 request.doc_name,
                 all_docs=request.all_docs,
@@ -741,7 +739,7 @@ async def _stream_watch_events(
     bounded clients and tests can drain without hanging). With both unset the
     stream is capped by a default timeout when none is given.
     """
-    state = registry.get(kb)
+    state = await run_in_threadpool(registry.get, kb)  # a start may hold its lock
     yield _sse("start", {"endpoint": "watch", "kb": kb, "active": state is not None})
     if state is None:
         yield _sse("error", {"message": f"No active watcher for KB: {kb}"})
