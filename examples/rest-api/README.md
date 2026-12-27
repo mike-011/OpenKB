@@ -83,9 +83,29 @@ variable:
   A missing or wrong token is rejected with `401`.
 
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
-`/api/v1/graph/html`) is answered with
-`Content-Security-Policy: sandbox allow-scripts`, so its scripts cannot reach
-the API when the page is opened directly in a browser.
+`/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
+its scripts cannot reach the API, and no network, so it uses only what is inside
+the file. The same policy is the first element of the page, because a copy of
+the page (the web interface shows one, and a download is one) has no headers. A
+browser that opens the address itself gets the page inside a frame, so that a
+script cannot send the tab to another address.
+
+A downloaded page opened from the disk keeps the policy, but not the sandbox and
+the frame: a script in it can still send the reader to another address.
+
+What is left:
+
+- Two things have no rule in a `Content-Security-Policy`: WebRTC in a frame that
+  the page makes from its own text, and the hints `preconnect` and `dns-prefetch`,
+  which reach another server without a request (a host name can carry text). The
+  answer has the header `Connection-Allowlist: ()`, which stops both when the
+  address itself is opened. Chrome knows it since version 152; other browsers may
+  ignore it. A copy, in the web interface or on the disk, has no headers, so both
+  are still possible there.
+- Print of a page opened at its address gives only what is visible in the window,
+  so a long page comes out as one sheet. To print all of it, open the file
+  itself in `output/`, or the one that the download button of the web interface
+  gives. "Save as" of the browser keeps the frame, so it does not help.
 
 > **Exposing the server?** A non-loopback bind (e.g. `--host 0.0.0.0`)
 > requires `OPENKB_API_TOKEN`: without one, `openkb-api` refuses to start
