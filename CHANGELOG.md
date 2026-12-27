@@ -16,6 +16,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   skipped or stayed partial, `skill eval` with failed grader calls. Answering "no" and
   "nothing to do" stay 0. Check scripts that relied on 0 (#571).
 
+- The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1` is set.
+  `FASTAPI_OTEL_AUTO_CONFIGURE=true` or a provider set up by another library, such as
+  LiteLLM with `callbacks: [otel]`, no longer turns it on (#945).
+
 ### Added
 
 - `openkb source add s3 --endpoint-url` binds S3-compatible storage — Cloudflare R2, MinIO,

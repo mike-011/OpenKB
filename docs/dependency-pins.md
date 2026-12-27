@@ -75,29 +75,48 @@ these").
 Checked for 0.168.4 on 2026-12-27, in the code of the wheel and by running the
 OpenKB CE server (#928).
 
-- **By default nothing is recorded and nothing is sent.** The hook works only
-  when an OpenTelemetry provider is set up in the process. OpenKB CE sets up
-  none, and its extras install only `opentelemetry-api`, which has no exporter.
+- **By default nothing is recorded and nothing is sent.** OpenKB CE switches the
+  hook off in `create_app` (`openkb/api_telemetry.py`, #945): spans, metrics,
+  logs and the automatic setup. It stays off when another library sets up an
+  OpenTelemetry provider, and when `FASTAPI_OTEL_AUTO_CONFIGURE=true` is set.
+- **Without that switch, others could turn it on.** The hook of `fastapi` works
+  as soon as any code in the process sets up a provider. LiteLLM does that with
+  `callbacks: [otel]`: the paths of API requests were then sent together with
+  the data of LiteLLM.
 - **There is no built-in address.** `fastapi` has no server of its own for this
   data. It goes only to the address in the `OTEL_EXPORTER_OTLP_*` variables, or
   to the provider that somebody set up.
-- **To turn it on**, the operator must do three things: install
-  `fastapi[opentelemetry]`, set such an address, and set
-  `FASTAPI_OTEL_AUTO_CONFIGURE=true`. The address alone does nothing since
-  0.143.0; in 0.142.x no such switch was needed. A provider that other code in the process
-  sets up turns the hook on as well.
+- **To turn it on**, set `OPENKB_API_TELEMETRY=1` (also `true`, `yes` or `on`)
+  in the environment of the server or in the `.env` of the folder it starts in.
+  Then install `fastapi[opentelemetry]` and set such an address.
+  `FASTAPI_OTEL_AUTO_CONFIGURE` is not needed.
 - **What it then sends:** the method, path, query string, status and time of each
   request, the server address, the names of the steps inside a request, and the
   text and stack trace of unhandled exceptions. Paths and query strings can hold
   names of knowledge bases and pages. Request bodies are not sent.
-- **To turn it off again**, remove `FASTAPI_OTEL_AUTO_CONFIGURE`, or set
-  `OTEL_SDK_DISABLED=true`.
+- **To turn it off again**, remove `OPENKB_API_TELEMETRY`.
+  `OTEL_SDK_DISABLED=true` stops everything that uses the OpenTelemetry SDK in
+  the process, LiteLLM too. The switch of OpenKB CE is only about `fastapi`: with
+  `callbacks: [otel]`, LiteLLM still sends its own data about model requests.
 
-The run: `openkb` with all extras on Python 3.11 and 3.12, every outgoing
+The run for 0.168.4 (#928): `openkb` with all extras on Python 3.11 and 3.12, every outgoing
 connection of the process recorded, a local collector as the address. Without variables, and
 with the address alone, there was no connection, also with the OpenTelemetry SDK
-and exporter installed (3.12). With all three steps the collector received traces
-and metrics, so the test does see the data when it is sent.
+and exporter installed (3.12). With the switch of `fastapi` and all else in place
+the collector received traces, metrics and logs, so the test does see the data
+when it is sent.
+
+The run for the switch of OpenKB CE (#945, Python 3.12, SDK and exporter 1.46.2,
+a local collector):
+
+| What turned it on | Before | Now | Now, with `OPENKB_API_TELEMETRY=1` |
+| --- | --- | --- | --- |
+| `FASTAPI_OTEL_AUTO_CONFIGURE=true` and an address | traces, metrics, logs | nothing | traces, metrics, logs |
+| a provider for traces set up by other code | traces | nothing | traces, metrics, logs |
+| the OpenTelemetry callback of LiteLLM | traces | nothing | traces, metrics, logs |
+
+`tests/test_api_telemetry.py` checks the switch in CI, with stand-ins for the
+providers and the collector.
 
 Sources: `fastapi/telemetry/_runtime.py` and `_asgi.py` in the wheel, and the
 [release notes](https://fastapi.tiangolo.com/release-notes/) of 0.142.0, 0.143.0
@@ -134,7 +153,8 @@ version changes, so `uv sync --locked` in the `check` job is unaffected.
 2. Confirm the pair `fastapi` ↔ `opentelemetry-api` on a fresh install **with
    all extras**, on the Python versions CI uses (3.11 in `container-smoke`, 3.12
    in `web-e2e`).
-3. For `fastapi`, check that its telemetry is still off by default (see
+3. For `fastapi`, check that its telemetry is still off by default, and that
+   `openkb/api_telemetry.py` names every switch of the new version (see
    [Telemetry in `fastapi`](#telemetry-in-fastapi)).
 4. Re-run `uv lock` with the uv version from `.github/workflows/ci.yml`, commit
    the lockfile, and keep the pip-based jobs and the lock on the same versions.

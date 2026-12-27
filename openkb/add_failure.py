@@ -36,8 +36,6 @@ REASONS = {
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "password": "the file is protected by a password; remove the password and add it again",
     "unreadable": "the file could not be read; it may be damaged or protected by a password",
-    "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
-    "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
     "model_key": "the model provider refused the API key; check the key in the settings",
     "model_not_found": "the model was not found; check the model name in the settings",
     "model_rate_limit": "the model provider is over its request limit; try again later",
@@ -45,6 +43,8 @@ REASONS = {
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
     "answer_cut_off": "the answer of the model was cut off at its length limit",
     "model_error": "the model provider returned an error; see the server log",
+    "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
+    "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
     "storage": "the server could not read or write its files; see the server log",
     "partial": "an earlier add is incomplete; remove the document and add it again",
     "internal": "see server logs",
@@ -88,7 +88,7 @@ def note_warning(code: str) -> None:
     _warning.set(code)
 
 
-def warning_code() -> str | None:
+def add_warning() -> str | None:
     return _warning.get()
 
 

@@ -49,6 +49,7 @@ litellm.suppress_debug_info = True
 
 from openkb.add_failure import (
     WARNINGS,
+    add_warning,
     failure_code,
     failure_message,
     forget_failure,
@@ -57,7 +58,6 @@ from openkb.add_failure import (
     skip_code,
     skip_message,
     too_long_text,
-    warning_code,
 )
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
@@ -1425,7 +1425,7 @@ def _add_for_api(
         )
     else:
         message = f"Added: {file_path.name}"
-    warning = warning_code() if status_str in ("added", "added_partial") else None
+    warning = add_warning() if status_str in ("added", "added_partial") else None
     if status_str in ("added", "added_partial"):
         if warning:
             message = f"{message}. {WARNINGS[warning]}."

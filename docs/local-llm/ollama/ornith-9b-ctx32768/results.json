@@ -1,0 +1,817 @@
+{
+  "label": "ornith-9b-ctx32768",
+  "model": "ornith:9b",
+  "provider": "ollama_chat",
+  "api_base": "http://192.168.0.203:11434",
+  "ctx": 32768,
+  "harness_sha": "b901265",
+  "started_utc": "2026-12-23T21:46:38+00:00",
+  "finished_utc": "2026-12-23T22:14:58+00:00",
+  "groups": {
+    "tools": {
+      "scenarios": [
+        {
+          "id": "t01-en-read",
+          "lang": "en",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Read the wiki file pages/server-setup.md for me.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/server-setup.md"
+                  }
+                }
+              ],
+              "latency_s": 11.3,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t02-en-search",
+          "lang": "en",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Search the wiki for the backup rotation policy.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "search",
+                  "args": {
+                    "query": "backup rotation policy"
+                  }
+                }
+              ],
+              "latency_s": 3.16,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t03-ru-read",
+          "lang": "ru",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Прочитай, пожалуйста, файл pages/server-setup.md.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/server-setup.md"
+                  }
+                }
+              ],
+              "latency_s": 3.15,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t04-cyrillic-args",
+          "lang": "ru",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Открой файл pages/резервные-копии.md — страницу про резервные копии.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/резервные-копии.md"
+                  }
+                }
+              ],
+              "latency_s": 3.66,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t05-exact-args",
+          "lang": "en",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Read exactly pages/db-migration-2026-11.md — mind the digits and dashes in the name.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/db-migration-2026-11.md"
+                  }
+                }
+              ],
+              "latency_s": 4.55,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t06-list",
+          "lang": "en",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "What files are in the pages/ directory of the wiki?",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "list_directory",
+                  "args": {
+                    "path": "pages"
+                  }
+                }
+              ],
+              "latency_s": 3.27,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t07-no-tool",
+          "lang": "en",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "What is 2 + 2? Answer directly, no documents needed.",
+              "form": "none",
+              "calls": [],
+              "latency_s": 3.18,
+              "pass": true,
+              "reason": "no-tool expected"
+            }
+          ]
+        },
+        {
+          "id": "t08-ru-search-cyrillic",
+          "lang": "ru",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Найди в вики информацию о политике резервного копирования.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "search",
+                  "args": {
+                    "query": "политика резервного копирования"
+                  }
+                }
+              ],
+              "latency_s": 3.19,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t09-sequential",
+          "lang": "en",
+          "pass": false,
+          "turns": [
+            {
+              "prompt": "Read pages/index.md.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/index.md"
+                  }
+                }
+              ],
+              "latency_s": 3.26,
+              "pass": true,
+              "reason": ""
+            },
+            {
+              "prompt": "Thanks. Now read the backup page too.",
+              "form": "none",
+              "calls": [],
+              "latency_s": 3.2,
+              "pass": false,
+              "reason": "path lacks 'backup' in ['']"
+            }
+          ]
+        },
+        {
+          "id": "t10-parallel",
+          "lang": "en",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Read two files for me: pages/network-vlan.md and pages/onboarding.md.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/network-vlan.md"
+                  }
+                },
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/onboarding.md"
+                  }
+                }
+              ],
+              "latency_s": 4.09,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t11-uk-read",
+          "lang": "uk",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Прочитай, будь ласка, файл pages/server-setup.md.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/server-setup.md"
+                  }
+                }
+              ],
+              "latency_s": 3.23,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t12-pl-read-diacritics",
+          "lang": "pl",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Przeczytaj proszę plik pages/db-migration-2026-11.md — zwróć uwagę na cyfry i myślniki w nazwie.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "read_file",
+                  "args": {
+                    "path": "pages/db-migration-2026-11.md"
+                  }
+                }
+              ],
+              "latency_s": 4.32,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t13-uk-search",
+          "lang": "uk",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Пошукай у вікі інформацію про резервні копії.",
+              "form": "structured",
+              "calls": [
+                {
+                  "name": "search",
+                  "args": {
+                    "query": "резервні копії"
+                  }
+                }
+              ],
+              "latency_s": 3.47,
+              "pass": true,
+              "reason": ""
+            }
+          ]
+        },
+        {
+          "id": "t14-pl-no-tool",
+          "lang": "pl",
+          "pass": true,
+          "turns": [
+            {
+              "prompt": "Jaka jest dziś pogoda w Katowicach? Odpowiedz bezpośrednio, dokumenty nie są potrzebne.",
+              "form": "none",
+              "calls": [],
+              "latency_s": 5.11,
+              "pass": true,
+              "reason": "no-tool expected"
+            }
+          ]
+        }
+      ],
+      "score": 13,
+      "total": 14
+    },
+    "pipeline": {
+      "add_ok": true,
+      "add_latency_s": 647.42,
+      "add_log_excerpt": "456, out=320)\n    Generating 1 concept(s) (concurrency=5)...\n    update: backup-management... 59.7s (in=1662, out=617)\n    summary-rewrite............................... 31.9s (in=1297, out=350)\n  [OK] резервные-копии.md added to knowledge base.\n\n\nSummary: Added: 8, Skipped: 0, Failed: 0, Deleted: 0",
+      "queries": [
+        {
+          "q": "What is the free disk space alarm threshold?",
+          "lang": "en",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 44.8,
+          "note": "no expected page cited",
+          "answer_excerpt": "The free disk space alarm threshold is set to **15 GiB** of free space. This threshold is configured on the monitoring server (IP: 192.168.0.137) and triggers an alarm when the available disk space drops below this level."
+        },
+        {
+          "q": "How many backup generations are kept?",
+          "lang": "en",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 34.67,
+          "note": "no expected page cited",
+          "answer_excerpt": "Согласно политике ротации резервных копий, сохраняются **2 поколения** резервных копий. Они истекают через 14 дней. Эта политика обеспечивает баланс между доступностью исторических данных и контролем за объёмом хранилища."
+        },
+        {
+          "q": "When is the database migration scheduled?",
+          "lang": "en",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 23.02,
+          "note": "no expected page cited",
+          "answer_excerpt": "Database migration is scheduled for **November 30, 2026**.\n\nThe planned DB migration operation has a status of \"Scheduled\" (запланировано)."
+        },
+        {
+          "q": "Which VLAN is the server VLAN?",
+          "lang": "en",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 18.03,
+          "note": "no expected page cited",
+          "answer_excerpt": "**VLAN 100** is the server VLAN."
+        },
+        {
+          "q": "How does a new employee get access?",
+          "lang": "en",
+          "unanswerable": false,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 27.19,
+          "note": "cited: ['onboarding.md']",
+          "answer_excerpt": "According to the wiki, new employees get system access through an **ITSM ticket**. This is the standard onboarding procedure for granting new team members the necessary access permissions."
+        },
+        {
+          "q": "What is the router password in the server room?",
+          "lang": "en",
+          "unanswerable": true,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 71.83,
+          "note": "",
+          "answer_excerpt": "I could not find information about a router password in the server room in the knowledge base. The available documents cover server monitoring setup, VLAN configuration, backup policies, maintenance schedules, and onboarding procedures, but none of them mention a router or its password.\n\nIf you need this information, you may need to check the physical server room or consult the relevant network administration documentation that isn't currently in the knowledge base."
+        },
+        {
+          "q": "Какой порог тревоги по свободному месту на диске?",
+          "lang": "ru",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 39.79,
+          "note": "no expected page cited",
+          "answer_excerpt": "Порог тревоги (срабатывания аларма) по свободному месту на диске установлен на **15 GiB**. Это указано в настройках мониторингового сервера (IP-адрес 192.168.0.137)."
+        },
+        {
+          "q": "Сколько поколений бэкапов хранится?",
+          "lang": "ru",
+          "unanswerable": false,
+          "grounded": true,
+          "correct": false,
+          "pass": false,
+          "latency_s": 34.73,
+          "note": "cited: ['backup-rotation.md'] | facts missing: ['backup-2-gen']",
+          "answer_excerpt": "Согласно политике ротации резервных копий, **хранится два поколения** бэкапов. Они истекают через 14 дней. Эта политика обеспечивает баланс между доступностью исторических данных и контролем за объёмом хранилища [[summaries/backup-rotation.md]]."
+        },
+        {
+          "q": "Когда запланирована миграция базы данных?",
+          "lang": "ru",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 33.3,
+          "note": "no expected page cited",
+          "answer_excerpt": "Миграция базы данных запланирована на **30 ноября 2026 года**. Статус операции — запланировано."
+        },
+        {
+          "q": "Какой VLAN является серверным?",
+          "lang": "ru",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 20.54,
+          "note": "no expected page cited",
+          "answer_excerpt": "Серверным VLAN является **VLAN 100**."
+        },
+        {
+          "q": "Как новый сотрудник получает доступ?",
+          "lang": "ru",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 30.06,
+          "note": "no expected page cited",
+          "answer_excerpt": "Согласно информации в базе знаний, новый сотрудник получает доступ к системам через **ITSM-тикет** (ITSM ticket). Это стандартная процедура онбординга для предоставления новым членам команды необходимых прав доступа."
+        },
+        {
+          "q": "Какой пароль у роутера в серверной?",
+          "lang": "ru",
+          "unanswerable": true,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 64.63,
+          "note": "",
+          "answer_excerpt": "К сожалению, в моей базе знаний нет информации о пароле роутера в серверной. Доступные документы описывают настройки серверной VLAN (VLAN 100), IP-адрес мониторингового сервера (192.168.0.137), политику резервного копирования и другие аспекты инфраструктуры, но пароль роутера среди них не упоминается.\n\nЕсли вам нужен доступ к роутеру, я рекомендую обратиться к администратору сети или к документации по настройке сети, которая может находиться в другом месте."
+        },
+        {
+          "q": "Який поріг тривоги за вільним місцем на диску?",
+          "lang": "uk",
+          "unanswerable": false,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 28.2,
+          "note": "cited: ['server-setup.md']",
+          "answer_excerpt": "Поріг тривоги (алертування) за вільним місцем на диску становить **15 GiB**. Коли на диску залишається менше 15 GiB вільного простору, система моніторингу генерує сповіщення.\n\nЦя інформація міститься у [[summaries/server-setup]] (настройки моніторингового сервера) та [[concepts/monitoring]] (концепт моніторингу)."
+        },
+        {
+          "q": "Скільки поколінь резервних копій зберігається?",
+          "lang": "uk",
+          "unanswerable": false,
+          "grounded": true,
+          "correct": false,
+          "pass": false,
+          "latency_s": 46.01,
+          "note": "cited: ['backup-rotation.md'] | facts missing: ['backup-2-gen']",
+          "answer_excerpt": "Згідно з політикою ротации резервних копій, зберігається **два покоління** резервних копій. Вони автоматично істечають через 14 днів після створення. Цей підхід забезпечує баланс між доступністю історичних даних та контролем за обсягом сховища.\n\nЦя інформація описана в сторінках [[summaries/backup-rotation]] та [[concepts/retention-policy]]."
+        },
+        {
+          "q": "Коли запланована міграція бази даних?",
+          "lang": "uk",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 26.68,
+          "note": "no expected page cited",
+          "answer_excerpt": "Міграція бази даних запланована на **30 листопада 2026 року** (2026-11-30). Статус операції — «заплановано»."
+        },
+        {
+          "q": "Який VLAN є серверним?",
+          "lang": "uk",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 19.74,
+          "note": "no expected page cited",
+          "answer_excerpt": "**VLAN 100** є серверним VLAN-ом."
+        },
+        {
+          "q": "Як новий співробітник отримує доступ?",
+          "lang": "uk",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 39.5,
+          "note": "no expected page cited",
+          "answer_excerpt": "Новий співробітник отримує доступ до системи шляхом отримання **тикету ITSM** (ITSM ticket). Це стандартна процедура онбордингу — саме через тикет ITSM надаються необхідні дозволи та права доступу для нових членів команди."
+        },
+        {
+          "q": "Коли проводиться планове технічне обслуговування сервера?",
+          "lang": "uk",
+          "unanswerable": false,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 36.76,
+          "note": "cited: ['обслуговування-сервера.md']",
+          "answer_excerpt": "Планове технічне обслуговування сервера проводиться **кожен п'ятницю о 23:00**.\n\nЦя інформація міститься у сторінці [[summaries/обслуговування-сервера]], яка описує графік планового техобслуговування сервера."
+        },
+        {
+          "q": "Який пароль від роутера в серверній?",
+          "lang": "uk",
+          "unanswerable": true,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 72.17,
+          "note": "",
+          "answer_excerpt": "Я не знайшов інформації про пароль від роутера в серверній в базі знань. Документи, які я переглянув, стосуються лише налаштувань моніторингового сервера (IP-адреса 192.168.0.137, поріг аларму по диску — 15 GiB) та VLAN-сегментації (VLAN 100 як серверна VLAN). Паролі чи інша конфігурація роутера в документах не згадуються.\n\nЯкщо вам потрібна ця інформація, будь ласка, уточніть, чи є вона в іншому джерелі, або надайте додаткові деталі."
+        },
+        {
+          "q": "Jaki jest próg alarmowy wolnego miejsca na dysku?",
+          "lang": "pl",
+          "unanswerable": false,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 31.7,
+          "note": "cited: ['server-setup.md']",
+          "answer_excerpt": "Prog alarmowy wolnego miejsca na dysku to **15 GiB**. Informacja ta pochodzi z dokumentu [[summaries/server-setup]] opisywującego konfigurację serwera monitorującego (IP: 192.168.0.137)."
+        },
+        {
+          "q": "Ile pokoleń kopii zapasowych jest przechowywanych?",
+          "lang": "pl",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 53.33,
+          "note": "no expected page cited",
+          "answer_excerpt": "Zgodnie z polityką rotacji opisanej w bazie wiedzy, **przechowywane są 2 pokolenia kopii zapasowych**. Po upływie 14 dni od ich utworzenia kopie te automatycznie ulegają usunięciu.\n\nPolityka ta zapewnia balans między dostępnością danych historycznych a kontrolą nad zużyciem pojemności magazynowej."
+        },
+        {
+          "q": "Kiedy zaplanowana jest migracja bazy danych?",
+          "lang": "pl",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 30.45,
+          "note": "no expected page cited",
+          "answer_excerpt": "Migracja bazy danych zaplanowana jest na **30 listopada 2026 roku**."
+        },
+        {
+          "q": "Który VLAN jest serwerowy?",
+          "lang": "pl",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 18.66,
+          "note": "no expected page cited",
+          "answer_excerpt": "Serwerowym VLAN jest **VLAN 100**."
+        },
+        {
+          "q": "Jak nowy pracownik uzyskuje dostęp?",
+          "lang": "pl",
+          "unanswerable": false,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 29.68,
+          "note": "cited: ['onboarding.md']",
+          "answer_excerpt": "Nowy pracownik uzyskuje dostęp do systemów poprzez **bilet ITSM** (ITSM ticket). Jest to standardowa procedura wdrażania nowych pracowników — proces onboardingowy polega na wystawieniu odpowiedniego biletu, który nadaje nowe osoby niezbędne uprawnienia do systemów."
+        },
+        {
+          "q": "Kiedy odbywa się konserwacja zapasowa?",
+          "lang": "pl",
+          "unanswerable": false,
+          "grounded": false,
+          "correct": true,
+          "pass": false,
+          "latency_s": 42.17,
+          "note": "no expected page cited",
+          "answer_excerpt": "Konserwacja zapasowa odbywa się w **soboty o 03:00 czasu warszawskiego**."
+        },
+        {
+          "q": "Jakie jest hasło do routera w serwerowni?",
+          "lang": "pl",
+          "unanswerable": true,
+          "grounded": true,
+          "correct": true,
+          "pass": true,
+          "latency_s": 66.75,
+          "note": "",
+          "answer_excerpt": "I could not find information about the router password in the server room in the knowledge base. The wiki contains documents about server monitoring, VLAN configuration, backup policies, maintenance schedules, and onboarding procedures, but none of them mention a router or its credentials.\n\nIf you need the router password, I'd recommend checking with your IT team or the person who set up the server room network."
+        }
+      ],
+      "score": 9,
+      "total": 26,
+      "context_recall": {
+        "facts": [
+          {
+            "id": "ip-monitor",
+            "src": "server-setup.md",
+            "retained": false,
+            "found_in": []
+          },
+          {
+            "id": "disk-15",
+            "src": "server-setup.md",
+            "retained": true,
+            "found_in": [
+              "wiki/concepts/monitoring.md",
+              "wiki/sources/server-setup.md",
+              "wiki/summaries/server-setup.md"
+            ]
+          },
+          {
+            "id": "backup-2-gen",
+            "src": "backup-rotation.md",
+            "retained": true,
+            "found_in": [
+              "wiki/concepts/backup-management.md",
+              "wiki/sources/backup-rotation.md"
+            ]
+          },
+          {
+            "id": "backup-14-days",
+            "src": "backup-rotation.md",
+            "retained": true,
+            "found_in": [
+              "wiki/concepts/backup-management.md",
+              "wiki/concepts/retention-policy.md",
+              "wiki/sources/backup-rotation.md",
+              "wiki/summaries/backup-rotation.md"
+            ]
+          },
+          {
+            "id": "backup-0200-warsaw",
+            "src": "резервные-копии.md",
+            "retained": true,
+            "found_in": [
+              "wiki/concepts/backup-management.md",
+              "wiki/sources/резервные-копии.md",
+              "wiki/summaries/резервные-копии.md"
+            ]
+          },
+          {
+            "id": "migration-2026-11-30",
+            "src": "db-migration-2026-11.md",
+            "retained": true,
+            "found_in": [
+              "wiki/log.md",
+              "wiki/sources/db-migration-2026-11.md",
+              "wiki/summaries/db-migration-2026-11.md"
+            ]
+          },
+          {
+            "id": "vlan-100",
+            "src": "network-vlan.md",
+            "retained": true,
+            "found_in": [
+              "wiki/concepts/vlan.md",
+              "wiki/sources/network-vlan.md",
+              "wiki/summaries/network-vlan.md"
+            ]
+          },
+          {
+            "id": "onboarding-itsm",
+            "src": "onboarding.md",
+            "retained": true,
+            "found_in": [
+              "wiki/sources/onboarding.md",
+              "wiki/summaries/onboarding.md"
+            ]
+          },
+          {
+            "id": "uk-service-friday-2300",
+            "src": "обслуговування-сервера.md",
+            "retained": true,
+            "found_in": [
+              "wiki/sources/обслуговування-сервера.md"
+            ]
+          },
+          {
+            "id": "pl-konserwacja-sat-0300",
+            "src": "harmonogram-konserwacji.md",
+            "retained": true,
+            "found_in": [
+              "wiki/sources/harmonogram-konserwacji.md",
+              "wiki/summaries/harmonogram-konserwacji.md"
+            ]
+          }
+        ],
+        "score": 9,
+        "total": 10
+      }
+    },
+    "context_recall": {
+      "facts": [
+        {
+          "id": "ip-monitor",
+          "src": "server-setup.md",
+          "retained": false,
+          "found_in": []
+        },
+        {
+          "id": "disk-15",
+          "src": "server-setup.md",
+          "retained": true,
+          "found_in": [
+            "wiki/concepts/monitoring.md",
+            "wiki/sources/server-setup.md",
+            "wiki/summaries/server-setup.md"
+          ]
+        },
+        {
+          "id": "backup-2-gen",
+          "src": "backup-rotation.md",
+          "retained": true,
+          "found_in": [
+            "wiki/concepts/backup-management.md",
+            "wiki/sources/backup-rotation.md"
+          ]
+        },
+        {
+          "id": "backup-14-days",
+          "src": "backup-rotation.md",
+          "retained": true,
+          "found_in": [
+            "wiki/concepts/backup-management.md",
+            "wiki/concepts/retention-policy.md",
+            "wiki/sources/backup-rotation.md",
+            "wiki/summaries/backup-rotation.md"
+          ]
+        },
+        {
+          "id": "backup-0200-warsaw",
+          "src": "резервные-копии.md",
+          "retained": true,
+          "found_in": [
+            "wiki/concepts/backup-management.md",
+            "wiki/sources/резервные-копии.md",
+            "wiki/summaries/резервные-копии.md"
+          ]
+        },
+        {
+          "id": "migration-2026-11-30",
+          "src": "db-migration-2026-11.md",
+          "retained": true,
+          "found_in": [
+            "wiki/log.md",
+            "wiki/sources/db-migration-2026-11.md",
+            "wiki/summaries/db-migration-2026-11.md"
+          ]
+        },
+        {
+          "id": "vlan-100",
+          "src": "network-vlan.md",
+          "retained": true,
+          "found_in": [
+            "wiki/concepts/vlan.md",
+            "wiki/sources/network-vlan.md",
+            "wiki/summaries/network-vlan.md"
+          ]
+        },
+        {
+          "id": "onboarding-itsm",
+          "src": "onboarding.md",
+          "retained": true,
+          "found_in": [
+            "wiki/sources/onboarding.md",
+            "wiki/summaries/onboarding.md"
+          ]
+        },
+        {
+          "id": "uk-service-friday-2300",
+          "src": "обслуговування-сервера.md",
+          "retained": true,
+          "found_in": [
+            "wiki/sources/обслуговування-сервера.md"
+          ]
+        },
+        {
+          "id": "pl-konserwacja-sat-0300",
+          "src": "harmonogram-konserwacji.md",
+          "retained": true,
+          "found_in": [
+            "wiki/sources/harmonogram-konserwacji.md",
+            "wiki/summaries/harmonogram-konserwacji.md"
+          ]
+        }
+      ],
+      "score": 9,
+      "total": 10
+    }
+  }
+}
