@@ -62,6 +62,7 @@ from openkb.config import (
     _is_kb_dir,
     register_kb_alias,
     resolve_effective_config,
+    resolve_init_kb_dir,
     resolve_kb_alias,
     validate_kb_name,
 )
@@ -164,6 +165,12 @@ def _init_kb_for_api(
         from openkb.api_models import _KbConfigWritable
 
         model = _KbConfigWritable(model=model).model
+    # Before any file is made: this also stops at a global.yaml that cannot be read (#877).
+    owner = resolve_kb_alias(kb_name)
+    # A folder of this name in the root folder gets the name in any case.
+    elsewhere = kb_dir != resolve_init_kb_dir(kb_name)
+    if elsewhere and owner != kb_dir and _is_kb_dir(owner):
+        raise ValueError(f"Another knowledge base has the name {kb_name}. Choose another name.")
     result = initialize_kb(
         kb_dir,
         model=model,

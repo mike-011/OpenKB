@@ -88,7 +88,8 @@ from one in a folder above, from the one of a checkout when you start the server
 another folder, from `~/.config/openkb/.env`, or from the `.env` of a knowledge base.
 If it starts without a token and finds one in a folder above, near the installed
 package or in `~/.config/openkb/.env`, the start message names that file and says
-where to put the token.
+where to put the token. In the same way it names the other `OPENKB_*` settings and
+`LLM_API_KEY` in such a file, when the environment does not have them.
 
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
 `/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
