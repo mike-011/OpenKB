@@ -185,6 +185,8 @@ SPELLINGS = [
     "[::1]",
     "[::ffff:127.0.0.1]",
     "[::ffff:7f00:1]",
+    "[::ffff:0:127.0.0.1]",
+    "[::ffff:0:c0a8:1]",
     "%5B::1%5D",
     "[fe80::1%25eth0]",
     "%EF%BC%91%EF%BC%92%EF%BC%97.0.0.1",  # full-width digits
@@ -310,7 +312,14 @@ def test_downloader_names_openkb_ce(tmp_path):
         ("fec0::1", False),
         ("ff02::1", False),
         ("224.0.0.1", False),
+        ("::ffff:0:127.0.0.1", False),  # translated, ::ffff:0:0:0/96
+        ("::ffff:0:c0a8:1", False),
+        ("64:ff9b:1::7f00:1", False),  # local NAT64
+        ("2002:7f00:1::1", False),  # 6to4
+        ("2001:0:7f00:1::1", False),  # Teredo
+        ("::c0a8:1", False),
         ("64:ff9b::808:808", True),
+        ("::ffff:0:808:808", True),
         ("8.8.8.8", True),
         ("2001:4860:4860::8888", True),
     ],

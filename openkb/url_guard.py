@@ -19,9 +19,12 @@ from urllib.parse import unquote
 
 ALLOW_PRIVATE_ENV = "OPENKB_ALLOW_PRIVATE_URLS"
 
-# An IPv6 address that ends in an IPv4 address: a NAT64 gateway or an old
-# "compatible" route connects to that one.
-_IPV4_INSIDE = (ipaddress.IPv6Network("64:ff9b::/96"), ipaddress.IPv6Network("::/96"))
+# An IPv6 address that ends in an IPv4 address: a NAT64 gateway, a translator or
+# an old "compatible" route connects to that one. The other forms with an IPv4
+# address inside (6to4, Teredo, local NAT64) are not global for ``ipaddress``.
+_IPV4_INSIDE = tuple(
+    ipaddress.IPv6Network(network) for network in ("64:ff9b::/96", "::ffff:0:0:0/96", "::/96")
+)
 
 # Endings that no public name has. A name with one of them, or without a dot,
 # belongs to the local network, also when only the proxy can resolve it.
