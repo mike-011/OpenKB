@@ -822,6 +822,9 @@ async def _handle_slash(
         return "new_session"
 
     if head == "/save":
+        from openkb.login_links import without_logins
+
+        arg = without_logins(arg)  # it becomes the file name (#888)
         if not session.user_turns:
             _fmt(style, ("class:error", "Nothing to save yet.\n"))
             return None

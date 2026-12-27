@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import portalocker
-import yaml
 
 from openkb.config import save_config
+from openkb.config_files import read_mapping
 from openkb.connectors.model import (
     GDriveBinding,
     OneDriveBinding,
@@ -42,12 +42,7 @@ def config_path(kb_dir: Path) -> Path:
 
 
 def _read_raw(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(data, dict):
-        raise ValueError("config.yaml must be a mapping.")
-    return data
+    return read_mapping(path) if path.is_file() else {}
 
 
 Binding = S3Binding | GDriveBinding | OneDriveBinding
