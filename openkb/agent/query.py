@@ -14,6 +14,7 @@ from openkb.agent.ollama_adapter import (
     rewrite_ollama_model,
     run_streamed_with_retry,
 )
+from openkb.agent.picture_messages import with_picture_messages
 from openkb.agent.tools import (
     artifact_event_from_write,
     get_wiki_page_content,
@@ -343,6 +344,7 @@ async def iter_agent_response_events(
     from agents import RawResponsesStreamEvent, RunItemStreamEvent
     from openai.types.responses import ResponseTextDeltaEvent
 
+    run_config = with_picture_messages(run_config)
     if is_ollama_backend(getattr(agent, "model", "")):
         result = run_streamed_with_retry(
             agent,
@@ -352,11 +354,7 @@ async def iter_agent_response_events(
             config=config,
         )
     else:
-        result = (
-            Runner.run_streamed(agent, input_data, max_turns=max_turns, run_config=run_config)
-            if run_config
-            else Runner.run_streamed(agent, input_data, max_turns=max_turns)
-        )
+        result = Runner.run_streamed(agent, input_data, max_turns=max_turns, run_config=run_config)
     collected: list[str] = []
     pending_calls: dict[str, tuple[str, str]] = {}
     after_tool = False
@@ -584,6 +582,7 @@ async def run_query(
 
     agent = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
+    run_config = with_picture_messages(run_config)
     if not stream:
         if is_ollama_backend(model):
             result = await arun_with_retry(
@@ -594,11 +593,7 @@ async def run_query(
                 config=config,
             )
         else:
-            result = (
-                await Runner.run(agent, question, max_turns=MAX_TURNS, run_config=run_config)
-                if run_config
-                else await Runner.run(agent, question, max_turns=MAX_TURNS)
-            )
+            result = await Runner.run(agent, question, max_turns=MAX_TURNS, run_config=run_config)
         return result.final_output or ""
 
     import os
@@ -624,11 +619,7 @@ async def run_query(
             config=config,
         )
     else:
-        result = (
-            Runner.run_streamed(agent, question, max_turns=MAX_TURNS, run_config=run_config)
-            if run_config
-            else Runner.run_streamed(agent, question, max_turns=MAX_TURNS)
-        )
+        result = Runner.run_streamed(agent, question, max_turns=MAX_TURNS, run_config=run_config)
     collected: list[str] = []
     try:
         async for event in result.stream_events():
