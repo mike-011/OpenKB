@@ -54,6 +54,7 @@ from openkb.context_length import (
     resolve_context_length,
 )
 from openkb.entity_types import clean_entity_type, entity_type_title
+from openkb.error_logins import shown_error
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.llm_endpoint import LlmRoute, llm_route
 from openkb.locks import atomic_write_text
@@ -3058,7 +3059,7 @@ async def compile_short_doc(
         # litellm's token_counter estimate came in under the real one) — this
         # is the safety net for when it still slips through.
         logger.warning("Skipping LLM ingestion for %s: %s", doc_name, exc)
-        _write_unprocessable_stub(wiki_dir, doc_name, str(exc))
+        _write_unprocessable_stub(wiki_dir, doc_name, shown_error(exc))
         # Same terminal skip as the preflight above: kept as a plain reference,
         # nothing left a retry could improve — complete, not a partial.
         return CompileOutcome(True, [], [])

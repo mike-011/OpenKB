@@ -60,6 +60,8 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
   hour; a redirect gets a clear error; the 512 MiB limit per file holds for S3 too; an entry
   of `config.yaml` that cannot be used is reported instead of left out (#746).
+- When a request fails, the error no longer shows the password of a proxy or model address
+  that has a login in it: console, logs, REST answers and saved files (#950).
 - S3 source: a listing that contradicts itself no longer removes documents; an error shows
   the code of the remote answer only when it is a plain word; every failed sync is saved in
   the status; an unknown host name and a dead port have different errors (#750).
