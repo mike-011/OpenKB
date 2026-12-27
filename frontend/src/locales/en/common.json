@@ -21,6 +21,12 @@
     "removeAria": "Remove type {{type}}",
     "always": "always included"
   },
+  "cloudDelete": {
+    "failed_one": "{{count}} document was not deleted from PageIndex Cloud",
+    "failed_other": "{{count}} documents were not deleted from PageIndex Cloud",
+    "byHand": "To delete by hand in PageIndex Cloud:",
+    "listLabel": "PageIndex Cloud document ids"
+  },
   "errors": {
     "requestFailed": "Request failed",
     "uploadFailed": "Upload failed: {{detail}}"
@@ -63,13 +69,17 @@
     "remove": "Remove",
     "name": "Name",
     "region": "Region",
+    "regionHint": "Empty with an endpoint means auto (Cloudflare R2)",
     "bucket": "Bucket",
     "prefix": "Prefix",
     "prefixHint": "Empty prefix is the whole bucket",
+    "endpointUrl": "Endpoint URL",
+    "endpointUrlHint": "Empty for Amazon S3. Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com",
     "notSynced": "Not synced since this change",
     "synced": "Synced",
     "save": "Save binding",
     "saving": "Saving…",
+    "serverAnswer": "Answer of the server",
     "needKb": "Open a knowledge base to connect Amazon S3.",
     "needKbDrive": "Open a knowledge base to connect Google Drive.",
     "folder": "Folder",

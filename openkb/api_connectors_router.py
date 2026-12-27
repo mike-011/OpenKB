@@ -1,7 +1,8 @@
 """REST mirror of ``openkb source``.
 
-Lock-holding work runs in a worker thread. ``kb_lock`` reentrancy is
-per-thread, so these handlers must not take the lock on the event loop.
+Lock-holding work runs in a thread of the knowledge base (``kb_queue``), not
+in the shared pool. ``kb_lock`` reentrancy is per-thread, so these handlers
+must not take the lock on the event loop.
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ from openkb.connectors.credentials import s3_credentials
 from openkb.connectors.gdrive import prepare_gdrive_binding
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.onedrive import prepare_onedrive_binding
-from openkb.connectors.state import KbBusyError
+from openkb.connectors.state import BUSY_MESSAGE, LOCK_TIMEOUT_SECONDS, KbBusyError
 from openkb.connectors.store import remove_binding, upsert_binding
 from openkb.connectors.sync import binding_views, sync_bindings
+from openkb.kb_queue import QueueTimeoutError, run_for_kb_within, run_sync_for_kb
 
 connectors_router = APIRouter()
 
@@ -49,6 +51,7 @@ class ConnectorAddRequest(BaseModel):
     region: str = ""
     bucket: str = ""
     prefix: str = ""
+    endpoint_url: str = ""
     folder: str = ""
     path: str = ""
 
@@ -63,6 +66,13 @@ class ConnectorSyncRequest(BaseModel):
     name: str | None = None
 
 
+class NotProcessedView(BaseModel):
+    name: str
+    reason_code: str
+    message: str
+    reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
+
+
 class BindingSyncView(BaseModel):
     name: str
     provider: str
@@ -73,6 +83,7 @@ class BindingSyncView(BaseModel):
     failed: int
     removed: int
     error: str | None = None
+    not_processed: list[NotProcessedView] = Field(default_factory=list)
 
 
 class ConnectorSyncResponse(BaseModel):
@@ -111,6 +122,7 @@ def _add(kb_dir, request: ConnectorAddRequest) -> str:
         region=request.region,
         bucket=request.bucket,
         prefix=request.prefix,
+        endpoint_url=request.endpoint_url,
     )
     return upsert_binding(kb_dir, binding)
 
@@ -132,13 +144,15 @@ async def add_connector_endpoint(
 ) -> ConnectorMessage:
     kb_dir = _resolve_kb(request.kb)
     try:
-        message = await run_in_threadpool(_add, kb_dir, request)
+        message = await run_for_kb_within(LOCK_TIMEOUT_SECONDS, _add, kb_dir, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ProviderError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except KbBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except QueueTimeoutError as exc:
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE) from exc
     return ConnectorMessage(message=message)
 
 
@@ -149,15 +163,16 @@ async def remove_connector_endpoint(
 ) -> ConnectorMessage:
     kb_dir = _resolve_kb(request.kb)
 
-    def _remove():
-        return remove_binding(kb_dir, request.name)
-
     try:
-        message = await run_in_threadpool(_remove)
+        message = await run_for_kb_within(
+            LOCK_TIMEOUT_SECONDS, remove_binding, kb_dir, request.name
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"No binding named {request.name!r}.") from exc
     except KbBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except QueueTimeoutError as exc:
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE) from exc
     return ConnectorMessage(message=message)
 
 
@@ -168,7 +183,7 @@ async def sync_connectors_endpoint(
 ) -> ConnectorSyncResponse:
     kb_dir = _resolve_kb(request.kb)
 
-    def _sync():
+    def _sync(kb_dir):
         return sync_bindings(
             kb_dir,
             name=request.name,
@@ -176,7 +191,7 @@ async def sync_connectors_endpoint(
         )
 
     try:
-        outcome = await run_in_threadpool(_sync)
+        outcome = await run_sync_for_kb(_sync, kb_dir)
     except KbBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ConnectorSyncResponse(
@@ -192,6 +207,7 @@ async def sync_connectors_endpoint(
                 failed=item.failed,
                 removed=item.removed,
                 error=item.error,
+                not_processed=[NotProcessedView(**vars(entry)) for entry in item.not_processed],
             )
             for item in outcome.reports
         ],
