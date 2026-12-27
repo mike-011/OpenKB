@@ -6,6 +6,13 @@
     "buildingGraph": "Building the concept graph…"
   },
   "artifact": { "failed": "Generation failed" },
+  "overwrite": {
+    "deck": "The deck “{{name}}” exists already. Replace it?",
+    "skill": "The skill “{{name}}” exists already. Replace it?",
+    "description": "The current version is saved first and stays in the folder of the knowledge base.",
+    "replace": "Replace",
+    "declined": "“{{name}}” was not replaced. Choose another name for a new one."
+  },
   "sources": {
     "heading": "Sources",
     "pageTip": "Click to view this wiki page",
