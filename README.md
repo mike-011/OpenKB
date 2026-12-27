@@ -22,7 +22,7 @@
 
 The idea is based on a [concept](https://x.com/karpathy/status/2039805659525644595) described by Andrej Karpathy: LLMs generate summaries, concept pages, and cross-references, all maintained automatically. Knowledge compounds over time instead of being re-derived on every query.
 
-This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
+This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026 — thank you to its authors for the origin of this project; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
 
 ### Why not traditional RAG?
 
@@ -103,7 +103,7 @@ OpenKB supports [multiple LLM providers](https://docs.litellm.ai/docs/providers)
 
 Set your model during `openkb init` or in [`.openkb/config.yaml`](#configuration) using the `provider/model` LiteLLM format (e.g. `anthropic/claude-sonnet-4-6`). OpenAI models can omit the prefix (e.g. `gpt-5.4`).
 
-Create a `.env` file with your LLM API key:
+Create a `.env` file with your LLM API key in the knowledge base folder, or in `~/.config/openkb/` for all knowledge bases:
 
 ```bash
 LLM_API_KEY=your_llm_api_key
@@ -271,7 +271,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, files in `raw/`, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
 | <code>openkb&nbsp;recompile&nbsp;[&lt;doc&gt;]&nbsp;[--all]</code> | Re-run the compile pipeline on already-indexed docs without re-indexing. Regenerates summaries and rewrites concept pages; manual edits are overwritten (`--dry-run` to preview, `--refresh-schema` to also update `wiki/AGENTS.md`) |
-| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to tag it)                                                                                                                                          |
+| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to mark it)                                                                                                                                          |
 
 </details>
 
@@ -283,6 +283,12 @@ other document, and a targeted retry — re-adding the file, re-running the
 import, or `openkb recompile <doc>` — re-runs just the document's compile (no
 re-conversion, no re-indexing) until a pass completes. The registry entry
 records which concept/entity updates are still missing along the way.
+
+**Exit codes.** A command ends with 0 when it did what you asked for, when there
+was nothing to do, or when you answered "no" to its question. Otherwise it ends
+with another code (1, or 2 for a wrong option), so a script or a scheduled job
+can notice the failure. Problems that `openkb lint` finds in the wiki are its
+result, not a failure: the code stays 0.
 
 → **Example:** the everyday loop walked through end to end — [`examples/commands/`](examples/commands/).
 

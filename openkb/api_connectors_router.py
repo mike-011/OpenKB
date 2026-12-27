@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
+from openkb.config import resolve_credential_bundle
 from openkb.connectors.backend import ProviderError
 from openkb.connectors.credentials import s3_credentials
 from openkb.connectors.gdrive import prepare_gdrive_binding
@@ -188,6 +189,7 @@ async def sync_connectors_endpoint(
             kb_dir,
             name=request.name,
             non_interactive=True,
+            bundle=resolve_credential_bundle(kb_dir),
         )
 
     try:
