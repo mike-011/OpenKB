@@ -72,12 +72,14 @@ def test_names_keep_their_marks_and_joiners(tmp_path, name, expected):
 
 
 def test_a_long_name_is_not_cut_after_a_joiner():
-    name = "a" + "می" * 48 + "ی" + ZWNJ + "شود" * 20
+    # The name is cut at 229 bytes, directly after the joiner, for the digest.
+    start = "aaaa" + "می" * 55 + "ی"
+    assert len((start + ZWNJ).encode("utf-8")) == 229
 
-    cleaned = compiler._sanitize_concept_name(name)
+    cleaned = compiler._sanitize_concept_name(start + ZWNJ + "شود" * 20)
 
-    assert len(cleaned.encode("utf-8")) <= 200
-    assert not cleaned.endswith(ZWNJ)
+    assert len(cleaned.encode("utf-8")) <= 238
+    assert cleaned.rpartition("-")[0] == start
 
 
 def _chat_slug(kb_dir, title):

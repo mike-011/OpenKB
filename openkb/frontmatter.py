@@ -17,6 +17,12 @@ import yaml
 # Frontmatter delimiters are lines of their own (#612).
 _OPENING_RE = re.compile(r"---[ \t]*\r?\n")
 _CLOSING_RE = re.compile(r"\n---[ \t]*(?:\r?\n|\Z)")
+# A block of a model that is not valid YAML, for example with a second colon in
+# an unquoted title: keys of a page at the start of the lines, no blank line.
+_BROKEN_BLOCK_RE = re.compile(
+    r"---[ \t]*\r?\n(?:(?:title|type|description|sources|aliases|tags)[ \t]*:[^\n]*\n"
+    r"(?:(?:[ \t]+|-[ \t])[^\s][^\n]*\n)*)+---[ \t]*(?:\r?\n|\Z)"
+)
 
 
 def kv_line(key: str, value: str) -> str:
@@ -82,12 +88,13 @@ def split(text: str) -> tuple[str, str] | None:
 def strip_generated(text: str) -> str:
     """Remove a frontmatter block that a model put in front of its text.
 
-    Only a block that holds YAML keys is removed. Text that merely starts with
+    Only a block that holds YAML keys is removed, or one that has only the keys
+    of a page but is not valid YAML. Text that merely starts with
     a horizontal rule and has a second one later is left alone (#612): there
     the "block" is the first part of the page.
     """
     parts = split(text)
-    if parts is None or not parse(parts[0]):
+    if parts is None or not (parse(parts[0]) or _BROKEN_BLOCK_RE.fullmatch(parts[0])):
         return text
     return parts[1].lstrip("\n")
 
