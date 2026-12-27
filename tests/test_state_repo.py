@@ -171,8 +171,11 @@ def test_save_creates_the_file_when_absent(tmp_path, monkeypatch):
     )
 
     assert result == "created"
+    contents = "/repos/example-org/example-state/contents/board-state/state.json"
+    assert api.calls[1]["path"] == contents  # read where restore reads
     put = api.calls[2]
     assert put["method"] == "PUT"
+    assert put["path"] == contents  # ... and write to the same place
     assert put["token"] == "token"  # it has to write, so a read-only token is not enough (#389)
     assert "sha" not in put["payload"]
     assert state_repo.decode_content(put["payload"]["content"]) == _STATE_BYTES
