@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -78,7 +79,8 @@ def test_a_very_long_name_is_shortened_to_a_valid_file_name(tmp_path):
     compiler._write_entity(tmp_path, name, "Body", "summaries/doc.md", False)
 
     slug = compiler._sanitize_concept_name(name)
-    assert len(slug.encode("utf-8")) <= 200 and slug == "я" * 100
+    assert len(slug.encode("utf-8")) <= 238 and slug.startswith("я" * 100)
+    assert compiler._sanitize_concept_name(slug) == slug
     assert (tmp_path / "concepts" / f"{slug}.md").exists()
     assert (tmp_path / "entities" / f"{slug}.md").exists()
     assert compiler._sanitize_concept_name("attention") == "attention"
@@ -96,18 +98,17 @@ def test_valid_entity_type_does_not_raise_on_other_shapes():
 
 def test_names_with_the_same_file_name_get_distinct_names():
     update = [{"name": "A-B", "title": "A-B"}]
-    create = [{"name": "A/B", "title": "A/B"}, {"name": "A B"}, {"name": "a-b"}, {"name": "go"}]
+    create = [{"name": "A/B", "title": "A/B"}, {"name": "A&B"}, {"name": "a-b"}, {"name": "go"}]
 
     compiler._distinct_file_names([update, create])
 
     assert update == [{"name": "A-B", "title": "A-B"}]
+    assert [item.get("title") for item in create] == ["A/B", "A&B", None, None]
+    names = [item["name"] for item in create]
+    assert re.fullmatch(r"A-B-[0-9a-f]{8}", names[0]) and re.fullmatch(r"A-B-[0-9a-f]{8}", names[1])
+    assert names[0] != names[1]
     # "a-b" is another file on Linux; it is not a repeat of "A-B".
-    assert create == [
-        {"name": "A-B-2", "title": "A/B"},
-        {"name": "A-B-3", "title": "A B"},
-        {"name": "a-b"},
-        {"name": "go"},
-    ]
+    assert names[2:] == ["a-b", "go"]
 
 
 @pytest.mark.parametrize(

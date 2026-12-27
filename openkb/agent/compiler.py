@@ -34,6 +34,7 @@ from openkb import frontmatter
 from openkb.agent import retry_policy
 from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
+from openkb.agent.page_names import MAX_NAME_BYTES, fold, refuse_shared_files, with_digest
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
     get_extra_headers,
@@ -1113,35 +1114,25 @@ def _distinct_file_names(groups: list[list[dict]]) -> None:
     """Give plan items that would share a page file distinct names (#612).
 
     ``A/B`` and ``A B`` both sanitize to ``A-B``; the second page would
-    overwrite the first. An item whose file name is taken gets ``-2``, ``-3``,
-    … at its name (its title is kept); a plain repeat of the same name is
-    dropped. This is the last resort: the usual cases (``C++``, ``C#``) get
-    readable names in ``_sanitize_concept_name``.
+    overwrite the first. An item whose file name is taken gets a short digest at
+    its name (its title is kept); a plain repeat of the same name is dropped,
+    also with other spaces, hyphens or letter case. This is the last resort: the
+    usual cases (``C++``, ``C#``) get readable names in ``_sanitize_concept_name``.
     """
     taken: dict[str, str] = {}
     for group in groups:
         for item in list(group):
-            slug = _sanitize_concept_name(item["name"])
+            name, same = item["name"], fold(item["name"])
+            slug = _sanitize_concept_name(name)
+            if slug in taken and taken[slug] != same:
+                item.setdefault("title", name)
+                slug = item["name"] = with_digest(slug, same)
+                logger.warning("Plan name %r: its file name is taken, it becomes %s", name, slug)
             if slug not in taken:
-                taken[slug] = item["name"]
-                continue
-            if taken[slug].casefold() == item["name"].casefold():
+                taken[slug] = same
+            elif taken[slug] == same:
                 # By identity: list.remove() would take the first equal dict.
                 group[:] = [other for other in group if other is not item]
-                continue
-            item.setdefault("title", item["name"])
-            n = 2
-            while f"{slug}-{n}" in taken:
-                n += 1
-            logger.warning(
-                "Plan names %r and %r lead to the same file name; the second becomes %s-%d",
-                taken[slug],
-                item["name"],
-                slug,
-                n,
-            )
-            taken[f"{slug}-{n}"] = item["name"]
-            item["name"] = f"{slug}-{n}"
 
 
 # ---------------------------------------------------------------------------
@@ -1430,9 +1421,6 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
 _SAFE_NAME_RE = re.compile(r"[^\w\-]")
 
 
-# A file name may have 255 bytes on the usual file systems. The page adds
-# ".md", and an atomic write adds a prefix and a suffix of its own.
-_MAX_NAME_BYTES = 200
 # "++", "+" and "#" directly after a letter or digit are part of the name.
 _SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)")
 _SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
@@ -1445,10 +1433,9 @@ def _sanitize_concept_name(name: str) -> str:
     # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
     name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
     sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
-    if len(sanitized.encode("utf-8")) > _MAX_NAME_BYTES:
-        # Cut at a character, not in the middle of one (#612).
-        cut = sanitized.encode("utf-8")[:_MAX_NAME_BYTES].decode("utf-8", errors="ignore")
-        sanitized = cut.strip("-")
+    if len(sanitized.encode("utf-8")) > MAX_NAME_BYTES:
+        # Two long names with the same start must not share a file (#612).
+        sanitized = with_digest(sanitized, sanitized)
     return sanitized or "unnamed-concept"
 
 
@@ -2554,7 +2541,11 @@ async def _compile_concepts(
         return _gen_create(item) if kind == "create" else _gen_update(item)
 
     def _run_entity(kind: str, item: dict):
-        return _gen_entity_create(item) if kind == "create" else _gen_entity_update(item)
+        # As for concepts (#608): a "create" for a page that exists would replace
+        # the text from earlier documents.
+        path = wiki_dir / "entities" / f"{_sanitize_concept_name(item['name'])}.md"
+        is_new = kind == "create" and not path.exists()
+        return _gen_entity_create(item) if is_new else _gen_entity_update(item)
 
     tasks = [_run_concept(kind, item) for kind, item in concept_task_items]
 
@@ -2643,6 +2634,9 @@ async def _compile_concepts(
         results = [next(retry_iter) if _resample(r) else r for r in results]
         retry_entity_iter = iter(retry_entity_results)
         entity_results = [next(retry_entity_iter) if _resample(r) else r for r in entity_results]
+
+    results = refuse_shared_files(results, _sanitize_concept_name)
+    entity_results = refuse_shared_files(entity_results, _sanitize_concept_name)
 
     if tasks:
         failure_types: list[str] = []
