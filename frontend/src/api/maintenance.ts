@@ -15,6 +15,7 @@ export interface AddFileItem {
   cloud_failed?: string[]
   /** What to check in a file that was added; texts in `kb:upload.warning`. */
   warning_code?: string | null
+  warning_details?: Record<string, string> | null
 }
 
 /** What to do with a file named like a document: make it the new version of

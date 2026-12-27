@@ -75,6 +75,13 @@ class NotProcessedView(BaseModel):
     reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
+class FileWarningView(BaseModel):
+    name: str
+    warning_code: str
+    message: str
+    warning_details: dict[str, str] | None = Field(default=None, exclude_if=lambda d: d is None)
+
+
 class BindingSyncView(BaseModel):
     name: str
     provider: str
@@ -85,6 +92,7 @@ class BindingSyncView(BaseModel):
     failed: int
     removed: int
     error: str | None = None
+    warnings: list[FileWarningView] = Field(default_factory=list)
     not_processed: list[NotProcessedView] = Field(default_factory=list)
 
 
@@ -210,6 +218,7 @@ async def sync_connectors_endpoint(
                 failed=item.failed,
                 removed=item.removed,
                 error=item.error,
+                warnings=[FileWarningView(**vars(entry)) for entry in item.warnings],
                 not_processed=[NotProcessedView(**vars(entry)) for entry in item.not_processed],
             )
             for item in outcome.reports

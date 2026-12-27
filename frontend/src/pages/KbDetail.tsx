@@ -40,6 +40,7 @@ interface UploadFileState {
   reason_code?: string | null
   reason_details?: ReasonDetails | null
   warning_code?: string | null
+  warning_details?: Record<string, string> | null
 }
 const NO_UPLOADS: UploadFileState[] = []
 
@@ -279,7 +280,7 @@ export default function KbDetail() {
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
-                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code, reason_details: ev.file.reason_details, warning_code: ev.file.warning_code }
+                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code, reason_details: ev.file.reason_details, warning_code: ev.file.warning_code, warning_details: ev.file.warning_details }
                     : f,
                 ),
               )

@@ -50,24 +50,38 @@ def check_credential(name: str, value: str) -> None:
     _check_characters(name, value)
 
 
-def init_dir(kb_name: str, path: str | None, name: str = "KB path") -> Path:
-    """The folder of a new knowledge base. ``name`` is what a refusal calls ``path``."""
+def init_dir(kb_name: str, path: str | None) -> Path:
+    """The folder of a new knowledge base."""
+    kb_dir = _resolved(kb_name, path, "KB path")
+    if path is None:
+        folder = "The folder for new knowledge bases"
+        _check_on_disk(folder, kb_dir.parent)
+        _check_on_disk("KB name", kb_dir)
+    else:
+        folder = "KB path"
+        _check_on_disk(folder, kb_dir)
+    _check_can_create(folder, kb_dir)
+    return kb_dir
+
+
+def check_kb_root(value: str) -> None:
+    """Refuse a folder for new knowledge bases that could never hold one.
+
+    Not one that the server may not write to now: that can change, and init says so.
+    """
+    _check_on_disk("kb_root", _resolved("", value, "kb_root"))
+
+
+def _resolved(kb_name: str, path: str | None, name: str) -> Path:
     if path is not None:
         _check_characters(name, path)
     try:
-        kb_dir = resolve_init_kb_dir(kb_name, path)
+        return resolve_init_kb_dir(kb_name, path)
     except ValueError:  # its only one, with the name of the init field
         raise ValueError(f"{name} must be an absolute directory") from None
     except RuntimeError as exc:  # links in a circle, up to Python 3.12
         text = _IN_A_CIRCLE if "loop" in str(exc) else "the home folder after '~' is not known"
         raise ValueError(f"{name} cannot be used: {text}") from None
-    _check_on_disk("KB name" if path is None else name, kb_dir)
-    return kb_dir
-
-
-def check_kb_root(value: str) -> None:
-    """Refuse a folder for new knowledge bases that could not hold one."""
-    init_dir("", value, name="kb_root")
 
 
 def _check_on_disk(name: str, path: Path) -> None:
@@ -79,3 +93,12 @@ def _check_on_disk(name: str, path: Path) -> None:
             raise ValueError(f"{name} is too long for the file system of the server") from None
         if exc.errno == errno.ELOOP:  # from Python 3.13 on, ``resolve`` leaves it to us
             raise ValueError(f"{name} cannot be used: {_IN_A_CIRCLE}") from None
+        if exc.errno == errno.ENOTDIR:
+            raise ValueError(f"{name} cannot be used: a part of its path is a file") from None
+
+
+def _check_can_create(name: str, path: Path) -> None:
+    """Refuse a folder that the server may not create, before a part of it is there."""
+    nearest = next(folder for folder in (path, *path.parents) if os.path.isdir(folder))
+    if not os.access(nearest, os.W_OK | os.X_OK):
+        raise ValueError(f"{name} cannot be used: the server may not write there")

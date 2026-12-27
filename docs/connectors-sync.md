@@ -147,5 +147,8 @@ and `POST /api/v1/connectors/sync`. The files that were not processed are
 printed by `openkb source sync` and returned by `POST /api/v1/connectors/sync`
 as `not_processed`: `{name, reason_code, message}`, where `reason_code` is
 `empty`, `no_text` or `document_too_long` (then with the numbers in
-`reason_details`). Covered by `tests/test_connectors.py`,
-`tests/test_gdrive.py`, `tests/test_onedrive.py` and `tests/test_empty_files.py`.
+`reason_details`). Files that were added but should be checked are returned as
+`warnings`: `{name, warning_code, message}`, with the codes of `POST /api/v1/add`
+and, for `cloud_pages_missing`, the pages in `warning_details`. Covered by `tests/test_connectors.py`,
+`tests/test_gdrive.py`, `tests/test_onedrive.py` `tests/test_empty_files.py` and
+`tests/test_add_warnings.py`.
