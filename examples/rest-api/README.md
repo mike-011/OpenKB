@@ -27,7 +27,7 @@ Optional environment variables:
 
 > **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 
-Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it manually to point the UI at a remote API base.) The Workbench then provides:
+Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it connects to the local API immediately — no prompt. (If a token is configured, a **Connection** dialog asks for it once and caches it in the browser; you can also open it under Settings → General → Change connection to point the UI at a remote API base. The dialog tries the connection before it saves it.) The Workbench then provides:
 
 - **Overview** — index/concept/summary/report stat cards, clickable concept chips, recent documents, and last-compile/lint activity.
 - **Documents** — drag-and-drop multi-file upload with per-file SSE progress, hash table, and delete with confirmation.
@@ -81,6 +81,31 @@ variable:
   ```
 
   A missing or wrong token is rejected with `401`.
+
+HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
+`/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
+its scripts cannot reach the API, and no network, so it uses only what is inside
+the file. The same policy is the first element of the page, because a copy of
+the page (the web interface shows one, and a download is one) has no headers. A
+browser that opens the address itself gets the page inside a frame, so that a
+script cannot send the tab to another address.
+
+A downloaded page opened from the disk keeps the policy, but not the sandbox and
+the frame: a script in it can still send the reader to another address.
+
+What is left:
+
+- Two things have no rule in a `Content-Security-Policy`: WebRTC in a frame that
+  the page makes from its own text, and the hints `preconnect` and `dns-prefetch`,
+  which reach another server without a request (a host name can carry text). The
+  answer has the header `Connection-Allowlist: ()`, which stops both when the
+  address itself is opened. Chrome knows it since version 152; other browsers may
+  ignore it. A copy, in the web interface or on the disk, has no headers, so both
+  are still possible there.
+- Print of a page opened at its address gives only what is visible in the window,
+  so a long page comes out as one sheet. To print all of it, open the file
+  itself in `output/`, or the one that the download button of the web interface
+  gives. "Save as" of the browser keeps the frame, so it does not help.
 
 > **Exposing the server?** A non-loopback bind (e.g. `--host 0.0.0.0`)
 > requires `OPENKB_API_TOKEN`: without one, `openkb-api` refuses to start
@@ -343,9 +368,10 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 (already indexed, or not processed), `failed_count`.
 
 A file with status `failed` says why in `message`, and names the reason in
-`reason_code`: `unreadable`, `model_key`, `model_not_found`,
-`model_rate_limit`, `model_unreachable`, `document_too_long`, `answer_cut_off`,
-`model_error`, `storage`, `partial` or `internal`. The texts are fixed: they
+`reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
+`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial` or
+`internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
 

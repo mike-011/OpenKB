@@ -379,7 +379,8 @@ class TestIndexLongDocumentInCloud:
         result = self._index(kb_dir, _pdf(tmp_path), client)
 
         assert result.doc_id == "pi-cloud"
-        client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"), wait=True)
+        client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"))
+        client.wait_document.assert_called_once_with("pi-cloud")
         client.get_page_content.assert_called_once_with("pi-cloud", "1-2")
         pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
         assert pages == [{"page": 1, "content": "Cloud page.", "images": []}]
@@ -515,6 +516,23 @@ def test_fetch_cloud_pages_full_window_triggers_next_fetch():
 
     pages = _fetch_cloud_pages(col, "doc")
     assert [p["page"] for p in pages] == list(range(1, 1002))  # page 1001 NOT dropped
+
+
+def test_fetch_cloud_pages_blank_page_does_not_end_the_import():
+    """(#557) 2,500 pages, page 7 blank: everything after page 1,000 was lost."""
+    from openkb.indexer import _fetch_cloud_pages
+
+    def fake_get(doc_id, rng):
+        start, end = (int(x) for x in rng.split("-"))
+        return [
+            {"page": p, "content": "" if p == 7 else "x"} for p in range(start, min(end, 2500) + 1)
+        ]
+
+    col = MagicMock()
+    col.get_page_content.side_effect = fake_get
+
+    pages = _fetch_cloud_pages(col, "doc")
+    assert [p["page"] for p in pages] == [p for p in range(1, 2501) if p != 7]
 
 
 def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeypatch):
