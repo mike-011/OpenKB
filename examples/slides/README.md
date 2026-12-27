@@ -40,6 +40,13 @@ drive this from inside [`openkb chat`](../chat/) with `/deck new …`.
 | `--critique` | Run a second-pass critic (`openkb-html-critic`) that reviews and fixes CSS/UX issues before saving. |
 | `-y, --yes` | Overwrite an existing deck without prompting (the old one is backed up to `output/decks/<name>-workspace/iteration-N/`). |
 
+The new deck is built in `output/decks/<name>-workspace/draft/` and takes the place of
+the old one only when the run succeeded. A failed or stopped run leaves the current deck
+as it was. A new deck that fails the check does not replace the current one; it is kept in
+`output/decks/<name>-workspace/failed/`. Only one run per name is possible at a time; a
+second one is refused. A name must not end in `-workspace`. To go back to an old deck, copy
+its `iteration-N/` folder back by hand.
+
 ```bash
 # Warm editorial look, with a quality pass:
 openkb deck new okf-pitch "Pitch OpenKB to a data team" \
@@ -61,6 +68,22 @@ direction and a slide grammar. Two ship with OpenKB (no install needed):
 Want a custom look? Drop a third-party deck skill into `~/.openkb/skills/` or
 `<kb>/skills/` and select it with `--skill` (a same-named skill there overrides
 the built-in).
+
+---
+
+## A deck stays inside its file
+
+A deck is written by a model that reads your documents, and a document can carry
+instructions for the model. So:
+
+- A run may write only `output/decks/<name>/index.html`. The critic may write
+  only the file it checks.
+- A deck must load nothing from the network: no web fonts, remote images,
+  `@import`, frames and so on. The check covers HTML, CSS and SVG, and reports a
+  deck that does. Links for the reader to click are fine.
+- Every new deck carries a content security policy that makes the browser refuse
+  network requests, also those of a script. When OpenKB CE shows a deck, a script
+  also cannot send the reader to another page. A deck opened from the disk can.
 
 ---
 
