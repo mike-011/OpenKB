@@ -43,6 +43,9 @@
       "company": "Vectify AI (company)"
     },
     "blurb": "Compile raw documents into a structured, cross-linked wiki-style knowledge base, powered by PageIndex's vectorless, reasoning-based long-document retrieval.",
+    "build": "build:",
+    "fork": "Forked repo",
+    "thanks": "Thanks to:",
     "byline": "Built by Vectify AI · part of the PageIndex product line",
     "latestRelease": "See the latest release →"
   }
