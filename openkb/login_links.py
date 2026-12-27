@@ -1,4 +1,4 @@
-"""Cut the login out of links before a typed line is written to disk (#843).
+"""Cut the login out of links before a typed line is written to disk (#843, #888).
 
 What a login is, :func:`openkb.url_ingest.has_login` says. ``hide_login`` there
 is for one path in a message and hides more than is right for a whole text.
@@ -17,17 +17,27 @@ if TYPE_CHECKING:
 
 # One link: it ends at a space, at a character that no URL holds, or at the next
 # link. Mistyped slashes ("https:/", "https:\\") and other schemes count too.
+# A host name with a dot ends the link at a separator when a mail address follows
+# without a space ("|https://a.org|me@b.org|"). A ":" on the way to the "@" could
+# start a password, so then all of it stays one link.
 _LINK_RE = re.compile(
     r"(https?:[/\\]*|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,20}:[/\\]+)"
-    r'((?:(?!https?:[/\\])[^\s"<>])+)',
+    r"((?:[\w-]+\.)+[\w-]+(?=[|),;'\]}][^\s\"<>:/\\@\uff20\ufe6b]*[@\uff20\ufe6b])"
+    r'|(?:(?!https?:[/\\])[^\s"<>])+)',
     re.IGNORECASE,
 )
+
+
+def _has_password(rest: str) -> bool:
+    """True for ``user:password@…``. Plain searches: a pattern took 16 s for 60,000 colons."""
+    user, _, after = rest.partition(":")
+    return not set("@/") & set(user) and any(sign in after for sign in "@\uff20\ufe6b")
 
 
 def _cut_login(match: re.Match[str]) -> str:
     scheme, rest = match.groups()
     # Without a password it may be a plain user name, as in ssh://git@host/x.
-    if not scheme.lower().startswith("http") and not re.match(r"[^@/]*:.*[@\uff20\ufe6b]", rest):
+    if not scheme.lower().startswith("http") and not _has_password(rest):
         return match.group()
     while has_login(f"https://{rest}"):
         plain = re.sub("[\uff20\ufe6b]", "@", rest)
