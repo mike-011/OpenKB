@@ -5,6 +5,7 @@ Checks for:
 - Orphaned pages — pages with no incoming or outgoing links
 - Missing wiki entries — raw files without corresponding sources/summaries
 - Index sync — index.md links vs actual files on disk
+- Missing pictures — links to pictures of a document that are not in the wiki
 - Invalid frontmatter — YAML that won't round-trip through safe_load
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from pathlib import Path
+from urllib.parse import unquote
 
 import yaml
 
@@ -20,11 +22,30 @@ from openkb import frontmatter
 from openkb.locks import atomic_write_text
 from openkb.schema import PAGE_CONTENT_DIRS
 
-# Matches [[wikilink]] or [[subdir/link]]
-_WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+# Matches [[wikilink]], [[subdir/link]] and the embed form ![[...]]
+_WIKILINK_RE = re.compile(r"(!?)\[\[([^\]]+)\]\]")
+
+# Targets with these endings are files, not wiki pages.
+_ATTACHMENT_RE = re.compile(
+    r"\.(png|jpe?g|gif|svg|webp|bmp|avif|pdf|canvas|base|mp[34]|webm|wav|ogg|m4a|mov|mkv|flac)$",
+    re.IGNORECASE,
+)
 
 # Files to exclude from lint scanning (schema, logs, etc.)
 _EXCLUDED_FILES = {"AGENTS.md", "SCHEMA.md", "log.md"}
+
+
+def _split_wikilink(body: str) -> tuple[str, str, str, str]:
+    """Split ``page#heading|alias`` into page, ``#heading``, separator, alias.
+
+    The separator is ``\\|`` inside Markdown tables, ``|`` elsewhere and empty
+    without an alias. The page is empty for a link within the same page.
+    """
+    target, sep, alias = body.partition("|")
+    if sep and target.endswith("\\"):
+        target, sep = target[:-1], "\\|"
+    page, mark, heading = target.partition("#")
+    return page.strip(), (mark + heading).strip(), sep, alias.strip()
 
 
 def _normalize_target(target: str) -> str:
@@ -74,6 +95,9 @@ def strip_ghost_wikilinks(
     - Otherwise, ``X`` is normalized (see :func:`_normalize_target`) and
       matched against the normalized form of each known target. On a hit,
       the link is rewritten to the canonical target form.
+    - A heading or block reference (``[[X#Heading]]``) is ignored for the
+      comparison and kept in the link. Links within the same page
+      (``[[#Heading]]``) and to files (``![[picture.png]]``) are kept as-is.
     - Otherwise, the brackets are removed and the link becomes plain text
       (the alias if provided, otherwise the slug rendered as words).
 
@@ -96,31 +120,23 @@ def strip_ghost_wikilinks(
     ghosts: list[str] = []
 
     def _repl(m: re.Match) -> str:
-        raw = m.group(1)
-        if "|" in raw:
-            target, alias = raw.split("|", 1)
-            target = target.strip()
-            alias = alias.strip()
-        else:
-            target = raw.strip()
-            alias = None
+        page, heading, sep, alias = _split_wikilink(m.group(2))
 
-        # Direct hit
-        if target in known_targets:
+        # Direct hit, a link within the same page, or a file
+        if page in known_targets or (heading and not page) or _ATTACHMENT_RE.search(page):
             return m.group(0)
 
         # Fuzzy normalized hit → rewrite to canonical
-        canonical = norm_index.get(_normalize_target(target))
+        canonical = norm_index.get(_normalize_target(page))
         if canonical is not None:
-            if alias:
-                return f"[[{canonical}|{alias}]]"
-            return f"[[{canonical}]]"
+            shown = f"{sep}{alias}" if alias else ""
+            return f"{m.group(1)}[[{canonical}{heading}{shown}]]"
 
         # Ghost — strip brackets, leave readable display
-        ghosts.append(target)
+        ghosts.append(page)
         if alias:
             return alias
-        stem = target.rsplit("/", 1)[-1]
+        stem = page.rsplit("/", 1)[-1]
         return stem.replace("-", " ").replace("_", " ")
 
     cleaned = _WIKILINK_RE.sub(_repl, content)
@@ -152,12 +168,13 @@ def _all_wiki_pages(wiki: Path) -> dict[str, Path]:
 
 
 def _extract_wikilinks(text: str) -> list[str]:
-    """Return all wikilink targets found in *text*.
+    """Return the pages that the wikilinks in *text* point to.
 
-    Handles ``[[target|display text]]`` alias syntax — only the target is returned.
+    Only the page is returned for ``[[page#heading|display text]]``. Links
+    within the same page and links to files are left out.
     """
-    raw = _WIKILINK_RE.findall(text)
-    return [link.split("|")[0].strip() for link in raw]
+    pages = (_split_wikilink(m.group(2))[0] for m in _WIKILINK_RE.finditer(text))
+    return [page for page in pages if page and not _ATTACHMENT_RE.search(page)]
 
 
 def list_existing_wiki_targets(wiki_dir: Path) -> set[str]:
@@ -561,6 +578,29 @@ def find_invalid_frontmatter(
     return issues
 
 
+# A Markdown picture link into the images/ folder that adds write to; the
+# folder in front depends on where the page is. Group 1 is the path below it.
+_PICTURE_RE = re.compile(r"!\[[^\]]*\]\(<?(?:[^()<>:]*/)?images/([^)>\"]+)")
+
+
+def find_missing_pictures(wiki: Path, pages: dict[Path, str]) -> list[str]:
+    """Return links to pictures of a document that ``sources/images/`` lacks.
+
+    A model can copy a picture link of a document into a concept or entity
+    page. An update of the document deletes the pictures its new version does
+    not have, but rewrites only some of the pages (#685).
+    """
+    issues: set[str] = set()
+    for path, text in pages.items():
+        for match in _PICTURE_RE.finditer(text):
+            picture = unquote(match.group(1).strip())
+            folders = (wiki / "sources" / "images", path.parent / "images")
+            if not any((folder / picture).is_file() for folder in folders):
+                rel = path.relative_to(wiki).as_posix()
+                issues.add(f"Missing picture images/{picture} in {rel}")
+    return sorted(issues)
+
+
 def find_missing_okf_fields(
     wiki: Path,
     pages: dict[Path, str] | None = None,
@@ -621,6 +661,7 @@ def run_structural_lint(kb_dir: Path) -> str:
     sync_issues = check_index_sync(wiki)
     bad_frontmatter = find_invalid_frontmatter(wiki, pages=wiki_pages)
     missing_okf = find_missing_okf_fields(wiki, pages=wiki_pages)
+    missing_pictures = find_missing_pictures(wiki, wiki_pages)
 
     lines = ["## Structural Lint Report\n"]
 
@@ -658,6 +699,13 @@ def run_structural_lint(kb_dir: Path) -> str:
             lines.append(f"- {issue}")
     else:
         lines.append("Index is in sync.")
+    lines.append("")
+
+    # Missing pictures
+    lines.append(f"### Missing Pictures ({len(missing_pictures)})")
+    lines.extend(f"- {issue}" for issue in missing_pictures)
+    if not missing_pictures:
+        lines.append("No missing pictures found.")
     lines.append("")
 
     # Invalid frontmatter

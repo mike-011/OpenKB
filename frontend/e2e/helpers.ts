@@ -338,7 +338,7 @@ export async function mockApi(
       if (content === undefined) {
         return json({ detail: "Document not found." }, 404);
       }
-      return json({ path: pagePath, content });
+      return json({ path: pagePath, content, version: "v1" });
     }
     if (path === "/api/v1/page/links" && method === "POST") {
       return json(FIXTURE_PAGE_LINKS);

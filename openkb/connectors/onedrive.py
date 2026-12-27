@@ -26,18 +26,19 @@ from openkb.connectors.backend import (
 from openkb.connectors.credentials import (
     ONEDRIVE_REFRESH_TOKEN,
     onedrive_client,
-    onedrive_refresh_token,
 )
 from openkb.connectors.model import OneDriveBinding, parse_onedrive_binding
 from openkb.connectors.oauth import (
     LOOPBACK_HOST,
     LOOPBACK_PORT,
+    Announce,
     AuthRejected,
-    save_refresh_token,
+    RefreshFn,
     sign_in,
+    token_from_sign_in,
 )
 from openkb.connectors.store import upsert_binding
-from openkb.connectors.sync import recover_auth
+from openkb.connectors.sync import SignInFn
 
 ONEDRIVE_AUTHORIZE_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
 ONEDRIVE_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
@@ -52,10 +53,6 @@ _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 # One streamed read is bounded by the chunk; the running total is bounded by
 # the cap. A remote file larger than the cap is rejected, never buffered whole.
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
-
-Announce = Callable[[str], None]
-RefreshFn = Callable[[str], tuple[str, str | None]]
-SignInFn = Callable[[], object]
 
 
 class DriveItemClient(Protocol):
@@ -365,41 +362,19 @@ def access_token_for(
     """Return an access token. ``--non-interactive`` never calls the sign-in hook."""
     if onedrive_client(kb_dir) is None:
         raise ProviderError(_missing_client_message())
-    refresh_fn = refresh or (lambda token: _default_refresh(kb_dir, token))
 
     def browser_sign_in() -> object:
         if sign_in_hook is not None:
             return sign_in_hook()
         return run_onedrive_sign_in(kb_dir, announce=announce)
 
-    def use(token: str) -> str:
-        last: TransientError | None = None
-        for _attempt in range(3):
-            try:
-                access, rotated = refresh_fn(token)
-            except TransientError as exc:
-                last = exc
-                continue
-            if rotated and rotated != token:
-                save_refresh_token(kb_dir, ONEDRIVE_REFRESH_TOKEN, rotated)
-            return access
-        assert last is not None
-        raise ProviderError(str(last)) from last
-
-    stored = onedrive_refresh_token(kb_dir)
-    if stored:
-        try:
-            return use(stored)
-        except AuthRejected:
-            if non_interactive:
-                raise ProviderError(
-                    "Sign-in is required. Re-run without --non-interactive to open a browser."
-                ) from None
-    token = recover_auth(non_interactive=non_interactive, sign_in=browser_sign_in)
-    if not isinstance(token, str) or not token:
-        raise ProviderError("Sign-in did not return a refresh token.")
-    save_refresh_token(kb_dir, ONEDRIVE_REFRESH_TOKEN, token)
-    return use(token)
+    return token_from_sign_in(
+        kb_dir,
+        token_key=ONEDRIVE_REFRESH_TOKEN,
+        refresh=refresh or (lambda token: _default_refresh(kb_dir, token)),
+        sign_in=browser_sign_in,
+        non_interactive=non_interactive,
+    )
 
 
 def prepare_onedrive_binding(
