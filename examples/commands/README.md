@@ -47,6 +47,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Files without text** are skipped, and this is not a failure: an empty file, or
   a PDF that is only pictures of pages (a scan). After a folder add, the empty
   files are listed under the summary. Run text recognition (OCR) on a scan first.
+- **A password in a link typed in `openkb chat`** is cut out before the line is
+  written to the chat history, the saved session, `/save` transcripts and
+  `wiki/log.md`.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
