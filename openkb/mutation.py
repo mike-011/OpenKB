@@ -573,11 +573,16 @@ def snapshot_paths(
         # process can restore every recorded target even if the current one exits.
         snapshot.write_journal("active")
     except Exception:
-        # Partial snapshot: backup_dir exists on disk but no journal was
-        # written. recover_pending_journals only scans journals, so remove the
-        # orphan backup here — otherwise it leaks forever with nothing able to
-        # reach or clean it.
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        # Nothing is changed yet, so both can go. The journal may be there: its
+        # file is in place when the last step of the write fails. It goes first,
+        # because an active journal without its backup makes the next command
+        # delete what it cannot restore (#904). If a step fails, the backup stays;
+        # remove_stale_staging deletes it once no journal names it.
+        with contextlib.suppress(OSError):
+            if snapshot.journal_path.exists():
+                snapshot.journal_path.unlink()
+                _fsync_directory(snapshot.journal_path.parent)
+            shutil.rmtree(backup_dir, ignore_errors=True)
         raise
     return snapshot
 
