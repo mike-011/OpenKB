@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pymupdf
 
+from openkb import safe_names
 from openkb.config import resolve_effective_config
 from openkb.excel import EXCEL_EXTENSIONS, excel_to_markdown
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
 from openkb.locks import atomic_write_text, kb_ingest_lock
-from openkb.safe_names import JOINERS, blank_unsafe
 from openkb.script_pages import is_long_script
 from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
@@ -70,10 +70,10 @@ def _sanitize_stem(stem: str) -> str:
     different overlong stems sharing the same prefix don't collide.
     """
     normalized = unicodedata.normalize("NFKC", stem)
-    cleaned = re.sub(" +", "-", blank_unsafe(normalized)).strip("-") or "document"
+    cleaned = re.sub(" +", "-", safe_names.blank_unsafe(normalized)).strip("-") or "document"
     if len(cleaned) > _MAX_STEM_LEN:
         digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
-        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-' + JOINERS)}-{digest}"
+        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-' + safe_names.JOINERS)}-{digest}"
     return cleaned
 
 
