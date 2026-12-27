@@ -129,6 +129,26 @@ need only new tests.
   EXACT accessible name); several labels are siblings of their inputs, not
   associations (locate those inputs by placeholder).
 
+## Connection (`connection.spec.ts`, #765)
+
+The dialog with the API address and the access token tries both before it saves
+them and names the problem. A stored connection that does not work is asked for
+again on load. The dialog also opens from the settings, and from the message
+that replaces a page that could not be drawn.
+
+## Incomplete documents (`partial-documents.spec.ts`, #768)
+
+The server adds a document also when some of its wiki pages could not be
+written. The upload message, the file row, the recompile summary and the
+document list say so, and an unknown status gets a neutral text.
+
+## Small findings (`review-part-10.spec.ts`, #772)
+
+Streams that break off, errors 422, the language of the page, dialogs in a low
+window, the numbers in the side bar, long lists and long lines, and the state
+that is reset while drawing. `messages-theme.spec.ts` (#769) and
+`section-animation.spec.ts` (#751) check the messages and the section change.
+
 ## Running
 
 ```sh
