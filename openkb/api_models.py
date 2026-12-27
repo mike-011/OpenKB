@@ -126,6 +126,8 @@ class AddFileItem(BaseModel):
     reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
     # Ids of PageIndex Cloud documents that are no longer used but were not deleted.
     cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+    # What to check in a file that was added, a key of ``add_failure.WARNINGS``.
+    warning_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
 
 
 class AddResponse(BaseModel):

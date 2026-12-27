@@ -58,7 +58,7 @@ def test_a_missing_engine_is_named(tmp_path, monkeypatch, caplog):
     (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
     text = record.getMessage()
     assert text.startswith("old.xls: ") and WARNING in text
-    assert "xlrd" in text and "MarkItDown reads the file instead" in text
+    assert "xlrd" in text and "MarkItDown tries to read the file instead" in text
 
 
 def test_a_web_page_saved_as_xls_is_named(tmp_path, caplog):
