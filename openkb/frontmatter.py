@@ -53,6 +53,11 @@ def parse_list_value(line: str) -> list[str] | None:
     return [str(x) for x in parsed]
 
 
+# A line that starts the next key: a name, quoted or not, and a colon. Anything
+# else after a list ("-item" without the space, "* item") is not understood.
+_KEY_LINE_RE = re.compile(r"""(?:"[^"]+"|'[^']+'|\w[\w .-]*):(?:\s|$)""")
+
+
 def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | None:
     """Find the list ``key`` in frontmatter lines: ``(start, end, items)``.
 
@@ -91,8 +96,10 @@ def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | Non
                 end = i + 1
             elif len(fm_lines[i]) - len(fm_lines[i].lstrip()) > indent:
                 return None  # e.g. the second line of a long item
-            else:
+            elif _KEY_LINE_RE.match(entry):
                 break  # the next key
+            else:
+                return None  # e.g. "-item": a list with a slip in it
         return (start, end, [_scalar(e) for e in entries if e]) if entries else None
     return None
 

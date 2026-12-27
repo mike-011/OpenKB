@@ -88,7 +88,89 @@ def test_related_link_adds_the_source(page):
         # An item over two lines is not read: better no list than half of it.
         (["---", "sources:", "  - a", "    long", "  - b"], None),
         (["---", "sources:", "", "# nothing", "type: x"], None),
+        # A slip in the list is not the next key.
+        (["---", "sources:", "- a", "-b", "type: x"], None),
+        (["---", "sources:", "- a", "-\tb", "type: x"], None),
+        (["---", "sources:", "- a", "-\u00a0b", "type: x"], None),
+        (["---", "sources:", "- a", "* b", "type: x"], None),
+        (["---", "sources:", "- a", "– b: c", "type: x"], None),
+        (["---", "sources:", "- a", "-b: c", "type: x"], None),
+        (["---", "sources:", "- a", "summaries/b.md", "type: x"], None),
+        # These are keys.
+        (["---", "sources:", "- a", "'my key': x"], (1, 3, ["a"])),
+        (["---", "sources:", "- a", "опис сторінки:"], (1, 3, ["a"])),
+        (["---", "sources:", "- a", "x-note.1: b"], (1, 3, ["a"])),
     ],
 )
 def test_find_list(lines, expected):
     assert frontmatter.find_list(lines, "sources") == expected
+
+
+def _write_page(tmp_path, sources: str, closing: str = "---"):
+    path = tmp_path / "wiki" / "concepts" / "x.md"
+    path.parent.mkdir(parents=True)
+    text = f"---\ntype: Concept\n{sources}\ndescription: d\n{closing}\n\nBody\n"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+# doc1 and doc0 are listed, but the list cannot be read in full.
+NOT_READ = {
+    "no space after the dash": "sources:\n- summaries/doc1.md\n-summaries/doc0.md",
+    "tab after the dash": "sources:\n- summaries/doc1.md\n-\tsummaries/doc0.md",
+    "no-break space after the dash": "sources:\n- summaries/doc1.md\n-\u00a0summaries/doc0.md",
+    "asterisk": "sources:\n- summaries/doc1.md\n* summaries/doc0.md",
+    "wrapped one-line list": 'sources: ["summaries/doc1.md",\n  "summaries/doc0.md"]',
+    "folded item": "sources:\n- >-\n  summaries/doc1.md\n- summaries/doc0.md",
+    "anchor": "sources: &s\n- summaries/doc1.md\n- summaries/doc0.md",
+    "quoted key": '"sources":\n- summaries/doc1.md\n- summaries/doc0.md',
+    "escaped name": '"sources": ["summaries/\\u0064oc1.md", "summaries/doc0.md"]',
+}
+
+
+@pytest.mark.parametrize("sources", NOT_READ.values(), ids=list(NOT_READ))
+def test_page_with_a_list_that_is_not_read_stays_and_is_reported(tmp_path, sources):
+    from openkb.cli import _build_remove_plan
+
+    page = _write_page(tmp_path, sources)
+    before = page.read_text(encoding="utf-8")
+    (tmp_path / ".openkb").mkdir()
+    meta = {"name": "doc1.md", "doc_name": "doc1", "type": "md"}
+
+    plan = _build_remove_plan(tmp_path, "0" * 64, meta, keep_raw=False, keep_empty=False)
+    result = compiler.remove_doc_from_concept_pages(tmp_path / "wiki", "doc1")
+
+    named = [(a.tag, a.target) for a in plan.actions if "x.md" in a.target]
+    note = "sources list not understood: take this doc out by hand"
+    assert named == [("KEEP", f"wiki/concepts/x.md  ({note})")]
+    assert result == {"modified": [], "deleted": []}
+    assert page.read_text(encoding="utf-8") == before
+
+
+def test_page_of_another_document_is_not_reported(tmp_path):
+    page = _write_page(tmp_path, "sources:\n- summaries/doc0.md\n-summaries/doc2.md")
+
+    assert compiler.pages_with_unread_sources(page.parent, "summaries/doc1.md") == []
+
+
+def test_preview_names_a_page_with_a_fault_in_another_key(tmp_path):
+    """The removal changes this page, so the preview has to say so."""
+    page = _write_page(tmp_path, 'sources: ["summaries/doc1.md"]\nnote: a: b')
+
+    preview = compiler.scan_affected_pages(page.parent, "summaries/doc1.md")
+    result = compiler.remove_doc_from_concept_pages(tmp_path / "wiki", "doc1")
+
+    assert preview == [("x", 0)]
+    assert result == {"modified": [], "deleted": ["x"]}
+
+
+def test_spaces_after_the_closing_line_survive_a_change(tmp_path):
+    page = _write_page(
+        tmp_path, 'sources: ["summaries/doc1.md", "summaries/doc0.md"]', closing="---  "
+    )
+
+    compiler.remove_doc_from_concept_pages(tmp_path / "wiki", "doc1")
+
+    text = page.read_text(encoding="utf-8")
+    assert text.endswith("description: d\n---  \n\nBody\n")
+    assert _sources(page) == ["summaries/doc0.md"]
