@@ -66,6 +66,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - `gateway_api_base` in a knowledge base's `config.yaml` puts it behind one
   OpenAI-compatible LLM gateway (#423). Every model call goes there, whatever
   the model name starts with, and the key of the gateway goes to no other host.
+- When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
+  the `litellm:` block, its `.env`), one warning per run says which host, on the command
+  line and in the server log. It never asks and never blocks (#932).
 
 ### Changed
 - Only a model name that starts with `ollama/` or `ollama_chat/` (optionally

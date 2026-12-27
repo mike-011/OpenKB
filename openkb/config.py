@@ -393,6 +393,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
+    from openkb.host_notice import announce_request_host
     from openkb.llm_endpoint import (
         configured_gateway_api_base,
         resolve_env_value,
@@ -401,6 +402,9 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
+    gateway = configured_gateway_api_base(kb_dir) is not None
+    if not gateway:
+        announce_request_host(kb_dir)
 
     extra_headers: dict[str, str] = {}
     timeout: float | None = None
@@ -426,7 +430,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         parallel_tool_calls=parallel_tool_calls,
         parallel_tool_calls_explicit=parallel_tool_calls_explicit,
         context_length=context_length,
-        gateway=configured_gateway_api_base(kb_dir) is not None,
+        gateway=gateway,
     )
 
 
