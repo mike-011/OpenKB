@@ -20,26 +20,26 @@ def _short_interval(monkeypatch):
 
 
 async def test_a_silent_stream_pings_and_loses_nothing():
-    third_ping = asyncio.Event()
+    intervals = 0
 
     async def events():
+        nonlocal intervals
         yield "a"
-        try:
-            await asyncio.wait_for(third_ping.wait(), 20)
-        except TimeoutError:
-            raise AssertionError(f"no third ping in 20 seconds of silence: {got}") from None
+        while got.count(": ping\n\n") < 3 and intervals < 50:
+            await asyncio.sleep(api_stream.PING_SECONDS)
+            intervals += 1
         yield "b"
 
-    got = []
+    got: list[str] = []
     start = time.monotonic()
     async for chunk in _keep_alive(events()):
         got.append(chunk)
-        if got.count(": ping\n\n") == 3:
-            third_ping.set()
     seconds = time.monotonic() - start
 
     pings = len(got) - 2
     assert got == ["a", *[": ping\n\n"] * pings, "b"]
+    # Both count in one event loop, so a slow machine delays the pings and the intervals.
+    assert pings >= 3 and intervals <= 6, f"{intervals} intervals for {pings} pings"
     # A slow machine makes the pauses longer, never shorter.
     assert seconds >= pings * api_stream.PING_SECONDS * 0.99, f"{pings} pings in {seconds:.3f} s"
 
