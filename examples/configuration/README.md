@@ -331,8 +331,7 @@ LLM_API_KEY=your-key-here
 - **OAuth providers** (`chatgpt/*`, `github_copilot/*`) need **no** key — OpenKB
   won't warn about a missing one.
 - **PageIndex Cloud** uses a separate `PAGEINDEX_API_KEY` (see
-  [`pageindex-cloud/`](../pageindex-cloud/)). The API server takes it only from
-  its own environment, not from `<kb>/.env`.
+  [`pageindex-cloud/`](../pageindex-cloud/)).
 - **Amazon Bedrock** (`model: bedrock/...`) authenticates with AWS credentials,
   not `LLM_API_KEY`. Put them in `<kb>/.env` (LiteLLM/boto3 read them from the
   environment); `LLM_API_KEY` isn't needed:
