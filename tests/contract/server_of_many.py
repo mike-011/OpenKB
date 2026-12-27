@@ -61,8 +61,10 @@ def _tool_call(body: dict) -> tuple[str, dict] | None:
             ("write_skill_file", {"path": "SKILL.md", "content": SKILL}),
         ]
     elif "write_file" in tools:
-        target = re.search(r"output/decks/[\w./-]+\.html", json.dumps(body["messages"]))
-        calls = [("write_file", {"path": target.group(), "content": DECK})] if target else []
+        words = re.split(r"[^\w./-]", json.dumps(body["messages"]))
+        decks = [w for w in words if w.startswith("output/decks/") and w.endswith(".html")]
+        # A chat has the tool too, but names no deck.
+        calls = [("write_file", {"path": path, "content": DECK}) for path in decks[:1]]
     else:
         calls = []
     return calls[done] if done < len(calls) else None
