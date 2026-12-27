@@ -219,14 +219,14 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     """
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
-        configured_api_base,
+        configured_gateway_api_base,
         resolve_llm_endpoint,
         use_gateway,
     )
 
-    # First, so that a wrong ``api_base`` stops here with nothing changed. A gateway
+    # First, so that a wrong ``gateway_api_base`` stops here with nothing changed. A gateway
     # that is gone from the config must not hide an address in a .env file.
-    gateway = configured_api_base(kb_dir)
+    gateway = configured_gateway_api_base(kb_dir)
     if gateway is None:
         use_gateway(None)
 

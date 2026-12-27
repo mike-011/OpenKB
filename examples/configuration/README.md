@@ -78,7 +78,7 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 
 # Optional: one OpenAI-compatible LLM gateway in front of every model of this
 # knowledge base. See "Behind a unified LLM gateway" in examples/configuration/README.md.
-# api_base: https://gateway.example.com/v1
+# gateway_api_base: https://gateway.example.com/v1
 
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and
 # concept/entity compilation — they never overlap, so one setting covers
@@ -162,7 +162,7 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
 | `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. See [`pageindex-cloud/`](../pageindex-cloud/). |
-| `api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
+| `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |
 | `entity_types` | 7 defaults | Custom vocabulary for entity pages, in any alphabet: letters, digits, spaces, `_`, `-` and the apostrophe (`’`, `ʼ` and `` ` `` are written as `'`, also in the answer of the model). Other characters are dropped. `other` is always kept. |
@@ -330,7 +330,7 @@ model names.
 
 ```yaml
 model: openai/local/qwen3-8b     # the gateway receives local/qwen3-8b
-api_base: https://gateway.example.com/v1
+gateway_api_base: https://gateway.example.com/v1
 ```
 
 `.env` (in the knowledge base, or `~/.config/openkb/.env`):
@@ -339,7 +339,7 @@ api_base: https://gateway.example.com/v1
 LLM_API_KEY=your-gateway-key
 ```
 
-- Every model call goes to `api_base`, in the OpenAI protocol, whatever the model
+- Every model call goes to `gateway_api_base`, in the OpenAI protocol, whatever the model
   name starts with. The name says only what the gateway receives:
 
   | `model` | The gateway receives |
@@ -350,9 +350,9 @@ LLM_API_KEY=your-gateway-key
   | `qwen3-8b`, `local/qwen3-8b` | the name as written |
 
   If the name on the gateway itself starts with `openai/`, write `openai/` twice.
-- Calls go to `<api_base>/chat/completions`. The exception is a name that LiteLLM
+- Calls go to `<gateway_api_base>/chat/completions`. The exception is a name that LiteLLM
   knows as a model of OpenAI's Responses API only, such as `gpt-5.4-pro`,
-  `gpt-5-codex` or `o1-pro`: it goes to `<api_base>/responses`, because OpenAI does
+  `gpt-5-codex` or `o1-pro`: it goes to `<gateway_api_base>/responses`, because OpenAI does
   not serve it over chat completions. If your gateway has no such path, give the
   model a name of its own there, for example `cloud/codex`.
 - For a name with `huggingface/` in front, LiteLLM also reads the public model card
@@ -360,16 +360,20 @@ LLM_API_KEY=your-gateway-key
   model another name on the gateway if that is not wanted.
 - To move to a cloud backend, change only the name, for example
   `model: openai/cloud/claude-sonnet`.
-- `api_base` applies to this knowledge base only and wins over
+- `gateway_api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
-- `LLM_API_KEY` is sent to `api_base` only. It is not copied to the key variables
+- `LLM_API_KEY` is sent to `gateway_api_base` only. It is not copied to the key variables
   of other providers. Without `LLM_API_KEY` the gateway gets `OPENAI_API_KEY`.
-- `api_base` must be an `http://` or `https://` URL without a user name or a
+- `gateway_api_base` must be an `http://` or `https://` URL without a user name or a
   password in it; anything else is an error.
   The host is logged once per run, with a warning if a base from the
   environment or the saved settings is being ignored.
-- Your key is sent to whatever `api_base` names. Read `config.yaml` before
+- `api_base` inside the `litellm:` block is another setting: LiteLLM's own default
+  address. `gateway_api_base` wins over it. An `api_base` at the top level of
+  `config.yaml` is not a setting; it is ignored with a warning that names
+  `gateway_api_base`.
+- Your key is sent to whatever `gateway_api_base` names. Read `config.yaml` before
   using a knowledge base that someone else gave you.
 
 ## 3. API keys & providers

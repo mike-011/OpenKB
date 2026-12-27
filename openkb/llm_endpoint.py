@@ -102,14 +102,14 @@ def resolve_env_value(
 
 
 class GatewayConfigError(click.ClickException):
-    """``api_base`` in a KB's config cannot be used as written."""
+    """``gateway_api_base`` in a KB's config cannot be used as written."""
 
 
 _announced: set[tuple[Path, str]] = set()
 
 
-def configured_api_base(kb_dir: Path | None) -> str | None:
-    """The upstream the KB's own ``config.yaml`` names in ``api_base`` (#423).
+def configured_gateway_api_base(kb_dir: Path | None) -> str | None:
+    """The upstream the KB's own ``config.yaml`` names in ``gateway_api_base`` (#423).
 
     It declares an OpenAI-compatible gateway in front of every model of that
     KB, so it wins over the environment and over the per-provider variables.
@@ -122,7 +122,7 @@ def configured_api_base(kb_dir: Path | None) -> str | None:
     from openkb.config import resolve_effective_config
 
     config = resolve_effective_config(kb_dir)[0]
-    value = config.get("api_base")
+    value = config.get("gateway_api_base")
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     from openkb.url_ingest import has_login
@@ -130,24 +130,28 @@ def configured_api_base(kb_dir: Path | None) -> str | None:
     # REST shows these texts too, so they name no folder of the server.
     if isinstance(value, str) and has_login(value):
         raise GatewayConfigError(
-            "api_base in .openkb/config.yaml must not hold a user name or a password "
+            "gateway_api_base in .openkb/config.yaml must not hold a user name or a password "
             "(https://user:password@host/...). Write the address without them and put "
             "the key of the gateway into LLM_API_KEY in the .env file."
         )
     host = _upstream_host(value.strip()) if isinstance(value, str) else None
     if host is None:
         raise GatewayConfigError(
-            "api_base in .openkb/config.yaml must be an http:// or https:// URL."
+            "gateway_api_base in .openkb/config.yaml must be an http:// or https:// URL."
         )
     base = value.strip()
     if (kb_dir, base) not in _announced:
         _announced.add((kb_dir, base))
         # Host only: a query part of the URL may hold a token.
-        logger.warning("LLM requests of %s go to %s (api_base in config.yaml).", kb_dir, host)
+        logger.warning(
+            "LLM requests of %s go to %s (gateway_api_base in config.yaml).", kb_dir, host
+        )
         for name in (_GENERIC_VAR, _OLLAMA_VAR):
             other = resolve_env_value(name, kb_dir)
             if other and other != base:
-                logger.warning("%s is ignored: api_base in config.yaml takes its place.", name)
+                logger.warning(
+                    "%s is ignored: gateway_api_base in config.yaml takes its place.", name
+                )
     return base
 
 
@@ -171,8 +175,8 @@ def resolve_llm_endpoint(
 ) -> str | None:
     """Resolve the LLM endpoint (``api_base``) without touching global state.
 
-    A KB with ``api_base`` in its config uses exactly that (see
-    :func:`configured_api_base`). Otherwise:
+    A KB with ``gateway_api_base`` in its config uses exactly that (see
+    :func:`configured_gateway_api_base`). Otherwise:
 
     ``model`` defaults to the KB's effective model. For an Ollama model
     ``OLLAMA_API_BASE`` wins over ``OPENAI_API_BASE``; for every other model
@@ -191,7 +195,7 @@ def resolve_llm_endpoint(
     from openkb.config import resolve_effective_config
     from openkb.local_server import detect_local_api_base_if_allowed
 
-    configured = configured_api_base(kb_dir)
+    configured = configured_gateway_api_base(kb_dir)
     if configured:
         return configured
 
@@ -223,7 +227,7 @@ def resolve_llm_endpoint(
 # query, chat, lint, skills and decks, the watcher and the PageIndex calls, on
 # the command line and over REST.
 #
-# A knowledge base with ``api_base`` in its ``config.yaml`` is behind a gateway
+# A knowledge base with ``gateway_api_base`` in its ``config.yaml`` is behind a gateway
 # that speaks the OpenAI protocol. LiteLLM picks the protocol, and for some
 # providers also the host, from the prefix of the model name. So a request for a
 # gateway always gets the prefix ``openai/``; any other prefix is a part of the
@@ -250,7 +254,7 @@ def use_gateway(api_base: str | None) -> None:
     """Make *api_base* the only LLM host of this CLI process.
 
     ``None`` puts back what was there before. A running ``openkb watch`` reads
-    the config for every file, so ``api_base`` can go away or change.
+    the config for every file, so ``gateway_api_base`` can go away or change.
 
     Agents name their model by a string, so LiteLLM finds the address in the
     process state. ``litellm.api_base`` comes before every variable, and before

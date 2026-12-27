@@ -164,7 +164,7 @@ def _assert_only_the_gateway(servers, others: list[str], name: str) -> None:
 
 @pytest.mark.parametrize("model,name", NAMES.items())
 def test_add_and_query_ask_only_the_gateway(tmp_path, servers, model, name):
-    kb = _make_kb(tmp_path, f"model: {model}\napi_base: {servers['gateway'][0]}/v1\n")
+    kb = _make_kb(tmp_path, f"model: {model}\ngateway_api_base: {servers['gateway'][0]}/v1\n")
     done, others = _openkb(
         tmp_path,
         kb,
@@ -190,7 +190,7 @@ def _pdf(path, pages: int) -> None:
 def test_every_other_command_asks_only_the_gateway(tmp_path, servers):
     """Chat, lint, recompile, skills, decks and the PageIndex calls for a long PDF."""
     model = "anthropic/claude-sonnet-4-5"
-    kb = _make_kb(tmp_path, f"model: {model}\napi_base: {servers['gateway'][0]}/v1\n")
+    kb = _make_kb(tmp_path, f"model: {model}\ngateway_api_base: {servers['gateway'][0]}/v1\n")
     _pdf(kb / "long.pdf", 25)
     skill = kb / "output" / "skills" / "ready-skill"
     skill.mkdir(parents=True)

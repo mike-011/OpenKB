@@ -69,7 +69,7 @@ def test_the_name_a_gateway_receives(model, sent):
 
 
 def test_cli_and_rest_make_the_same_decision(tmp_path):
-    kb = _kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n")
+    kb = _kb(tmp_path, f"model: anthropic/x\ngateway_api_base: {GATEWAY}\n")
     route = llm_route("anthropic/x", resolve_credential_bundle(kb))
     assert route == LlmRoute("openai/anthropic/x", GATEWAY, KEY)
     _setup_llm_key(kb)
@@ -78,7 +78,7 @@ def test_cli_and_rest_make_the_same_decision(tmp_path):
 
 
 def test_the_gateway_key_is_not_given_to_the_providers(tmp_path):
-    _setup_llm_key(_kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n"))
+    _setup_llm_key(_kb(tmp_path, f"model: anthropic/x\ngateway_api_base: {GATEWAY}\n"))
     holders = {name for name in _KNOWN_PROVIDER_KEYS if os.environ.get(name)}
     assert holders == {"OPENAI_API_KEY"}
     assert os.environ["OPENAI_BASE_URL"] == litellm.api_base == GATEWAY
@@ -86,7 +86,7 @@ def test_the_gateway_key_is_not_given_to_the_providers(tmp_path):
 
 def test_the_litellm_block_does_not_move_the_requests(tmp_path):
     other = "http://other.example.com/v1"
-    config = f"model: openai/x\napi_base: {GATEWAY}\nlitellm:\n  api_base: {other}\n"
+    config = f"model: openai/x\ngateway_api_base: {GATEWAY}\nlitellm:\n  api_base: {other}\n"
     _setup_llm_key(_kb(tmp_path, config))
     assert litellm.api_base == GATEWAY
 
@@ -106,12 +106,12 @@ def _addresses() -> list[str | None]:
     return [litellm.api_base, *(os.environ.get(name) for name in VARS)]
 
 
-def test_without_api_base_the_old_addresses_come_back(tmp_path):
-    """``openkb watch`` reads the config for every file, so ``api_base`` can go away."""
+def test_without_gateway_api_base_the_old_addresses_come_back(tmp_path):
+    """``openkb watch`` reads the config for every file, so ``gateway_api_base`` can go away."""
     old = "http://shell.example.com/v1"
     os.environ["OPENAI_API_BASE"] = old
     os.environ["OLLAMA_API_BASE"] = old
-    kb = _kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n")
+    kb = _kb(tmp_path, f"model: anthropic/x\ngateway_api_base: {GATEWAY}\n")
     config = kb / ".openkb" / "config.yaml"
     before = _addresses()
 
@@ -119,7 +119,7 @@ def test_without_api_base_the_old_addresses_come_back(tmp_path):
     _setup_llm_key(kb)  # the next file: the old values are not forgotten
     assert _addresses() == [GATEWAY] * 4
     second = "http://second.example.com/v1"
-    config.write_text(f"model: anthropic/x\napi_base: {second}\n")
+    config.write_text(f"model: anthropic/x\ngateway_api_base: {second}\n")
     _setup_llm_key(kb)
     assert _addresses() == [second] * 4
     config.write_text("model: anthropic/x\n")
@@ -130,7 +130,7 @@ def test_without_api_base_the_old_addresses_come_back(tmp_path):
 
 
 def test_an_address_in_the_env_file_takes_over_from_a_removed_gateway(tmp_path):
-    kb = _kb(tmp_path, f"model: openai/x\napi_base: {GATEWAY}\n")
+    kb = _kb(tmp_path, f"model: openai/x\ngateway_api_base: {GATEWAY}\n")
     _setup_llm_key(kb)
     new = "http://new.example.com/v1"
     (kb / ".env").write_text(f"LLM_API_KEY={KEY}\nOPENAI_API_BASE={new}\n")
@@ -140,11 +140,11 @@ def test_an_address_in_the_env_file_takes_over_from_a_removed_gateway(tmp_path):
     assert litellm.api_base is None and "OPENAI_BASE_URL" not in os.environ
 
 
-def test_a_wrong_api_base_leaves_the_gateway_in_place(tmp_path):
+def test_a_wrong_gateway_api_base_leaves_the_gateway_in_place(tmp_path):
     """A chat goes on after a failed ``/add``; its key must not go to a provider."""
-    kb = _kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n")
+    kb = _kb(tmp_path, f"model: anthropic/x\ngateway_api_base: {GATEWAY}\n")
     _setup_llm_key(kb)
-    (kb / ".openkb" / "config.yaml").write_text("model: anthropic/x\napi_base: gateway\n")
+    (kb / ".openkb" / "config.yaml").write_text("model: anthropic/x\ngateway_api_base: gateway\n")
     with pytest.raises(GatewayConfigError):
         _setup_llm_key(kb)
     assert _addresses() == [GATEWAY] * 4
@@ -152,7 +152,9 @@ def test_a_wrong_api_base_leaves_the_gateway_in_place(tmp_path):
 
 def test_the_gateway_is_never_off_while_a_document_is_added(tmp_path, monkeypatch):
     """A chat asks questions meanwhile (#620); their key must not go to a provider."""
-    config = "model: anthropic/x\napi_base: {}\nlitellm:\n  api_base: http://other.example.com\n"
+    config = (
+        "model: anthropic/x\ngateway_api_base: {}\nlitellm:\n  api_base: http://other.example.com\n"
+    )
     kb = _kb(tmp_path, config.format(GATEWAY))
     _setup_llm_key(kb)
     seen = []

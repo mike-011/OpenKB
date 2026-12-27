@@ -342,9 +342,11 @@ def _kb_with_config(tmp_path, text: str):
 
 
 @pytest.mark.parametrize("model", ["openai/x", "ollama/x", "anthropic/x"])
-def test_config_api_base_wins_over_every_env_var(tmp_path, monkeypatch, model):
+def test_config_gateway_api_base_wins_over_every_env_var(tmp_path, monkeypatch, model):
     """#423: the KB names one upstream; the prefix rule does not reroute."""
-    kb = _kb_with_config(tmp_path, f"model: {model}\napi_base: http://gateway.example.com/v1\n")
+    kb = _kb_with_config(
+        tmp_path, f"model: {model}\ngateway_api_base: http://gateway.example.com/v1\n"
+    )
     monkeypatch.setenv("OPENAI_API_BASE", "http://env.example.com/v1")
     monkeypatch.setenv("OLLAMA_API_BASE", "http://ollama.example.com")
     for precedence in ("kb", "process"):
@@ -352,8 +354,8 @@ def test_config_api_base_wins_over_every_env_var(tmp_path, monkeypatch, model):
 
 
 @pytest.mark.parametrize("value", ["", "   "])
-def test_an_unusable_config_api_base_is_ignored(tmp_path, monkeypatch, value):
-    kb = _kb_with_config(tmp_path, f"model: openai/x\napi_base: {value}\n")
+def test_an_unusable_config_gateway_api_base_is_ignored(tmp_path, monkeypatch, value):
+    kb = _kb_with_config(tmp_path, f"model: openai/x\ngateway_api_base: {value}\n")
     monkeypatch.setenv("OPENAI_API_BASE", "http://env.example.com/v1")
     assert resolve_llm_endpoint(kb) == "http://env.example.com/v1"
 
@@ -378,9 +380,9 @@ def test_a_routing_name_is_not_an_ollama_backend():
         "http://h:99999/v1",
     ],
 )
-def test_a_config_api_base_that_is_not_an_http_url_is_an_error(tmp_path, value):
+def test_a_config_gateway_api_base_that_is_not_an_http_url_is_an_error(tmp_path, value):
     """Falling back would send the gateway key to the default provider."""
-    kb = _kb_with_config(tmp_path, f"model: openai/x\napi_base: {value}\n")
+    kb = _kb_with_config(tmp_path, f"model: openai/x\ngateway_api_base: {value}\n")
     with pytest.raises(GatewayConfigError, match="http"):
         resolve_llm_endpoint(kb)
 
@@ -394,8 +396,8 @@ def test_a_config_api_base_that_is_not_an_http_url_is_an_error(tmp_path, value):
         " HTTP://user:s3cret-pass@g.example.com/v1 ",
     ],
 )
-def test_a_login_in_the_config_api_base_is_refused_and_not_shown(tmp_path, caplog, value):
-    kb = _kb_with_config(tmp_path, f'model: openai/x\napi_base: "{value}"\n')
+def test_a_login_in_the_config_gateway_api_base_is_refused_and_not_shown(tmp_path, caplog, value):
+    kb = _kb_with_config(tmp_path, f'model: openai/x\ngateway_api_base: "{value}"\n')
     with pytest.raises(GatewayConfigError, match="LLM_API_KEY") as error:
         resolve_llm_endpoint(kb)
     assert "s3cret" not in error.value.message + caplog.text
@@ -403,7 +405,7 @@ def test_a_login_in_the_config_api_base_is_refused_and_not_shown(tmp_path, caplo
 
 def test_the_upstream_is_logged_once_and_only_its_host(tmp_path, monkeypatch, caplog):
     kb = _kb_with_config(
-        tmp_path, "model: openai/x\napi_base: http://once.example.com/v1?token=s3cret\n"
+        tmp_path, "model: openai/x\ngateway_api_base: http://once.example.com/v1?token=s3cret\n"
     )
     monkeypatch.setenv("OPENAI_API_BASE", "http://saved.example.com/v1")
     with caplog.at_level(logging.WARNING, logger="openkb"):

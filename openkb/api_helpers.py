@@ -86,7 +86,7 @@ def _configure_http(app: FastAPI) -> None:
 
 
 def _configure_error_handlers(app: FastAPI) -> None:
-    """Report a KB's unusable ``api_base`` as the client-visible reason."""
+    """Report a KB's unusable ``gateway_api_base`` as the client-visible reason."""
 
     @app.exception_handler(GatewayConfigError)
     async def gateway_config_error(request: Request, exc: GatewayConfigError) -> JSONResponse:

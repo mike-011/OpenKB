@@ -32,14 +32,16 @@ KBS = {
     },
     "c": {"config": "{model: openai/model-c}", "env": ["LLM_API_KEY=fake-key-c"]},
 }
-# ``api_base`` in the config of two of them (#423); ``b`` has an address to ignore too.
+# ``gateway_api_base`` in the config of two of them (#423); ``b`` has an address to ignore too.
 GATEWAYS = {
     "a": {
-        "config": "{model: openai/local/model-a, api_base: '{a}/v1', extra_headers: {X-Kb: a}}",
+        "config": "{model: openai/local/model-a, gateway_api_base: '{a}/v1', "
+        "extra_headers: {X-Kb: a}}",
         "env": ["LLM_API_KEY=fake-key-a"],
     },
     "b": {
-        "config": "{model: anthropic/model-b, api_base: '{b}/v1', extra_headers: {X-Kb: b}}",
+        "config": "{model: anthropic/model-b, gateway_api_base: '{b}/v1', "
+        "extra_headers: {X-Kb: b}}",
         "env": ["LLM_API_KEY=fake-key-b", "OPENAI_API_BASE={a}/v1"],
     },
     "c": KBS["c"],

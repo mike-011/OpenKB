@@ -115,7 +115,7 @@ def _make_kb(tmp_path, model: str, base: str):
     kb = tmp_path / "kb"
     for part in ("raw", "wiki/sources", "wiki/summaries", "wiki/concepts", ".openkb"):
         (kb / part).mkdir(parents=True, exist_ok=True)
-    (kb / ".openkb" / "config.yaml").write_text(f"model: {model}\napi_base: {base}\n")
+    (kb / ".openkb" / "config.yaml").write_text(f"model: {model}\ngateway_api_base: {base}\n")
     (kb / ".openkb" / "hashes.json").write_text("{}")
     (kb / "wiki" / "index.md").write_text("# Index\n\n## Documents\n\n## Concepts\n")
     (kb / ".env").write_text(f"LLM_API_KEY={KEY}\n")
@@ -174,12 +174,14 @@ def test_rest_add_query_and_chat_go_through_the_kb_gateway(
         ("https://user:s3cret-pass@gateway.example.com/v1", "user name or a password"),
     ],
 )
-def test_an_unusable_api_base_is_reported_to_cli_and_rest(tmp_path, monkeypatch, base, reason):
+def test_an_unusable_gateway_api_base_is_reported_to_cli_and_rest(
+    tmp_path, monkeypatch, base, reason
+):
     """No text names the password or a folder of the server."""
     kb = _make_kb(tmp_path, "openai/local/qwen3-8b", base)
     result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "query", "What restarts?"])
     assert result.exit_code != 0
-    assert "api_base" in result.output and reason in result.output
+    assert "gateway_api_base" in result.output and reason in result.output
     assert "s3cret" not in result.output
 
     for module in ("openkb.api", "openkb.api_connectors_router"):
@@ -189,5 +191,7 @@ def test_an_unusable_api_base_is_reported_to_cli_and_rest(tmp_path, monkeypatch,
     for url, payload in (("query", question), ("connectors/sync", {"kb": "k"})):
         response = client.post(f"/api/v1/{url}", json=payload)
         assert response.status_code == 400, response.text
-        assert "api_base" in response.json()["detail"] and reason in response.json()["detail"]
+        assert (
+            "gateway_api_base" in response.json()["detail"] and reason in response.json()["detail"]
+        )
         assert "s3cret" not in response.text and str(tmp_path) not in response.text
