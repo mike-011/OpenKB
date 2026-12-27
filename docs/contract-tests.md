@@ -14,8 +14,13 @@ production code uses.
 |---|---|
 | `tests/contract/test_pageindex_contract.py` | `pageindex` — `PageIndexClient` kwargs, `Collection.get_document`/`get_page_content`/`add`, `IndexConfig` fields, plus an AST audit of `openkb/indexer.py` call-site keywords against the real signatures |
 | `tests/contract/test_pageindex_credentials.py` | `pageindex` — the client starts with a key forwarded in `llm_params` when the environment holds no provider key (#201) |
+| `tests/contract/test_litellm_client_cache_contract.py` | `litellm` client cache — the private internals `openkb/agent/llm_clients.py` reads to close the clients of one event loop (#833) |
+| `tests/contract/test_dotenv_switch_contract.py` | `python-dotenv`, `litellm`, `pageindex`, `agents` — with the switch set in `openkb/__init__.py` none of them opens a `.env` file (#672) |
+| `tests/contract/test_pdfium_lock_contract.py` | `pageindex`, `litellm` — PageIndex reads the whole PDF with PDFium before its first request, and LiteLLM calls `logger_fn` before that request (#911) |
 | `tests/contract/test_litellm_stream_contract.py` | `litellm` stream chunks — real `ModelResponseStream`/`StreamingChoices` through `openkb.agent.compiler._merge_stream_chunks` |
 | `tests/contract/test_connector_sdk_contract.py` | connector SDKs — `boto3` (`S3Backend._s3`), `googleapiclient` (`_GoogleClient` + real request build), `msal` (`_GraphClient` / `_load_msal`) |
+| `tests/contract/test_server_credentials.py` | `litellm`, the Agents SDK and `pageindex` in one API server with three knowledge bases — every REST action that asks a model sends the request to the address, with the key and the headers, of its own knowledge base and changes no setting of the process (#909) |
+| `tests/contract/server_of_many.py` | the server process of that test, with a stub for every address |
 | `tests/contract/contract_utils.py` | reusable helpers: the call-site kwarg audit and `require_sdk` |
 
 All modules carry the `contract` marker (registered in `pyproject.toml`).
@@ -44,7 +49,7 @@ contract surface (only the `_load_msal()` boundary is pinned).
 
 ## Checked run (2026-12-26)
 
-`pytest -m contract` with the extras `dev` and `api`: `14 passed, 2 skipped`.
+`pytest -m contract` with the extras `dev` and `api`: `25 passed, 2 skipped`.
 The two skipped tests are the ones for `googleapiclient` and `msal`; the CI job
 `contract-extras` runs them. The number grows with every new contract test, so
 compare it with the date above and not with today's run.

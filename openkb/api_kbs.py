@@ -16,29 +16,28 @@ from typing import Any
 
 from openkb.api_helpers import _is_kb_dir
 from openkb.config import kb_root_dir, registered_kbs
+from openkb.schema import PAGE_CONTENT_DIRS
 
 
 def _kb_list_item(kb_dir: Path, name: str) -> dict[str, Any]:
     """Build one KB-list item: name + resolved path + rollup counters.
 
     ``document_count`` comes from ``.openkb/hashes.json`` (0 if absent/corrupt)
-    and ``last_compile`` from the newest ``wiki/summaries/*.md`` mtime.
+    and ``last_compile`` from the newest compiled page, as in the status.
     """
     hashes_file = kb_dir / ".openkb" / "hashes.json"
-    doc_count = 0
-    if hashes_file.exists():
-        try:
-            doc_count = len(json.loads(hashes_file.read_text(encoding="utf-8")))
-        except (ValueError, OSError):
-            doc_count = 0
+    try:
+        doc_count = len(json.loads(hashes_file.read_text(encoding="utf-8")))
+    except (ValueError, OSError):  # absent, corrupt or no permission
+        doc_count = 0
     last_compile = None
-    summaries_dir = kb_dir / "wiki" / "summaries"
-    if summaries_dir.is_dir():
+    pages = [p for sub in PAGE_CONTENT_DIRS for p in (kb_dir / "wiki" / sub).glob("*.md")]
+    if pages:
         # Guard each stat() (like document_count above): a single unstattable
         # entry — e.g. a dangling symlink whose target was removed — must not
         # throw out of the whole /kbs listing and 500 every other KB.
         mtimes: list[float] = []
-        for p in summaries_dir.glob("*.md"):
+        for p in pages:
             try:
                 mtimes.append(p.stat().st_mtime)
             except OSError:

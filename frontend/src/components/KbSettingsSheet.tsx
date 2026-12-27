@@ -8,17 +8,20 @@ import {
   ShieldCheck, Clock, Radio,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { deleteKb, getKbConfig, patchKbConfig, type KbConfig, type ConfigSource } from '@/api/kb'
+import { deleteKb, getKbCloudDocuments, getKbConfig, patchKbConfig, type KbConfig, type ConfigSource } from '@/api/kb'
 import {
   watchStart, watchStop, watchStatus, runRecompile, runLint, type WatchStatus,
 } from '@/api/maintenance'
 import type { SseEvent } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { fileStatusText } from '@/lib/uploadReason'
 import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
+import CloudIdList from '@/components/CloudIdList'
+import { toastCloudFailed } from '@/lib/cloudFailed'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -518,7 +521,7 @@ interface RecompileDoc {
 interface RecompileState {
   status: 'idle' | 'running' | 'done' | 'error'
   docs: RecompileDoc[]
-  summary: { total: number; recompiled: number; skipped: number } | null
+  summary: { total: number; recompiled: number; partial: number; skipped: number } | null
   error: string | null
 }
 
@@ -555,6 +558,7 @@ function foldRecompile(s: RecompileState, ev: SseEvent, t: TFunction): Recompile
         summary: {
           total: ev.data?.total ?? 0,
           recompiled: ev.data?.recompiled ?? 0,
+          partial: ev.data?.partial ?? 0,
           skipped: ev.data?.skipped ?? 0,
         },
       }
@@ -720,7 +724,7 @@ function KbMaintenanceSection({
                 key={k}
                 className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground bg-muted border border-[hsl(var(--glass-border))] rounded-full px-2.5 py-1"
               >
-                <span className="text-muted-foreground">{k}</span>
+                <span className="text-muted-foreground">{fileStatusText(t, k)}</span>
                 <span className="font-semibold text-foreground">{v}</span>
               </span>
             ))}
@@ -731,10 +735,12 @@ function KbMaintenanceSection({
             {watch.recent_events.slice(-5).reverse().map((e, i) => (
               <div key={i} className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
                 <Clock className="w-3 h-3 shrink-0" />
-                <span className="font-mono2 text-muted-foreground">{e.event}</span>
+                <span className="shrink-0 text-muted-foreground">
+                  {t(`kbSettings:watchEvent.${e.event}`, { defaultValue: t('kbSettings:watchEvent.unknown') })}
+                </span>
                 <span className="truncate">
                   {typeof e.data?.original_name === 'string' ? e.data.original_name : ''}
-                  {typeof e.data?.status === 'string' ? ` · ${e.data.status}` : ''}
+                  {typeof e.data?.status === 'string' ? ` · ${fileStatusText(t, e.data.status)}` : ''}
                 </span>
               </div>
             ))}
@@ -808,6 +814,7 @@ function KbMaintenanceSection({
                 {t('kbSettings:recompileSummary', {
                   total: recompile.summary.total,
                   recompiled: recompile.summary.recompiled,
+                  partial: recompile.summary.partial,
                   skipped: recompile.summary.skipped,
                 })}
               </span>
@@ -827,12 +834,14 @@ function KbMaintenanceSection({
                     ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
                     : d.status === 'error'
                       ? 'bg-red-50 dark:bg-red-500/10 text-red-500 dark:text-red-400'
-                      : 'bg-muted text-muted-foreground',
+                      : d.status === 'partial'
+                        ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        : 'bg-muted text-muted-foreground',
                 )}
               >
                 {d.status === 'ok' ? (
                   <CheckCircle2 className="w-4 h-4" />
-                ) : d.status === 'error' ? (
+                ) : d.status === 'error' || d.status === 'partial' ? (
                   <AlertCircle className="w-4 h-4" />
                 ) : (
                   <Clock className="w-4 h-4" />
@@ -846,7 +855,7 @@ function KbMaintenanceSection({
                 </div>
               </div>
               <span className="text-[11.5px] text-muted-foreground shrink-0">
-                {d.status}
+                {t(`kbSettings:recompileStatus.${d.status}`, { defaultValue: t('kbSettings:recompileStatus.unknown') })}
                 {d.elapsed != null ? ` · ${d.elapsed}s` : ''}
               </span>
             </div>
@@ -860,6 +869,24 @@ function KbMaintenanceSection({
   )
 }
 
+type CloudCheck = { doc_ids: string[]; readable: boolean; error?: string }
+
+/** The cloud documents that go with the KB, named before the user confirms. */
+function CloudNotice({ cloud }: { cloud: CloudCheck | null }) {
+  const { t } = useTranslation('kbSettings')
+  const text = 'text-[12px] text-red-600 dark:text-red-400'
+  if (!cloud) return <p className="text-[12px] text-muted-foreground">{t('dangerCloudChecking')}</p>
+  if (cloud.error) return <p className={text}>{t('dangerCloudCheckError', { error: cloud.error })}</p>
+  if (!cloud.readable) return <p className={text}>{t('dangerCloudUnreadable')}</p>
+  if (cloud.doc_ids.length === 0) return null
+  return (
+    <div className="space-y-1">
+      <p className={text}>{t('dangerCloudDocs', { count: cloud.doc_ids.length })}</p>
+      <CloudIdList ids={cloud.doc_ids} />
+    </div>
+  )
+}
+
 /** Danger zone: permanently delete this KB. A type-the-name confirmation gates
  *  POST /api/v1/kb/delete; on success the parent (KbDetail) navigates away. */
 function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void }) {
@@ -867,20 +894,34 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
   const [confirming, setConfirming] = useState(false)
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
+  // What the deletion takes from PageIndex Cloud; null while it is being asked.
+  const [cloud, setCloud] = useState<CloudCheck | null>(null)
   const matches = typed.trim() === kb
 
+  const askToDelete = () => {
+    setConfirming(true)
+    setCloud(null)
+    getKbCloudDocuments(kb)
+      .then(setCloud)
+      .catch((e) => setCloud({ doc_ids: [], readable: true, error: errMsg(e) }))
+  }
+
   const doDelete = useCallback(async () => {
-    if (!matches || busy) return
+    if (!matches || busy || !cloud) return
     setBusy(true)
     try {
-      await deleteKb(kb, kb)
-      toast.success(t('kbSettings:dangerDeletedToast', { kb }))
+      const { path, kept, cloud_failed } = await deleteKb(kb, kb)
+      toast.success(
+        t('kbSettings:dangerDeletedToast', { kb }),
+        kept?.length ? { description: t('kbSettings:dangerFilesKept', { path }) } : undefined,
+      )
+      toastCloudFailed(t, cloud_failed)
       onDeleted?.()
     } catch (e) {
       toast.error(t('kbSettings:dangerDeleteError', { error: errMsg(e) }))
       setBusy(false)
     }
-  }, [kb, matches, busy, onDeleted, t])
+  }, [kb, matches, busy, cloud, onDeleted, t])
 
   return (
     <div className="space-y-3 pt-2">
@@ -891,7 +932,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
         <p className="text-[12.5px] text-muted-foreground">{t('kbSettings:dangerDesc')}</p>
         {!confirming ? (
           <button
-            onClick={() => setConfirming(true)}
+            onClick={askToDelete}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-red-300 dark:border-red-500/40 text-[12.5px] font-medium text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/10 transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -899,6 +940,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
           </button>
         ) : (
           <div className="space-y-2">
+            <CloudNotice cloud={cloud} />
             <label className="block text-[12px] text-muted-foreground">
               {t('kbSettings:dangerConfirmPrompt', { kb })}
             </label>
@@ -913,7 +955,7 @@ function KbDangerSection({ kb, onDeleted }: { kb: string; onDeleted?: () => void
             <div className="flex items-center gap-2">
               <button
                 onClick={doDelete}
-                disabled={busy || !matches}
+                disabled={busy || !matches || !cloud}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-red-600 text-white text-[12.5px] font-medium hover:bg-red-700 transition-colors disabled:opacity-50"
               >
                 {busy ? (

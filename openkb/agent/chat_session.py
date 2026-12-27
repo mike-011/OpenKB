@@ -19,6 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator, AsyncIterator, Callable
 
+from openkb.locks import flock, funlock
+from openkb.login_links import without_logins
+
 _IMAGE_HISTORY_NOTE = "Image output omitted from chat history to avoid persisting raw data URLs."
 
 
@@ -83,7 +86,8 @@ def _extract_get_image_path(item: dict[str, Any]) -> str | None:
         payload = json.loads(arguments)
     except json.JSONDecodeError:
         return None
-    image_path = payload.get("image_path")
+    # The model may send valid JSON that is not an object: "null", "[]".
+    image_path = payload.get("image_path") if isinstance(payload, dict) else None
     if isinstance(image_path, str) and image_path:
         return image_path
     return None
@@ -194,6 +198,45 @@ class ChatSession:
         assistant_text: str,
         new_history: list[dict[str, Any]],
         trace: list[dict[str, Any]] | None = None,
+    ) -> None:
+        # A password in a link must not reach the session file or /save (#843).
+        user_message, assistant_text, new_history, trace = without_logins(
+            [user_message, assistant_text, new_history, trace]
+        )
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Two tabs, or the web and the terminal, may answer in the same chat.
+        with (self.path.parent / ".lock").open("a") as lock:
+            flock(lock, exclusive=True)
+            try:
+                new_history = self._add_to_newer_turns(new_history)
+                self._save_turn(user_message, assistant_text, new_history, trace)
+            finally:
+                funlock(lock)
+
+    def _add_to_newer_turns(self, new_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Take over turns saved since this session was loaded.
+
+        Returns their history followed by the items of the turn being recorded.
+        """
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return new_history
+        if len(saved.get("user_turns", [])) <= len(self.user_turns):
+            return new_history
+        added = new_history[len(self.history) :]
+        self.title = saved.get("title", "")
+        self.user_turns = saved["user_turns"]
+        self.assistant_texts = saved.get("assistant_texts", [])
+        self.assistant_traces = saved.get("assistant_traces", [])
+        return saved.get("history", []) + added
+
+    def _save_turn(
+        self,
+        user_message: str,
+        assistant_text: str,
+        new_history: list[dict[str, Any]],
+        trace: list[dict[str, Any]] | None,
     ) -> None:
         self.history = sanitize_history(new_history)
         self.user_turns.append(user_message)

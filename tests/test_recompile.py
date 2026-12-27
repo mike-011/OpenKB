@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -28,6 +29,7 @@ from click.testing import CliRunner
 from openkb.agent import compiler
 from openkb.cli import cli
 from openkb.schema import AGENTS_MD
+from openkb.state import HashRegistry
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -185,7 +187,7 @@ def test_recompile_still_partial_refreshes_missing_slugs(kb_dir):
     ):
         result = _invoke(kb_dir, ["recompile", "notes.md"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "still partial" in result.output
     meta = _read_short_meta(kb_dir)
     assert meta["status"] == "partial"
@@ -218,6 +220,38 @@ def test_iter_recompile_partial_updates_registry_and_reports_status(kb_dir):
     assert meta["status"] == "partial"
     assert meta["missing_concepts"] == ["beta"]
     assert meta["missing_entities"] == ["ada"]
+
+
+def test_iter_recompile_keeps_a_document_added_while_it_waited(kb_dir, monkeypatch):
+    """(#566) Another add may finish while the recompile waits for the lock."""
+    _seed_short_partial(kb_dir)
+
+    from openkb import cli as cli_module
+    from openkb.agent.compiler import CompileOutcome
+
+    real_lock = cli_module.kb_ingest_lock
+
+    @contextmanager
+    def lock_after_another_add(openkb_dir):
+        HashRegistry(openkb_dir / "hashes.json").add("h_new", {"name": "new.md"})
+        with real_lock(openkb_dir):
+            yield
+
+    async def compile_ok(*args, **kwargs):
+        return CompileOutcome(True, [], [])
+
+    async def collect(gen):
+        return [evt async for evt in gen]
+
+    monkeypatch.setattr(cli_module, "kb_ingest_lock", lock_after_another_add)
+    with (
+        patch("openkb.agent.compiler.compile_short_doc", new=compile_ok),
+        patch("openkb.cli._setup_llm_key"),
+    ):
+        events = asyncio.run(collect(cli_module.iter_recompile(kb_dir, "notes.md")))
+
+    assert [e["status"] for e in events if e["event"] == "doc"] == ["ok"]
+    assert "h_new" in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +390,7 @@ def test_recompile_skips_short_missing_source(kb_dir):
     with patch("openkb.agent.compiler.compile_short_doc", new_callable=AsyncMock) as short:
         result = _invoke(kb_dir, ["recompile", "--all", "--yes"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     # only the doc with a present source compiled
     assert short.call_count == 1
     assert short.call_args.args[0] == "ok-h_ok"
@@ -379,7 +413,7 @@ def test_recompile_skips_long_missing_doc_id(kb_dir):
     with patch("openkb.agent.compiler.compile_long_doc") as long_:
         result = _invoke(kb_dir, ["recompile", "--all", "--yes"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     long_.assert_not_called()
     assert "skipped 1" in result.output
     assert "recompiled 0" in result.output
@@ -404,7 +438,7 @@ def test_recompile_skips_long_missing_summary(kb_dir):
     with patch("openkb.agent.compiler.compile_long_doc") as long_:
         result = _invoke(kb_dir, ["recompile", "--all", "--yes"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     long_.assert_not_called()
     assert "skipped 1" in result.output
 
@@ -435,7 +469,7 @@ def test_recompile_unknown_doc_friendly_error(kb_dir):
     _seed_short(kb_dir)
     with patch("openkb.agent.compiler.compile_short_doc") as short:
         result = _invoke(kb_dir, ["recompile", "no-such-doc"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "no-such-doc" in result.output
     short.assert_not_called()
 

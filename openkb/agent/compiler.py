@@ -32,7 +32,16 @@ import litellm
 
 from openkb import frontmatter
 from openkb.agent import retry_policy
+from openkb.agent.answer_form import read_answer
+from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
+from openkb.agent.page_names import (
+    MAX_NAME_BYTES,
+    fold,
+    keep_old_pages,
+    refuse_shared_files,
+    with_digest,
+)
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
     get_extra_headers,
@@ -44,6 +53,7 @@ from openkb.context_length import (
     refuse_long_document,
     resolve_context_length,
 )
+from openkb.entity_types import clean_entity_type, entity_type_title
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
@@ -731,6 +741,26 @@ def _llm_call(
     return content.strip()
 
 
+def _llm_call_whole(
+    model: str, messages: list[dict], step_name: str, *, bundle=None, **kwargs
+) -> str:
+    """``_llm_call`` for an answer that is only usable whole (#609).
+
+    The summary, the overview and the plan are what everything after them is
+    built on; the JSON repair would turn a cut-off answer into a shorter but
+    valid one. A cut-off answer gets one fresh try, then
+    :class:`TruncatedResponseError` is raised.
+    """
+    try:
+        return _llm_call(
+            model, messages, step_name, raise_on_truncation=True, bundle=bundle, **kwargs
+        )
+    except TruncatedResponseError:
+        return _llm_call(
+            model, messages, step_name, raise_on_truncation=True, bundle=bundle, **kwargs
+        )
+
+
 async def _llm_call_async(
     model: str,
     messages: list[dict],
@@ -890,7 +920,7 @@ async def _close_async_llm_clients() -> None:
     mask a real compilation error or break ingest.
     """
     try:
-        await litellm.close_litellm_async_clients()
+        await close_clients_of_this_loop()
     except Exception:
         logger.debug("litellm async client cleanup failed", exc_info=True)
 
@@ -933,20 +963,62 @@ def _parse_json(text: str) -> list | dict:
     return result
 
 
-def _parse_page_json(text: str) -> dict | None:
-    """Parse an LLM page response into a single JSON object.
+# Answers about the task instead of a description, lower case, no final dot.
+_NOT_A_DESCRIPTION = frozenset(
+    {
+        "n/a",
+        "no change",
+        "no change from previous output",
+        "no changes",
+        "no description",
+        "none",
+        "not applicable",
+        "null",
+        "same as before",
+        "same as previous",
+        "unchanged",
+    }
+)
 
-    Unwraps a single-element ``[{...}]`` array (some models wrap the object in
-    a list). Returns ``None`` when the response is valid JSON of the wrong
-    shape (empty/multi-element array, list of scalars) so callers skip the page
-    rather than persisting the raw JSON text as its body. Propagates the
-    json/ValueError from ``_parse_json`` when the text isn't JSON at all, which
-    callers catch to fall back to treating ``raw`` as a prose-markdown body.
+
+def _clean_description(value: object) -> str:
+    """Return a model's description as one line, or "" if it is not one."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    return "" if text.lower().strip(".!()[]") in _NOT_A_DESCRIPTION else text
+
+
+def _nonempty_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+# Text fields of a summary answer that are not the summary itself.
+_NOT_THE_SUMMARY = frozenset({"description", "title", "name", "type", "language"})
+
+
+def _summary_fields(raw: str) -> tuple[str, str]:
+    """Map the answer of the summary call to ``(brief, summary)`` (#610).
+
+    Markdown is taken as the summary, as a whole. A JSON object gives
+    ``description`` and ``content``; if the text is under another key, the
+    single other text value is taken, and so is an array with one text. JSON
+    without one usable text raises ``ValueError``: it must not become the body
+    of the summary page.
     """
-    parsed = _parse_json(text)
-    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
-        parsed = parsed[0]
-    return parsed if isinstance(parsed, dict) else None
+    is_json, value = read_answer(raw)
+    if not is_json:
+        return "", raw
+    obj = value if isinstance(value, dict) else {}
+    if _nonempty_str(obj.get("content")):
+        return _clean_description(obj.get("description")), obj["content"]
+    values = (
+        value if isinstance(value, list) else [obj[k] for k in obj if k not in _NOT_THE_SUMMARY]
+    )
+    texts = [v for v in values if _nonempty_str(v)]
+    if len(texts) != 1:
+        raise ValueError("the summary answer is JSON without a usable 'content' text")
+    return _clean_description(obj.get("description")), texts[0]
 
 
 def _page_fields(raw: str) -> tuple[str, str, dict | None]:
@@ -954,23 +1026,23 @@ def _page_fields(raw: str) -> tuple[str, str, dict | None]:
 
     - JSON object (or a single-element ``[{...}]`` array): brief/content come
       from it and ``obj`` is the dict (entity callers read ``type`` from it).
-    - Valid JSON of the wrong shape (multi/empty array, scalar): ``("", "",
-      None)`` — the empty content makes ``_require_nonempty_content`` skip the
-      page rather than persisting the raw JSON text as its body.
+    - Valid JSON of the wrong shape (multi/empty array): ``("", "", None)`` —
+      the empty content makes ``_require_nonempty_content`` skip the page
+      rather than persisting the raw JSON text as its body.
     - Not JSON at all: ``("", raw, None)`` — ``raw`` is written as a
       prose-markdown body (the legitimate fallback for models that emit
-      markdown instead of JSON).
+      markdown instead of JSON). See ``read_answer`` for the difference.
 
-    Shared by all four page-generation closures so a new edge case is handled
-    in one place instead of four near-identical blocks.
+    Shared by all four page-generation closures and the summary rewrite so a
+    new edge case is handled in one place.
     """
-    try:
-        obj = _parse_page_json(raw)
-    except (json.JSONDecodeError, ValueError):
+    is_json, value = read_answer(raw)
+    if not is_json:
         return "", raw, None
-    if obj is None:
+    if not isinstance(value, dict):
         return "", "", None
-    return obj.get("description", ""), (obj.get("content") or ""), obj
+    content = value["content"] if _nonempty_str(value.get("content")) else ""
+    return _clean_description(value.get("description")), content, value
 
 
 def _filter_concept_items(items: list, label: str) -> list[dict]:
@@ -1049,7 +1121,9 @@ def _filter_entity_items(items: object, valid_types: frozenset | None = None) ->
             continue
         title = it.get("title") if isinstance(it.get("title"), str) else name
         etype = it.get("type")
-        if not isinstance(etype, str) or etype not in valid_types:
+        # As the list was cleaned: the model may write a capital or another apostrophe.
+        etype = clean_entity_type(etype) if isinstance(etype, str) else ""
+        if etype not in valid_types:
             etype = "other"
         out.append({"name": name, "title": title, "type": etype})
     return out
@@ -1073,6 +1147,41 @@ def _parse_entities_plan(parsed: object, valid_types: frozenset | None = None) -
         "update": _filter_entity_items(group.get("update", []), valid_types),
         "related": _filter_related_slugs(group.get("related", [])),
     }
+
+
+def _valid_entity_type(obj: dict | None, valid_types: frozenset) -> str | None:
+    """The ``type`` of an entity answer if it is one of ``valid_types``.
+
+    A model may send a list or a number here; those are not hashable or not
+    text and must not raise (#612).
+    """
+    value = obj.get("type") if obj else None
+    return value if isinstance(value, str) and value in valid_types else None
+
+
+def _distinct_file_names(groups: list[list[dict]]) -> None:
+    """Give plan items that would share a page file distinct names (#612).
+
+    ``A/B`` and ``A B`` both sanitize to ``A-B``; the second page would
+    overwrite the first. An item whose file name is taken gets a short digest at
+    its name (its title is kept); a plain repeat of the same name is dropped,
+    also with other spaces, hyphens or letter case. This is the last resort: the
+    usual cases (``C++``, ``C#``) get readable names in ``_sanitize_concept_name``.
+    """
+    taken: dict[str, str] = {}
+    for group in groups:
+        for item in list(group):
+            name, same = item["name"], fold(item["name"])
+            slug = _sanitize_concept_name(name)
+            if slug in taken and taken[slug] != same:
+                item.setdefault("title", name)
+                slug = item["name"] = with_digest(slug, same)
+                logger.warning("Plan name %r: its file name is taken, it becomes %s", name, slug)
+            if slug not in taken:
+                taken[slug] = same
+            elif taken[slug] == same:
+                # By identity: list.remove() would take the first equal dict.
+                group[:] = [other for other in group if other is not item]
 
 
 # ---------------------------------------------------------------------------
@@ -1157,7 +1266,7 @@ def _read_entity_briefs(wiki_dir: Path) -> str:
         text = path.read_text(encoding="utf-8")
         fm_dict = frontmatter.parse(text)
         brief = _resolve_description(fm_dict)
-        etype = str(fm_dict.get("type") or "").strip().lower() or "other"
+        etype = clean_entity_type(str(fm_dict.get("type") or "")) or "other"
         n_sources = len(fm_dict["sources"]) if isinstance(fm_dict.get("sources"), list) else 0
         if not brief:
             parts = frontmatter.split(text)
@@ -1321,10 +1430,7 @@ def _write_summary(
     wiki_dir: Path, doc_name: str, summary: str, doc_type: str = "short", description: str = ""
 ) -> None:
     """Write summary page with frontmatter."""
-    parts = frontmatter.split(summary)
-    if parts is not None:
-        _, summary = parts
-        summary = summary.lstrip("\n")
+    summary = frontmatter.strip_generated(summary)
     summaries_dir = wiki_dir / "summaries"
     summaries_dir.mkdir(parents=True, exist_ok=True)
     ext = "md" if doc_type == "short" else "json"
@@ -1364,16 +1470,31 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
 _SAFE_NAME_RE = re.compile(r"[^\w\-]")
 
 
+# "++", "+" and "#" at the end of a word are part of the name ("C++"), between
+# two words they are not ("A+B").
+_SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)(?![\w+#])")
+_SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
+
+
 def _sanitize_concept_name(name: str) -> str:
     """Sanitize a concept name for safe use as a filename."""
     name = unicodedata.normalize("NFKC", name)
+    # Names that differ only in these signs must not share a file (#612):
+    # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
+    name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
     sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
+    if len(sanitized.encode("utf-8")) > MAX_NAME_BYTES:
+        # Two long names with the same start must not share a file (#612).
+        sanitized = with_digest(sanitized, sanitized)
     return sanitized or "unnamed-concept"
+
+
+def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
+    return (wiki_dir / "concepts" / f"{_sanitize_concept_name(name)}.md").exists()
 
 
 _yaml_kv_line = frontmatter.kv_line
 _yaml_list_line = frontmatter.list_line
-_parse_yaml_list_value = frontmatter.parse_list_value
 
 
 def _write_concept(
@@ -1390,11 +1511,9 @@ def _write_concept(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         # Strip frontmatter from LLM content to avoid duplicate blocks
-        clean_parts = frontmatter.split(content)
-        clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+        clean = frontmatter.strip_generated(content)
         # Replace body with LLM rewrite (prompt asks for full rewrite, not delta)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
@@ -1405,13 +1524,7 @@ def _write_concept(
             # delimiter, or no frontmatter at all): rebuild valid frontmatter
             # rather than writing a bare body. Recover any sources already
             # listed in the broken block first.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             fm_lines = [
                 _yaml_kv_line("type", "Concept"),
@@ -1434,9 +1547,7 @@ def _write_concept(
             existing = fm_block + body
         atomic_write_text(path, existing)
     else:
-        clean_parts = frontmatter.split(content)
-        if clean_parts is not None:
-            content = clean_parts[1].lstrip("\n")
+        content = frontmatter.strip_generated(content)
         fm_lines = [
             _yaml_kv_line("type", "Concept"),
             _yaml_list_line("sources", [source_file]),
@@ -1473,12 +1584,11 @@ def _write_entity(
         return
 
     # Strip any frontmatter the LLM body may carry.
-    clean_parts = frontmatter.split(content)
-    clean = clean_parts[1].lstrip("\n") if clean_parts is not None else content
+    clean = frontmatter.strip_generated(content)
 
     def _build_entity_frontmatter(sources: list[str]) -> str:
         fm_lines = [_yaml_list_line("sources", sources)]
-        fm_lines.append(_yaml_kv_line("type", (type_ or "other").title()))
+        fm_lines.append(_yaml_kv_line("type", entity_type_title(type_ or "other")))
         if brief:
             fm_lines.append(_yaml_kv_line("description", brief))
         if aliases:
@@ -1487,13 +1597,14 @@ def _write_entity(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
             fm_block, _ = ex_parts
             fm_block = _set_fm_line(fm_block, "description", brief) if brief else fm_block
-            fm_block = _set_fm_line(fm_block, "type", type_.title()) if type_ else fm_block
+            fm_block = (
+                _set_fm_line(fm_block, "type", entity_type_title(type_)) if type_ else fm_block
+            )
             # Drop any legacy ``brief:`` key (migrated to ``description:``),
             # mirroring _write_concept's update path.
             fm_block = frontmatter.drop_line(fm_block, "brief")
@@ -1504,13 +1615,7 @@ def _write_entity(
             # rather than writing a body-only page. Recover any sources already
             # listed in the broken block first — otherwise a multi-source
             # entity would be truncated to just this document.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             existing = _build_entity_frontmatter(merged) + clean
         atomic_write_text(path, existing)
@@ -1522,12 +1627,25 @@ def _write_entity(
 _set_fm_line = frontmatter.set_line
 
 
-def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
-    """Prepend ``source_file`` to the inline ``sources:`` list in YAML frontmatter.
+def _frontmatter_lines(fm_block: str) -> tuple[list[str], str]:
+    """Split a block of :func:`frontmatter.split` into its lines and its end.
 
-    Creates the frontmatter or the ``sources:`` line if missing. Returns the
-    text unchanged if ``source_file`` is already present in the list, or if
-    the frontmatter is malformed (no closing ``---``).
+    The end is the closing ``---`` line with the newline before it, exactly as
+    written: it may lack a newline after it or have spaces there. Joining the
+    lines and adding the end gives the block back.
+    """
+    closing = fm_block.rindex("\n---")
+    return fm_block[:closing].split("\n"), fm_block[closing:]
+
+
+def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
+    """Prepend ``source_file`` to the ``sources:`` list in YAML frontmatter.
+
+    The list may be on one line or over several (:func:`frontmatter.find_list`);
+    it is written back on one line. Creates the frontmatter or the ``sources:``
+    line if missing. Returns the text unchanged if ``source_file`` is already
+    present in the list, if the list is not understood, or if the frontmatter is
+    malformed (no closing ``---``).
     """
     if not text.startswith("---"):
         return f"---\n{_yaml_list_line('sources', [source_file])}\n---\n\n" + text
@@ -1537,26 +1655,17 @@ def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
         return text
 
     fm_block, body = parts
-    # Strip the trailing closing delimiter to get the prefix lines (opening
-    # "---" + content lines), then re-append it. `frontmatter.split` leaves the
-    # closing at the end of fm_block as either "\n---\n" or a bare "\n---" (when
-    # the page ends at the delimiter with no trailing newline). Assuming only
-    # "\n---\n" would, for the bare form, make the strip below collapse the
-    # whole block and drop every existing frontmatter key.
-    closing = "\n---\n" if fm_block.endswith("\n---\n") else "\n---"
-    fm_prefix = fm_block[: -len(closing)]
-    fm_lines = fm_prefix.split("\n")
+    fm_lines, closing = _frontmatter_lines(fm_block)
 
-    for i, line in enumerate(fm_lines):
-        if not line.lstrip().startswith("sources:"):
-            continue
-        items = _parse_yaml_list_value(line)
-        if items is None:
+    if any(frontmatter.is_key_line(line, "sources") for line in fm_lines):
+        found = frontmatter.find_list(fm_lines, "sources")
+        if found is None:
             return text
+        start, end, items = found
         if source_file in items:
             return text
         items.insert(0, source_file)
-        fm_lines[i] = _yaml_list_line("sources", items)
+        fm_lines[start:end] = [_yaml_list_line("sources", items)]
         return "\n".join(fm_lines) + closing + body
 
     fm_lines.insert(1, _yaml_list_line("sources", [source_file]))
@@ -1564,14 +1673,17 @@ def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
 
 
 def _remove_source_from_frontmatter(text: str, source_file: str) -> tuple[str, bool]:
-    """Remove ``source_file`` from the inline ``sources:`` list in YAML frontmatter.
+    """Remove ``source_file`` from the ``sources:`` list in YAML frontmatter.
+
+    The list may be on one line or over several (:func:`frontmatter.find_list`);
+    it is written back on one line.
 
     Returns ``(rewritten_text, sources_now_empty)``. ``sources_now_empty`` is
     True when ``source_file`` was the only remaining item in the list (callers
     can use this to decide whether to delete the page entirely).
 
-    If the frontmatter is missing, malformed, has no ``sources:`` line, or
-    the source is not present in the list, returns ``(text, False)``.
+    If the frontmatter is missing or malformed, has no ``sources:`` list that is
+    understood, or the source is not in the list, returns ``(text, False)``.
     """
     if not text.startswith("---"):
         return text, False
@@ -1581,26 +1693,17 @@ def _remove_source_from_frontmatter(text: str, source_file: str) -> tuple[str, b
         return text, False
 
     fm_block, body = parts
-    # See _prepend_source_to_frontmatter: the closing delimiter may be "\n---\n"
-    # or a bare "\n---" (no trailing newline); strip whichever is present so the
-    # existing frontmatter lines (and the sources: line we need) are preserved.
-    closing = "\n---\n" if fm_block.endswith("\n---\n") else "\n---"
-    fm_prefix = fm_block[: -len(closing)]
-    fm_lines = fm_prefix.split("\n")
+    fm_lines, closing = _frontmatter_lines(fm_block)
 
-    for i, line in enumerate(fm_lines):
-        if not line.lstrip().startswith("sources:"):
-            continue
-        items = _parse_yaml_list_value(line)
-        if items is None:
-            return text, False
-        if source_file not in items:
-            return text, False
-        items.remove(source_file)
-        fm_lines[i] = _yaml_list_line("sources", items)
-        return "\n".join(fm_lines) + closing + body, len(items) == 0
-
-    return text, False
+    found = frontmatter.find_list(fm_lines, "sources")
+    if found is None:
+        return text, False
+    start, end, items = found
+    if source_file not in items:
+        return text, False
+    items.remove(source_file)
+    fm_lines[start:end] = [_yaml_list_line("sources", items)]
+    return "\n".join(fm_lines) + closing + body, len(items) == 0
 
 
 def _add_related_link(
@@ -1623,14 +1726,12 @@ def _add_related_link(
 
     text = path.read_text(encoding="utf-8")
     link = f"[[summaries/{doc_name}]]"
-    if link in text:
-        return True
-
-    if source_file not in text:
-        text = _prepend_source_to_frontmatter(text, source_file)
-
-    text += f"\n\nSee also: {link}"
-    atomic_write_text(path, text)
+    # Only the sources list says that a page has the source, not its body (#853).
+    updated = _prepend_source_to_frontmatter(text, source_file)
+    if link not in updated:
+        updated += f"\n\nSee also: {link}"
+    if updated != text:
+        atomic_write_text(path, updated)
     return True
 
 
@@ -1809,26 +1910,40 @@ def scan_affected_pages(pages_dir: Path, source_file_marker: str) -> list[tuple[
     frontmatter ``sources:`` list contains ``source_file_marker``.
 
     Used by the ``openkb remove`` dry-run preview. Lives here, beside
-    ``remove_doc_from_concept_pages`` / ``remove_doc_from_entity_pages`` and
-    sharing ``_parse_yaml_list_value`` with them, so the preview and the
-    executor can't drift apart on how the sources list is parsed (a hand-rolled
-    comma-split here once kept the JSON quotes and matched nothing).
+    ``remove_doc_from_concept_pages`` / ``remove_doc_from_entity_pages``, and
+    reads the list with ``frontmatter.find_list`` as they do, so the preview and
+    the executor can't drift apart: a page whose list is not understood is in
+    neither, see :func:`pages_with_unread_sources`.
     """
     affected: list[tuple[str, int]] = []
     if not pages_dir.is_dir():
         return affected
     for path in sorted(pages_dir.glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        fm_dict = frontmatter.parse(text)
-        if not fm_dict:
-            continue
-        sources = fm_dict.get("sources")
-        if not isinstance(sources, list):
-            continue
-        items = [str(x) for x in sources]
-        if source_file_marker in items:
-            affected.append((path.stem, max(len(items) - 1, 0)))
+        parts = frontmatter.split(path.read_text(encoding="utf-8"))
+        found = parts and frontmatter.find_list(_frontmatter_lines(parts[0])[0], "sources")
+        if found and source_file_marker in found[2]:
+            affected.append((path.stem, len(found[2]) - 1))
     return affected
+
+
+def pages_with_unread_sources(pages_dir: Path, source_file_marker: str) -> list[str]:
+    """Slugs of pages that name the document in a ``sources:`` list that is not understood.
+
+    ``openkb remove`` leaves the sources of these pages alone (half a list would
+    cost the rest, #611), so the preview says that they need a look.
+    """
+    unread: list[str] = []
+    for path in sorted(pages_dir.glob("*.md")) if pages_dir.is_dir() else []:
+        parts = frontmatter.split(path.read_text(encoding="utf-8"))
+        if parts is None or not re.search(r"""^\s*["']?sources["']?\s*:""", parts[0], re.MULTILINE):
+            continue
+        listed = frontmatter.parse(parts[0]).get("sources")
+        named = source_file_marker in parts[0] or (
+            isinstance(listed, list) and source_file_marker in map(str, listed)
+        )
+        if named and frontmatter.find_list(_frontmatter_lines(parts[0])[0], "sources") is None:
+            unread.append(path.stem)
+    return unread
 
 
 def remove_doc_from_concept_pages(
@@ -2057,7 +2172,7 @@ async def _compile_concepts(
         """
         fallback_targets = list_existing_wiki_targets(wiki_dir)
         fallback_targets.add(f"summaries/{doc_name}")
-        cleaned, ghosts = strip_ghost_wikilinks(summary, fallback_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(summary, fallback_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from fallback v1 summary %s: %s",
@@ -2075,55 +2190,71 @@ async def _compile_concepts(
         ).replace("__ENTITY_TYPES__", types_str),
     }
     try:
-        plan_raw = _llm_call(
-            model,
-            [system_msg, doc_msg, summary_msg, concepts_plan_user_msg],
-            "concepts-plan",
-            response_format=_JSON_RESPONSE_FORMAT,
-            bundle=bundle,
-        )
-    except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
-        # The existing concept/entity index grows with the KB (see
-        # _read_concept_briefs/_read_entity_briefs) and is added on top of the
-        # already-cached document — a doc that was fine for the summary call
-        # can still blow the window here once the index gets large enough.
-        # Retry once without the full document: the plan prompt already asks
-        # the model to work "based on the summary above" (see
-        # _CONCEPTS_PLAN_USER), so dropping doc_msg usually shrinks the
-        # prompt back under the window without losing the plan's intent.
-        logger.warning(
-            "concepts plan exceeded context window for %s: %s; retrying with summary as source",
-            doc_name,
-            exc,
-        )
-        sys.stdout.write(
-            f"    [WARN] concepts plan exceeded context window for {doc_name} — "
-            "retrying with the summary as source instead of the full document.\n"
-        )
-        sys.stdout.flush()
         try:
-            plan_raw = _llm_call(
+            plan_raw = _llm_call_whole(
                 model,
-                [system_msg, summary_msg, concepts_plan_user_msg],
+                [system_msg, doc_msg, summary_msg, concepts_plan_user_msg],
                 "concepts-plan",
                 response_format=_JSON_RESPONSE_FORMAT,
                 bundle=bundle,
             )
-        except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as retry_exc:
-            # Still too large even with just the summary (e.g. the existing
-            # concept/entity index alone is huge) — the summary itself
-            # already exists (unlike the doc-too-large case above), so it's
-            # kept — same fallback as an unparseable/empty plan, just
-            # skipping concept/entity generation for this doc.
-            logger.warning("Skipping concept/entity extraction for %s: %s", doc_name, retry_exc)
-            if rewrite_summary:
-                _write_v1_summary_stripped()
-            _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
-            # Unlike a malformed plan below, this request is deterministically
-            # over-window (the concept/entity index plus the summary already
-            # overflow it), so no retry can ever succeed — the doc is fully
-            # handled as a summary-only page: complete, never None.
-            return CompileOutcome(True, [], [])
+        except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
+            # The existing concept/entity index grows with the KB (see
+            # _read_concept_briefs/_read_entity_briefs) and is added on top of the
+            # already-cached document — a doc that was fine for the summary call
+            # can still blow the window here once the index gets large enough.
+            # Retry once without the full document: the plan prompt already asks
+            # the model to work "based on the summary above" (see
+            # _CONCEPTS_PLAN_USER), so dropping doc_msg usually shrinks the
+            # prompt back under the window without losing the plan's intent.
+            logger.warning(
+                "concepts plan exceeded context window for %s: %s; retrying with summary as source",
+                doc_name,
+                exc,
+            )
+            sys.stdout.write(
+                f"    [WARN] concepts plan exceeded context window for {doc_name} — "
+                "retrying with the summary as source instead of the full document.\n"
+            )
+            sys.stdout.flush()
+            try:
+                plan_raw = _llm_call_whole(
+                    model,
+                    [system_msg, summary_msg, concepts_plan_user_msg],
+                    "concepts-plan",
+                    response_format=_JSON_RESPONSE_FORMAT,
+                    bundle=bundle,
+                )
+            except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as retry_exc:
+                # Still too large even with just the summary (e.g. the existing
+                # concept/entity index alone is huge) — the summary itself
+                # already exists (unlike the doc-too-large case above), so it's
+                # kept — same fallback as an unparseable/empty plan, just
+                # skipping concept/entity generation for this doc.
+                logger.warning("Skipping concept/entity extraction for %s: %s", doc_name, retry_exc)
+                if rewrite_summary:
+                    _write_v1_summary_stripped()
+                _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
+                # Unlike a malformed plan below, this request is deterministically
+                # over-window (the concept/entity index plus the summary already
+                # overflow it), so no retry can ever succeed — the doc is fully
+                # handled as a summary-only page: complete, never None.
+                return CompileOutcome(True, [], [])
+
+    except TruncatedResponseError as exc:
+        # Cut off twice (#609). A repaired half plan would silently drop the
+        # concepts after the cut, so nothing is generated and the document is
+        # reported as incomplete, like an unparseable plan below.
+        logger.warning("concepts plan cut off for %s: %s", doc_name, exc)
+        sys.stdout.write(
+            f"    [WARN] concepts plan for {doc_name} was cut off at the length limit — "
+            "no concept pages generated. Raise the output limit of the model.\n"
+        )
+        sys.stdout.flush()
+        if rewrite_summary:
+            _write_v1_summary_stripped()
+        _update_index(wiki_dir, doc_name, [], doc_brief=doc_brief, doc_type=doc_type)
+        return CompileOutcome(False, [], [])
 
     try:
         parsed = _parse_json(plan_raw)
@@ -2184,12 +2315,28 @@ async def _compile_concepts(
         }
         entities_plan = _parse_entities_plan(parsed, valid_types)
 
+    for group, folder in ((plan, "concepts"), (entities_plan, "entities")):
+        items, related = group["update"] + group["create"], group["related"]
+        keep_old_pages(wiki_dir / folder, items, related, _sanitize_concept_name)
+    _distinct_file_names([plan["update"], plan["create"]])
+    _distinct_file_names([entities_plan["update"], entities_plan["create"]])
+
     create_items = plan["create"]
     update_items = plan["update"]
     related_items = plan["related"]
     entity_create = entities_plan["create"]
     entity_update = entities_plan["update"]
     entity_related = entities_plan["related"]
+
+    # Whether a concept is new is decided by the file, not by the model
+    # (#608): a "create" for a page that exists would replace its text and its
+    # sources. It is generated as an update instead, as entities already are.
+    update_slugs = {_sanitize_concept_name(c["name"]) for c in update_items}
+    for item in [c for c in create_items if _concept_page_exists(wiki_dir, c["name"])]:
+        create_items.remove(item)
+        if _sanitize_concept_name(item["name"]) not in update_slugs:
+            update_items.append(item)
+            update_slugs.add(_sanitize_concept_name(item["name"]))
 
     # "related" must reference pages that ALREADY exist on disk (the plan
     # prompt asks for existing slugs). The LLM sometimes lists non-existent
@@ -2385,7 +2532,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2423,7 +2570,7 @@ async def _compile_concepts(
                 bundle=bundle,
             )
         brief, content, obj = _page_fields(raw)
-        etype_out = obj.get("type") if obj and obj.get("type") in valid_types else etype
+        etype_out = _valid_entity_type(obj, valid_types) or etype
         _require_nonempty_content(content, name)
         return name, content, brief, etype_out
 
@@ -2442,7 +2589,11 @@ async def _compile_concepts(
         return _gen_create(item) if kind == "create" else _gen_update(item)
 
     def _run_entity(kind: str, item: dict):
-        return _gen_entity_create(item) if kind == "create" else _gen_entity_update(item)
+        # As for concepts (#608): a "create" for a page that exists would replace
+        # the text from earlier documents.
+        path = wiki_dir / "entities" / f"{_sanitize_concept_name(item['name'])}.md"
+        is_new = kind == "create" and not path.exists()
+        return _gen_entity_create(item) if is_new else _gen_entity_update(item)
 
     tasks = [_run_concept(kind, item) for kind, item in concept_task_items]
 
@@ -2532,6 +2683,9 @@ async def _compile_concepts(
         retry_entity_iter = iter(retry_entity_results)
         entity_results = [next(retry_entity_iter) if _resample(r) else r for r in entity_results]
 
+    results = refuse_shared_files(results, _sanitize_concept_name)
+    entity_results = refuse_shared_files(entity_results, _sanitize_concept_name)
+
     if tasks:
         failure_types: list[str] = []
         for r in results:
@@ -2582,7 +2736,7 @@ async def _compile_concepts(
 
     # Strip ghost wikilinks from entity bodies and write each page.
     for name, page_content, brief, etype in entity_pending:
-        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from entity %s: %s",
@@ -2600,7 +2754,7 @@ async def _compile_concepts(
     # whitelist includes existing files + this round's planned slugs +
     # the summary for this document.
     for i, (name, page_content, is_update, brief) in enumerate(pending_writes):
-        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets)
+        cleaned, ghosts = strip_ghost_wikilinks(page_content, known_targets, wiki=wiki_dir)
         if ghosts:
             logger.info(
                 "stripped %d ghost wikilink(s) from concept %s: %s",
@@ -2634,6 +2788,9 @@ async def _compile_concepts(
                         summary_rewrite_user_msg,
                     ],
                     "summary-rewrite",
+                    # A cut-off rewrite must not replace the full first
+                    # version (#609): it raises, and v1 is kept below.
+                    raise_on_truncation=True,
                     bundle=bundle,
                 )
             except retry_policy.CONTEXT_WINDOW_EXCEEDED_ERRORS as exc:
@@ -2659,16 +2816,21 @@ async def _compile_concepts(
                     model,
                     [system_msg, summary_msg, known_targets_msg, summary_rewrite_user_msg],
                     "summary-rewrite",
+                    # A cut-off rewrite must not replace the full first
+                    # version (#609): it raises, and v1 is kept below.
+                    raise_on_truncation=True,
                     bundle=bundle,
                 )
-            candidate = rewrite_raw.strip()
+            # JSON again instead of Markdown (#610) gives its text, or nothing,
+            # which keeps the first version below.
+            candidate = _page_fields(rewrite_raw)[1].strip()
             # Strip frontmatter if the model added one anyway.
-            cand_parts = frontmatter.split(candidate)
-            if cand_parts is not None:
-                candidate = cand_parts[1].lstrip("\n")
+            candidate = frontmatter.strip_generated(candidate)
             # Safety net: strip any wikilink the rewrite emitted that is
             # not in the whitelist.
-            candidate, summary_ghosts = strip_ghost_wikilinks(candidate, known_targets)
+            candidate, summary_ghosts = strip_ghost_wikilinks(
+                candidate, known_targets, wiki=wiki_dir
+            )
             if summary_ghosts:
                 logger.info(
                     "stripped %d ghost wikilink(s) from summary %s: %s",
@@ -2698,6 +2860,7 @@ async def _compile_concepts(
             final_summary, fallback_ghosts = strip_ghost_wikilinks(
                 summary,
                 known_targets,
+                wiki=wiki_dir,
             )
             if fallback_ghosts:
                 logger.info(
@@ -2881,7 +3044,7 @@ async def compile_short_doc(
     # v2 (with a whitelist of known wikilink targets) inside
     # _compile_concepts before being written to disk.
     try:
-        summary_raw = _llm_call(
+        summary_raw = _llm_call_whole(
             model,
             [system_msg, doc_msg],
             "summary",
@@ -2899,21 +3062,7 @@ async def compile_short_doc(
         # Same terminal skip as the preflight above: kept as a plain reference,
         # nothing left a retry could improve — complete, not a partial.
         return CompileOutcome(True, [], [])
-    try:
-        # `_parse_page_json` unwraps the single-element `[{...}]` array some
-        # models wrap the object in, and returns None for valid JSON of any
-        # other shape (e.g. a top-level array — #209), so a malformed shape
-        # degrades to the raw-text fallback below instead of crashing on
-        # `.get()`.
-        summary_parsed = _parse_page_json(summary_raw)
-    except (json.JSONDecodeError, ValueError):
-        summary_parsed = None
-    if summary_parsed is not None:
-        doc_brief = summary_parsed.get("description", "")
-        summary = summary_parsed.get("content", summary_raw)
-    else:
-        doc_brief = ""
-        summary = summary_raw
+    doc_brief, summary = _summary_fields(summary_raw)
 
     # --- Steps 2-4: Concept plan → generate/update → summary rewrite → index ---
     try:
@@ -3005,7 +3154,7 @@ async def compile_long_doc(
     refuse_too_long(doc_name, summary_path, kb_dir, model, resolve_context_length(config))
 
     # --- Step 1: Generate overview ---
-    overview = _llm_call(model, [system_msg, doc_msg], "overview", bundle=bundle)
+    overview = _llm_call_whole(model, [system_msg, doc_msg], "overview", bundle=bundle)
 
     # --- Steps 2-4: Concept plan → generate/update → index ---
     try:

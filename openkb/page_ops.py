@@ -20,6 +20,7 @@ from pathlib import Path
 from openkb import frontmatter
 from openkb.lint import (
     _EXCLUDED_FILES,
+    WikiLinks,
     _extract_wikilinks,
     _normalize_target,
     _read_md,
@@ -28,6 +29,7 @@ from openkb.lint import (
     strip_ghost_wikilinks,
 )
 from openkb.locks import atomic_write_text, kb_ingest_lock
+from openkb.removed_text import sync_search_index
 
 # Compiled page types the user may EDIT (a recompile can still regenerate them):
 # concept/entity synthesis PLUS per-document summaries. index/log/reports are
@@ -71,6 +73,7 @@ def pages_linking_to(wiki: Path, target_norm: str, *, exclude: Path) -> list[str
     Returns relative ``'section/stem'`` refs, sorted, for a stable impact preview.
     """
     hits: set[str] = set()
+    links = WikiLinks(wiki)
     exclude_resolved = exclude.resolve()
     for md in wiki.rglob("*.md"):
         rel = md.relative_to(wiki)
@@ -79,7 +82,7 @@ def pages_linking_to(wiki: Path, target_norm: str, *, exclude: Path) -> list[str
         if md.name == "index.md" or md.name in _EXCLUDED_FILES or md.resolve() == exclude_resolved:
             continue
         for raw in _extract_wikilinks(_read_md(md)):
-            if _normalize_target(raw) == target_norm:
+            if _normalize_target(links.resolve(raw) or "") == target_norm:
                 hits.add(str(rel.with_suffix("")).replace("\\", "/"))
                 break
     return sorted(hits)
@@ -156,6 +159,7 @@ def delete_wiki_page(kb_dir: Path, path: str, *, dry_run: bool = False) -> dict:
         # leaves pre-existing dangling links elsewhere untouched (like remove).
         restrict = [wiki / f"{ref}.md" for ref in backlinks] + [wiki / "index.md"]
         files_changed, ghosts_stripped = fix_broken_links(wiki, restrict_to=restrict)
+        sync_search_index(kb_dir)
 
     return {
         "status": "deleted",
@@ -182,11 +186,12 @@ def page_link_context(kb_dir: Path, path: str) -> dict:
         return {"status": "not_found", "target": target, "outlinks": [], "backlinks": []}
 
     target_norm = _normalize_target(target)
-    norm_known = {_normalize_target(t): t for t in list_existing_wiki_targets(wiki)}
+    known = list_existing_wiki_targets(wiki)
+    links = WikiLinks(wiki)
     out: set[str] = set()
     for raw in _extract_wikilinks(_read_md(page)):
-        canon = norm_known.get(_normalize_target(raw))
-        if canon and _normalize_target(canon) != target_norm:
+        canon = links.resolve(raw)
+        if canon in known and _normalize_target(canon) != target_norm:
             out.add(canon)
     backlinks = pages_linking_to(wiki, target_norm, exclude=page)
     return {"status": "ok", "target": target, "outlinks": sorted(out), "backlinks": backlinks}
@@ -234,8 +239,9 @@ def edit_wiki_page(kb_dir: Path, path: str, content: str, *, version: str | None
         # frontmatter before editing, so it is NEVER re-split here — a body that
         # legitimately opens with a '---' block must not be mistaken for
         # frontmatter and silently dropped. The existing block is re-attached.
-        cleaned_body, ghosts = strip_ghost_wikilinks(content, list_existing_wiki_targets(wiki))
+        cleaned_body, ghosts = strip_ghost_wikilinks(content, set(), wiki=wiki)
         atomic_write_text(page, fm_block + cleaned_body)
+        sync_search_index(kb_dir)
 
     return {
         "status": "saved",
