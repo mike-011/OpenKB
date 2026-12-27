@@ -63,10 +63,11 @@ def test_the_name_a_gateway_receives(model, sent):
 
 def test_cli_and_rest_make_the_same_decision(tmp_path):
     kb = _kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n")
-    expected = LlmRoute("openai/anthropic/x", GATEWAY, KEY)
-    assert llm_route("anthropic/x", resolve_credential_bundle(kb)) == expected
+    route = llm_route("anthropic/x", resolve_credential_bundle(kb))
+    assert route == LlmRoute("openai/anthropic/x", GATEWAY, KEY)
     _setup_llm_key(kb)
-    assert llm_route("anthropic/x") == expected
+    assert llm_route("anthropic/x") == LlmRoute(route.model, route.api_base)
+    assert litellm.api_key == route.api_key  # LiteLLM takes the key from here
 
 
 def test_the_gateway_key_is_not_given_to_the_providers(tmp_path):

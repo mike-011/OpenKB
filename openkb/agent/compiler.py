@@ -603,8 +603,6 @@ def _set_connection(kwargs: dict, route: LlmRoute, bundle) -> None:
             kwargs["api_base"] = route.api_base
         elif is_ollama_backend(route.model):
             logger.debug("No address is set for %s: LiteLLM asks localhost:11434", route.model)
-        if route.api_key:
-            kwargs.setdefault("api_key", route.api_key)
 
 
 def _llm_call(

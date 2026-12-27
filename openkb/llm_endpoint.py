@@ -240,10 +240,10 @@ class LlmRoute(NamedTuple):
 
 # The gateway of a CLI process, which serves one knowledge base. REST requests
 # carry theirs in the credential bundle.
-_process_gateway: tuple[str, str | None] | None = None
+_process_gateway: str | None = None
 
 
-def use_gateway(api_base: str | None, api_key: str | None = None) -> None:
+def use_gateway(api_base: str | None) -> None:
     """Make *api_base* the only LLM host of this CLI process; ``None`` clears it.
 
     Agents name their model by a string, so LiteLLM finds the address in the
@@ -254,12 +254,12 @@ def use_gateway(api_base: str | None, api_key: str | None = None) -> None:
     import litellm
 
     if api_base:
-        _process_gateway = (api_base, api_key or None)
+        _process_gateway = api_base
         litellm.api_base = api_base
         for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE"):
             os.environ[name] = api_base
     elif _process_gateway is not None:
-        if litellm.api_base == _process_gateway[0]:
+        if litellm.api_base == _process_gateway:
             litellm.api_base = None
         _process_gateway = None
 
@@ -290,13 +290,14 @@ def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute
     """The one decision where a request for *model* goes and with which key.
 
     *bundle* is the one of a REST request; without it this is a CLI process.
-    An ``api_base`` or ``api_key`` of ``None`` leaves the choice to LiteLLM.
+    An ``api_base`` or ``api_key`` of ``None`` leaves the choice to LiteLLM. The
+    key of a CLI process is always left to it: ``cli._setup_llm_key`` has set it.
     """
     model = request_model(model, bundle)
     if bundle is not None:
         return LlmRoute(model, bundle.base_url, bundle.api_key)
     if _process_gateway is not None:
-        return LlmRoute(model, *_process_gateway)
+        return LlmRoute(model, _process_gateway)
 
     from openkb.agent.ollama_adapter import is_ollama_backend
 
