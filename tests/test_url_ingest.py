@@ -50,6 +50,8 @@ def test_looks_like_url_rejects_paths_and_filenames():
         "https://harry:[s3cret@noname099.xyz/report.pdf",
         "HTTPS://harry:s3cret@noname099.xyz/report.pdf",
         " https://harry:s3cret@noname099.xyz/report.pdf",
+        "\u00a0https://harry:s3cret@noname099.xyz/report.pdf",
+        "https://harry:s3cret\uff20noname099.xyz/report.pdf",
     ],
 )
 def test_add_refuses_a_link_with_a_login_and_does_not_show_it(tmp_path, link):

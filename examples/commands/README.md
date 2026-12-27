@@ -38,7 +38,8 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
   .txt .csv .sh .bat .cmd` (plus URLs).
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
-  the file yourself and add it by its path.
+  the file yourself and add it by its path. In the message for a path that does
+  not exist, a login is shown as `***`.
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
