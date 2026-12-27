@@ -23,7 +23,7 @@ from pageindex.utils import fallback_summary
 from openkb import library_lock
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
-from openkb.llm_endpoint import PROCESS_FIRST, request_model, resolve_env_value
+from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
@@ -202,7 +202,7 @@ def _index_backend(bundle) -> dict[str, Any] | None:
         }.items()
         if value or (key == "timeout" and value is not None)
     }
-    return backend or None
+    return backend | pinned_args(bundle) or None
 
 
 def _local_client(
@@ -217,7 +217,7 @@ def _local_client(
     ``on_request`` is called before each request to the model.
     """
     kwargs: dict[str, Any] = {
-        "model": request_model(config.get("model", "gpt-5.4"), bundle),
+        "model": sent_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
     backend = _index_backend(bundle) or {}
@@ -332,9 +332,7 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
-    _check_model(
-        request_model(config.get("model", "gpt-5.4"), bundle), _index_backend(bundle) or {}
-    )
+    _check_model(sent_model(config.get("model", "gpt-5.4"), bundle), _index_backend(bundle) or {})
     staging = kb_dir / ".openkb" / "staging"
     staging.mkdir(parents=True, exist_ok=True)
     errors: list[tuple[str, Exception]] = []

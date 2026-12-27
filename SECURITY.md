@@ -16,7 +16,7 @@ On secrets specifically. The repository is public and GitHub blocks pushes conta
 
 **Open only knowledge bases you trust.** A knowledge base folder has its own settings, and they decide which host gets the documents, the questions and the key of the model provider. The key may be yours: it can come from your shell or from `~/.config/openkb/.env`. These settings can name the host:
 
-- `gateway_api_base` in `.openkb/config.yaml`;
+- `gateway_api_base` in `.openkb/config.yaml`; it wins over all the others, also over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), so with a gateway set no model request goes to another host;
 - an address in the `litellm:` block of the same file, for example `api_base` (command line only, the API server does not use it);
 - an address in the `.env` of the knowledge base, for example `OPENAI_API_BASE` or `OLLAMA_API_BASE`.
 

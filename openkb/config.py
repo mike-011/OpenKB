@@ -398,12 +398,15 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         configured_gateway_api_base,
         resolve_env_value,
         resolve_llm_endpoint,
+        say_switch_ignored,
     )
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
     gateway = configured_gateway_api_base(kb_dir) is not None
-    if not gateway:
+    if gateway:
+        say_switch_ignored(kb_dir)
+    else:
         announce_request_host(kb_dir)
 
     extra_headers: dict[str, str] = {}

@@ -64,13 +64,14 @@ ACTIONS = [
 ]
 
 
-def run_server(tmp_path, kbs: dict, steps: list) -> list[dict]:
-    """The report of every step, from a server without any model setting of its own."""
+def run_server(tmp_path, kbs: dict, steps: list, shell: dict | None = None) -> list[dict]:
+    """The report of every step, from a server with no model setting but those of *shell*."""
     drop = ("_API_KEY", "_API_BASE", "_BASE_URL", "_API_TOKEN", "_PROXY")
     env = {name: value for name, value in os.environ.items() if not name.upper().endswith(drop)}
     root = tmp_path / "server"
     root.mkdir()
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"), PYTHONIOENCODING="utf-8")
+    env.update(shell or {})
     command = [sys.executable, str(RUNNER), str(root), json.dumps({"kbs": kbs, "steps": steps})]
     done = subprocess.run(
         command, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=600
