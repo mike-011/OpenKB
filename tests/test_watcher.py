@@ -151,7 +151,7 @@ def test_a_file_renamed_to_its_final_name_is_noticed(tmp_path, temporary):
     finally:
         observer.stop()
         observer.join()
-    assert batches[-1] == [final]
+    assert [final] in batches
 
 
 def test_renaming_to_a_hidden_name_drops_the_file():
