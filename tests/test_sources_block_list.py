@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 import openkb.agent.compiler as compiler
@@ -22,6 +24,8 @@ COMMENT_LINE = BLOCK.replace("doc1.md\n", "doc1.md\n# added by hand\n")
 COMMENTS_AROUND = BLOCK.replace("sources:\n", "sources:  # documents\n\n  # first\n")
 QUOTED_KEY = BLOCK.replace("sources:", '"sources":')
 QUOTED_KEY_ONE_LINE = INLINE.replace("sources:", "'sources' :")
+# Only the list at the start of a line is the one of the page (#877).
+INNER_KEY = BLOCK.replace("sources:\n", 'import:\n  sources: ["summaries/doc1.md"]\nsources:\n')
 
 
 @pytest.fixture(
@@ -33,6 +37,7 @@ QUOTED_KEY_ONE_LINE = INLINE.replace("sources:", "'sources' :")
         COMMENTS_AROUND,
         QUOTED_KEY,
         QUOTED_KEY_ONE_LINE,
+        INNER_KEY,
     ],
     ids=[
         "several-lines",
@@ -42,6 +47,7 @@ QUOTED_KEY_ONE_LINE = INLINE.replace("sources:", "'sources' :")
         "comments-around",
         "quoted-key",
         "quoted-key-one-line",
+        "inner-key",
     ],
 )
 def page(request, tmp_path):
@@ -61,7 +67,7 @@ def test_update_adds_the_new_document_to_the_sources(page):
     assert _sources(page) == ["summaries/doc2.md", "summaries/doc1.md", "summaries/doc0.md"]
     text = page.read_text(encoding="utf-8")
     assert "New body" in text
-    assert text.count("sources") == 1  # no second list (#848)
+    assert len(re.findall(r"""^["']?sources""", text, re.MULTILINE)) == 1  # no second list (#848)
     assert 'description: "d"' in text or "description: d" in text
     assert "  - " not in text  # written back on one line
 

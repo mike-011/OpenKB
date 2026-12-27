@@ -59,8 +59,11 @@ _KEY_LINE_RE = re.compile(r"""(?:"[^"]+"|'[^']+'|\w[\w .-]*):(?:\s|$)""")
 
 
 def is_key_line(line: str, key: str) -> bool:
-    """True when ``line`` starts the value of ``key``; the key may be quoted (#848)."""
-    return re.match(rf"""\s*(["']?){re.escape(key)}\1\s*:""", line) is not None
+    """True when ``line`` starts the value of ``key``; the key may be quoted (#848).
+
+    Only at the start of the line: an indented line belongs to another key (#877).
+    """
+    return re.match(rf"""(["']?){re.escape(key)}\1\s*:""", line) is not None
 
 
 def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | None:
@@ -89,7 +92,6 @@ def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | Non
         if value and not value.startswith("#"):
             items = parse_list_value(line)
             return None if items is None else (start, start + 1, items)
-        indent = len(line) - len(line.lstrip())
         end = start + 1  # after the last item: what follows it belongs to the next key
         entries: list[str] = []
         for i in range(start + 1, len(fm_lines)):
@@ -99,7 +101,7 @@ def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | Non
             if entry == "-" or entry.startswith("- "):
                 entries.append(entry[1:].strip())
                 end = i + 1
-            elif len(fm_lines[i]) - len(fm_lines[i].lstrip()) > indent:
+            elif fm_lines[i][0].isspace():
                 return None  # e.g. the second line of a long item
             elif _KEY_LINE_RE.match(entry):
                 break  # the next key
