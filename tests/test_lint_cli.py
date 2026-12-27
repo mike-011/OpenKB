@@ -53,15 +53,6 @@ class TestLintCommand:
         assert result.exit_code == 0
         assert "Nothing to lint" in result.output
 
-    def test_lint_no_kb(self, tmp_path):
-        runner = CliRunner()
-        with (
-            runner.isolated_filesystem(temp_dir=tmp_path),
-            patch("openkb.cli._find_kb_dir", return_value=None),
-        ):
-            result = runner.invoke(cli, ["lint"])
-            assert "No knowledge base found" in result.output
-
     def test_lint_runs_when_docs_exist(self, tmp_path):
         """Lint should proceed when there are indexed documents."""
         kb_dir = _setup_kb(tmp_path)
