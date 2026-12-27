@@ -215,6 +215,8 @@ def test_dev_proxy_from_the_lan_needs_the_host_allow_listed(monkeypatch, tmp_pat
         # the API cannot tell it from any other local app. The rule is not widened;
         # the dev proxy stops rewriting.
         pytest.param(None, "127.0.0.1:7566", "http://localhost:5174", id="rewritten-host"),
+        # Another machine in the private network is as foreign as any other.
+        pytest.param(None, "127.0.0.1:7566", f"http://{LAN_HOST}:5173", id="rewritten-host-lan"),
         # OPENKB_CORS_ORIGINS replaces the built-in dev origins, it does not extend them.
         pytest.param(
             CONFIGURED_ORIGIN, "127.0.0.1:7566", "http://localhost:5173", id="dev-list-replaced"
