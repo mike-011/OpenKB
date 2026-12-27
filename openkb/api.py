@@ -39,7 +39,7 @@ from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
 from openkb.api_deck_skill import _stream_deck, _stream_skill
 from openkb.api_documents_router import documents_router
-from openkb.api_errors import init_refusal, relative_path, server_error
+from openkb.api_errors import chat_error, init_refusal, relative_path, server_error
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
@@ -348,7 +348,7 @@ def create_app() -> FastAPI:
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:
-            raise server_error("Chat", exc) from exc
+            return chat_error(exc, session)
         return ChatResponse(
             session_id=session.id,
             answer=answer,
