@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 
 import pytest
 
@@ -22,6 +23,13 @@ def _url_guard(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.delenv("OPENKB_ALLOW_PRIVATE_URLS", raising=False)
+
+
+class _Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """Without the question to the DNS server for the name of 127.0.0.2 (#957)."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 @pytest.fixture
@@ -63,7 +71,7 @@ def serve():
             def log_message(self, *args):
                 pass
 
-        server = ThreadingHTTPServer((host, 0), Handler)
+        server = _Server((host, 0), Handler)
         servers.append(server)
         # A short poll: shutdown() waits for the next one.
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()

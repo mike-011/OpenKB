@@ -906,6 +906,12 @@ def test_chat_rejects_invalid_session_id(monkeypatch, kb_dir, stream, session_id
 
 def test_chat_null_session_id_starts_new_session(monkeypatch, kb_dir):
     """A null session_id still means "new session" after the #239 validation."""
+
+    async def answer(agent, session, message, **kwargs):
+        yield {"event": "final", "data": {"answer": "Hello"}}
+
+    monkeypatch.setattr("openkb.api_helpers.build_chat_session_agent", lambda *a, **k: object())
+    monkeypatch.setattr("openkb.api_helpers.iter_chat_turn_events", answer)
     client = _client(monkeypatch)
     kb = _use_named_kb(monkeypatch, kb_dir)
 
@@ -916,7 +922,8 @@ def test_chat_null_session_id_starts_new_session(monkeypatch, kb_dir):
     )
 
     assert response.status_code == 200
-    assert _events_from_sse(response.text)[0]["event"] == "start"
+    events = [event["event"] for event in _events_from_sse(response.text)]
+    assert events == ["start", "final", "done"]
 
 
 def test_list_endpoint_returns_empty_inventory(monkeypatch, kb_dir):
