@@ -1495,7 +1495,6 @@ def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
 
 _yaml_kv_line = frontmatter.kv_line
 _yaml_list_line = frontmatter.list_line
-_parse_yaml_list_value = frontmatter.parse_list_value
 
 
 def _write_concept(
@@ -1526,13 +1525,7 @@ def _write_concept(
             # delimiter, or no frontmatter at all): rebuild valid frontmatter
             # rather than writing a bare body. Recover any sources already
             # listed in the broken block first.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             fm_lines = [
                 _yaml_kv_line("type", "Concept"),
@@ -1624,13 +1617,7 @@ def _write_entity(
             # rather than writing a body-only page. Recover any sources already
             # listed in the broken block first — otherwise a multi-source
             # entity would be truncated to just this document.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             existing = _build_entity_frontmatter(merged) + clean
         atomic_write_text(path, existing)
@@ -1672,7 +1659,7 @@ def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
     fm_block, body = parts
     fm_lines, closing = _frontmatter_lines(fm_block)
 
-    if any(line.lstrip().startswith("sources:") for line in fm_lines):
+    if any(frontmatter.is_key_line(line, "sources") for line in fm_lines):
         found = frontmatter.find_list(fm_lines, "sources")
         if found is None:
             return text
