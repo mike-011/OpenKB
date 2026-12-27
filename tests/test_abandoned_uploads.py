@@ -10,11 +10,13 @@ import sys
 import threading
 from pathlib import Path
 
+import portalocker
 import pytest
 
 from openkb.api_helpers import _run_add_uploads
 from openkb.api_uploads import discard_upload, reserve_replacement, reserve_unsupported
 from openkb.locks import kb_ingest_lock
+from openkb.removed_text import remove_abandoned_uploads
 
 WORD = "zyqorvantex"
 
@@ -32,6 +34,20 @@ from openkb import api_uploads
 getattr(api_uploads, sys.argv[2])(Path(sys.argv[1]), sys.argv[3]).write_text("{WORD}")
 print("saved", flush=True)
 sys.stdin.read()
+"""
+
+# A server process that has made the lock file of an upload, but not yet the folder.
+_RESERVING = """
+import sys
+from pathlib import Path
+from openkb import api_uploads
+own = api_uploads.own_upload_folder
+def stop_here(folder):
+    own(folder)
+    print("saved", flush=True)
+    sys.stdin.read()
+api_uploads.own_upload_folder = stop_here
+getattr(api_uploads, sys.argv[2])(Path(sys.argv[1]), sys.argv[3])
 """
 
 
@@ -52,9 +68,9 @@ def _next_writer(kb_dir: Path) -> None:
         pass
 
 
-def _uploading_process(kb_dir: Path, reserve, name: str) -> subprocess.Popen:
+def _uploading_process(kb_dir: Path, reserve, name: str, code=_UPLOADING) -> subprocess.Popen:
     process = subprocess.Popen(
-        [sys.executable, "-c", _UPLOADING, str(kb_dir), reserve.__name__, name],
+        [sys.executable, "-c", code, str(kb_dir), reserve.__name__, name],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -86,6 +102,54 @@ def test_an_upload_of_a_killed_process_is_removed(note_kb, reserve, name):
 
     _next_writer(note_kb)
 
+    assert _staging(note_kb) == []
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="needs SIGKILL")
+@pytest.mark.parametrize(("reserve", "name"), UPLOADS)
+def test_the_lock_file_of_a_process_killed_before_the_folder_is_removed(note_kb, reserve, name):
+    process = _uploading_process(note_kb, reserve, name, _RESERVING)
+    process.send_signal(signal.SIGKILL)
+    process.communicate()
+    assert [p.rsplit(".", 1)[1] for p in _staging(note_kb)] == ["lock"]
+
+    _next_writer(note_kb)
+
+    assert _staging(note_kb) == []
+
+
+@pytest.mark.parametrize(("reserve", "name"), UPLOADS)
+def test_the_lock_file_of_a_running_process_stays_before_the_folder_is_made(note_kb, reserve, name):
+    process = _uploading_process(note_kb, reserve, name, _RESERVING)
+    try:
+        _next_writer(note_kb)
+
+        assert [p.rsplit(".", 1)[1] for p in _staging(note_kb)] == ["lock"]
+    finally:
+        process.kill()
+        process.communicate()
+
+
+@pytest.mark.parametrize(("reserve", "name"), UPLOADS)
+def test_a_clean_up_between_the_lock_file_and_its_lock_does_no_harm(
+    note_kb, monkeypatch, reserve, name
+):
+    """The server reserves without the KB lock, so another process may clean up then."""
+    lock = portalocker.lock
+
+    def clean_up_first(handle, flags):
+        monkeypatch.setattr(portalocker, "lock", lock)
+        remove_abandoned_uploads(note_kb)
+        lock(handle, flags)
+
+    monkeypatch.setattr(portalocker, "lock", clean_up_first)
+    saved = reserve(note_kb, name)
+    saved.write_text(WORD)
+
+    _next_writer(note_kb)
+
+    assert saved.read_text() == WORD
+    discard_upload(saved, note_kb)
     assert _staging(note_kb) == []
 
 

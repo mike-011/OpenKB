@@ -198,7 +198,8 @@ of PageIndex 0.8), and the copies in `.openkb/files` that belong to no document.
 It also removes the upload folders (`staging/upload-*`, and `staging/unsupported-*`
 for files of a type that cannot be added) that no running request owns (#794,
 #836): a request holds a lock on `<folder>.lock` while it uses one, and the
-operating system frees it when the server is killed.
+operating system frees it when the server is killed. A lock file without a folder,
+left by a server killed just before it made the folder, is removed as well.
 
 ## Rollback
 

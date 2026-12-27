@@ -12,6 +12,7 @@ index needs ``optimize`` before that: a delete there only marks the words.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import sqlite3
 import uuid
@@ -34,6 +35,23 @@ def _owner_file(folder: Path) -> Path:
     return folder.with_name(folder.name + ".lock")
 
 
+def _lock_owner_file(path: Path) -> TextIO:
+    """Open and lock *path*, and make sure that it is still the file of that name.
+
+    A clean-up may delete it between the two steps: a lock on a deleted file
+    protects nothing, so it is made again.
+    """
+    while True:
+        handle = path.open("a")
+        portalocker.lock(handle, portalocker.LOCK_EX)  # only a clean-up can hold it
+        try:
+            if os.path.samestat(os.fstat(handle.fileno()), path.stat()):
+                return handle
+        except FileNotFoundError:
+            pass
+        handle.close()
+
+
 def own_upload_folder(folder: Path) -> None:
     """Say that a request of this process uses *folder*, until it is released.
 
@@ -41,9 +59,7 @@ def own_upload_folder(folder: Path) -> None:
     owner. The operating system frees the lock when the process dies.
     """
     folder.parent.mkdir(parents=True, exist_ok=True)
-    handle = _owner_file(folder).open("a")
-    portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
-    _OWNED[folder] = handle
+    _OWNED[folder] = _lock_owner_file(_owner_file(folder))
 
 
 def release_upload_folder(folder: Path) -> None:
@@ -57,20 +73,35 @@ def release_upload_folder(folder: Path) -> None:
 
 
 def remove_abandoned_uploads(kb_dir: Path) -> list[str]:
-    """Remove the upload folders that no running request owns, in any process."""
-    removed = []
+    """Remove the upload folders that no running request owns, in any process.
+
+    A lock file without a folder goes too, when nobody holds it.
+    """
     staging = kb_dir / ".openkb" / "staging"
-    for folder in sorted([*staging.glob("upload-*"), *staging.glob("unsupported-*")]):
-        if not folder.is_dir() or folder.is_symlink():
+    found = [*staging.glob("upload-*"), *staging.glob("unsupported-*")]
+    removed = []
+    for folder in sorted({path.with_name(path.name.removesuffix(".lock")) for path in found}):
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
             continue
+        owner = _owner_file(folder)
         try:
-            with _owner_file(folder).open("a") as handle:
+            with owner.open("a") as handle:
                 portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
-                shutil.rmtree(folder, ignore_errors=True)
-            _owner_file(folder).unlink(missing_ok=True)
+                had_folder = folder.is_dir()
+                if had_folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                # While it is locked, so that _lock_owner_file sees that it went.
+                try:
+                    owner.unlink()
+                    unlinked = True
+                except OSError:
+                    unlinked = False  # Windows does not delete an open file
+            if not unlinked:
+                owner.unlink(missing_ok=True)
         except (OSError, portalocker.LockException):
             continue  # in use
-        removed.append(folder.name)
+        if had_folder:
+            removed.append(folder.name)
     return removed
 
 
