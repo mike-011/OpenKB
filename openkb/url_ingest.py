@@ -44,9 +44,44 @@ _MAX_FILENAME_STEM = 80
 _MAX_FILENAME_STEM_BYTES = 200
 
 
+# Never quotes the link: the password must not reach the screen or a log.
+LOGIN_IN_LINK = (
+    "A login in a link (https://user:password@host/...) is not supported. "
+    "Download the file yourself and add it by its path."
+)
+
+
+def has_login(link: str) -> bool:
+    """True for a web link with a user name or a password before the host (#839)."""
+    match = re.match(r"\s*(?:https?://+)+([^/?#]*)(.*)", link, re.IGNORECASE | re.DOTALL)
+    if match is None:
+        return False
+    # The full-width signs become a plain "@" when a host name is read.
+    host, rest = (re.sub("[\uff20\ufe6b]", "@", part) for part in match.groups())
+    if "@" in host:
+        return True
+    # "/", "?" or "#" in a password ends the host early: ``user:pa/ss@host``.
+    return "@" in rest and re.fullmatch(r"(\[[^\]]*\]|[^:]*)(:\d*)?", host) is None
+
+
+# "scheme:" with any number of slashes, or "user:" when the scheme is missing,
+# and all up to the last "@". A drive letter ("C:\") is not a scheme.
+_LOGIN_RE = re.compile(r"([^:/\\]{2,}:[/\\]*|[^:/\\]:(?![/\\])).*[@\uff20\ufe6b]", re.DOTALL)
+
+
+def hide_login(typed: str) -> str:
+    """One typed path or link for a message, with ``***`` for a login in it.
+
+    For a link that :func:`looks_like_url` does not know: one slash, quotes
+    around it, another scheme, an invisible character before it. The result is
+    only for reading, so this hides too much rather than too little.
+    """
+    return _LOGIN_RE.sub(r"\1***@", typed)
+
+
 def looks_like_url(s: str) -> bool:
     """Cheap check used by ``openkb add`` to branch into URL ingest."""
-    return s.startswith(("http://", "https://"))
+    return s.strip().lower().startswith(("http://", "https://"))
 
 
 def _ascii_url(url: str) -> str:
@@ -302,6 +337,10 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
     existing PageIndex / markitdown routing by file extension and page
     count takes over from there.
     """
+    if has_login(url):
+        click.echo(f"  [ERROR] {LOGIN_IN_LINK}", err=True)
+        return None
+
     raw_dir = kb_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
 

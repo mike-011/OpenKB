@@ -36,6 +36,60 @@ def test_looks_like_url_rejects_paths_and_filenames():
     assert looks_like_url("") is False
 
 
+# --- A login in a link is refused (#839) ---
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://harry:s3cret@noname099.xyz/report.pdf",
+        "https://s3cret@noname099.xyz/report.pdf",
+        "https://harry:s3cret@noname099.xyz",
+        "https://harry:s3cret@x@noname099.xyz/report.pdf",
+        "https://harry:s3cret/x@noname099.xyz/report.pdf",
+        "https://harry:[s3cret@noname099.xyz/report.pdf",
+        "HTTPS://harry:s3cret@noname099.xyz/report.pdf",
+        " https://harry:s3cret@noname099.xyz/report.pdf",
+        "\u00a0https://harry:s3cret@noname099.xyz/report.pdf",
+        "https://harry:s3cret\uff20noname099.xyz/report.pdf",
+    ],
+)
+def test_add_refuses_a_link_with_a_login_and_does_not_show_it(tmp_path, link):
+    from click.testing import CliRunner
+
+    from openkb.cli import cli
+
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text("model: gpt-4o-mini\n")
+
+    with patch("urllib.request.urlopen", side_effect=OSError("no network")) as urlopen:
+        result = CliRunner().invoke(cli, ["--kb-dir", str(tmp_path), "add", link])
+
+    assert result.exit_code == 1
+    assert "A login in a link" in result.output
+    assert "s3cret" not in result.output
+    urlopen.assert_not_called()
+    saved = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert not [p for p in saved if "s3cret" in p.name or b"s3cret" in p.read_bytes()]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://noname099.xyz/report.pdf",
+        "https://noname099.xyz/@harry/report.pdf",
+        "https://noname099.xyz/report.pdf?mail=harry@denegv2030.net",
+        "https://noname099.xyz?mail=harry@denegv2030.net",
+        "https://noname099.xyz:8443/@harry/report.pdf",
+        "https://[2001:db8::1]:8443/@harry/report.pdf",
+    ],
+)
+def test_a_link_with_an_at_sign_after_the_host_is_downloaded(tmp_path, link):
+    response = _fake_response(body=b"%PDF-1.4 x", headers={"Content-Type": "application/pdf"})
+    with patch("urllib.request.urlopen", return_value=response):
+        assert fetch_url_to_raw(link, tmp_path) is not None
+
+
 # Content-type sniffing — magic bytes override declared header
 
 
