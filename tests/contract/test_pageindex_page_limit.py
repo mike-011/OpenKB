@@ -43,7 +43,7 @@ def test_the_window_is_the_most_the_client_allows(client):
 @pytest.mark.parametrize(("pages", "downloads"), [(26, 1), (2_500, 1), (10_000, 2), (10_050, 2)])
 def test_every_page_comes_with_as_few_downloads_as_possible(client, pages, downloads):
     client.pages = pages
-    found = _fetch_cloud_pages(client, "pi-x")
+    found = _fetch_cloud_pages(client, "pi-x", pages)
     assert [page["page"] for page in found] == list(range(1, pages + 1))
     assert client.downloads == downloads
 

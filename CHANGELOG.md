@@ -27,6 +27,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
+  cloud; one request for all pages was refused. When the cloud has no text for some pages, an
+  add and an import go on to the last page, and a warning names the missing ones (#958).
 - Long PDFs added to two knowledge bases at the same time could end the server with a
   segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
   the model still run in parallel (#911).

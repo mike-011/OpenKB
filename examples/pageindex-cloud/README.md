@@ -104,22 +104,24 @@ What it does **not** do:
   the document in PageIndex Cloud is left untouched.
 
 > **Long documents:** the PageIndex client refuses a request for more than 10,000
-> pages at once. OpenKB CE asks for 10,000 pages at a time and stops when fewer come
-> back, so documents of any length import completely.
+> pages at once. OpenKB CE asks for 10,000 pages at a time until it has the last one,
+> for an import and for `openkb add` with a key, so the length of a document does not
+> matter. If the cloud has no text for some pages, the other pages are used and a
+> warning names the missing ones.
 
 ### Finding a `doc_id`
 
-List what's in your cloud collection with the PageIndex client:
+List what's in your cloud library with the PageIndex client:
 
 ```python
 import os
 from pageindex import PageIndexClient
 
 client = PageIndexClient(api_key=os.environ["PAGEINDEX_API_KEY"])
-col = client.collection()
 
-for doc in col.list_documents():
-    print(doc["doc_id"], "—", doc.get("doc_name"))
+# The newest documents first; `limit` can be up to 10000.
+for doc in client.list_documents(limit=1000)["documents"]:
+    print(doc["id"], "—", doc["name"])
 ```
 
 ```text
