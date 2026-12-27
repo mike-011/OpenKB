@@ -15,6 +15,7 @@ from openkb.connectors.backend import (
 )
 from openkb.connectors.endpoint_address import connect_to_checked_addresses
 from openkb.connectors.model import S3Binding, s3_object_identity
+from openkb.error_logins import shown_error
 
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _TRANSIENT_CODES = {"SlowDown", "RequestTimeout", "Throttling", "RequestTimeoutException"}
@@ -83,7 +84,7 @@ def _raise_translated(exc: Exception) -> None:
     try:
         from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-not-found]
     except ImportError:
-        raise ProviderError(str(exc)) from exc
+        raise ProviderError(shown_error(exc)) from exc
     if isinstance(exc, ClientError):
         error = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
         meta = exc.response.get("ResponseMetadata", {}) if isinstance(exc.response, dict) else {}

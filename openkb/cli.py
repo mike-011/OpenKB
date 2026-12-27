@@ -59,6 +59,7 @@ from openkb.add_failure import (
     skip_message,
     too_long_text,
 )
+from openkb.error_logins import install_log_filter, shown_error
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
 from openkb.agent.ollama_adapter import rewrite_ollama_model
@@ -610,7 +611,7 @@ def _run_compile_with_retry(coro_factory, label: str) -> "CompileOutcome":
                 click.echo(f"  Retrying compilation in {delay:.0f}s...")
                 time.sleep(delay)
             else:
-                click.echo(f"  [ERROR] Compilation failed: {exc}")
+                click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logger.debug("Compilation traceback:", exc_info=True)
                 raise
     return _normalize_compile_outcome(False)  # pragma: no cover - unreachable
@@ -1135,7 +1136,7 @@ def _add_single_file_locked_impl(
         _cleanup_staging_dirs([staging_dir])
         return "skipped"
     except Exception as exc:
-        click.echo(f"  [ERROR] Conversion failed: {exc}")
+        click.echo(f"  [ERROR] Conversion failed: {shown_error(exc)}")
         note_failure(exc, reading=True)
         if file_path.suffix.lower() == ".xls" and failure_code() == "unreadable":
             note_failure("xls_unreadable")
@@ -1240,7 +1241,7 @@ def _add_single_file_locked_impl(
 
                     index_result = index_long_document(result.raw_path, kb_dir, doc_name=doc_name)
             except Exception as exc:
-                click.echo(f"  [ERROR] Indexing failed: {exc}")
+                click.echo(f"  [ERROR] Indexing failed: {shown_error(exc)}")
                 logger.debug("Indexing traceback:", exc_info=True)
                 raise
 
@@ -1514,7 +1515,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
         try:
             cloud = prepare_cloud_import(doc_id, kb_dir, path_key)
         except Exception as exc:
-            click.echo(f"  [ERROR] Import failed: {exc}")
+            click.echo(f"  [ERROR] Import failed: {shown_error(exc)}")
             logger.debug("Cloud import traceback:", exc_info=True)
             return "failed"
 
@@ -1603,7 +1604,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
         # run_add_mutation handles snapshot/body failures itself (returns False),
         # so this except only catches pre-mutation errors — surface the real cause
         # instead of the old misleading "Failed to prepare mutation snapshot" label.
-        click.echo(f"  [ERROR] Cloud import failed for {doc_id}: {exc}")
+        click.echo(f"  [ERROR] Cloud import failed for {doc_id}: {shown_error(exc)}")
         logger.debug("Cloud import mutation traceback:", exc_info=True)
         return "failed"
 
@@ -1637,6 +1638,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
 def cli(ctx, verbose, kb_dir_override):
     """OpenKB — Karpathy's LLM Knowledge Base workflow, powered by PageIndex."""
     _configure_console_logging(logging.DEBUG if verbose else logging.WARNING)
+    install_log_filter()
     if verbose:
         logging.getLogger("openkb").setLevel(logging.DEBUG)
     ctx.ensure_object(dict)
@@ -2206,7 +2208,7 @@ def query(ctx, question, save):
         if not stream and answer:
             click.echo(answer)
     except Exception as exc:
-        click.echo(f"[ERROR] Query failed: {exc}")
+        click.echo(f"[ERROR] Query failed: {shown_error(exc)}")
         ctx.exit(1)
 
     append_log(kb_dir / "wiki", "query", question)
@@ -2642,9 +2644,9 @@ def _remove_document_files(
                 lint_files_changed=files_changed,
                 lint_ghosts_removed=ghosts,
                 pageindex_message=None,
-                pageindex_error=str(exc),
+                pageindex_error=shown_error(exc),
                 message=(
-                    f"PageIndex cleanup failed: {exc}; registry entry kept, "
+                    f"PageIndex cleanup failed: {shown_error(exc)}; registry entry kept, "
                     f"re-run `openkb remove {name}` to retry"
                 ),
             )
@@ -2859,7 +2861,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
     except RemovalFailedError as exc:
         logging.getLogger(__name__).debug("Removal failed", exc_info=True)
-        raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(shown_error(exc)) from exc
 
     if result.lint_files_changed:
         click.echo(
@@ -2912,7 +2914,9 @@ def _cloud_documents_to_delete(kb_dir: Path) -> set[str]:
     try:
         uploaded = uploaded_documents(kb_dir)
     except Exception as exc:  # a broken knowledge base can still be deleted
-        click.echo(f"[WARN] Could not read which documents are in PageIndex Cloud: {exc}")
+        click.echo(
+            f"[WARN] Could not read which documents are in PageIndex Cloud: {shown_error(exc)}"
+        )
         return set()
     if uploaded:
         api_key = cloud_api_key(kb_dir)
@@ -3136,7 +3140,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                     )
                 )
             except Exception as exc:
-                click.echo(f"  [ERROR] Compilation failed: {exc}")
+                click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
                 continue
@@ -3174,7 +3178,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                     )
                 )
             except Exception as exc:
-                click.echo(f"  [ERROR] Compilation failed: {exc}")
+                click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
                 continue
@@ -3575,7 +3579,7 @@ def chat(ctx, resume, list_sessions_flag, delete_id, no_color):
     try:
         asyncio.run(run_chat(kb_dir, session, no_color=no_color))
     except Exception as exc:
-        click.echo(f"[ERROR] Chat failed: {exc}")
+        click.echo(f"[ERROR] Chat failed: {shown_error(exc)}")
         ctx.exit(1)
 
 
@@ -3646,7 +3650,7 @@ async def run_lint(kb_dir: Path) -> bool:
             knowledge_report = await run_knowledge_lint(kb_dir, model)
         except Exception as exc:
             complete = False
-            knowledge_report = f"Knowledge lint failed: {exc}"
+            knowledge_report = f"Knowledge lint failed: {shown_error(exc)}"
         click.echo(knowledge_report)
 
     # Write combined report
@@ -4150,7 +4154,7 @@ def skill_new(ctx, name, intent, yes_flag):
     try:
         asyncio.run(gen.run())
     except RuntimeError as exc:
-        click.echo(f"[ERROR] {exc}", err=True)
+        click.echo(f"[ERROR] {shown_error(exc)}", err=True)
         ctx.exit(1)
 
     # Surface validation issues. Don't block — files are on disk and
@@ -4450,8 +4454,9 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
                 count=count,
             )
         )
-    except RuntimeError as exc:
-        click.echo(f"[ERROR] {exc}", err=True)
+    except Exception as exc:  # any error of the model request, as in `query`
+        logging.getLogger(__name__).debug("Skill eval failed", exc_info=True)
+        click.echo(f"[ERROR] {shown_error(exc)}", err=True)
         ctx.exit(1)
 
     click.echo(f"\nEval set: {result.total} prompts")
@@ -4652,7 +4657,7 @@ def deck_new(ctx, name, intent, yes_flag, critique_flag, skill_name):
     try:
         asyncio.run(gen.run())
     except RuntimeError as exc:
-        click.echo(f"[ERROR] {exc}", err=True)
+        click.echo(f"[ERROR] {shown_error(exc)}", err=True)
         ctx.exit(1)
 
     # Surface validation result.

@@ -12,6 +12,8 @@ We will answer in a reasonable time, but remember the project rule: there are no
 
 On secrets specifically. The repository is public and GitHub blocks pushes containing known tokens. But if you spot a key left behind in the code or in the history, report it the same private way. Do not open a ticket with the value inside — tickets are public.
 
+A password inside a proxy or model address (`http://user:password@host`) is cut out of the errors, the log and the files that OpenKB CE writes. The debug switch `litellm: {set_verbose: true}` is the exception: with it LiteLLM prints its raw data, the password and the documents included. Read such an output before you share it.
+
 ## A knowledge base decides where your data goes
 
 **Open only knowledge bases you trust.** A knowledge base folder has its own settings, and they decide which host gets the documents, the questions and the key of the model provider. The key may be yours: it can come from your shell or from `~/.config/openkb/.env`. These settings can name the host:
