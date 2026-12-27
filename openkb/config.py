@@ -11,7 +11,7 @@ from typing import Any, Iterator
 
 import yaml
 
-from openkb.config_files import _as_threshold, _read_yaml
+from openkb.config_files import ConfigError, _as_threshold, _read_yaml
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
@@ -394,17 +394,22 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
+    from openkb.error_logins import remember_address
     from openkb.host_notice import announce_request_host
     from openkb.llm_endpoint import (
         configured_gateway_api_base,
         resolve_env_value,
         resolve_llm_endpoint,
+        say_switch_ignored,
     )
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
+    remember_address(base_url)  # an error of the request may repeat it (#950)
     gateway = configured_gateway_api_base(kb_dir) is not None
-    if not gateway:
+    if gateway:
+        say_switch_ignored(kb_dir)
+    else:
         announce_request_host(kb_dir)
 
     extra_headers: dict[str, str] = {}
@@ -549,6 +554,10 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
             if key in GLOBAL_SCALAR_KEYS:
                 sources[key] = "kb"
 
+    if not isinstance(effective["model"], str):
+        path = kb_path if sources["model"] == "kb" else GLOBAL_CONFIG_PATH
+        kind = type(effective["model"]).__name__
+        raise ConfigError(path, f"'model' must be text such as 'openai/gpt-5.4', not {kind}")
     return effective, sources
 
 

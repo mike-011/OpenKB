@@ -85,15 +85,23 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
   hour; a redirect gets a clear error; the 512 MiB limit per file holds for S3 too; an entry
   of `config.yaml` that cannot be used is reported instead of left out (#746).
+- When a request fails, the error no longer shows the password of a proxy or model address
+  that has a login in it: console, logs, REST answers and saved files (#950).
 - S3 source: a listing that contradicts itself no longer removes documents; an error shows
   the code of the remote answer only when it is a plain word; every failed sync is saved in
   the status; an unknown host name and a dead port have different errors (#750).
 - `gateway_api_base` in a knowledge base's `config.yaml` puts it behind one
   OpenAI-compatible LLM gateway (#423). Every model call goes there, whatever
-  the model name starts with, and the key of the gateway goes to no other host.
+  the model name starts with, and the key of the gateway goes to no other host. It also
+  wins over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), `model_fallbacks` and
+  `model_alias_map`, which sent questions past the gateway (#944).
 - When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
   the `litellm:` block, its `.env`), one warning per run says which host, on the command
-  line and in the server log. It never asks and never blocks (#932).
+  line and in the server log. It never asks and never blocks (#932). On the command line it
+  also names a proxy and a switched-off certificate check from the knowledge base, and the
+  right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
+  base says so in its log (#937).
+- `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
 
 ### Changed
 - Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
