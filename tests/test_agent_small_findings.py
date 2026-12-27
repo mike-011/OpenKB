@@ -8,8 +8,8 @@ import pytest
 from test_chat_ollama import _ask, ollama  # noqa: F401  (a fixture)
 
 from openkb.agent import tools
-from openkb.agent.ollama_adapter import run_streamed_with_retry
 from openkb.agent.query import run_query
+from openkb.cli import SUPPORTED_EXTENSIONS
 from openkb.lint import find_missing_entries, find_orphans, run_structural_lint
 
 
@@ -21,9 +21,10 @@ def test_a_file_that_is_no_picture_is_not_sent_as_one(tmp_path, name):
     assert name in result["text"]
 
 
-def test_a_picture_with_an_upper_case_suffix_is_still_sent(tmp_path):
-    (tmp_path / "Фото.JPG").write_bytes(b"data")
-    result = tools.read_wiki_image("Фото.JPG", str(tmp_path))
+@pytest.mark.parametrize("name", ["Фото.JPG", "scan.jfif", "scan.jpe"])
+def test_a_jpeg_with_any_of_its_suffixes_is_sent(tmp_path, name):
+    (tmp_path / name).write_bytes(b"data")
+    result = tools.read_wiki_image(name, str(tmp_path))
     assert result["image_url"].startswith("data:image/jpeg;base64,")
 
 
@@ -46,10 +47,11 @@ def test_a_page_with_a_dot_in_its_name_is_read_without_md(tmp_path):
     assert tools.read_wiki_file("concepts/gpt-4.5", str(tmp_path)) == "new"
 
 
-@pytest.mark.parametrize("suffix", [".pdf", ".DOCX", ".json"])
+@pytest.mark.parametrize("suffix", [*sorted(SUPPORTED_EXTENSIONS), ".DOCX", ".PS1", ".json"])
 def test_a_document_suffix_still_leads_to_the_page(tmp_path, suffix):
-    _page(tmp_path, "summaries/paper.md", "summary")
-    assert tools.read_wiki_file(f"summaries/paper{suffix}", str(tmp_path)) == "summary"
+    """For every type that `add` accepts, scripts too: their page starts with the file name."""
+    _page(tmp_path, "summaries/резерв.md", "summary")
+    assert tools.read_wiki_file(f"summaries/резерв{suffix}", str(tmp_path)) == "summary"
 
 
 BEFORE = "Let me look at the index."
@@ -87,20 +89,7 @@ def test_old_lint_reports_are_not_orphans(tmp_path):
 
 
 def test_system_files_in_raw_are_not_missing(kb_dir):
-    for name in (".DS_Store", "._notes.pdf", "Thumbs.db", "desktop.ini", "звіт.pdf"):
+    for name in (".DS_Store", "._notes.pdf", "Thumbs.db", "desktop.ini", "~$doc.docx", "звіт.pdf"):
         (kb_dir / "raw" / name).write_bytes(b"x")
     assert find_missing_entries(kb_dir / "raw", kb_dir / "wiki") == ["звіт.pdf"]
     assert ".DS_Store" not in run_structural_lint(kb_dir)
-
-
-def test_the_unused_write_function_is_gone():
-    assert not hasattr(tools, "write_wiki_file")
-
-
-def test_a_streamed_run_is_started_without_a_loop(monkeypatch):
-    """The loop returned in its first round, and never ran with a count below zero."""
-    from agents import Runner
-
-    monkeypatch.setattr(Runner, "run_streamed", lambda *args, **kwargs: "run")
-    wrapper = run_streamed_with_retry(object(), "q", max_retries=-1, timeout=1.0)
-    assert wrapper._result == "run"

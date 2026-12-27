@@ -38,9 +38,17 @@ def list_wiki_files(directory: str, wiki_root: str) -> str:
     return "\n".join(md_files)
 
 
-_DOCUMENT_SUFFIXES = frozenset(
-    ".pdf .md .markdown .doc .docx .ppt .pptx .xls .xlsx .html .htm .txt .csv .json".split()
-)
+# Suffixes a model also writes for a document: older names of types that `add`
+# accepts, and the ``.json`` of a long document in sources/.
+_OTHER_DOCUMENT_SUFFIXES = frozenset({".doc", ".ppt", ".json"})
+
+
+def _names_a_document(path: str) -> bool:
+    """Whether *path* ends like a document, and not like a page name such as "gpt-4.5"."""
+    from openkb.cli import SUPPORTED_EXTENSIONS  # the one list of what `add` accepts
+
+    suffix = Path(path).suffix.lower()
+    return suffix in SUPPORTED_EXTENSIONS or suffix in _OTHER_DOCUMENT_SUFFIXES
 
 
 def read_wiki_file(path: str, wiki_root: str) -> str:
@@ -61,7 +69,7 @@ def read_wiki_file(path: str, wiki_root: str) -> str:
         # The page may be asked for without ".md", or under the name of its
         # document. Any other dot belongs to the name, as in "gpt-4.5".
         names = [Path(path).as_posix() + ".md"]
-        if Path(path).suffix.lower() in _DOCUMENT_SUFFIXES:
+        if _names_a_document(path):
             names.append(Path(path).with_suffix(".md").as_posix())
         for name in names:
             md_path = (root / name).resolve()
@@ -178,6 +186,8 @@ _MIME_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
+    ".jpe": "image/jpeg",
+    ".jfif": "image/jpeg",
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".bmp": "image/bmp",

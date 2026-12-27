@@ -369,6 +369,14 @@ def find_orphans(wiki: Path) -> list[str]:
 _SYSTEM_FILES = frozenset({"thumbs.db", "desktop.ini"})
 
 
+def _is_no_document(name: str) -> bool:
+    """A file that a system or a program keeps in raw/ for itself.
+
+    ``~$report.docx`` is the lock file of an open Office document.
+    """
+    return name.startswith((".", "~$")) or name.lower() in _SYSTEM_FILES
+
+
 def find_missing_entries(
     raw: Path,
     wiki: Path,
@@ -434,8 +442,7 @@ def find_missing_entries(
                     if not present:
                         missing.append(f.name)
                     continue
-            system = f.name.startswith(".") or f.name.lower() in _SYSTEM_FILES
-            if f.stem not in known_stems and not system:
+            if f.stem not in known_stems and not _is_no_document(f.name):
                 missing.append(f.name)
 
     return sorted(missing)
