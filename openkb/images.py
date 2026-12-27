@@ -17,12 +17,27 @@ from openkb.markdown_code import indented_code
 
 logger = logging.getLogger(__name__)
 
+# Rules for the patterns in this file (#892):
+# - A group with a repeat, ``(?:...)*``, keeps about 160 bytes for each round, so a
+#   crafted text of many million characters would take gigabytes. Give such a group a
+#   limit, or repeat one character class: that keeps nothing.
+# - No possessive repeats (``*+``) and no atomic groups. Python before 3.11.5 gives
+#   wrong results for them, and Debian 12 has 3.11.2.
+
+# The longest path of a file is 4096 bytes on Linux. A percent-encoded byte takes three
+# characters (``%D1``), so a real link can be three times as long.
+_MAX_TARGET = 3 * 4096
+
 # The parts of an embedded picture: ``data:image/<type>[;params];base64,<data>``.
-_DATA_HEAD = r"""data:image/(?P<{0}>[\w.+-]+)(?:;[^;,\s()<>"']+)*;base64,"""
+_DATA_HEAD = r"""data:image/(?P<{0}>[\w.+-]+)(?:;(?!base64,)[^;,\s()<>"']+){{0,50}};base64,"""
 _DATA_TOKEN = r"""[^\s()<>"']*"""
-# Base64 may be wrapped over lines. A blank line ends it.
-_DATA_WRAPPED = _DATA_TOKEN + r"(?:(?:[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*)[A-Za-z0-9+/=%]+)*"
-_TITLE = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
+# Base64 may be wrapped over lines. ``_BAD_WRAP_RE`` finds a blank line, which ends it.
+_DATA_WRAPPED = _DATA_TOKEN + r"(?:(?=\s)[A-Za-z0-9+/=% \t\r\n]*(?<!\s))?"
+_BAD_WRAP_RE = re.compile(r"\n[ \t\r]*\n|\r(?!\n)")
+_TITLE = (
+    r"""(?:"[^"\\\n]*(?:\\.[^"\\\n]*){0,1000}"|'[^'\\\n]*(?:\\.[^'\\\n]*){0,1000}'"""
+    r"""|\([^()\\\n]*(?:\\.[^()\\\n]*){0,1000}\))"""
+)
 # Code blocks and code spans. Examples in them are not pictures.
 _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
@@ -30,19 +45,21 @@ _CODE = (
 )
 # The alt text of ![alt]. It stops at the next "![", so that many links that are
 # not closed cannot make the search slow.
-_ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*)*"
-# An HTML attribute. A quoted value stops at the next "<img", for the same reason.
+_ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*){0,200}"
+# An HTML attribute. A quoted value stops at the next "<img", for the same reason. The
+# "(?!...)" allow only a whole name and a whole value: "a=b/c/d" has many other readings.
 _ATTR = (
-    r"(?P<name>[^\s/\"'<>=]++)(?:\s*=\s*(?:"
-    r"\"(?P<double>[^\"<]*(?:<(?!img)[^\"<]*)*)\""
-    r"|'(?P<single>[^'<]*(?:<(?!img)[^'<]*)*)'"
-    r"|(?P<plain>[^\s\"'<>`]++)))?"
+    r"(?P<name>[^\s/\"'<>=]+)(?![^\s/\"'<>=])(?:\s*=\s*(?:"
+    r"\"(?P<double>[^\"<]*(?:<(?!img)[^\"<]*){0,1000})\""
+    r"|'(?P<single>[^'<]*(?:<(?!img)[^'<]*){0,1000})'"
+    r"|(?P<plain>[^\s\"'<>`]+)(?![^\s\"'<>`])))?"
 )
 _ATTR_RE = re.compile(_ATTR, re.IGNORECASE)
-# A whole <img ...> tag. It may be split over lines. The possessive "++" and "*+"
-# keep a broken tag from making the search slow.
+# A whole <img ...> tag with up to 100 attributes. It may be split over lines.
 _IMG_TAG = (
-    r"""<img(?=[\s/])(?:(?:[\s/]+|(?<=["']))""" + re.sub(r"\?P<\w+>", "?:", _ATTR) + r")*+[\s/]*>"
+    r"""<img(?=[\s/])(?:(?:[\s/]+|(?<=["']))"""
+    + re.sub(r"\?P<\w+>", "?:", _ATTR)
+    + r"){0,100}[\s/]*>"
 )
 # The ``src`` of a tag that holds an embedded picture.
 _DATA_URI_RE = re.compile(_DATA_HEAD.format("type") + "(?P<data>.*)", re.IGNORECASE | re.DOTALL)
@@ -72,8 +89,8 @@ _REFERENCE_USE_RE = re.compile(
 _RELATIVE_RE = re.compile(
     rf"!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
-    r"(?:[^()\s]|\((?:[^()\n]|\([^()\n]*\))*\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))+?))"
-    r"""(?P<title>\s+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\)))?"""
+    r"(?:[^()\s]|\([^()\n]*(?:\([^()\n]*\)[^()\n]*){0,50}\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))"
+    rf"{{1,{_MAX_TARGET}}}?))(?P<title>\s+{_TITLE})?"
     r"\s*\)"
 )
 
@@ -243,6 +260,8 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
             alt, title = match["alt"], match["title"] or ""
             mime = (match["type"] or match["atype"] or match["btype"]).lower()
             data = match["data"] or match["adata"] or match["bdata"] or ""
+            if _BAD_WRAP_RE.search(data):
+                return match[0]
         else:
             src, alt, title = _tag_link_parts(match["img"])
             uri = _DATA_URI_RE.fullmatch(src)
@@ -339,7 +358,10 @@ def copy_relative_images(
             return match[0]
         angle = match["angle"]
         target = (match["bare"] if angle is None else angle).strip()
-        if target.startswith(("http://", "https://", "data:")):
+        if target[:8].lower().startswith(("http://", "https://", "data:")):
+            return match[0]
+        if len(target) > _MAX_TARGET:
+            logger.warning("Image path is too long: %s...; leaving original link.", target[:80])
             return match[0]
         src = _find_linked_file(target, source_dir)
         if src is None or src.suffix.lower() not in _PICTURE_SUFFIXES:

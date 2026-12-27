@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import time
+import tracemalloc
 
 import pytest
 
@@ -143,3 +145,15 @@ def test_broken_link_is_read_quickly(folder, tmp_path, text):
     start = time.perf_counter()
     assert _copy(text, folder, tmp_path) == text
     assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize("form", ["![a]({})", "![a](<{}>)", "![a]( {} )"])
+def test_large_embedded_picture_is_not_scanned_as_a_file_path(folder, tmp_path, form):
+    big = base64.b64encode(bytes(3_000_000)).decode()
+    text = form.format(f"data:image/png;base64,{big}")
+    tracemalloc.start()
+    try:
+        assert _copy(text, folder, tmp_path) == text
+        assert tracemalloc.get_traced_memory()[1] < 100_000_000
+    finally:
+        tracemalloc.stop()
