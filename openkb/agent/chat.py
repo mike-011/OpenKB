@@ -509,6 +509,7 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         _delete_if_auto_cleanup_enabled,
         _files_to_add,
         _FolderAdd,
+        _hidden_note,
     )
     from openkb.config import resolve_effective_config
     from openkb.url_ingest import LOGIN_IN_LINK, has_login, hide_login
@@ -528,7 +529,9 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
 
     config = resolve_effective_config(kb_dir)[0]
     if target.is_dir():
-        files = _files_to_add(target, kb_dir)
+        files, hidden = _files_to_add(target, kb_dir)
+        if hidden:
+            _fmt(style, ("class:slash.help", f"{_hidden_note(hidden)}\n"))
         if not files:
             _fmt(style, ("class:error", f"No supported files found in {arg}.\n"))
             return False

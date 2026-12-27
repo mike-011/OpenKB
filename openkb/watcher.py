@@ -17,7 +17,7 @@ from openkb.locks import kb_read_lock
 from openkb.state import HashRegistry
 
 
-def _is_hidden(path: Path, raw_dir: Path | None) -> bool:
+def is_hidden(path: Path, raw_dir: Path | None) -> bool:
     """A hidden file, or a file in a hidden folder of *raw_dir* (#739).
 
     Download and sync tools keep unfinished files there. The folders above
@@ -39,7 +39,7 @@ def _files_in(raw_dir: Path) -> set[str]:
         str(path)
         for path in raw_dir.rglob("*")
         if path.suffix.lower() in SUPPORTED_EXTENSIONS
-        and not _is_hidden(path, raw_dir)
+        and not is_hidden(path, raw_dir)
         and path.is_file()
     }
 
@@ -145,7 +145,7 @@ class DebouncedHandler(FileSystemEventHandler):
             self._add(Path(event.src_path))
 
     def _add(self, path: Path) -> None:
-        if _is_hidden(path, self._raw_dir):
+        if is_hidden(path, self._raw_dir):
             return
         with self._lock:
             self._pending.add(str(path))
