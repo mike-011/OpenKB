@@ -82,7 +82,7 @@ def test_status_active_fields_and_recent_events(kb_dir, monkeypatch):
     st = reg.status("test-kb")
     assert st["active"] is True
     assert st["kb"] == "test-kb"
-    assert st["raw_dir"] == str(kb_dir / "raw")
+    assert st["raw_dir"] == "raw"
     assert st["counters"] == {"added": 0, "skipped": 0, "failed": 0}
     assert len(st["recent_events"]) == 1
     assert st["recent_events"][0]["event"] == "file_done"
@@ -133,7 +133,8 @@ def test_worker_skipped_and_failed_branches(kb_dir, monkeypatch):
     assert dones[0]["message"] == "Already in KB."
     errs = _events_of(state, "error")
     assert len(errs) == 1
-    assert "explode" in errs[0]["message"]
+    assert errs[0]["message"].endswith("(see server logs)")
+    assert "explode" not in errs[0]["message"]
     assert state.counters == {"added": 0, "skipped": 1, "failed": 1}
 
 
