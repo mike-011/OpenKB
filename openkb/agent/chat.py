@@ -402,11 +402,13 @@ async def _run_turn(
         async for event in iter_chat_turn_events(agent, session, user_input, config=config):
             kind, data = event["event"], event["data"]
             if kind == "delta":
+                text = data["text"]
                 if need_blank_before_text:
-                    sys.stdout.write("\n")
+                    # One empty line after the tool line, however the text starts.
+                    text = "\n" + text.lstrip("\n")
                     need_blank_before_text = False
                 last_was_text = True
-                sys.stdout.write(data["text"])
+                sys.stdout.write(text)
                 sys.stdout.flush()
             elif kind in ("tool_call", "reset"):
                 if last_was_text:
@@ -430,11 +432,7 @@ def _session_of(transcript: Path) -> object:
 
 
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
-    from openkb.lint import (
-        build_norm_index,
-        list_existing_wiki_targets,
-        strip_ghost_wikilinks,
-    )
+    from openkb.lint import WikiLinks
 
     explore_dir = kb_dir / "wiki" / "explorations"
     explore_dir.mkdir(parents=True, exist_ok=True)
@@ -453,10 +451,8 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     # instructions encourage [[wikilinks]] but it can reference pages
     # that don't exist on disk). User turns are written verbatim — they
     # represent intentional user input, not LLM hallucination.
-    # Build the normalized index once and reuse for every turn — the
-    # whitelist is the same across the whole session.
-    known = list_existing_wiki_targets(kb_dir / "wiki")
-    norm_index = build_norm_index(known)
+    # Read the page names once and reuse them for every turn.
+    links = WikiLinks(kb_dir / "wiki")
 
     lines: list[str] = [
         "---",
@@ -474,7 +470,7 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
         lines.append(f"## [{i}] {u}")
         lines.append("")
         if a:
-            cleaned_a, _ = strip_ghost_wikilinks(a, known, norm_index=norm_index)
+            cleaned_a, _ = links.clean(a)
             lines.append(cleaned_a)
         else:
             lines.append("_(no response recorded)_")
