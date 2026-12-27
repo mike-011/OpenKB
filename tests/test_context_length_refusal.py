@@ -328,7 +328,9 @@ def server(monkeypatch):
             elif "designing an evaluation set" in prompt:
                 answer = '{"should_trigger": ["a"], "should_not": ["b"]}'
             else:
-                answer = '{"answer": "yes", "start_begin": "yes", "toc_detected": "no"}'
+                answer = json.dumps(
+                    {"answer": "yes", "start_begin": "yes", "toc_detected": "no", "content": "c"}
+                )
             message = {"role": "assistant", "content": answer}
             data = json.dumps({"model": "m", "message": message, "done": True}).encode() + b"\n"
             self.send_response(200)

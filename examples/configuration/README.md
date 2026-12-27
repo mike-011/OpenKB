@@ -477,9 +477,17 @@ the file is line-oriented.
 Most commands need to know which KB they act on. Resolution order:
 
 1. `--kb-dir /path/to/kb` (or `OPENKB_DIR=/path/to/kb`) — explicit override.
-2. Walk up from the current directory looking for a `.openkb/` folder.
+2. Walk up from the current directory looking for a folder with
+   `.openkb/config.yaml`.
 3. The global default registered by `openkb use <path>` (stored in
    `~/.config/openkb/global.yaml`).
+
+A folder is a KB only if it has `.openkb/config.yaml`. An `.openkb/` folder
+without this file does not count, so your own skills in `~/.openkb/skills/` do
+not turn the home folder into a KB. `openkb init` works in such a folder, but it
+refuses when the folder has a document list (`.openkb/hashes.json`) or a wiki: this
+is a KB that lost its settings. Put `.openkb/config.yaml` back; an empty file is
+enough.
 
 ```bash
 # Run a query against a specific KB from anywhere

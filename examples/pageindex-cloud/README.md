@@ -27,7 +27,12 @@ on one environment variable:
 | `PAGEINDEX_API_KEY` | Long-doc engine |
 | --- | --- |
 | unset | local (pymupdf text + image extraction) |
-| set | PageIndex Cloud OCR (markdown + figures), with local fallback if the cloud call fails |
+| set | PageIndex Cloud OCR (markdown + figures) |
+
+With the key set there is no switch to local indexing. If the upload or the
+indexing in the cloud fails, `openkb add` stops with the reason and deletes the
+upload from PageIndex Cloud. Only the page text has a fallback: when the cloud
+returns no pages, they are read from the PDF on this machine.
 
 ```bash
 # Local long-doc indexing — no key, no network

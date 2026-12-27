@@ -8,8 +8,8 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -20,6 +20,7 @@ import litellm
 from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalClient
 from pageindex.utils import fallback_summary
 
+from openkb import library_lock
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.llm_endpoint import PROCESS_FIRST, request_model, resolve_env_value
@@ -138,6 +139,7 @@ def _get_pdf_page_count(pdf_path: Path) -> int:
     return get_pdf_page_count(pdf_path)
 
 
+@library_lock.uses_pymupdf
 def _convert_pdf_to_pages(pdf_path: Path, doc_name: str, images_dir: Path) -> list[dict[str, Any]]:
     from openkb.images import convert_pdf_to_pages
 
@@ -204,14 +206,23 @@ def _index_backend(bundle) -> dict[str, Any] | None:
 
 
 def _local_client(
-    config: dict[str, Any], bundle, storage_dir: str | Path, mode: str
+    config: dict[str, Any],
+    bundle,
+    storage_dir: str | Path,
+    mode: str,
+    on_request: Callable[[Any], None] | None = None,
 ) -> PageIndexLocalClient:
-    """A PageIndex client that indexes on this machine, with this KB's model."""
+    """A PageIndex client that indexes on this machine, with this KB's model.
+
+    ``on_request`` is called before each request to the model.
+    """
     kwargs: dict[str, Any] = {
         "model": request_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
-    backend = _index_backend(bundle)
+    backend = _index_backend(bundle) or {}
+    if on_request is not None:
+        backend["logger_fn"] = on_request
     if backend:
         kwargs["index_backend"] = backend
     concurrency = resolve_concurrency(config)
@@ -297,6 +308,7 @@ def _check_summaries(structure: list) -> None:
     )
 
 
+@library_lock.uses_pymupdf
 def _local_modes(pdf_path: Path) -> tuple[str, ...]:
     """The modes to try for ``pdf_path``, the better one for it first."""
     try:
@@ -327,9 +339,14 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     errors: list[tuple[str, Exception]] = []
     for mode in _local_modes(pdf_path):
         with tempfile.TemporaryDirectory(prefix="pageindex-", dir=staging) as store:
-            client = _local_client(config, bundle, store, mode)
+            # Only "flash" uses PDFium; "standard" reads the PDF with PyPDF2.
+            reading = (
+                library_lock.pdfium_until_first_request() if mode == "flash" else nullcontext()
+            )
             try:
-                doc_id = client.submit_document(str(pdf_path), mode=mode)["doc_id"]
+                with reading as on_request:
+                    client = _local_client(config, bundle, store, mode, on_request)
+                    doc_id = client.submit_document(str(pdf_path), mode=mode)["doc_id"]
             except PageIndexAPIError as exc:
                 logger.warning("PageIndex mode %r failed for %s: %s", mode, pdf_path.name, exc)
                 errors.append((mode, exc))
