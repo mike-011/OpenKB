@@ -96,6 +96,20 @@ def test_the_switch_ends_with_the_command(kb_dir, edited):
     assert copy.read_text(encoding="utf-8") == "ANOTHER EDIT"
 
 
+def test_remove_keeps_the_edited_copy_and_says_so(kb_dir, edited):
+    """The document goes, the text of the user stays (#877)."""
+    _, copy = edited
+
+    result = CliRunner().invoke(
+        cli, ["--kb-dir", str(kb_dir), "remove", next(iter(_registry(kb_dir))), "--yes"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert f"KEEP     raw/{copy.name}  (edited by hand" in result.output
+    assert _registry(kb_dir) == {}
+    assert copy.read_text(encoding="utf-8") == "EDIT OF THE USER"
+
+
 def test_other_files_of_a_folder_are_added(kb_dir, edited):
     source, copy = edited
     (source.parent / "other.md").write_text("other", encoding="utf-8")

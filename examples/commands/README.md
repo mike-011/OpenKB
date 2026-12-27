@@ -115,7 +115,9 @@ every concept/entity page's `sources:` (deleting pages whose **only** source was
 this doc, unless `--keep-empty`); prunes `index.md` and the hash registry; and
 runs a scoped `lint --fix` to clean any dangling `[[wikilinks]]`. For long local
 PDFs it also clears the PageIndex state, and deletes the document that `add`
-uploaded to PageIndex Cloud. Use `--dry-run` first when unsure.
+uploaded to PageIndex Cloud. A file in `raw/` that you edited since the last `add`
+stays, and the plan says so: delete it yourself, or `add` it as a new document
+(`openkb watch` does that at its next start). Use `--dry-run` first when unsure.
 
 ---
 
