@@ -11,6 +11,7 @@ from typing import Any, Iterator
 
 import yaml
 
+from openkb.config_file import read_settings
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
@@ -85,8 +86,7 @@ def _load_global_config_unlocked() -> dict[str, Any]:
     command's hot path instead of raising ``AttributeError``.
     """
     if GLOBAL_CONFIG_PATH.exists():
-        with GLOBAL_CONFIG_PATH.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+        data = read_settings(GLOBAL_CONFIG_PATH)
         if isinstance(data, dict):
             return data
     return {}
@@ -430,8 +430,7 @@ def load_config(config_path: Path) -> dict[str, Any]:
     """
     config = dict(DEFAULT_CONFIG)
     if config_path.exists():
-        with config_path.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
+        data = read_settings(config_path) or {}
         config.update(data)
     return config
 
@@ -492,8 +491,7 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
 
     kb_path = kb_dir / ".openkb" / "config.yaml"
     if kb_path.exists():
-        with kb_path.open("r", encoding="utf-8") as fh:
-            kb_config = yaml.safe_load(fh) or {}
+        kb_config = read_settings(kb_path) or {}
         # Same defensive coercion for a malformed KB config.yaml (list/scalar):
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):

@@ -1712,6 +1712,7 @@ def init(ctx, model, language):
     if openkb_dir.exists():
         click.echo("Knowledge base already initialized.")
         return
+    load_global_config()  # a broken global.yaml stops init before it writes anything
 
     # Interactive prompts
     click.echo("Pick an LLM in `provider/model` LiteLLM format:")
