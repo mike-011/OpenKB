@@ -168,6 +168,7 @@ async def test_questions_that_never_got_into_the_log_are_named_at_the_end(tmp_pa
 
     assert _log(kb_dir) == ""
     message = next(text for text in printed if "wiki/log.md" in text)
+    assert "Bye" in printed[-1]  # the last line, not in front of the message (#877)
     assert "  Что такое Їжак?\n  second\n" in message
     assert "openkb chat --list" in message
 
@@ -246,7 +247,7 @@ def test_ctrl_c_ends_the_wait_and_still_names_the_questions(tmp_path, monkeypatc
         signal.signal(signal.SIGINT, before)
 
     assert elapsed < 10
-    assert "Їжак?" in printed[-1] and "could not be written" in printed[-1]
+    assert any("Їжак?" in text and "could not be written" in text for text in printed)
 
 
 def test_an_interrupt_inside_the_wait_still_names_the_questions(tmp_path, monkeypatch):
