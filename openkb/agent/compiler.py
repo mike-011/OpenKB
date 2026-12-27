@@ -605,6 +605,12 @@ def _set_connection(kwargs: dict, route: LlmRoute, bundle) -> None:
             logger.debug("No address is set for %s: LiteLLM asks localhost:11434", route.model)
 
 
+def _shown_connection(route: LlmRoute) -> dict[str, str]:
+    """The address of ``route`` for the debug log, and that there is a key, without its value."""
+    shown = {"base_url": route.api_base} if route.api_base else {}
+    return shown | {"api_key": "set"} if route.api_key else shown
+
+
 def _llm_call(
     model: str,
     messages: list[dict],
@@ -641,7 +647,6 @@ def _llm_call(
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
     ensure_fits(model, messages, bundle)
-    _set_connection(kwargs, route, bundle)
 
     # LiteLLM's internal retry tier is switched off under the one retry
     # policy (openkb/agent/retry_policy.py): the attempt loop below is the
@@ -659,8 +664,10 @@ def _llm_call(
         litellm.num_retries = None
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
-    if kwargs and logger.isEnabledFor(logging.DEBUG):
-        logger.debug("LLM kwargs [%s]: %s", step_name, redact_mapping(kwargs))
+    if logger.isEnabledFor(logging.DEBUG):
+        shown = redact_mapping(_shown_connection(route) | kwargs)
+        logger.debug("LLM kwargs [%s]: %s", step_name, shown)
+    _set_connection(kwargs, route, bundle)  # after the log line: this adds the key
 
     spinner = _Spinner(step_name)
     spinner.start()
@@ -783,7 +790,6 @@ async def _llm_call_async(
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
     ensure_fits(model, messages, bundle)
-    _set_connection(kwargs, route, bundle)
 
     # LiteLLM's internal retry tier is switched off under the one retry
     # policy (openkb/agent/retry_policy.py): the attempt loop below is the
@@ -795,8 +801,10 @@ async def _llm_call_async(
     kwargs.setdefault("num_retries", 0)
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
-    if kwargs and logger.isEnabledFor(logging.DEBUG):
-        logger.debug("LLM kwargs [%s]: %s", step_name, redact_mapping(kwargs))
+    if logger.isEnabledFor(logging.DEBUG):
+        shown = redact_mapping(_shown_connection(route) | kwargs)
+        logger.debug("LLM kwargs [%s]: %s", step_name, shown)
+    _set_connection(kwargs, route, bundle)  # after the log line: this adds the key
 
     t0 = time.time()
 
