@@ -121,6 +121,7 @@ from openkb.config import (
     validate_kb_name,
 )
 from openkb.envfile import load_env_file
+from openkb.host_notice import announce_start_folder
 from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
@@ -134,6 +135,9 @@ def create_app() -> FastAPI:
     # Keep process-wide setup inside create_app() so importing the module
     # does not mutate global state for tests or library consumers.
     set_tracing_disabled(True)
+    from openkb.error_logins import install_log_filter
+
+    install_log_filter()  # no login of an address in a log record (#950)
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     litellm.suppress_debug_info = True
     load_env_file(Path(".env"))  # of the folder the server runs in
@@ -153,6 +157,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        announce_start_folder()
         # Auth is opt-in (see require_bearer_token). Warn once at server startup
         # when no token is configured, so an exposed deployment is never
         # silently world-open. Fires for every launch path (uvicorn/gunicorn/

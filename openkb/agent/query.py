@@ -682,7 +682,7 @@ def build_run_config_from_bundle(model: str, bundle: "LlmCredentialBundle | None
     """
     if bundle is None:
         return None
-    from agents import RunConfig
+    from agents import ModelSettings, RunConfig
     from agents.extensions.models.litellm_model import LitellmModel
 
     route = llm_route(model, bundle)
@@ -691,4 +691,6 @@ def build_run_config_from_bundle(model: str, bundle: "LlmCredentialBundle | None
         base_url=route.api_base,
         api_key=route.api_key,
     )
-    return RunConfig(model=litellm_model)
+    # The settings of the agent stay; the runner adds these arguments to them.
+    settings = ModelSettings(extra_args=route.extra) if route.extra else None
+    return RunConfig(model=litellm_model, model_settings=settings)

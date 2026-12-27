@@ -13,6 +13,12 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 from importlib.metadata import PackageNotFoundError  # noqa: E402
 from importlib.metadata import version as _version  # noqa: E402
 
+from openkb.error_logins import install_error_hooks  # noqa: E402
+
+# Before every other import, too: the Agents SDK and LiteLLM read the proxy variables
+# while they are imported, and an address that cannot be read ends the program there.
+install_error_hooks()
+
 try:
     __version__ = _version("openkb")
 except PackageNotFoundError:
