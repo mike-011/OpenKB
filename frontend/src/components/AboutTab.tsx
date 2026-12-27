@@ -50,7 +50,7 @@ export default function AboutTab() {
           </div>
           {build && (
             <div className="text-[12.5px] text-muted-foreground tabular-nums">
-              build: {build}
+              {t('about.build')} {build}
               {channel ? ` · ${channel}` : ''}
             </div>
           )}
@@ -96,11 +96,11 @@ export default function AboutTab() {
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent-brand hover:underline"
       >
-        <Github className="w-4 h-4" /> Forked repo — mike-011/OpenKB
+        <Github className="w-4 h-4" /> {t('about.fork')} — mike-011/OpenKB
       </a>
 
       <div className="text-[12.5px] text-muted-foreground">
-        Thanks to:{' '}
+        {t('about.thanks')}{' '}
         {THANKS.map((a, i) => (
           <span key={a.href}>
             {i > 0 && ', '}

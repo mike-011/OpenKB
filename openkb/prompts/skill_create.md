@@ -190,7 +190,7 @@ producer's wiki. Every wikilink you put in `SKILL.md` or
 * **Allowed**: plain external URLs (https://…) when you have one and it
   genuinely helps the consumer.
 * **Forbidden**: `[[concepts/...]]`, `[[summaries/...]]`,
-  `[[sources/...]]` — these point at the producer's wiki, which is not
+  `[[sources/...]]`, `[[entities/...]]`, `[[explorations/...]]` — these point at the producer's wiki, which is not
   shipped. On the consumer's side they are dead links *and* wasted
   context tokens. Use them at compile time to navigate the wiki, but
   never write them into the shipped output.
