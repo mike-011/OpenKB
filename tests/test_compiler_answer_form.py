@@ -131,3 +131,14 @@ def test_summary_rewrite_in_these_forms_is_used(compile_doc, rewrite):
     assert "# Rewritten" in text
     assert "# First" not in text
     assert '{"description"' not in text
+
+
+@pytest.mark.parametrize("intro", ["**Готово:**\n\n", "<think>Треба описати.</think>\n"])
+def test_an_answer_behind_any_introduction_is_not_saved_as_raw_json(compile_doc, intro):
+    answer = json.dumps(
+        {"description": "Опис", "content": "# Договір\n\nТекст."}, ensure_ascii=False
+    )
+    text = compile_doc(f"{intro}```json\n{answer}\n```", "")
+
+    assert "# Договір\n\nТекст." in text
+    assert "```" not in text and '"content"' not in text

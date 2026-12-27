@@ -2,60 +2,62 @@
 
 The first character does not answer this: ``[Title](url)``, ``[TOC]``, ``[x]``
 and ``[1] Vaswani et al.`` are Markdown. ``json_repair`` does not answer it
-either: it finds a list or an object in almost any prose. An answer is JSON only
-if it parses as JSON, or if it starts as an object and the repair finds one of
-the keys that the prompts ask for. Everything else is prose and is kept whole.
+either: it finds a list or an object in almost any prose. An answer is JSON if it
+is JSON as a whole, or if an object with the keys that the prompts ask for stands
+in it with only an introduction or a remark around it. Everything else is prose
+and is kept whole.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from itertools import islice
+from typing import Any, NamedTuple
 
-# Decides whether a text that is not strict JSON was meant as an answer object.
 _ANSWER_KEYS = frozenset({"content", "description"})
-_OBJECT_START_RE = re.compile(r"(?:\[\s*)?\{\s*[\"'“]\w+[\"'”]\s*:")
-_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)(?:\r?\n[ \t]*```)?\s*\Z", re.S | re.I)
-# A line that starts like this is a part of a page, not a remark of the model.
-_MARKUP_RE = re.compile(r"[ \t]*(?:[#>|*+\-\[{`~=!<]|\d+[.)])")
+# The start of an object, also with a comment, without quotes or in a list.
+_COMMENT = r"(?://[^\n]*\n|/\*[^*]{0,500}\*/)"
+_OBJECT_START_RE = re.compile(rf"(?:\[\s*)?\{{\s*(?:{_COMMENT}\s*)*[\"'“]?\w+[\"'”]?\s*:")
+# Tried last: the first key of the object may be broken.
+_BARE_START_RE = re.compile(r"(?:\[\s*)?\{")
+_FIRST_KEY_RE = re.compile(rf"\{{\s*(?:{_COMMENT}\s*)*[\"'“]?(?:content|description)\b")
+_KEY_RE = re.compile(r"\b(?:content|description)\b")
+_QUOTED_CONTENT_RE = re.compile(r"content[\"'”]?(?:\s*:\s*|\s+)[\"'“]")
+_THINKING_RE = re.compile(r"\A\s*(?:<think(?:ing)?>)?.*?</think(?:ing)?>\s*", re.S | re.I)
+_FENCE_BEFORE_RE = re.compile(r"[`~]{3,}[ \t]*\w*\s*\Z")
+_LEFT_OVER = "`~]};, \t\r\n"  # a closing fence or bracket too many
+_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]", re.M)
 _MAX_REMARK = 300
+_MAX_INTRODUCTION = 2000
+_MAX_CANDIDATES = 3  # of each kind; the repair of a large broken text is slow
 _DECODER = json.JSONDecoder(strict=False)  # raw line breaks inside strings are common
 
 
-def _is_remark(text: str) -> bool:
-    """Whether ``text`` is only a short remark around the JSON, or empty."""
-    text = text.strip().removeprefix("```")
-    lines = [line for line in text.splitlines() if line.strip()]
-    return (
-        len(text) <= _MAX_REMARK
-        and len(lines) <= 3
-        and not any(_MARKUP_RE.match(line) for line in lines)
-    )
+class _Found(NamedTuple):
+    value: Any
+    before: str
+    size: int
+    behind: str
 
 
-def _unfence(text: str) -> str:
-    match = _FENCE_RE.match(text)
-    return match[1].strip() if match else text
-
-
-def _strict(text: str) -> tuple[bool, Any]:
-    """Read one or more JSON values, with at most a short remark behind them."""
+def _strict_whole(text: str) -> tuple[bool, Any]:
+    """Read a text that is nothing but one or more JSON objects or arrays."""
     values: list[Any] = []
-    rest = text
-    while rest.startswith(("{", "[")):
+    while text.startswith(("{", "[")):
         try:
-            value, end = _DECODER.raw_decode(rest)
+            value, end = _DECODER.raw_decode(text)
         except (ValueError, RecursionError):
-            break
+            return False, None
         values.append(value)
-        rest = rest[end:].strip()
-    if not values:
+        text = text[end:].strip()
+    if not values or text:
         return False, None
-    value = values[0] if len(values) == 1 else values
-    if not rest:
-        return True, value
-    return (True, value) if _is_whole_answer(value) and _is_remark(rest) else (False, None)
+    if len(values) == 1:
+        return True, values[0]
+    # Two versions of the answer: the later one counts, as it always did.
+    versions = [v for v in map(_single, values) if _is_complete(v)]
+    return True, versions[-1] if versions else values
 
 
 def _single(value: Any) -> Any:
@@ -65,56 +67,77 @@ def _single(value: Any) -> Any:
     return value
 
 
-def _is_whole_answer(value: Any) -> bool:
-    """Whether ``value`` is an object with every key that the prompts ask for."""
-    value = _single(value)
+def _is_complete(value: Any) -> bool:
     return isinstance(value, dict) and value.keys() >= _ANSWER_KEYS
 
 
-def _read(text: str) -> tuple[bool, Any]:
-    text = _unfence(text)
-    is_json, value = _strict(text)
-    if is_json or not _OBJECT_START_RE.match(text):
-        return is_json, value
+def _object_at(text: str, start: int) -> _Found | None:
+    """The answer object that starts at ``start``, repaired if it is broken."""
+    rest = text[start:]
     try:
-        _DECODER.raw_decode(text)
+        value, end = _DECODER.raw_decode(rest)
     except (ValueError, RecursionError):
-        pass
-    else:
-        return False, None  # a whole object with a page of prose behind it
-    from json_repair import repair_json
+        from json_repair import repair_json
 
-    try:
-        value = json.loads(repair_json(text))
-    except (ValueError, RecursionError):
-        return False, None
-    # The repair drops what stands behind the object; a page there is prose. In
-    # an object without its last brace the text behind "}" is still in the value.
-    _, brace, behind = text.rpartition("}")
-    if brace and not _is_remark(behind):
-        words = re.findall(r"\w+", behind)
-        if not words or words[-1] not in json.dumps(value, ensure_ascii=False):
-            return False, None
-    obj = _single(value)
-    is_answer = isinstance(obj, dict) and not _ANSWER_KEYS.isdisjoint(obj)
-    return (True, value) if is_answer else (False, None)
+        try:
+            value = json.loads(repair_json(rest))
+        except (ValueError, RecursionError):
+            return None
+        # The repair drops what stands behind the object. In an object without
+        # its last brace the text behind the last "}" is still in the value, if
+        # that value has a quote at its start; ``{"content": x} is ...`` has not.
+        end = rest.rfind("}") + 1 or len(rest)
+        words = re.findall(r"\w+", rest[end:])
+        is_quoted = _QUOTED_CONTENT_RE.search(rest) is not None
+        if is_quoted and words and words[-1] in json.dumps(value, ensure_ascii=False):
+            end = len(rest)
+    value = _single(value)
+    if not isinstance(value, dict) or _ANSWER_KEYS.isdisjoint(value):
+        return None
+    before = _FENCE_BEFORE_RE.sub("", text[:start]).strip()
+    return _Found(value, before, end, rest[end:].strip(_LEFT_OVER))
+
+
+def _is_the_answer(found: _Found) -> bool:
+    """Whether the text around the object is no page of its own.
+
+    A page has headings, an introduction has none. An object with both keys is
+    what the prompts ask for, so it may be shorter than its introduction.
+    """
+    outside = len(found.before) + len(found.behind)
+    if _HEADING_RE.search(found.behind) or len(found.behind) > max(_MAX_REMARK, found.size):
+        return False
+    is_complete = _is_complete(found.value)
+    if _HEADING_RE.search(found.before):
+        return is_complete and not found.behind and outside <= found.size
+    if is_complete:
+        return len(found.before) <= max(_MAX_INTRODUCTION, found.size)
+    return outside <= max(_MAX_REMARK, found.size)
 
 
 def read_answer(raw: str) -> tuple[bool, Any]:
     """Return ``(is_json, value)`` for the answer of a model; never raises.
 
     ``value`` is a dict or a list; ``[{...}]`` is unwrapped. For prose the
-    result is ``(False, None)``. An introduction before the JSON is skipped only
-    if it is a short remark and the object has both keys that the prompts ask
-    for. So a page that shows a JSON example stays a page.
+    result is ``(False, None)``.
     """
-    text = raw.strip()
-    is_json, value = _read(text)
+    text = _THINKING_RE.sub("", raw.lstrip("\ufeff"), count=1).strip()
+    if fence := re.match(r"```(?:json)?[ \t]*\r?\n", text, re.I):
+        text = text[fence.end() :].removesuffix("```").strip()
+    is_json, value = _strict_whole(text)
     if is_json:
         return True, _single(value)
-    start = re.search(r"```(?:json)?[ \t]*\r?\n\s*[\[{]|[\[{]", text, re.I)
-    if start and start.start() and _is_remark(text[: start.start()]):
-        is_json, value = _read(text[start.start() :])
-        if is_json and _is_whole_answer(value):
-            return True, _single(value)
+    starts, known, bare = (
+        [m.start() for m in islice(pattern.finditer(text), _MAX_CANDIDATES)]
+        for pattern in (_OBJECT_START_RE, _FIRST_KEY_RE, _BARE_START_RE)
+    )
+    for start in dict.fromkeys(sorted(starts + known) + bare):
+        found = _object_at(text, start) if _KEY_RE.search(text, start) else None
+        if found is None or not _is_the_answer(found):
+            continue
+        later = _OBJECT_START_RE.search(found.behind)
+        version = _object_at(found.behind, later.start()) if later else None
+        if version and _is_complete(version.value):
+            return True, version.value  # the later of two versions
+        return True, found.value
     return False, None
