@@ -6,6 +6,7 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from openkb.safe_names import JOINERS
@@ -36,6 +37,50 @@ def with_digest(slug: str, text: str) -> str:
 def fold(name: str) -> str:
     """The name without the differences that do not make another concept."""
     return re.sub(r"[\s_-]+", " ", unicodedata.normalize("NFKC", name)).strip().casefold()
+
+
+def _read(page: Path) -> str | None:
+    try:
+        return page.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):  # also a name that is too long for a file
+        return None
+
+
+def _is_about(page: str, name: str) -> bool:
+    """Whether the first heading of the page, or its text if it has none, has the name."""
+    heading = re.search(r"^#{1,6}[ \t]+(.+)$", page, re.M)
+    text = unicodedata.normalize("NFKC", heading[1] if heading else page).casefold()
+    wanted = re.escape(unicodedata.normalize("NFKC", name).strip().casefold())
+    return re.search(rf"(?<!\w){wanted}(?![\w+#])", text) is not None
+
+
+def keep_old_pages(
+    pages_dir: Path, items: list[dict], related: list[str], file_name: Callable[[str], str]
+) -> None:
+    """Point the names of a plan at pages that were written under their old file names.
+
+    Before #612 "C++" was written to ``C.md``. Without this a second page,
+    ``Cpp.md``, would be made for it. ``C.md`` may also be about C or C#, so its
+    heading must have the name. A page under the new name comes first, and a
+    file name that another item of the plan has stays with that item.
+    """
+    taken = {file_name(name) for name in [*(item["name"] for item in items), *related]}
+
+    def old_page(name: str) -> str | None:
+        old = re.sub(r"[^\w\-]", "-", unicodedata.normalize("NFKC", name)).strip("-")
+        if not old or old in taken or _read(pages_dir / f"{file_name(name)}.md") is not None:
+            return None
+        page = _read(pages_dir / f"{old}.md")
+        if page is None or not _is_about(page, name):
+            return None
+        taken.add(old)
+        return old
+
+    for item in items:
+        if old := old_page(item["name"]):
+            item.setdefault("title", item["name"])
+            item["name"] = old
+    related[:] = [old_page(name) or name for name in related]
 
 
 def refuse_shared_files(results: list[Any], file_name: Callable[[str], str]) -> list[Any]:
