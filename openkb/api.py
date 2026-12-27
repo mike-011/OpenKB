@@ -77,7 +77,6 @@ from openkb.api_models import (
     DeckListResponse,
     DeckRequest,
     DeckResponse,
-    EnvWritten,
     InitRequest,
     InitResponse,
     KbConfigPatchRequest,
@@ -134,7 +133,7 @@ def create_app() -> FastAPI:
     set_tracing_disabled(True)
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     litellm.suppress_debug_info = True
-    load_dotenv()
+    load_dotenv(".env")  # of the folder the server runs in
 
     registry = WatchRegistry()
 
@@ -247,12 +246,7 @@ def create_app() -> FastAPI:
         except Exception as exc:
             raise server_error("Init", exc) from exc
 
-        return InitResponse(
-            kb=kb_name,
-            created=bool(result["created"]),
-            env_written=EnvWritten(**result["env_written"]),
-            message=str(result["message"]),
-        )
+        return InitResponse(kb=kb_name, **result)
 
     @app.post("/api/v1/add", response_model=AddResponse)
     async def add_endpoint(
