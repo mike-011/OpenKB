@@ -123,6 +123,13 @@ def test_names_with_the_same_file_name_get_distinct_names():
         ("g++ compiler", "gpp-compiler"),
         ("#1 priority", "1-priority"),
         ("A + B", "A---B"),
+        ("Мова C#", "Мова-Csharp"),
+        ("C#/.NET", "Csharp--NET"),
+        # Between two words the sign is not a part of the name: as before.
+        ("Фаза#2", "Фаза-2"),
+        ("Кафе+бар", "Кафе-бар"),
+        ("Чай+їжа", "Чай-їжа"),
+        ("C++17", "C--17"),
         ("attention", "attention"),
     ],
 )

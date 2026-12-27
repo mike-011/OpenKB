@@ -34,7 +34,13 @@ from openkb import frontmatter
 from openkb.agent import retry_policy
 from openkb.agent.llm_clients import close_clients_of_this_loop
 from openkb.agent.ollama_adapter import is_ollama_backend
-from openkb.agent.page_names import MAX_NAME_BYTES, fold, refuse_shared_files, with_digest
+from openkb.agent.page_names import (
+    MAX_NAME_BYTES,
+    fold,
+    keep_old_pages,
+    refuse_shared_files,
+    with_digest,
+)
 from openkb.config import (
     DEFAULT_ENTITY_TYPES,
     get_extra_headers,
@@ -1421,8 +1427,9 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
 _SAFE_NAME_RE = re.compile(r"[^\w\-]")
 
 
-# "++", "+" and "#" directly after a letter or digit are part of the name.
-_SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)")
+# "++", "+" and "#" at the end of a word are part of the name ("C++"), between
+# two words they are not ("A+B").
+_SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)(?![\w+#])")
 _SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
 
 
@@ -2270,6 +2277,9 @@ async def _compile_concepts(
         }
         entities_plan = _parse_entities_plan(parsed, valid_types)
 
+    for group, folder in ((plan, "concepts"), (entities_plan, "entities")):
+        items, related = group["update"] + group["create"], group["related"]
+        keep_old_pages(wiki_dir / folder, items, related, _sanitize_concept_name)
     _distinct_file_names([plan["update"], plan["create"]])
     _distinct_file_names([entities_plan["update"], entities_plan["create"]])
 

@@ -170,3 +170,16 @@ def test_broken_frontmatter_of_a_model_is_removed(block):
 )
 def test_text_between_two_rules_is_not_taken_for_broken_frontmatter(text):
     assert frontmatter.strip_generated(text) == text
+
+
+@pytest.mark.parametrize("kind", ["concepts", "entities"])
+def test_a_page_with_the_file_name_from_before_is_updated(compile_doc, kind, tmp_path):
+    (tmp_path / "wiki" / kind / "C.md").write_text(
+        '---\nsources: ["summaries/old.md"]\n---\n\n# C++\n\nEarlier.\n', encoding="utf-8"
+    )
+
+    assert compile_doc(kind, ["C++"]).complete
+
+    assert list(compile_doc.pages(kind)) == ["C"]
+    text = (tmp_path / "wiki" / kind / "C.md").read_text(encoding="utf-8")
+    assert "summaries/old.md" in text and "summaries/doc.md" in text
