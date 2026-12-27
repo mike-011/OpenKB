@@ -229,11 +229,13 @@ def _verdict(raw: str, words: str) -> str | None:
     """
     pattern = rf"[\W_]*(?:(?:VERDICT|ANSWER)[\W_]+)?({words})(?=[\s*_`\"']*(?:$|[.,:;!(—–]|-\s))"
     echo = rf"\s*(?:\([^)]*\))?[\W_]*(?:OR[\W_]+)?({words})\b"
+    reason = rf"[*_`\"']*\s*(?::|[—–-]\s)[\s*_`\"']*(?:{words})\s+\w"  # "NO: trigger words are"
     found = set()
     for line in raw.upper().splitlines():
         if m := re.match(pattern, line):
             found.add(_one_spelling(m.group(1)))
-            if other := re.match(echo, line[m.end() :]):
+            rest = line[m.end() :]
+            if (other := re.match(echo, rest)) and not re.match(reason, rest):
                 found.add(_one_spelling(other.group(1)))
     return found.pop() if len(found) == 1 else None
 

@@ -137,6 +137,20 @@ async def test_good_critique_saves_the_old_deck_and_keeps_the_policy(kb: Path, c
 
 
 @pytest.mark.asyncio
+async def test_critique_does_not_change_a_deck_behind_a_link(kb: Path, capsys, tmp_path_factory):
+    """No version of it can be saved, so it is refused as for ``deck new`` (#877)."""
+    elsewhere = tmp_path_factory.mktemp("elsewhere") / "index.html"
+    elsewhere.write_text(_deck("old"), encoding="utf-8")
+    (kb / "output" / "decks").mkdir(parents=True)
+    (kb / "output" / "decks" / "one").symlink_to(elsewhere.parent)
+
+    output = await _critique(kb, capsys, _deck("new"))
+
+    assert "[ERROR]" in output and "link" in output
+    assert elsewhere.read_text(encoding="utf-8") == _deck("old")
+
+
+@pytest.mark.asyncio
 async def test_critique_without_a_change_saves_nothing(kb: Path, capsys):
     _put(kb, with_network_policy(_deck("old")))
     before = _files(kb)
