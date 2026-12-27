@@ -73,6 +73,14 @@ leaving the page and coming back (also for an upload started by the
 "Replace" / "Keep both" answer), the reload of the document list after the
 run, and the browser's question before a reload.
 
+## No outside requests (`outside-requests.spec.ts`, #766)
+
+Diagrams, Markdown, formulas and the frames of graphs and decks are shown with
+addresses of a second local server, which must receive nothing. The rule is the
+Content-Security-Policy in `frontend/index.html`. The browser reports a request
+also when it was blocked, so the test counts what arrives at the server. Not
+covered by the policy: a script inside a deck can still send requests.
+
 ## Not covered (#213)
 
 No test drives these flows yet — all of them are mockable through this

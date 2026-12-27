@@ -20,7 +20,9 @@ chrome into the LLM and produce noisy summaries.
 
 from __future__ import annotations
 
+import http.client
 import re
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -34,11 +36,48 @@ _CHUNK_BYTES = 64 * 1024
 _SNIFF_BYTES = 512
 _HTML_MIN_EXTRACT_CHARS = 300
 _MAX_FILENAME_STEM = 80
+# File names are limited to 255 bytes; this leaves room for suffixes added later.
+_MAX_FILENAME_STEM_BYTES = 200
+
+
+# Never quotes the link: the password must not reach the screen or a log.
+LOGIN_IN_LINK = (
+    "A login in a link (https://user:password@host/...) is not supported. "
+    "Download the file yourself and add it by its path."
+)
+
+
+def has_login(link: str) -> bool:
+    """True for a web link with a user name or a password before the host (#839)."""
+    match = re.match(r"\s*(?:https?://+)+([^/?#]*)(.*)", link, re.IGNORECASE | re.DOTALL)
+    if match is None:
+        return False
+    # The full-width signs become a plain "@" when a host name is read.
+    host, rest = (re.sub("[\uff20\ufe6b]", "@", part) for part in match.groups())
+    if "@" in host:
+        return True
+    # "/", "?" or "#" in a password ends the host early: ``user:pa/ss@host``.
+    return "@" in rest and re.fullmatch(r"(\[[^\]]*\]|[^:]*)(:\d*)?", host) is None
+
+
+# "scheme:" with any number of slashes, or "user:" when the scheme is missing,
+# and all up to the last "@". A drive letter ("C:\") is not a scheme.
+_LOGIN_RE = re.compile(r"([^:/\\]{2,}:[/\\]*|[^:/\\]:(?![/\\])).*[@\uff20\ufe6b]", re.DOTALL)
+
+
+def hide_login(typed: str) -> str:
+    """One typed path or link for a message, with ``***`` for a login in it.
+
+    For a link that :func:`looks_like_url` does not know: one slash, quotes
+    around it, another scheme, an invisible character before it. The result is
+    only for reading, so this hides too much rather than too little.
+    """
+    return _LOGIN_RE.sub(r"\1***@", typed)
 
 
 def looks_like_url(s: str) -> bool:
     """Cheap check used by ``openkb add`` to branch into URL ingest."""
-    return s.startswith(("http://", "https://"))
+    return s.strip().lower().startswith(("http://", "https://"))
 
 
 def _sniff_content_type(head: bytes, declared: str) -> str:
@@ -62,6 +101,14 @@ def _sniff_content_type(head: bytes, declared: str) -> str:
     return "unknown"
 
 
+def _keep_in_filename(char: str) -> bool:
+    """True for ``._-`` and for letters, digits and marks of any script."""
+    if "\ufe00" <= char <= "\ufe0f":  # emoji variation selectors
+        return False
+    category = unicodedata.category(char)
+    return char in "._-" or category[0] in "LN" or category in ("Mn", "Mc")
+
+
 def _sanitize_filename(name: str, ext: str) -> str:
     """Make a filename safe for shell + filesystem use.
 
@@ -70,20 +117,21 @@ def _sanitize_filename(name: str, ext: str) -> str:
       ``ext``** — so ``"2509.11420"`` keeps its dot when we're saving a
       ``.pdf`` (the dot is part of the arxiv identifier, not an
       extension).
-    - Replaces whitespace / parentheses / other non-``[a-zA-Z0-9._-]``
-      chars with ``-``, collapses repeated ``-``, and trims.
-    - Caps the stem at 80 chars to avoid filesystem limits.
+    - Keeps letters, digits and combining marks of all scripts and ``._-``.
+      Replaces everything else with ``-``, collapses repeated ``-``, and trims.
+    - Caps the stem at 80 chars and 200 bytes to fit filesystem limits.
     - Returns ``<stem><ext>``, falling back to ``document<ext>`` if the
       sanitized stem is empty.
     """
-    decoded = unquote(name)
+    decoded = unicodedata.normalize("NFKC", unquote(name))
     if ext and decoded.lower().endswith(ext.lower()):
         stem = decoded[: -len(ext)]
     else:
         stem = decoded
-    stem = re.sub(r"[^a-zA-Z0-9._-]+", "-", stem)
+    stem = "".join(c if _keep_in_filename(c) else "-" for c in stem)
     stem = re.sub(r"-+", "-", stem).strip("-._")
-    stem = stem[:_MAX_FILENAME_STEM].rstrip("-._")
+    head = stem[:_MAX_FILENAME_STEM].encode()[:_MAX_FILENAME_STEM_BYTES]
+    stem = head.decode(errors="ignore").rstrip("-._")
     return f"{stem}{ext}" if stem else f"document{ext}"
 
 
@@ -105,12 +153,20 @@ def _parse_content_disposition_filename(header: str | None) -> str | None:
     # Quoted form (may contain spaces / parens / commas)
     m = re.search(r'filename="([^"]+)"', header)
     if m:
-        return m.group(1)
+        return _decode_header_name(m.group(1))
     # Unquoted form (stops at whitespace or semicolon)
     m = re.search(r"filename=([^\s;]+)", header)
     if m:
-        return m.group(1)
+        return _decode_header_name(m.group(1))
     return None
+
+
+def _decode_header_name(name: str) -> str:
+    """Undo the latin-1 decoding of ``http.client`` when the server sent UTF-8."""
+    try:
+        return name.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return name
 
 
 def _pdf_filename(url: str, content_disposition: str | None) -> str:
@@ -151,15 +207,24 @@ def _download_pdf_chunked(response, head_bytes: bytes, target: Path) -> None:
     """Write the already-read ``head_bytes`` plus the remaining streamed
     body to ``target``. Chunked so very large PDFs (50+ MB) don't sit in
     RAM.
+
+    ``target`` appears only when it is complete (#550): until then the data is
+    in a ``.part`` file, which neither ``watch`` nor ``add`` picks up. Raises
+    ``EOFError`` when fewer bytes arrive than the server announced.
     """
-    with open(target, "wb") as fh:
-        if head_bytes:
+    part = target.with_name(target.name + ".part")
+    try:
+        with open(part, "wb") as fh:
             fh.write(head_bytes)
-        while True:
-            chunk = response.read(_CHUNK_BYTES)
-            if not chunk:
-                break
-            fh.write(chunk)
+            while chunk := response.read(_CHUNK_BYTES):
+                fh.write(chunk)
+            size = fh.tell()
+        announced = response.headers.get("Content-Length") or ""
+        if announced.isdigit() and size < int(announced):
+            raise EOFError(f"only {size} of {announced} bytes arrived")
+        part.replace(target)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def _extract_html(url: str, raw_dir: Path) -> Path | None:
@@ -227,6 +292,10 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
     existing PageIndex / markitdown routing by file extension and page
     count takes over from there.
     """
+    if has_login(url):
+        click.echo(f"  [ERROR] {LOGIN_IN_LINK}", err=True)
+        return None
+
     raw_dir = kb_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
 
@@ -250,7 +319,11 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
 
     with response:
         declared = response.headers.get("Content-Type", "") or ""
-        head_bytes = response.read(_SNIFF_BYTES)
+        try:
+            head_bytes = response.read(_SNIFF_BYTES)
+        except (OSError, http.client.HTTPException) as exc:
+            click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+            return None
         actual = _sniff_content_type(head_bytes, declared)
 
         if actual == "pdf":
@@ -266,7 +339,11 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
                 response.headers.get("Content-Disposition"),
             )
             target = _unique_path(raw_dir / filename)
-            _download_pdf_chunked(response, head_bytes, target)
+            try:
+                _download_pdf_chunked(response, head_bytes, target)
+            except (EOFError, OSError, http.client.HTTPException) as exc:
+                click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+                return None
             size_mb = target.stat().st_size / (1024 * 1024)
             click.echo(f"  Saved: raw/{target.name} ({size_mb:.1f} MB PDF)")
             return target

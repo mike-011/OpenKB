@@ -21,6 +21,12 @@
     "removeAria": "Remove type {{type}}",
     "always": "always included"
   },
+  "cloudDelete": {
+    "failed_one": "{{count}} document was not deleted from PageIndex Cloud",
+    "failed_other": "{{count}} documents were not deleted from PageIndex Cloud",
+    "byHand": "To delete by hand in PageIndex Cloud:",
+    "listLabel": "PageIndex Cloud document ids"
+  },
   "errors": {
     "requestFailed": "Request failed",
     "uploadFailed": "Upload failed: {{detail}}"
