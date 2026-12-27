@@ -46,7 +46,6 @@ logging.getLogger("LiteLLM").addFilter(_SuppressLiteLLMPreloadWarnings())
 import litellm
 
 litellm.suppress_debug_info = True
-from dotenv import load_dotenv
 
 from openkb.add_failure import (
     failure_code,
@@ -95,6 +94,7 @@ from openkb.converter import (
     resolve_doc_name_from_key,
     source_key,
 )
+from openkb.envfile import load_env_file
 from openkb.indexer import (
     _cloud_display_stem,
     _write_long_doc_artifacts,
@@ -219,13 +219,13 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if kb_dir is not None:
         env_file = kb_dir / ".env"
         if env_file.exists():
-            load_dotenv(env_file, override=False)
+            load_env_file(env_file)
 
     from openkb.config import GLOBAL_CONFIG_DIR
 
     global_env = GLOBAL_CONFIG_DIR / ".env"
     if global_env.exists():
-        load_dotenv(global_env, override=False)
+        load_env_file(global_env)
 
     api_key = os.environ.get("LLM_API_KEY", "")
 
@@ -292,7 +292,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # replaces the old import-time mutation in agent.ollama_adapter, whose
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
-    # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
+    # PROCESS_FIRST is the same order as the load_env_file calls above (#389).
     from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
 
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
