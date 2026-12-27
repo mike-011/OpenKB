@@ -229,3 +229,42 @@ def test_spaces_after_the_closing_line_survive_a_change(tmp_path):
     text = page.read_text(encoding="utf-8")
     assert text.endswith("description: d\n---  \n\nBody\n")
     assert _sources(page) == ["summaries/doc0.md"]
+
+
+BODY_ONLY = (
+    '---\ntype: Concept\nsources: ["summaries/doc1.md"]\n---\n\n'
+    "Compare with summaries/doc2.md and [[summaries/doc2]].\n"
+)
+PATH_ONLY = BODY_ONLY.replace(" and [[summaries/doc2]]", "")
+LINK_ONLY = BODY_ONLY.replace("summaries/doc2.md and ", "")
+
+
+@pytest.mark.parametrize(
+    "write, folder, body",
+    [
+        (compiler._write_concept, "concepts", PATH_ONLY),
+        (compiler._write_entity, "entities", PATH_ONLY),
+    ],
+    ids=["concept", "entity"],
+)
+def test_update_counts_only_the_sources_list(tmp_path, write, folder, body):
+    path = tmp_path / folder / "x.md"
+    path.parent.mkdir()
+    path.write_text(body, encoding="utf-8")
+
+    # The rewrite names the path in its body too, as the old page did.
+    write(tmp_path, "x", "See summaries/doc2.md.", "summaries/doc2.md", True)
+
+    assert _sources(path) == ["summaries/doc2.md", "summaries/doc1.md"]
+
+
+@pytest.mark.parametrize("body", [PATH_ONLY, LINK_ONLY], ids=["path-in-body", "link-in-body"])
+def test_related_link_counts_only_the_sources_list(tmp_path, body):
+    path = tmp_path / "concepts" / "x.md"
+    path.parent.mkdir()
+    path.write_text(body, encoding="utf-8")
+
+    compiler._add_related_link(tmp_path, "x", "doc2", "summaries/doc2.md")
+
+    assert _sources(path) == ["summaries/doc2.md", "summaries/doc1.md"]
+    assert path.read_text(encoding="utf-8").count("[[summaries/doc2]]") == 1
