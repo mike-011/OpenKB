@@ -35,6 +35,7 @@ from openkb.deck import deck_dir
 from openkb.deck.creator import DEFAULT_DECK_SKILL, run_deck_create
 from openkb.deck.validator import ValidationResult as DeckValidationResult
 from openkb.locks import kb_ingest_lock
+from openkb.login_links import traceback_without_logins
 from openkb.skill import skill_dir
 from openkb.skill.creator import run_skill_create
 from openkb.skill.marketplace import regenerate_marketplace
@@ -138,7 +139,7 @@ class Generator:
             try:
                 await self._create(draft)
             except Exception as exc:
-                logger.debug("%s run failed", self.target_type, exc_info=True)
+                logger.debug("%s run failed\n%s", self.target_type, traceback_without_logins(exc))
                 text = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}"
                 raise RuntimeError(text.rstrip(".") + "." + self._unchanged()) from exc
             if (

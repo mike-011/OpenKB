@@ -42,6 +42,8 @@ from agents import Runner
 from agents.exceptions import ModelBehaviorError
 from agents.items import ToolCallItem
 
+from openkb.login_links import without_logins
+
 logger = logging.getLogger(__name__)
 
 # Maximum retry attempts for tool-call hallucination errors.
@@ -312,7 +314,7 @@ def _sanitize_ungrounded_output(result: Any, tool_names: Iterable[str] = ()) -> 
     if not text or _looks_like_tool_call_json(text, tool_names):
         logger.warning(
             "Ollama no-tools-called: sanitizing ungrounded output (raw=%r, len=%d)",
-            text[:80],
+            without_logins(text)[:80],  # a link of the question may be in it (#888)
             len(text),
         )
         # Try to set final_output — RunResult may be frozen, so we
@@ -465,7 +467,7 @@ async def arun_with_retry(
                 "Ollama tool-call retry %d/%d: model called '%s', available: %s",
                 attempt,
                 max_retries,
-                bad_name,
+                without_logins(bad_name),
                 available_tools,
             )
             correction = _build_correction_message(bad_name, available_tools, attempt)
@@ -628,7 +630,7 @@ class _RetryableStreamResult:
                     "Ollama streamed retry %d/%d: model called '%s'",
                     attempt,
                     self._max_retries,
-                    bad_name,
+                    without_logins(bad_name),
                 )
                 correction = _build_correction_message(
                     bad_name,
