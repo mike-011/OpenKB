@@ -5,8 +5,9 @@ globals (``drop_params``, ``modify_params``, ``ssl_verify``, ...).
 ``cli._apply_litellm_settings`` assigns each key onto the ``litellm`` module so
 it takes effect process-wide for every call routed through LiteLLM. It warns,
 without blocking, for a key the installed LiteLLM doesn't expose (typo / version
-mismatch) and refuses to overwrite a LiteLLM *function*. Settings are sticky:
-applied, never reset — see ``test_apply_is_sticky_not_reset``.
+mismatch) and refuses to overwrite a LiteLLM *function*. A key that is gone from
+the config gets its old value back: ``openkb watch`` reads the config again for
+every batch of files (#877).
 """
 
 from __future__ import annotations
@@ -21,13 +22,14 @@ from openkb.config import get_extra_headers, get_parallel_tool_calls, get_timeou
 
 
 @pytest.fixture(autouse=True)
-def _restore_litellm_globals():
+def _restore_litellm_globals(monkeypatch):
     """Snapshot and restore the litellm globals these tests mutate.
 
     setattr on the litellm module is process-wide, so without this an applied
     value would leak into every later test sharing the interpreter. ``api_key``
     is included because the end-to-end test exercises full ``_setup_llm_key``.
     """
+    monkeypatch.setattr("openkb.cli._litellm_before", {})
     keys = ("drop_params", "modify_params", "ssl_verify", "api_key", "api_base")
     saved = {k: getattr(litellm, k) for k in keys}
     try:
@@ -70,18 +72,15 @@ def test_apply_refuses_to_overwrite_callable(caplog):
     assert "function" in caplog.text
 
 
-def test_apply_is_sticky_not_reset():
-    """Documented contract: settings are applied, never reset. Applying {} after
-    a real setting leaves the earlier value in place (it does NOT revert to the
-    LiteLLM default) — unlike timeout/extra_headers. Pins the intentional
-    process-wide stickiness so a future 'reset on empty' change is caught.
-    """
+def test_a_setting_that_is_gone_from_the_config_gets_its_old_value_back():
     litellm.drop_params = False
     litellm.modify_params = True
     _apply_litellm_settings({"drop_params": True, "modify_params": False})
-    _apply_litellm_settings({})  # a later config without a litellm: block
-    assert litellm.drop_params is True  # stays set, not reset to default
-    assert litellm.modify_params is False
+    _apply_litellm_settings({"modify_params": False})
+    assert litellm.drop_params is False
+    assert litellm.modify_params is False  # still in the config
+    _apply_litellm_settings({})  # the whole block is gone
+    assert litellm.modify_params is True
 
 
 def _write_kb_config(tmp_path, body: str):
