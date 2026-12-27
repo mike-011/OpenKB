@@ -36,6 +36,8 @@ REASONS = {
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "password": "the file is protected by a password; remove the password and add it again",
     "unreadable": "the file could not be read; it may be damaged or protected by a password",
+    "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
+    "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
     "model_key": "the model provider refused the API key; check the key in the settings",
     "model_not_found": "the model was not found; check the model name in the settings",
     "model_rate_limit": "the model provider is over its request limit; try again later",
@@ -48,6 +50,15 @@ REASONS = {
     "internal": "see server logs",
 }
 
+#: ``warning_code`` of an API answer: what to check in a file that was added.
+#: The web interface has its own texts for the same codes (``kb:upload.warning``).
+WARNINGS = {
+    "xls_other_reader": "The reader for .xls files could not be used, so another one read this "
+    "file. Check the result: empty rows and columns are kept, and dates and numbers can look "
+    "different",
+}
+
+_warning: ContextVar[str | None] = ContextVar("openkb_add_warning", default=None)
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 _too_long: ContextVar[TooLong | None] = ContextVar("openkb_add_too_long", default=None)
 _kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
@@ -69,6 +80,16 @@ def forget_failure() -> None:
     _code.set(None)
     _too_long.set(None)
     _kept.set(None)
+    _warning.set(None)
+
+
+def note_warning(code: str) -> None:
+    """Keep what to check when the current add works, a key of ``WARNINGS`` (#958)."""
+    _warning.set(code)
+
+
+def warning_code() -> str | None:
+    return _warning.get()
 
 
 def note_kept(text: str) -> None:

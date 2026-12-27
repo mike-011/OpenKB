@@ -32,8 +32,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   the model still run in parallel (#911).
 - `openkb watch` looks through `raw/` again when the system dropped file events, so a document
   is no longer left out in silence (#947).
-- A warning names an `.xls` file that its reader could not read and that MarkItDown reads
-  instead (#947).
+- A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
+  read instead (#947). The Workbench shows it with the result of the upload, and a file that
+  nothing could read gets the advice to save it as `.xlsx` (#958).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).

@@ -31,6 +31,7 @@
       "no_text": "The file has no text. If it is a scan, run text recognition (OCR) on it first.",
       "password": "The file is protected by a password. Remove the password and add it again.",
       "unreadable": "The file could not be read. It may be damaged or protected by a password.",
+      "xls_unreadable": "The .xls file could not be read. It may be damaged or protected by a password. Open it in Excel or LibreOffice, save it as .xlsx and add that file.",
       "model_key": "The model provider refused the API key. Check the key in the settings.",
       "model_not_found": "The model was not found. Check the model name in the settings.",
       "model_rate_limit": "The model provider is over its request limit. Try again later.",
@@ -41,6 +42,9 @@
       "storage": "The server could not read or write its files. See the server log.",
       "partial": "An earlier upload is incomplete and cannot continue. Delete the document and add it again.",
       "internal": "Internal error. See the server log."
+    },
+    "warning": {
+      "xls_other_reader": "The reader for .xls files could not be used, so another one read this file. Check the result: empty rows and columns are kept, and dates and numbers can look different."
     },
     "fileStatus": {
       "pending": "Waiting",

@@ -387,6 +387,7 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
 `document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial` or
 `internal`. The texts are fixed: they
@@ -400,6 +401,10 @@ has `reason_details` with three numbers of tokens: `size` (what the document nee
 one request), `limit` (what fits) and `context_length`. It is not a failure. Without a
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
+
+A file that was added can have a `warning_code`, with the text in `message`:
+`xls_other_reader` means that the usual reader for `.xls` files could not be used and
+another one read the file, so the result should be checked.
 
 A file of a type that cannot be added is `skipped` with the reason `unsupported`;
 the other files of the request are added. A request with only such files answers

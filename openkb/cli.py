@@ -48,6 +48,7 @@ import litellm
 litellm.suppress_debug_info = True
 
 from openkb.add_failure import (
+    WARNINGS,
     failure_code,
     failure_message,
     forget_failure,
@@ -56,6 +57,7 @@ from openkb.add_failure import (
     skip_code,
     skip_message,
     too_long_text,
+    warning_code,
 )
 from openkb.agent import retry_policy
 from openkb.agent.compiler import DEFAULT_COMPILE_CONCURRENCY, CompileOutcome, compile_long_doc
@@ -1132,6 +1134,9 @@ def _add_single_file_locked_impl(
     except Exception as exc:
         click.echo(f"  [ERROR] Conversion failed: {exc}")
         note_failure(exc, reading=True)
+        if file_path.suffix.lower() == ".xls" and failure_code() == "unreadable":
+            note_failure("xls_unreadable")
+            click.echo(f"  {failure_message(file_path.name)}.")
         logger.debug("Conversion traceback:", exc_info=True)
         _cleanup_staging_dirs([staging_dir])
         return "failed"
@@ -1387,6 +1392,7 @@ class AddFileResult:
     reason_code: str | None = None  # why it was not added, a key of add_failure.REASONS
     reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
     cloud_failed: list[str] = field(default_factory=list)  # ids not deleted in the cloud
+    warning_code: str | None = None  # what to check in it, a key of add_failure.WARNINGS
 
 
 def _add_for_api(
@@ -1419,7 +1425,10 @@ def _add_for_api(
         )
     else:
         message = f"Added: {file_path.name}"
+    warning = warning_code() if status_str in ("added", "added_partial") else None
     if status_str in ("added", "added_partial"):
+        if warning:
+            message = f"{message}. {WARNINGS[warning]}."
         message = " ".join(filter(None, [message, _raw_name_note_of(file_path, kb_dir)]))
     return AddFileResult(
         original_name=file_path.name,
@@ -1429,6 +1438,7 @@ def _add_for_api(
         reason_code=failure_code() if status_str == "failed" else not_processed,
         reason_details=reason_details() if status_str in ("failed", "skipped") else None,
         cloud_failed=cloud_failed,
+        warning_code=warning,
     )
 
 
