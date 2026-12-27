@@ -20,7 +20,7 @@ differently, and each keeps the order its users were promised:
 
 * ``PROCESS_FIRST`` - the CLI: shell environment, then ``<kb>/.env``, then the
   global ``.env`` (README, ``examples/configuration/README.md``,
-  ``cli._setup_llm_key``'s ``load_dotenv(override=False)``). A CLI process
+  ``cli._setup_llm_key``'s ``load_env_file``). A CLI process
   serves one KB, so exporting a variable in the shell overrides that KB's file.
 * ``KB_FIRST`` - a REST request (``config.resolve_credential_bundle``):
   ``<kb>/.env``, then the server's environment, then the global ``.env``. The
@@ -261,7 +261,15 @@ def use_gateway(api_base: str | None) -> None:
     global _process_gateway
     import litellm
 
-    if _process_gateway is not None:
+    if api_base:
+        # No moment without a gateway in between: a chat asks questions while a
+        # document is being added, and each added document comes here again.
+        if _process_gateway is None:
+            _replaced[None] = litellm.api_base
+            _replaced.update({name: os.environ.get(name) for name in _GATEWAY_VARS})
+        litellm.api_base = _process_gateway = api_base
+        os.environ.update(dict.fromkeys(_GATEWAY_VARS, api_base))
+    elif _process_gateway is not None:
         if litellm.api_base == _process_gateway:
             litellm.api_base = _replaced[None]
         for name in _GATEWAY_VARS:
@@ -272,12 +280,7 @@ def use_gateway(api_base: str | None) -> None:
                 del os.environ[name]
             else:
                 os.environ[name] = before
-    _process_gateway = api_base or None
-    if _process_gateway is not None:
-        _replaced[None] = litellm.api_base
-        _replaced.update({name: os.environ.get(name) for name in _GATEWAY_VARS})
-        litellm.api_base = _process_gateway
-        os.environ.update(dict.fromkeys(_GATEWAY_VARS, _process_gateway))
+        _process_gateway = None
 
 
 def gateway_model(model: str) -> str:

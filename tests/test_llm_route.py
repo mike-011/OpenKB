@@ -10,6 +10,7 @@ import os
 import litellm
 import pytest
 
+from openkb import cli
 from openkb.cli import _KNOWN_PROVIDER_KEYS, _setup_llm_key
 from openkb.config import LlmCredentialBundle, resolve_credential_bundle
 from openkb.llm_endpoint import (
@@ -147,3 +148,22 @@ def test_a_wrong_api_base_leaves_the_gateway_in_place(tmp_path):
     with pytest.raises(GatewayConfigError):
         _setup_llm_key(kb)
     assert _addresses() == [GATEWAY] * 4
+
+
+def test_the_gateway_is_never_off_while_a_document_is_added(tmp_path, monkeypatch):
+    """A chat asks questions meanwhile (#620); their key must not go to a provider."""
+    config = "model: anthropic/x\napi_base: {}\nlitellm:\n  api_base: http://other.example.com\n"
+    kb = _kb(tmp_path, config.format(GATEWAY))
+    _setup_llm_key(kb)
+    seen = []
+    for name in ("load_env_file", "set_timeout", "_apply_litellm_settings"):
+
+        def watched(*args, _real=getattr(cli, name), **kwargs):
+            result = _real(*args, **kwargs)
+            seen.append((llm_route("anthropic/x"), *_addresses()))
+            return result
+
+        monkeypatch.setattr(cli, name, watched)
+    _setup_llm_key(kb)
+    assert len(seen) >= 3
+    assert set(seen) == {(LlmRoute("openai/anthropic/x", GATEWAY), *[GATEWAY] * 4)}

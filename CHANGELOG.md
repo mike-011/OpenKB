@@ -8,6 +8,13 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 (`0.6.0rc1` sorts below `0.6.0`).
 
 ## [Unreleased]
+### Changed
+
+- A command that did not do what it was asked for ends with **exit code 1** (was 0 for
+  most commands): no knowledge base, unknown document, session or knowledge base name,
+  a failed `query`, `chat` or knowledge lint, `recompile` with a document that failed, was
+  skipped or stayed partial, `skill eval` with failed grader calls. Answering "no" and
+  "nothing to do" stay 0. Check scripts that relied on 0 (#571).
 
 ### Added
 
@@ -20,10 +27,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
-- Security: a source sync over the REST API (`POST /api/v1/connectors/sync`) no longer sets
-  the model address, key and headers of its knowledge base for the whole server. Until the
-  next restart, questions of other knowledge bases without an address of their own went to
-  that address, with their own key (#909).
+- A `.env` above the installed packages or in or above the current folder is no longer read:
+  its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
+  start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
@@ -33,6 +39,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   carries raw exception text or a server path; the full error goes to the log (#526, #703).
 - An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
   cloud metadata address) is refused on the command line and over REST (#526).
+- A source sync over the REST API (`POST /api/v1/connectors/sync`) no longer sets the
+  model address, key and headers of its knowledge base for the whole server. Until the
+  next restart, questions of other knowledge bases without an address of their own went to
+  that address, with their own key (#909).
 - Two S3 bindings with the same bucket name at different endpoints and overlapping prefixes
   no longer replace and delete each other's documents: the second one is refused, and two
   that are saved already are not synced until one of them is removed (#742).

@@ -29,7 +29,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 
 - **CLI & entry:** `cli.py` — Click CLI entry point & command wiring *(large; see tech-debt)*; `__main__.py` — `python -m openkb`.
-- **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `context_length.py` — the `context_length:` option and the refusal of documents that do not fit; `entity_types.py` — entity-type vocabulary and its config resolution; `llm_endpoint.py` — the one LLM `api_base` resolver; `envfile.py` — `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
+- **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `config_files.py` — reading a settings file and its errors; `context_length.py` — the `context_length:` option and the refusal of documents that do not fit; `entity_types.py` — entity-type vocabulary and its config resolution; `llm_endpoint.py` — the one LLM `api_base` resolver; `envfile.py` — load one `.env` file, and `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
 - **Logging & state:** `log.py` — append-only wiki operation log (log.md); `log_redaction.py` — credential redaction for per-file debug logs; `state.py` — run/session state tracking.
 - **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `excel.py` — Excel sheets as tables without empty rows; `script_pages.py` — long scripts split at their functions; `script_text.py` — scripts → markdown, Cyrillic encodings; `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `login_links.py` — cut logins out of links before they are written to disk; `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs.
 - `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.
@@ -51,6 +51,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `kb_queue.py` — threads for work that takes the lock of a knowledge base, one per knowledge base. In the API never use `run_in_threadpool` for such work: the waiting requests would use up the pool that every request needs. A sync of cloud sources has a second thread per knowledge base.
 - **deck/, templates/, prompts/:** `deck/creator.py` — CLI/Generator wrapper around deck skills; `deck/validator.py` — deck structural validation; `templates/`, `prompts/` — template and prompt assets.
 - `deck/external_refs.py` — what a deck loads from the network.
+- `agent/page_names.py` — keeps two concepts or entities of one plan out of one page file.
 - `add_failure.py` — why an add failed, as a text that is safe to show to a web user; `api_errors.py` — no raw errors or full server paths in API answers.
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
