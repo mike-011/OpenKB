@@ -344,6 +344,14 @@ LLM_API_KEY=your-gateway-key
   | `qwen3-8b`, `local/qwen3-8b` | the name as written |
 
   If the name on the gateway itself starts with `openai/`, write `openai/` twice.
+- Calls go to `<api_base>/chat/completions`. The exception is a name that LiteLLM
+  knows as a model of OpenAI's Responses API only, such as `gpt-5.4-pro`,
+  `gpt-5-codex` or `o1-pro`: it goes to `<api_base>/responses`, because OpenAI does
+  not serve it over chat completions. If your gateway has no such path, give the
+  model a name of its own there, for example `cloud/codex`.
+- For a name with `huggingface/` in front, LiteLLM also reads the public model card
+  from `huggingface.co`. It sends the model name there, no key and no text. Give the
+  model another name on the gateway if that is not wanted.
 - To move to a cloud backend, change only the name, for example
   `model: openai/cloud/claude-sonnet`.
 - `api_base` applies to this knowledge base only and wins over

@@ -12,7 +12,13 @@ import pytest
 
 from openkb.cli import _KNOWN_PROVIDER_KEYS, _setup_llm_key
 from openkb.config import LlmCredentialBundle, resolve_credential_bundle
-from openkb.llm_endpoint import LlmRoute, gateway_model, llm_route, use_gateway
+from openkb.llm_endpoint import (
+    GatewayConfigError,
+    LlmRoute,
+    gateway_model,
+    llm_route,
+    use_gateway,
+)
 
 GATEWAY = "http://gateway.example.com/v1"
 KEY = "fake-gateway-key"
@@ -90,3 +96,54 @@ def test_without_a_gateway_the_model_name_stays(model):
     assert llm_route(model, bundle) == LlmRoute(model, "http://env.example.com", KEY)
     os.environ["LLM_API_KEY"] = KEY  # no search for a local server
     assert llm_route(model) == LlmRoute(model)
+
+
+VARS = ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE")
+
+
+def _addresses() -> list[str | None]:
+    return [litellm.api_base, *(os.environ.get(name) for name in VARS)]
+
+
+def test_without_api_base_the_old_addresses_come_back(tmp_path):
+    """``openkb watch`` reads the config for every file, so ``api_base`` can go away."""
+    old = "http://shell.example.com/v1"
+    os.environ["OPENAI_API_BASE"] = old
+    os.environ["OLLAMA_API_BASE"] = old
+    kb = _kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n")
+    config = kb / ".openkb" / "config.yaml"
+    before = _addresses()
+
+    _setup_llm_key(kb)
+    _setup_llm_key(kb)  # the next file: the old values are not forgotten
+    assert _addresses() == [GATEWAY] * 4
+    second = "http://second.example.com/v1"
+    config.write_text(f"model: anthropic/x\napi_base: {second}\n")
+    _setup_llm_key(kb)
+    assert _addresses() == [second] * 4
+    config.write_text("model: anthropic/x\n")
+    _setup_llm_key(kb)
+
+    assert _addresses() == before
+    assert llm_route("anthropic/x") == LlmRoute("anthropic/x")
+
+
+def test_an_address_in_the_env_file_takes_over_from_a_removed_gateway(tmp_path):
+    kb = _kb(tmp_path, f"model: openai/x\napi_base: {GATEWAY}\n")
+    _setup_llm_key(kb)
+    new = "http://new.example.com/v1"
+    (kb / ".env").write_text(f"LLM_API_KEY={KEY}\nOPENAI_API_BASE={new}\n")
+    (kb / ".openkb" / "config.yaml").write_text("model: openai/x\n")
+    _setup_llm_key(kb)
+    assert os.environ["OPENAI_API_BASE"] == new
+    assert litellm.api_base is None and "OPENAI_BASE_URL" not in os.environ
+
+
+def test_a_wrong_api_base_leaves_the_gateway_in_place(tmp_path):
+    """A chat goes on after a failed ``/add``; its key must not go to a provider."""
+    kb = _kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n")
+    _setup_llm_key(kb)
+    (kb / ".openkb" / "config.yaml").write_text("model: anthropic/x\napi_base: gateway\n")
+    with pytest.raises(GatewayConfigError):
+        _setup_llm_key(kb)
+    assert _addresses() == [GATEWAY] * 4

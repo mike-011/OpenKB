@@ -219,6 +219,18 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
+    from openkb.llm_endpoint import (
+        PROCESS_FIRST,
+        configured_api_base,
+        resolve_llm_endpoint,
+        use_gateway,
+    )
+
+    # First, so that a wrong ``api_base`` stops here with nothing changed. Then the
+    # gateway of an earlier call goes: it must not hide an address in a .env file.
+    gateway = configured_api_base(kb_dir)
+    use_gateway(None)
+
     if kb_dir is not None:
         env_file = kb_dir / ".env"
         if env_file.exists():
@@ -230,15 +242,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if global_env.exists():
         load_dotenv(global_env, override=False)
 
-    from openkb.llm_endpoint import (
-        PROCESS_FIRST,
-        configured_api_base,
-        resolve_llm_endpoint,
-        use_gateway,
-    )
-
     api_key = os.environ.get("LLM_API_KEY", "")
-    gateway = configured_api_base(kb_dir)
 
     # Try to resolve the active provider, extra headers, and request timeout
     # from the KB config

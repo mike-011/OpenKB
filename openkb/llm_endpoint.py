@@ -241,27 +241,43 @@ class LlmRoute(NamedTuple):
 # The gateway of a CLI process, which serves one knowledge base. REST requests
 # carry theirs in the credential bundle.
 _process_gateway: str | None = None
+_GATEWAY_VARS = ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE")
+# What the gateway took the place of; the key ``None`` holds ``litellm.api_base``.
+_replaced: dict[str | None, str | None] = {}
 
 
 def use_gateway(api_base: str | None) -> None:
-    """Make *api_base* the only LLM host of this CLI process; ``None`` clears it.
+    """Make *api_base* the only LLM host of this CLI process.
+
+    ``None`` puts back what was there before. A running ``openkb watch`` reads
+    the config for every file, so ``api_base`` can go away or change.
 
     Agents name their model by a string, so LiteLLM finds the address in the
     process state. ``litellm.api_base`` comes before every variable, and before
-    a value from the ``litellm:`` block of the config.
+    a value from the ``litellm:`` block of the config. The API server must never
+    get here: it serves many knowledge bases, and a request carries its gateway
+    in the credential bundle (#909).
     """
     global _process_gateway
     import litellm
 
-    if api_base:
-        _process_gateway = api_base
-        litellm.api_base = api_base
-        for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE"):
-            os.environ[name] = api_base
-    elif _process_gateway is not None:
+    if _process_gateway is not None:
         if litellm.api_base == _process_gateway:
-            litellm.api_base = None
-        _process_gateway = None
+            litellm.api_base = _replaced[None]
+        for name in _GATEWAY_VARS:
+            if os.environ.get(name) != _process_gateway:
+                continue  # set by somebody else since
+            before = _replaced[name]
+            if before is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = before
+    _process_gateway = api_base or None
+    if _process_gateway is not None:
+        _replaced[None] = litellm.api_base
+        _replaced.update({name: os.environ.get(name) for name in _GATEWAY_VARS})
+        litellm.api_base = _process_gateway
+        os.environ.update(dict.fromkeys(_GATEWAY_VARS, _process_gateway))
 
 
 def gateway_model(model: str) -> str:

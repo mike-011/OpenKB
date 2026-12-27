@@ -182,9 +182,12 @@ def test_an_unusable_api_base_is_reported_to_cli_and_rest(tmp_path, monkeypatch,
     assert "api_base" in result.output and reason in result.output
     assert "s3cret" not in result.output
 
-    monkeypatch.setattr("openkb.api._resolve_kb", lambda name: kb)
+    for module in ("openkb.api", "openkb.api_connectors_router"):
+        monkeypatch.setattr(f"{module}._resolve_kb", lambda name: kb)
     client = TestClient(create_app(), base_url="http://localhost")
-    response = client.post("/api/v1/query", json={"kb": "k", "question": "?", "stream": False})
-    assert response.status_code == 400, response.text
-    assert "api_base" in response.json()["detail"] and reason in response.json()["detail"]
-    assert "s3cret" not in response.text and str(tmp_path) not in response.text
+    question = {"kb": "k", "question": "?", "stream": False}
+    for url, payload in (("query", question), ("connectors/sync", {"kb": "k"})):
+        response = client.post(f"/api/v1/{url}", json=payload)
+        assert response.status_code == 400, response.text
+        assert "api_base" in response.json()["detail"] and reason in response.json()["detail"]
+        assert "s3cret" not in response.text and str(tmp_path) not in response.text
