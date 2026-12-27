@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import signal
 import threading
 import time
 from contextlib import contextmanager
@@ -197,3 +200,63 @@ async def test_save_does_not_say_busy_when_locks_do_not_work(tmp_path, monkeypat
     monkeypatch.setattr(chat, "_fmt", lambda style, *parts: printed.extend(p[1] for p in parts))
     assert await chat._handle_slash("/save", kb_dir, session, None) is None
     assert "no locks available" in printed[0] and "busy" not in printed[0]
+
+
+@pytest.mark.asyncio
+async def test_the_wait_at_the_end_is_announced(tmp_path):
+    kb_dir = _kb(tmp_path)
+
+    async def run_turn(*args, **kwargs) -> None:
+        pass
+
+    with _busy(kb_dir) as finish_add:
+        threading.Timer(1.2, finish_add).start()
+        printed = await _chat(kb_dir, _Prompt("hello"), run_turn)
+
+    assert "query | hello" in _log(kb_dir)
+    assert any("waiting to save" in text for text in printed)
+    assert not any("could not be written" in text for text in printed)
+
+
+def test_ctrl_c_ends_the_wait_and_still_names_the_questions(tmp_path, monkeypatch):
+    kb_dir = _kb(tmp_path)
+    monkeypatch.setattr(chat, "_EXIT_LOG_WAIT_SECONDS", 20.0)
+    printed: list[str] = []
+
+    async def loop(kb_dir, session, pending_log, **kwargs) -> None:
+        pending_log.append("Їжак?")
+
+    def fmt(style, *parts) -> None:
+        printed.extend(p[1] for p in parts)
+        if "waiting" in parts[0][1]:
+            threading.Timer(0.3, signal.raise_signal, [signal.SIGINT]).start()
+
+    monkeypatch.setattr(chat, "_chat_loop", loop)
+    monkeypatch.setattr(chat, "_fmt", fmt)
+    session = ChatSession.new(kb_dir, "fake/m", "en")
+    # A test run in the background of a shell ignores the signal.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with _busy(kb_dir):
+            started = time.monotonic()
+            with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
+                asyncio.run(chat.run_chat(kb_dir, session, no_color=True))
+            elapsed = time.monotonic() - started
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+    assert elapsed < 10
+    assert "Їжак?" in printed[-1] and "could not be written" in printed[-1]
+
+
+def test_an_interrupt_inside_the_wait_still_names_the_questions(tmp_path, monkeypatch):
+    printed: list[str] = []
+
+    def interrupted(*args, **kwargs) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(chat, "_log_questions", interrupted)
+    monkeypatch.setattr(chat, "_fmt", lambda style, *parts: printed.extend(p[1] for p in parts))
+    chat._log_rest(tmp_path, ["second"], use_color=False)
+
+    assert "  second\n" in printed[-1]

@@ -1075,8 +1075,24 @@ def _log_questions(kb_dir: Path, pending: list[str], *, timeout: float) -> None:
         pass  # they stay in ``pending``; run_chat names what is left at the end
 
 
-def _tell_unlogged(pending: list[str], *, use_color: bool) -> None:
-    """Say at the end of the chat which questions are not in ``log.md`` (#606)."""
+def _log_rest(kb_dir: Path, pending: list[str], *, use_color: bool) -> None:
+    """Write the last questions when the chat ends; name those that stay out (#606).
+
+    Ctrl+C ends the wait, not the message. ``asyncio.run`` turns the first one
+    into a cancelled task, the second one into ``KeyboardInterrupt``.
+    """
+    try:
+        _log_questions(kb_dir, pending, timeout=_LOG_WAIT_SECONDS)
+        if not pending:
+            return
+        busy = "The knowledge base is busy; waiting to save the question log...\n"
+        _fmt(_build_style(use_color), ("class:error", busy))
+        task = asyncio.current_task()
+        deadline = time.monotonic() + _EXIT_LOG_WAIT_SECONDS
+        while pending and time.monotonic() < deadline and not (task and task.cancelling()):
+            _log_questions(kb_dir, pending, timeout=0.1)
+    except KeyboardInterrupt:
+        pass
     if not pending:
         return
     lines = "".join(f"  {' '.join(question.split())}\n" for question in pending)
@@ -1099,8 +1115,7 @@ async def run_chat(
     try:
         await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
     finally:
-        _log_questions(kb_dir, pending_log, timeout=_EXIT_LOG_WAIT_SECONDS)
-        _tell_unlogged(pending_log, use_color=_use_color(force_off=no_color))
+        _log_rest(kb_dir, pending_log, use_color=_use_color(force_off=no_color))
 
 
 async def _chat_loop(
