@@ -103,7 +103,7 @@ OpenKB supports [multiple LLM providers](https://docs.litellm.ai/docs/providers)
 
 Set your model during `openkb init` or in [`.openkb/config.yaml`](#configuration) using the `provider/model` LiteLLM format (e.g. `anthropic/claude-sonnet-4-6`). OpenAI models can omit the prefix (e.g. `gpt-5.4`).
 
-Create a `.env` file with your LLM API key:
+Create a `.env` file with your LLM API key in the knowledge base folder, or in `~/.config/openkb/` for all knowledge bases:
 
 ```bash
 LLM_API_KEY=your_llm_api_key
@@ -260,7 +260,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | <code>openkb&nbsp;add&nbsp;[file_or_dir_or_URL]</code>       | Add files, directories, or URLs and compile to wiki (URL content type is auto-detected); omit the argument to process `raw/` recursively with a summary |
 | `openkb list`                                                | List indexed documents and concepts                                                     |
 | `openkb status`                                              | Show knowledge base stats                                                               |
-| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start also the files in `raw/` that were never added |
+| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start also the files in `raw/` that were never added; hidden files and folders are skipped |
 | `openkb lint`                                                | Run structural and knowledge health checks                                              |
 
 <details>
@@ -319,7 +319,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/help`: list available commands
 - `/status`: show knowledge base status
 - `/list`: list all documents
-- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/` are left out, and a summary is printed at the end
+- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/`, hidden files and hidden folders are left out, and a summary is printed at the end
 - `/skill new <skill-name> "<intent>"`: compile a skill from this chat (see below)
 - `/deck new <name> "<intent>"`: generate an HTML slide deck from the wiki
 - `/critique <path>`: run the HTML critic over an existing deck
@@ -354,7 +354,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 
 ### Settings
 
-OpenKB settings are initialized by `openkb init` and stored in `.openkb/config.yaml`:
+OpenKB settings are stored in `.openkb/config.yaml`. `openkb init` writes only the values you choose; for the rest the global defaults in `~/.config/openkb/global.yaml` apply, then the built-in ones shown here:
 
 ```yaml
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)

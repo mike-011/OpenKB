@@ -20,6 +20,10 @@
     "undoClear": "Undo"
   },
   "general": {
+    "connectionLabel": "Connection",
+    "connectionDesc": "The address of the API and the access token of this browser.",
+    "connectionSame": "This page uses the server it came from.",
+    "connectionChange": "Change connection",
     "langDesc": "The language the compiler writes the wiki in, chosen from the list.",
     "entityTypesDesc": "The vocabulary used to classify entities extracted at compile time; each KB can inherit or override it in its own settings.",
     "entityTypesNote": "Changes apply to future recompiles only; existing entity pages keep their current type.",
@@ -39,6 +43,9 @@
       "company": "Vectify AI (company)"
     },
     "blurb": "Compile raw documents into a structured, cross-linked wiki-style knowledge base, powered by PageIndex's vectorless, reasoning-based long-document retrieval.",
+    "build": "build:",
+    "fork": "Forked repo",
+    "thanks": "Thanks to:",
     "byline": "Built by Vectify AI · part of the PageIndex product line",
     "latestRelease": "See the latest release →"
   }

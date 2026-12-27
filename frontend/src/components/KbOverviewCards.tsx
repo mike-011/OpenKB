@@ -61,7 +61,7 @@ export default function KbOverviewCards({
   ]
 
   return (
-    <div className="mt-3 grid grid-cols-3 gap-2.5 lg:grid-cols-6">
+    <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5 lg:grid-cols-6">
       {cards.map((c) => {
         const on = c.section === active
         return (
@@ -69,7 +69,7 @@ export default function KbOverviewCards({
             key={c.section}
             onClick={() => onSelect(c.section)}
             aria-pressed={on}
-            className="relative rounded-apple-md glass-2 border border-[hsl(var(--glass-border))] p-3 text-left transition duration-fast ease-out-apple hover:-translate-y-0.5 hover:shadow-glass active:scale-[0.98]"
+            className="relative rounded-apple-md glass-2 border border-[hsl(var(--glass-border))] p-2 sm:p-3 text-left transition duration-fast ease-out-apple hover:-translate-y-0.5 hover:shadow-glass active:scale-[0.98]"
           >
             {on && (
               <motion.span
@@ -78,17 +78,17 @@ export default function KbOverviewCards({
                 transition={reduce ? { duration: 0 } : { type: 'spring', bounce: 0, duration: 0.4 }}
               />
             )}
-            <div className="relative">
-              <div className="flex items-center gap-1.5">
+            <div className="relative flex items-center justify-between gap-1.5 sm:block">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <span className={cn('grid h-6 w-6 place-items-center rounded-lg', c.chip)}>
                   <c.icon className="w-3.5 h-3.5" />
                 </span>
                 <span className="text-[12px] font-semibold text-foreground">{c.label}</span>
               </div>
-              <div className={cn('mt-1.5 text-[24px] font-bold leading-none tabular-nums tracking-tight', c.num)}>
+              <div className={cn('text-[17px] sm:mt-1.5 sm:text-[24px] font-bold leading-none tabular-nums tracking-tight', c.num)}>
                 {c.value}
               </div>
-              <div className="mt-1 text-[11px] text-muted-foreground">{c.caption}</div>
+              <div className="mt-1 hidden text-[11px] text-muted-foreground sm:block">{c.caption}</div>
             </div>
           </button>
         )

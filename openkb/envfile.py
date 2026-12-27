@@ -1,4 +1,4 @@
-"""`.env` merge used by credential writers.
+"""Read a ``.env`` file into the environment, and merge values into one.
 
 One implementation of the mode ``0600`` write. :mod:`openkb.api_config` calls
 it for the REST config patch. Connector sign-in calls it too, so the CLI does
@@ -10,9 +10,21 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from dotenv.main import DotEnv
+
 from openkb.locks import atomic_write_text
 
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def load_env_file(path: Path) -> None:
+    """Put the values of this one file into the environment; a set variable stays.
+
+    The same as ``dotenv.load_dotenv(path, override=False)``, which cannot be used:
+    ``openkb/__init__.py`` turns it off for the libraries (#672). A missing file is
+    no error.
+    """
+    DotEnv(path, encoding="utf-8", override=False).set_as_environment_variables()
 
 
 def _has_line_separator(value: str) -> bool:
