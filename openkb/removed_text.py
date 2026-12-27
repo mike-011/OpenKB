@@ -11,10 +11,14 @@ index needs ``optimize`` before that: a delete there only marks the words.
 
 from __future__ import annotations
 
+import errno
+import json
 import logging
+import os
 import shutil
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TextIO
 
@@ -22,6 +26,7 @@ import click
 import portalocker
 
 from openkb import fts
+from openkb.mutation import snapshot_paths
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
@@ -34,6 +39,23 @@ def _owner_file(folder: Path) -> Path:
     return folder.with_name(folder.name + ".lock")
 
 
+def _lock_owner_file(path: Path) -> TextIO:
+    """Open and lock *path*, and make sure that it is still the file of that name.
+
+    A clean-up may delete it between the two steps: a lock on a deleted file
+    protects nothing, so it is made again.
+    """
+    while True:
+        handle = path.open("a")
+        portalocker.lock(handle, portalocker.LOCK_EX)  # only a clean-up can hold it
+        try:
+            if os.path.samestat(os.fstat(handle.fileno()), path.stat()):
+                return handle
+        except FileNotFoundError:
+            pass
+        handle.close()
+
+
 def own_upload_folder(folder: Path) -> None:
     """Say that a request of this process uses *folder*, until it is released.
 
@@ -41,9 +63,7 @@ def own_upload_folder(folder: Path) -> None:
     owner. The operating system frees the lock when the process dies.
     """
     folder.parent.mkdir(parents=True, exist_ok=True)
-    handle = _owner_file(folder).open("a")
-    portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
-    _OWNED[folder] = handle
+    _OWNED[folder] = _lock_owner_file(_owner_file(folder))
 
 
 def release_upload_folder(folder: Path) -> None:
@@ -57,19 +77,35 @@ def release_upload_folder(folder: Path) -> None:
 
 
 def remove_abandoned_uploads(kb_dir: Path) -> list[str]:
-    """Remove the upload folders that no running request owns, in any process."""
+    """Remove the upload folders that no running request owns, in any process.
+
+    A lock file without a folder goes too, when nobody holds it.
+    """
+    staging = kb_dir / ".openkb" / "staging"
+    found = [*staging.glob("upload-*"), *staging.glob("unsupported-*")]
     removed = []
-    for folder in sorted((kb_dir / ".openkb" / "staging").glob("upload-*")):
-        if not folder.is_dir() or folder.is_symlink():
+    for folder in sorted({path.with_name(path.name.removesuffix(".lock")) for path in found}):
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
             continue
+        owner = _owner_file(folder)
         try:
-            with _owner_file(folder).open("a") as handle:
+            with owner.open("a") as handle:
                 portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
-                shutil.rmtree(folder, ignore_errors=True)
-            _owner_file(folder).unlink(missing_ok=True)
+                had_folder = folder.is_dir()
+                if had_folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                # While it is locked, so that _lock_owner_file sees that it went.
+                try:
+                    owner.unlink()
+                    unlinked = True
+                except OSError:
+                    unlinked = False  # Windows does not delete an open file
+            if not unlinked:
+                owner.unlink(missing_ok=True)
         except (OSError, portalocker.LockException):
             continue  # in use
-        removed.append(folder.name)
+        if had_folder:
+            removed.append(folder.name)
     return removed
 
 
@@ -98,6 +134,109 @@ def purge_search_index(kb_dir: Path) -> None:
             con.close()
     except (OSError, sqlite3.Error):
         _warn(db_path.name)
+
+
+class RemovalFailedError(Exception):
+    """A removal failed; the text says in what state the KB is."""
+
+    def __init__(self, name: str, cause: BaseException | str, state: str, *, no_space=False):
+        reason = cause if isinstance(cause, str) else f"{type(cause).__name__}: {cause}"
+        super().__init__(f"Could not remove {name}: {reason}. {state}")
+        self.no_space = no_space  # undone, and it may work without a backup
+
+
+NOTHING_REMOVED = "Nothing was removed."
+# Kept free for the rollback and the commit, which write a few small files.
+_SPARE_BYTES = 1024 * 1024
+
+
+def refuse_linked_wiki(kb_dir: Path, name: str) -> None:
+    """Stop when a part of the KB that is rewritten is a link to another place.
+
+    A rollback never writes outside of the KB. ``add`` stops there as well, also
+    for ``index.md``: its writer would put a file in the place of the link.
+    ``log.md`` may be a link: it is only appended to, after the removal.
+    """
+    wiki = ["", "/summaries", "/sources", "/sources/images", "/concepts", "/entities", "/index.md"]
+    for part in [".openkb", *(f"wiki{path}" for path in wiki)]:
+        if not (kb_dir / part).resolve().is_relative_to(kb_dir.resolve()):
+            cause = f"{part} is a link to a place outside of the knowledge base"
+            raise RemovalFailedError(name, cause, NOTHING_REMOVED)
+
+
+def delete_path(path: Path) -> None:
+    """Delete a file or folder; of a link only the link, not its target."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def delete_after_removal(paths: list[Path]) -> None:
+    """Delete what ``all_or_nothing`` cannot put back, once the removal is done."""
+    for path in paths:
+        try:
+            delete_path(path)
+        except OSError as exc:
+            click.echo(f"  [WARN] The document is removed, but {path} is still there: {exc}")
+
+
+def without_backup(paths: list[Path], kb_dir: Path) -> list[Path]:
+    """The paths that are a link or lie in a linked folder: they may be outside of the KB."""
+    root = kb_dir.resolve()
+    return [path for path in paths if path.resolve() != root / path.relative_to(kb_dir)]
+
+
+def _is_committed(journal: Path) -> bool:
+    try:
+        return json.loads(journal.read_text(encoding="utf-8")).get("status") == "committed"
+    except (OSError, ValueError):
+        return False
+
+
+@contextmanager
+def all_or_nothing(kb_dir: Path, name: str, paths: list[Path]):
+    """Undo the changes to these paths when a step of the removal of ``name`` fails (#894).
+
+    After a crash the next command undoes them, as for an add. All writers of
+    these paths replace or delete files, so hard links are a safe backup. They
+    take almost no space; the user may be removing a document to free some.
+    """
+    staging, journals = kb_dir / ".openkb" / "staging", kb_dir / ".openkb" / "journal"
+    # remove_stale_staging deletes a folder of this name after a crash.
+    spare = staging / f"rollback-spare-{uuid.uuid4().hex}"
+    old_journals = set(journals.glob("*.json"))
+    snapshot = None
+    try:
+        spare.mkdir(parents=True)
+        (spare / "spare").write_bytes(b"\0" * _SPARE_BYTES)
+        snapshot = snapshot_paths(
+            kb_dir, paths, operation="remove", details={"name": name}, hardlink_dirs=set(paths)
+        )
+        yield
+        shutil.rmtree(spare, ignore_errors=True)
+        snapshot.mark_committed()
+    except BaseException as exc:
+        shutil.rmtree(spare, ignore_errors=True)
+        # The last step of the commit can fail when the journal is in place already.
+        if snapshot is None or not _is_committed(snapshot.journal_path):
+            if snapshot is None:
+                undone = old_journals >= set(journals.glob("*.json"))
+            elif undone := snapshot.rollback_best_effort() is None:
+                snapshot.discard_best_effort()
+                sync_search_index(kb_dir)
+            if not isinstance(exc, Exception):
+                raise
+            changed = snapshot is not None and not undone
+            state = "The next command restores what was removed already."
+            no_space = isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
+            raise RemovalFailedError(
+                name, exc, state if changed else NOTHING_REMOVED, no_space=no_space and undone
+            ) from exc
+        if not isinstance(exc, Exception):
+            raise
+        logger.warning("The removal of %s is done, but its journal: %s", name, exc)
+    snapshot.discard_best_effort()
 
 
 def sync_search_index(kb_dir: Path) -> None:
