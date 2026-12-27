@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import pytest
 import yaml
 
 from openkb import frontmatter as fm
+
+# PyYAML raises ValueError, KeyError and RecursionError here, not a YAMLError (#849).
+UNREADABLE_VALUES = [
+    pytest.param("2026-02-30", id="impossible-date"),
+    pytest.param("!!bool x", id="wrong-bool"),
+    pytest.param("[" * 2000 + "]" * 2000, id="nested-too-deep"),
+]
 
 
 class TestKvLine:
@@ -67,6 +75,10 @@ class TestParse:
         # an unclosed flow sequence makes safe_load raise; we must degrade to {}
         assert fm.parse("---\nfoo: [unclosed\n---\n") == {}
 
+    @pytest.mark.parametrize("value", UNREADABLE_VALUES)
+    def test_value_that_yaml_cannot_build_returns_empty(self, value):
+        assert fm.parse(f"---\ntype: Concept\nx: {value}\n---\nbody") == {}
+
 
 class TestSetLine:
     def test_replaces_existing(self):
@@ -103,3 +115,7 @@ class TestParseListValue:
 
     def test_non_list_returns_none(self):
         assert fm.parse_list_value("type: Concept") is None
+
+    @pytest.mark.parametrize("value", UNREADABLE_VALUES)
+    def test_value_that_yaml_cannot_build_returns_none(self, value):
+        assert fm.parse_list_value(f"sources: [{value}]") is None

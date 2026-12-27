@@ -2,7 +2,7 @@
 
 Opinionated, mechanical rules that keep this agent-generated codebase legible
 and consistent for future agent runs. Enforced by CI where possible - the
-repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dep_pins.py`,
+repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dependency_policy.py`,
 `tests/test_message_lint.py`, `tests/test_workflow_lint.py`,
 `tests/test_docs_workflow.py`) checks size, pins, commit/PR-title shape,
 workflow hygiene and docs-vs-CI claims on every run; the rest are honored by
@@ -94,6 +94,56 @@ handling and tests stay.
   in the test's `_GRANDFATHERED` set and additionally tracked in
   `docs/internal/tech-debt.md` *(maintainer-local, not in git)*.
 
+## Tests
+<a id="tests"></a>
+A test earns its place by failing for a reason that no other test reports. A
+test that checks nothing, or the same thing as another test, is
+over-engineering like any other code for its own sake. Checked in review:
+
+1. **One test, one behaviour that a user or caller can see.** Several
+   assertions about it belong together. Set the test up so that the rule in its
+   name is the only reason for the result.
+   *Good:* `test_cloud_credential_suppresses_probe` uses a local model, so only
+   the cloud key can stop the search. *Bad:* the same check with a cloud model,
+   where no search starts anyway; three such tests stayed green without the
+   rule (#819).
+2. **The same steps with other values are one parametrized test.**
+   *Good:* `test_release_runs_only_on_a_version_tag`, one table of refs.
+   *Bad:* one copied function for each command that needs a knowledge base
+   (#820).
+3. **A fix first looks for a test to extend.** A new file is for a new topic.
+   *Good:* a new row in the `LEAKS` table of `tests/test_model_suite_scrub.py`.
+   *Bad:* a second and a third file for "dependencies are pinned" (#821).
+4. **One value per class, plus the boundaries.** No two lists multiplied
+   without a reason.
+   *Good:* `test_a_usable_value_is_taken` has the smallest allowed value, a
+   usual one and a large one. *Bad:* every text in every encoding, 79 cases, some
+   of them the same bytes (#820).
+5. **No waiting for time to pass.** Wait for the event, with a generous limit so
+   that a slow machine passes too, or pass in a fake clock. A wait that has to
+   stay says why in a comment; one without a reason goes.
+   *Good:* `sleep=waits.append` in `tests/test_task_events.py` checks the pause
+   without waiting. *Bad:* two tests there that waited 4 s for a pause they did
+   not check (#817).
+6. **A browser test only for what needs a browser**: layout, focus, navigation.
+   Everything else is tested through the API or in Python.
+   *Good:* `frontend/e2e/overflow.spec.ts`, text that leaves its frame.
+   *Bad:* a click through the page to see which status code a wrong name gives;
+   that belongs in `tests/test_api.py`.
+7. **No test counts and no exact sentences of documents in tests.** Check the
+   fact that the document promises.
+   *Good:* the job `check` really runs `ruff check .`. *Bad:* a sentence of
+   `CONTRIBUTING.md` copied into a test, which fails when somebody writes it
+   better (#823).
+8. **An unstable test gets a ticket on the same day.** If it is not repaired
+   within a week, it is marked with the ticket and leaves the required check. No
+   silent retries: they hide real faults.
+   *Good:* a test repaired by waiting for the event it needs. *Bad:* pressing
+   "rerun" until the check is green.
+
+A test is removed or merged only with proof: break the rule it protects and
+show that a remaining test fails.
+
 ## Change discipline
 <a id="change-discipline"></a>
 - **Every change ships all five: ticket → tests → docs → commit → evidence.**
@@ -108,8 +158,9 @@ handling and tests stay.
   2. **Tests** — automated tests for the new/expected behavior. A bug fix
      needs a regression test proven to FAIL without the fix (run it against
      the old behavior first). Never delete or weaken a test for a green run.
-  3. **Docs** — update `docs/`, README, config examples, and test counts
-     whenever behavior or interfaces change.
+  3. **Docs** — update `docs/`, README and config examples whenever behavior
+     or interfaces change. No test counts there: they are wrong after the next
+     change.
   4. **Commit** — conventional message of one of the
      [commit types](#commit-types), one logical change per commit, the
      ticket referenced in the body ([placement](#ticket-reference)).

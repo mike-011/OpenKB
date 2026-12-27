@@ -34,6 +34,7 @@ class TestSupportedExtensions:
 class TestFindKbDir:
     def test_finds_openkb_dir(self, tmp_path, monkeypatch):
         (tmp_path / ".openkb").mkdir()
+        (tmp_path / ".openkb" / "config.yaml").touch()
         monkeypatch.chdir(tmp_path)
         result = _find_kb_dir()
         assert result is not None

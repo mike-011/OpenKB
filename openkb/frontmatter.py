@@ -14,6 +14,22 @@ import re
 
 import yaml
 
+# Frontmatter delimiters are lines of their own (#612).
+_OPENING_RE = re.compile(r"---[ \t]*\r?\n")
+_CLOSING_RE = re.compile(r"\n---[ \t]*(?:\r?\n|\Z)")
+# A block of a model that is not valid YAML, for example with a second colon in
+# an unquoted title: keys of a page at the start of the lines, no blank line.
+_BROKEN_BLOCK_RE = re.compile(
+    r"---[ \t]*\r?\n(?:(?:title|type|description|sources|aliases|tags)[ \t]*:[^\n]*\n"
+    r"(?:(?:[ \t]+|-[ \t])[^\s][^\n]*\n)*)+---[ \t]*(?:\r?\n|\Z)"
+)
+
+
+def _json_utf8(value) -> str:
+    """JSON that can be written as UTF-8: half of a character pair stays an escape (#894)."""
+    text = json.dumps(value, ensure_ascii=False)
+    return re.sub("[\ud800-\udfff]", lambda half: f"\\u{ord(half[0]):04x}", text)
+
 
 def kv_line(key: str, value: str) -> str:
     """Render ``key: "value"`` with the value JSON-quoted (always single-line).
@@ -22,17 +38,32 @@ def kv_line(key: str, value: str) -> str:
     correctly escaped (newlines, quotes, colons, control chars), and never
     auto-promoted to a block scalar.
     """
-    return f"{key}: {json.dumps(value, ensure_ascii=False)}"
+    return f"{key}: {_json_utf8(value)}"
 
 
 def list_line(key: str, items) -> str:
     """Render ``key: ["a", "b"]`` as JSON-style YAML (always single-line)."""
-    return f"{key}: {json.dumps(list(items), ensure_ascii=False)}"
+    return f"{key}: {_json_utf8(list(items))}"
 
 
 def block(lines: list[str]) -> str:
     """Assemble a complete frontmatter block (with delimiters + trailing blank)."""
     return "---\n" + "\n".join(lines) + "\n---\n\n"
+
+
+def load_yaml(text: str) -> object:
+    """The value of a piece of page frontmatter; ``ValueError`` with the reason if it has none.
+
+    For a wrong value PyYAML raises whatever its constructor hits, not a
+    ``YAMLError``: ``ValueError`` for the date 2026-02-30, ``KeyError`` for
+    ``!!bool x``, ``RecursionError`` for a list that is nested too deep (#849).
+    """
+    try:
+        return yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError) as exc:
+        raise ValueError(str(exc)) from exc
+    except Exception as exc:
+        raise ValueError(repr(exc)) from exc
 
 
 def parse_list_value(line: str) -> list[str] | None:
@@ -45,8 +76,8 @@ def parse_list_value(line: str) -> list[str] | None:
     if colon == -1:
         return None
     try:
-        parsed = yaml.safe_load(line[colon + 1 :])
-    except yaml.YAMLError:
+        parsed = load_yaml(line[colon + 1 :])
+    except ValueError:
         return None
     if not isinstance(parsed, list):
         return None
@@ -124,18 +155,28 @@ def recover_list(text: str, key: str) -> list[str]:
     """The items of the list ``key`` in a page whose frontmatter has no closing ``---``.
 
     The body may follow the list at once, so the list ends at the first line that
-    cannot belong to it. After a blank line only an indented line can: a bullet
-    or a heading at the start of a line is body text. Returns ``[]`` when there
-    is no such list or :func:`find_list` does not understand it.
+    cannot belong to it. After a blank line only an indented item can: a bullet
+    or a heading at the start of a line and an indented block are body text.
+    Returns ``[]`` when there is no such list or :func:`find_list` does not
+    understand it.
     """
     lines = text.split("\n")
     start = next((i for i, line in enumerate(lines) if is_key_line(line, key)), len(lines))
     end = start + 1
+    after_blank = False  # since the last item
     for i in range(start + 1, len(lines)):
-        if not lines[i].strip():
+        entry = lines[i].strip()
+        if not entry:
+            after_blank = True
             continue
-        if not (lines[i][0].isspace() or (lines[i][0] in "-#" and i == end)):
+        if after_blank and not lines[i][0].isspace():
             break
+        if entry == "-" or entry.startswith("- "):
+            after_blank = False
+        elif entry.startswith("#"):
+            continue
+        elif after_blank or not lines[i][0].isspace():
+            break  # the body, also when it starts with an indented block
         end = i + 1
     found = find_list(lines[start:end], key)
     return found[2] if found else []
@@ -149,18 +190,32 @@ def split(text: str) -> tuple[str, str] | None:
     ``frontmatter_block + body == text`` exactly (lossless).
 
     Returns ``None`` when ``text`` has no well-formed frontmatter: no leading
-    ``---`` or no line-anchored closing ``---``. Because the closing delimiter
-    must start a line (``\\n---``), a ``---`` inside a quoted value is ignored.
+    ``---`` line or no closing ``---`` line. Both delimiters must be a line of
+    their own (#612): ``----``, ``---|---`` or ``--- text`` are Markdown, not
+    delimiters. Because the closing delimiter must start a line, a ``---``
+    inside a quoted value is ignored.
     """
-    if not text.startswith("---"):
+    opening = _OPENING_RE.match(text)
+    if opening is None:
         return None
-    nl = text.find("\n---", 3)
-    if nl == -1:
+    closing = _CLOSING_RE.search(text, opening.end() - 1)
+    if closing is None:
         return None
-    after = text.find("\n", nl + 1)  # newline ending the closing '---' line
-    if after == -1:
-        return text, ""
-    return text[: after + 1], text[after + 1 :]
+    return text[: closing.end()], text[closing.end() :]
+
+
+def strip_generated(text: str) -> str:
+    """Remove a frontmatter block that a model put in front of its text.
+
+    Only a block that holds YAML keys is removed, or one that has only the keys
+    of a page but is not valid YAML. Text that merely starts with
+    a horizontal rule and has a second one later is left alone (#612): there
+    the "block" is the first part of the page.
+    """
+    parts = split(text)
+    if parts is None or not (parse(parts[0]) or _BROKEN_BLOCK_RE.fullmatch(parts[0])):
+        return text
+    return parts[1].lstrip("\n")
 
 
 def parse(text: str) -> dict:
@@ -174,8 +229,8 @@ def parse(text: str) -> dict:
     if close != -1:
         inner = inner[:close]
     try:
-        data = yaml.safe_load(inner)
-    except yaml.YAMLError:
+        data = load_yaml(inner)
+    except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
 
