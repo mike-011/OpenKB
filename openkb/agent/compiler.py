@@ -45,6 +45,7 @@ from openkb.context_length import (
     refuse_long_document,
     resolve_context_length,
 )
+from openkb.entity_types import clean_entity_type, entity_type_title
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
@@ -1070,7 +1071,9 @@ def _filter_entity_items(items: object, valid_types: frozenset | None = None) ->
             continue
         title = it.get("title") if isinstance(it.get("title"), str) else name
         etype = it.get("type")
-        if not isinstance(etype, str) or etype not in valid_types:
+        # As the list was cleaned: the model may write a capital or another apostrophe.
+        etype = clean_entity_type(etype) if isinstance(etype, str) else ""
+        if etype not in valid_types:
             etype = "other"
         out.append({"name": name, "title": title, "type": etype})
     return out
@@ -1178,7 +1181,7 @@ def _read_entity_briefs(wiki_dir: Path) -> str:
         text = path.read_text(encoding="utf-8")
         fm_dict = frontmatter.parse(text)
         brief = _resolve_description(fm_dict)
-        etype = str(fm_dict.get("type") or "").strip().lower() or "other"
+        etype = clean_entity_type(str(fm_dict.get("type") or "")) or "other"
         n_sources = len(fm_dict["sources"]) if isinstance(fm_dict.get("sources"), list) else 0
         if not brief:
             parts = frontmatter.split(text)
@@ -1495,7 +1498,7 @@ def _write_entity(
 
     def _build_entity_frontmatter(sources: list[str]) -> str:
         fm_lines = [_yaml_list_line("sources", sources)]
-        fm_lines.append(_yaml_kv_line("type", (type_ or "other").title()))
+        fm_lines.append(_yaml_kv_line("type", entity_type_title(type_ or "other")))
         if brief:
             fm_lines.append(_yaml_kv_line("description", brief))
         if aliases:
@@ -1509,7 +1512,9 @@ def _write_entity(
         if ex_parts is not None:
             fm_block, _ = ex_parts
             fm_block = _set_fm_line(fm_block, "description", brief) if brief else fm_block
-            fm_block = _set_fm_line(fm_block, "type", type_.title()) if type_ else fm_block
+            fm_block = (
+                _set_fm_line(fm_block, "type", entity_type_title(type_)) if type_ else fm_block
+            )
             # Drop any legacy ``brief:`` key (migrated to ``description:``),
             # mirroring _write_concept's update path.
             fm_block = frontmatter.drop_line(fm_block, "brief")
