@@ -68,6 +68,66 @@ def parse_list_value(line: str) -> list[str] | None:
     return [str(x) for x in parsed]
 
 
+# A line that starts the next key: a name, quoted or not, and a colon. Anything
+# else after a list ("-item" without the space, "* item") is not understood.
+_KEY_LINE_RE = re.compile(r"""(?:"[^"]+"|'[^']+'|\w[\w .-]*):(?:\s|$)""")
+
+
+def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | None:
+    """Find the list ``key`` in frontmatter lines: ``(start, end, items)``.
+
+    ``fm_lines[start:end]`` are the lines that hold the list, so a caller can
+    replace them with one :func:`list_line`. Both YAML forms are read (#611):
+    ``key: ["a", "b"]`` on one line, and the form over several lines that
+    editors such as Obsidian write::
+
+        key:
+          - a
+          - b
+
+    Blank lines and ``#`` comment lines between the items belong to the list
+    (and are gone when it is written back on one line).
+
+    Returns ``None`` when there is no ``key:`` line, its value is not a list, or
+    the list has a line that is not understood: a list that is read only in
+    part would make a caller drop the rest.
+    """
+    for start, line in enumerate(fm_lines):
+        if not line.lstrip().startswith(f"{key}:"):
+            continue
+        value = line.partition(":")[2].strip()
+        if value and not value.startswith("#"):
+            items = parse_list_value(line)
+            return None if items is None else (start, start + 1, items)
+        indent = len(line) - len(line.lstrip())
+        end = start + 1  # after the last item: what follows it belongs to the next key
+        entries: list[str] = []
+        for i in range(start + 1, len(fm_lines)):
+            entry = fm_lines[i].strip()
+            if not entry or entry.startswith("#"):
+                continue
+            if entry == "-" or entry.startswith("- "):
+                entries.append(entry[1:].strip())
+                end = i + 1
+            elif len(fm_lines[i]) - len(fm_lines[i].lstrip()) > indent:
+                return None  # e.g. the second line of a long item
+            elif _KEY_LINE_RE.match(entry):
+                break  # the next key
+            else:
+                return None  # e.g. "-item": a list with a slip in it
+        return (start, end, [_scalar(e) for e in entries if e]) if entries else None
+    return None
+
+
+def _scalar(text: str) -> str:
+    """One YAML scalar as text (quotes removed); the raw text if it is not one."""
+    try:
+        value = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return text.strip()
+    return text.strip() if isinstance(value, (list, dict)) or value is None else str(value)
+
+
 def split(text: str) -> tuple[str, str] | None:
     """Split ``text`` into ``(frontmatter_block, body)``.
 

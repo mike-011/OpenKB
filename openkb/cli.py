@@ -2217,7 +2217,7 @@ def _build_remove_plan(
     Only frontmatter ``sources:`` membership drives the delete/edit
     classification so the plan reflects what the executor will actually do.
     """
-    from openkb.agent.compiler import scan_affected_pages
+    from openkb.agent.compiler import pages_with_unread_sources, scan_affected_pages
     from openkb.state import HashRegistry
 
     name = meta.get("name", "?")
@@ -2268,6 +2268,11 @@ def _build_remove_plan(
         actions.append(
             RemoveAction("MODIFY", f"wiki/entities/{slug}.md  (drop this doc from sources)")
         )
+
+    for page_dir in ("concepts", "entities"):
+        for slug in pages_with_unread_sources(wiki_dir / page_dir, source_file_marker):
+            note = "sources list not understood: take this doc out by hand"
+            actions.append(RemoveAction("KEEP", f"wiki/{page_dir}/{slug}.md  ({note})"))
 
     if (wiki_dir / "index.md").exists():
         actions.append(RemoveAction("MODIFY", "wiki/index.md  (remove Documents entry)"))
