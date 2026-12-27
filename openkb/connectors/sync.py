@@ -16,6 +16,7 @@ from pathlib import Path
 
 from openkb.add_failure import (
     REASONS,
+    add_warning,
     error_text,
     forget_failure,
     reason_details,
@@ -61,6 +62,16 @@ class NotProcessed:
 
 
 @dataclass
+class FileWarning:
+    """One object that was added, but whose result should be checked (#964)."""
+
+    name: str
+    warning_code: str
+    message: str
+    warning_details: dict[str, str] | None = None
+
+
+@dataclass
 class BindingReport:
     name: str
     provider: str
@@ -72,6 +83,7 @@ class BindingReport:
     removed: int = 0
     error: str | None = None
     stale: bool = False
+    warnings: list[FileWarning] = field(default_factory=list)
     not_processed: list[NotProcessed] = field(default_factory=list)
 
 
@@ -237,6 +249,7 @@ def _sync_one(
     previous_reasons = _previous_reasons(kb_dir, binding)
     reasons: dict[str, str] = {}
     not_processed: list[NotProcessed] = []
+    warnings: list[FileWarning] = []
     try:
         objects = _retry(backend.list_objects)
     except (TransientError, ProviderError) as exc:
@@ -318,6 +331,8 @@ def _sync_one(
             updated += 1
         else:
             added += 1
+        if status != "skipped" and (warning := add_warning()):
+            warnings.append(FileWarning(obj.name, warning.code, warning.text, warning.details))
         # Only full success pins the version: a failed or partial compile
         # must be downloaded and compiled again on the next sync.
         # So must a document over ``context_length``: the limit can be raised.
@@ -373,6 +388,7 @@ def _sync_one(
         failed=failed,
         removed=removed,
         error=error,
+        warnings=warnings,
         not_processed=not_processed,
     )
 

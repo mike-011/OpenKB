@@ -21,6 +21,7 @@ from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalCli
 from pageindex.utils import fallback_summary
 
 from openkb import library_lock
+from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
@@ -569,6 +570,7 @@ def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict
             doc_id,
             _ranges(missing),
         )
+        note_warning("cloud_pages_missing", pages=_ranges(missing))  # for the web interface
     return pages
 
 

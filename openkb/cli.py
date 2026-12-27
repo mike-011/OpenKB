@@ -48,7 +48,6 @@ import litellm
 litellm.suppress_debug_info = True
 
 from openkb.add_failure import (
-    WARNINGS,
     add_warning,
     failure_code,
     failure_message,
@@ -98,7 +97,7 @@ from openkb.converter import (
     resolve_doc_name_from_key,
     source_key,
 )
-from openkb.envfile import load_env_file
+from openkb.envfile import check_env_value, load_env_file, merge_env_file
 from openkb.host_notice import announce_process_host, remember_kb_env
 from openkb.indexer import (
     _cloud_display_stem,
@@ -1397,6 +1396,7 @@ class AddFileResult:
     reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
     cloud_failed: list[str] = field(default_factory=list)  # ids not deleted in the cloud
     warning_code: str | None = None  # what to check in it, a key of add_failure.WARNINGS
+    warning_details: dict[str, str] | None = None  # the values for its text
 
 
 def _add_for_api(
@@ -1432,7 +1432,7 @@ def _add_for_api(
     warning = add_warning() if status_str in ("added", "added_partial") else None
     if status_str in ("added", "added_partial"):
         if warning:
-            message = f"{message}. {WARNINGS[warning]}."
+            message = f"{message}. {warning.text}"
         message = " ".join(filter(None, [message, _raw_name_note_of(file_path, kb_dir)]))
     return AddFileResult(
         original_name=file_path.name,
@@ -1442,7 +1442,8 @@ def _add_for_api(
         reason_code=failure_code() if status_str == "failed" else not_processed,
         reason_details=reason_details() if status_str in ("failed", "skipped") else None,
         cloud_failed=cloud_failed,
-        warning_code=warning,
+        warning_code=warning.code if warning else None,
+        warning_details=warning.details if warning else None,
     )
 
 
@@ -1900,6 +1901,10 @@ def init(ctx, model, language):
             "The line read for the key question was taken as the LLM API key. "
             "Set the model and the language with --model and --language."
         )
+    try:
+        check_env_value("LLM_API_KEY", api_key)
+    except ValueError as exc:  # before the first file is written
+        raise click.ClickException(f"{exc}. Nothing was created.") from exc
     if language is None and _stdin_is_tty():
         language = _coerce_language(
             click.prompt(
@@ -1931,8 +1936,7 @@ def init(ctx, model, language):
         if env_path.exists():
             click.echo(".env already exists, skipping write. Add LLM_API_KEY manually if needed.")
         else:
-            env_path.write_text(f"LLM_API_KEY={api_key}\n", encoding="utf-8")
-            os.chmod(env_path, 0o600)
+            merge_env_file(env_path, {"LLM_API_KEY": api_key})
             click.echo("Saved LLM API key to .env.")
 
     # Register this KB in the global config
@@ -4714,13 +4718,17 @@ def initialize_kb(
     Non-interactive counterpart to the ``init`` Click command: creates the
     raw/wiki/.openkb layout, seed files, config, and empty hash registry, then
     optionally writes LLM credentials to a KB-local ``.env``. Raises
-    ``FileExistsError`` if the KB is already initialized.
+    ``FileExistsError`` if the KB is already initialized, and ``ValueError`` for a
+    credential that ``.env`` cannot hold; nothing is created then.
     """
     kb_dir = kb_dir.expanduser().resolve()
     openkb_dir = kb_dir / ".openkb"
     refusal = _init_refusal(kb_dir)
     if refusal:
         raise FileExistsError(f"{refusal}: {kb_dir}")
+
+    for key, value in (("LLM_API_KEY", api_key), ("OPENAI_API_BASE", openai_api_base)):
+        check_env_value(key, value or "")
 
     kb_dir.mkdir(parents=True, exist_ok=True)
     kept = _create_wiki(kb_dir)
@@ -4751,11 +4759,7 @@ def initialize_kb(
             env_pairs["LLM_API_KEY"] = api_key
         if openai_api_base:
             env_pairs["OPENAI_API_BASE"] = openai_api_base
-        env_path.write_text(
-            "".join(f"{k}={v}\n" for k, v in env_pairs.items()),
-            encoding="utf-8",
-        )
-        os.chmod(env_path, 0o600)
+        merge_env_file(env_path, env_pairs)
 
     # Keep .env out of git: API keys and refresh tokens land there
     _gitignore_env(kb_dir)

@@ -43,9 +43,19 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
   read instead (#947). The Workbench shows it with the result of the upload, and a file that
   nothing could read gets the advice to save it as `.xlsx` (#958).
+- The Workbench names the pages that PageIndex Cloud gave no text for, with the result of the
+  upload. A sync of a cloud source over REST and in the Workbench shows this warning and the
+  one for `.xls` files too. An entity type with half of a character is refused; it made the
+  settings unreadable. A folder for knowledge bases below a file is refused, and init
+  answers 400 when the server may not write to the folder (#964).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
+- `openkb init` and init over REST write the key and the model address so that they are read
+  back unchanged. Of a key such as `abc #def` only `abc` was left. A value that `.env` cannot
+  hold is refused before anything is created (#964).
+- A 422 of the REST API no longer repeats a key or a whole request. Init without `kb`, or with a
+  list as `api_key`, sent the key back in the answer (#964).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
