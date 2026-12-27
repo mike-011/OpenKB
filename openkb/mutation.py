@@ -226,17 +226,21 @@ class MutationSnapshot:
                 else:
                     shutil.rmtree(target, ignore_errors=True)  # new dir, no backup
                 continue
-            # Non-hardlinked (file, or copied dir): unconditional remove + restore.
-            if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
-            else:
-                target.unlink(missing_ok=True)
+            # Non-hardlinked (file, or copied dir). The live path is replaced
+            # only once the restored copy is complete (#605): a copy that
+            # fails must not leave an empty place where the content was.
             if backup is None:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    target.unlink(missing_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             if backup.is_dir():
-                shutil.copytree(backup, target)
+                _restore_dir_by_swap(backup, target)
             else:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
                 _copy_file_atomic(backup, target)
         self.write_journal("rolled_back")
 
@@ -264,6 +268,73 @@ class MutationSnapshot:
             logger.warning("Mutation journal cleanup failed: %s", exc)
             return exc
         return None
+
+
+def _swap_folders(target: Path, kind: str) -> list[Path]:
+    """The ``restore-old-*`` or ``restore-new-*`` folders next to ``target``.
+
+    The name is escaped: ``Report [1]`` is a folder name, not a pattern.
+    """
+    return list(target.parent.glob(f".{glob.escape(target.name)}.restore-{kind}-*"))
+
+
+def _finish_stopped_swap(target: Path) -> None:
+    """Repair what a killed :func:`_restore_dir_by_swap` left behind.
+
+    ``restore-new-<tag>`` is a copy of the backup and can be made again.
+    ``restore-old-<tag>`` was the live folder. Its swap is finished when the
+    "new" folder of the same tag is gone (renamed to ``target``): then "old" is
+    a leftover. When both are there and ``target`` is missing, "old" is the
+    only copy of the live folder and goes back. In any doubt both stay, and
+    only the next finished swap deletes them.
+    """
+
+    def new_of(old: Path) -> Path:
+        return old.with_name(old.name.replace(".restore-old-", ".restore-new-"))
+
+    olds = _swap_folders(target, "old")
+    stopped = [old for old in olds if new_of(old).exists()]
+    if olds and not os.path.lexists(target):
+        os.replace((stopped or olds)[0], target)
+        _fsync_directory(target.parent)
+        if not stopped:
+            return
+        del stopped[0]
+    keep = {new_of(old) for old in stopped}
+    for stale in [*_swap_folders(target, "old"), *_swap_folders(target, "new")]:
+        if stale not in stopped and stale not in keep:
+            shutil.rmtree(stale, ignore_errors=True)
+
+
+def _restore_dir_by_swap(backup: Path, target: Path) -> None:
+    """Replace ``target`` with a copy of ``backup``, complete or not at all.
+
+    The copy is built next to ``target`` and renamed into place. If the copy
+    fails (a full disk), ``target`` is left as it was. A process killed at any
+    step leaves the live content in ``target`` or in ``restore-old-<tag>``;
+    :func:`_finish_stopped_swap` repairs that before the next try.
+    """
+    tag = uuid.uuid4().hex[:8]
+    fresh = target.with_name(f".{target.name}.restore-new-{tag}")
+    try:
+        shutil.copytree(backup, fresh)
+    except BaseException:
+        shutil.rmtree(fresh, ignore_errors=True)
+        raise
+    if target.is_dir() and not target.is_symlink():
+        old = target.with_name(f".{target.name}.restore-old-{tag}")
+        os.replace(target, old)
+        try:
+            os.replace(fresh, target)
+        except BaseException:
+            os.replace(old, target)
+            raise
+    else:
+        target.unlink(missing_ok=True)
+        os.replace(fresh, target)
+    _fsync_directory(target.parent)  # both renames are on disk before "old" goes
+    for stale in [*_swap_folders(target, "old"), *_swap_folders(target, "new")]:
+        shutil.rmtree(stale, ignore_errors=True)
 
 
 def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
@@ -504,6 +575,11 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
                 snapshot.discard()
                 messages.append(f"Cleaned terminal mutation journal {journal_path.name}.")
                 continue
+            # Before the rollback: a page restored first would create an empty
+            # folder in the place of one that a stopped swap has moved away.
+            for target, backup in snapshot.entries.items():
+                if backup is not None and backup.is_dir():
+                    _finish_stopped_swap(target)
             snapshot.rollback()
             snapshot.discard()
             messages.append(
@@ -538,15 +614,21 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
                 continue
             # Rollback failed. Retry a bounded number of times across recovery
             # runs (a later attempt may succeed once the cause clears, e.g. disk
-            # space freed), then give up: discard the journal + backup and log
-            # loudly so it can't leak forever re-doing the same failing rollback.
+            # space freed), then stop trying and say so: the same failing work
+            # must not be done again on every command.
             snapshot.attempts += 1
             if snapshot.attempts >= MAX_ROLLBACK_ATTEMPTS:
-                snapshot.discard()
+                # Stop trying, but never delete the backup (#605): it may be
+                # the only copy of what the rollback could not restore. The
+                # journal is renamed so that no later command picks it up.
+                kept = journal_path.with_suffix(".gave-up")
+                os.replace(journal_path, kept)
                 messages.append(
                     f"GAVE UP on {snapshot.operation} journal {journal_path.name} after "
                     f"{snapshot.attempts} failed rollback(s): {type(exc).__name__}: {exc}. "
-                    f"The KB may be in a partially-rolled-back state — manual review needed."
+                    f"The KB may be in a partially-rolled-back state — manual review needed. "
+                    f"The backup is kept in {snapshot.backup_dir}, the journal as {kept}; "
+                    f"nothing removes them later, delete both when the KB is in order."
                 )
             else:
                 snapshot.write_journal("active")  # persist incremented attempts
