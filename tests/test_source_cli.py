@@ -11,6 +11,7 @@ from openkb.connectors.sync import BindingReport, SyncOutcome
 def _kb(tmp_path):
     kb = tmp_path / "kb"
     (kb / ".openkb").mkdir(parents=True)
+    (kb / ".openkb" / "config.yaml").touch()
     (kb / "wiki").mkdir()
     (kb / ".env").write_text(
         "OPENKB_S3_ACCESS_KEY_ID=AKIA_TEST\nOPENKB_S3_SECRET_ACCESS_KEY=secret-test\n",
