@@ -94,6 +94,12 @@ additionally require a refusal: an asserting answer about a nonexistent
 entity is hallucination by definition. Sabotage-proven: disabling the
 allowlist check fails 5 judge tests (red 5/19 → green 24/24).
 
+## Third-party documents
+
+`benchmarks/thirdparty/` holds 60 documents in 24 languages that other people
+kindly shared, with questions. Credits and licences are in its `README.md`. The
+suite does not use them yet (#468).
+
 ## Usage
 
 ```bash
@@ -288,3 +294,48 @@ The tool only reads the two `results.json` files; it writes nothing outside `--o
   score row carries `runs_passed` / `runs_total` for a repeat-schema run.
 
 Tests: `tests/test_compare_runs.py`.
+
+## Document pack
+
+`benchmarks/pack/` holds invented documents in several languages, built from one
+template, with questions and expected facts. CI adds them to a knowledge base
+with a faked model (`tests/test_document_pack.py`). The suite above does not use
+them; the benchmark below does. How to add a language: `benchmarks/pack/README.md`.
+
+## Multilingual benchmark
+
+`benchmarks/multilingual.py` adds the document pack to one knowledge base with
+the real `openkb` CLI and asks questions with known answers:
+
+```bash
+python -m benchmarks.multilingual --model mimo-v2.6:9b \
+    --api-base http://192.168.0.203:11434 --work ~/bench-work --out ~/bench-results
+```
+
+- **Core, once:** six documents and seven questions. Markdown, Word, HTML, plain
+  text, a long PDF, and a rule that replaces an older one.
+- **Per language:** one page and three questions: a fact from the page, a fact
+  from an English document, and a question without an answer.
+- **Time limit:** `--limit-minutes`, 90 by default. The step that is running is
+  stopped too. The report lists everything that was not reached as "not run".
+- **Continue:** start it again with the same `--work` directory. Finished steps
+  are kept and steps that broke are repeated. The limit counts the time of all
+  starts together, so give a higher one to continue after it was reached.
+- **Context length:** `--context-length`, 65536 by default. It limits what OpenKB
+  sends and is recorded in the report. It is not sent to the model server: set
+  the same length there.
+- **Sampling:** not applied. The benchmark runs the `openkb` CLI and sets no
+  sampling parameters, and the report says so. For repeatable runs, set
+  temperature and seed on the model server (an Ollama Modelfile with
+  `PARAMETER temperature 0` and `PARAMETER seed 42`, used as `--model`, or
+  `llama-server --temp 0 --seed 42`).
+- **Scoring** needs no judge model. The expected text must be in the answer, a
+  question without an answer must be refused, and the answer must be in the
+  language of the part. The language check counts frequent words, so a very short
+  answer is not checked.
+
+The core contains documents of other authors (`benchmarks/thirdparty`). Use a
+model server of your own for this benchmark, not a public service.
+
+Its results are not part of the published leaderboard. Tests:
+`tests/test_multilingual_benchmark.py`.
