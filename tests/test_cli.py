@@ -437,6 +437,24 @@ class TestQuerySaveGhostStrip:
         assert "[[concepts/multi-head-attention]]" not in saved
         assert "multi head attention" in saved
 
+    def test_save_keeps_earlier_answers(self, kb_dir):
+        """(#569) Each question gets its own file with a valid header."""
+        import yaml
+
+        questions = ["Что такое вики?", "Где лежат файлы?", 'say "hi" now', "Say hi now"]
+        with (
+            patch("openkb.cli._stream_to_tty", return_value=False),
+            patch("openkb.agent.query.run_query", return_value="an answer"),
+            patch("openkb.cli._setup_llm_key"),
+        ):
+            for question in questions:
+                args = ["--kb-dir", str(kb_dir), "query", question, "--save"]
+                assert CliRunner().invoke(cli, args).exit_code == 0
+
+        saved = list((kb_dir / "wiki" / "explorations").glob("[!.]*.md"))
+        headers = [yaml.safe_load(p.read_text(encoding="utf-8").split("---")[1]) for p in saved]
+        assert sorted(h["query"] for h in headers) == sorted(questions)
+
 
 class TestQueryUsesGlobalModel:
     """`openkb query` must resolve its model via
@@ -677,3 +695,19 @@ class TestVerboseLogging:
         assert result.exit_code == 0, result.output
         self._probe("probe-add-quiet-42")
         assert "probe-add-quiet-42" not in caplog.text
+
+
+def test_init_follows_kb_dir(tmp_path, monkeypatch):
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    monkeypatch.chdir(here)
+    with patch("openkb.cli.register_kb") as register:
+        result = CliRunner().invoke(cli, ["--kb-dir", str(there), "init"], input="key\n")
+    assert result.exit_code == 0, result.output
+    assert list(here.iterdir()) == []
+    assert (there / ".openkb/config.yaml").is_file()
+    assert (there / "wiki/index.md").is_file()
+    assert (there / ".env").read_text(encoding="utf-8") == "LLM_API_KEY=key\n"
+    assert ".env" in (there / ".gitignore").read_text(encoding="utf-8")
+    register.assert_called_once_with(there)
