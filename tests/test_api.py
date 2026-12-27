@@ -2151,7 +2151,8 @@ def test_page_endpoint_returns_content(monkeypatch, kb_dir):
     response = client.post("/api/v1/page", json={"kb": kb, "path": "concepts/a"}, headers=_auth())
 
     assert response.status_code == 200
-    assert response.json() == {"path": "concepts/a", "content": "# A\n\nHello."}
+    body = response.json()
+    assert (body["path"], body["content"]) == ("concepts/a", "# A\n\nHello.")
 
 
 def test_page_endpoint_404_on_missing_page(monkeypatch, kb_dir):
@@ -3327,6 +3328,24 @@ def test_delete_kb_rejects_non_kb_target(monkeypatch, tmp_path):
     assert plain.exists()
 
 
+def test_delete_kb_reports_files_that_stay(monkeypatch, tmp_path):
+    from openkb.config import register_kb_alias
+
+    _isolate_global(monkeypatch, tmp_path)
+    kb = _make_kb(tmp_path / "mykb")
+    (kb / "thesis.docx").write_text("x", encoding="utf-8")
+    register_kb_alias("mixed-kb", kb)
+    client = _client(monkeypatch)
+
+    resp = client.post(
+        "/api/v1/kb/delete", json={"kb": "mixed-kb", "confirm_name": "mixed-kb"}, headers=_auth()
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["kept"] == ["thesis.docx"]
+    assert [p.name for p in kb.iterdir()] == ["thesis.docx"]
+
+
 # --- POST /api/v1/page/delete ------------------------------------------------
 
 
@@ -3416,6 +3435,28 @@ def test_edit_page_preserves_frontmatter_and_demotes_dead_links(monkeypatch, kb_
     assert "Edited, links [[concepts/bar]]" in saved  # good link kept
     assert "[[concepts/ghost]]" not in saved  # dead link demoted to text
     assert "Original body." not in saved  # body replaced
+
+
+def test_edit_page_refuses_when_the_page_has_changed(monkeypatch, kb_dir):
+    """(#579) A save must not overwrite a version the user has never seen."""
+    page = kb_dir / "wiki" / "concepts" / "foo.md"
+    page.write_text("---\ntype: Concept\n---\nold\n", encoding="utf-8")
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    ref = {"kb": kb, "path": "concepts/foo"}
+    version = client.post("/api/v1/page", json=ref, headers=_auth()).json()["version"]
+    edit = {**ref, "content": "mine\n", "version": version}
+
+    page.write_text("---\ntype: Concept\n---\nnewer\n", encoding="utf-8")
+    r = client.put("/api/v1/page", json=edit, headers=_auth())
+    assert r.status_code == 409
+    assert "newer" in page.read_text(encoding="utf-8")
+
+    # Only the frontmatter is different: it is kept, so the edit is safe.
+    page.write_text("---\ntype: Concept\nsources: [a, b]\n---\nold\n", encoding="utf-8")
+    r = client.put("/api/v1/page", json=edit, headers=_auth())
+    assert r.status_code == 200, r.text
+    assert page.read_text(encoding="utf-8") == "---\ntype: Concept\nsources: [a, b]\n---\nmine\n"
 
 
 def test_edit_page_not_found_returns_404(monkeypatch, kb_dir):
@@ -3553,7 +3594,7 @@ def test_delete_kb_maps_oserror_to_clean_500(monkeypatch, tmp_path):
     kb = _make_kb(tmp_path / "mykb")
     register_kb_alias("boom-kb", kb)
 
-    def boom(_):
+    def boom(*_):
         raise OSError("disk on fire")
 
     monkeypatch.setattr("openkb.api_kbs_router.delete_kb", boom)
@@ -3562,7 +3603,7 @@ def test_delete_kb_maps_oserror_to_clean_500(monkeypatch, tmp_path):
         "/api/v1/kb/delete", json={"kb": "boom-kb", "confirm_name": "boom-kb"}, headers=_auth()
     )
     assert r.status_code == 500
-    assert "Failed to delete" in r.json()["detail"]
+    assert r.json()["detail"] == "Delete of the knowledge base failed: see server logs"
 
 
 def test_delete_kb_filenotfound_is_idempotent(monkeypatch, tmp_path):
@@ -3574,7 +3615,7 @@ def test_delete_kb_filenotfound_is_idempotent(monkeypatch, tmp_path):
     kb = _make_kb(tmp_path / "mykb")
     register_kb_alias("gone-kb", kb)
 
-    def already_gone(_):
+    def already_gone(*_):
         raise FileNotFoundError()
 
     monkeypatch.setattr("openkb.api_kbs_router.delete_kb", already_gone)
