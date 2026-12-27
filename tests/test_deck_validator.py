@@ -163,12 +163,12 @@ def test_few_slides_warning(tmp_path: Path):
     # 6 slides — passes hard floor (5), but warns (< 8).
     html = (
         "<html><body>"
-        '<section class="slide" data-type="cover"></section>'
-        '<section class="slide" data-type="thesis"></section>'
-        '<section class="slide" data-type="data"></section>'
-        '<section class="slide" data-type="thesis"></section>'
-        '<section class="slide" data-type="compare"></section>'
-        '<section class="slide" data-type="closing"></section>'
+        '<section class="slide" data-type="cover">x</section>'
+        '<section class="slide" data-type="thesis">x</section>'
+        '<section class="slide" data-type="data">x</section>'
+        '<section class="slide" data-type="thesis">x</section>'
+        '<section class="slide" data-type="compare">x</section>'
+        '<section class="slide" data-type="closing">x</section>'
         "</body></html>"
     )
     result = validate_deck(_write(tmp_path, html))
@@ -179,14 +179,14 @@ def test_few_slides_warning(tmp_path: Path):
 def test_run_of_3_same_type_warning(tmp_path: Path):
     html = (
         "<html><body>"
-        '<section class="slide" data-type="cover"></section>'
-        '<section class="slide" data-type="thesis"></section>'
-        '<section class="slide" data-type="thesis"></section>'
-        '<section class="slide" data-type="thesis"></section>'
-        '<section class="slide" data-type="data"></section>'
-        '<section class="slide" data-type="compare"></section>'
-        '<section class="slide" data-type="quote"></section>'
-        '<section class="slide" data-type="closing"></section>'
+        '<section class="slide" data-type="cover">x</section>'
+        '<section class="slide" data-type="thesis">x</section>'
+        '<section class="slide" data-type="thesis">x</section>'
+        '<section class="slide" data-type="thesis">x</section>'
+        '<section class="slide" data-type="data">x</section>'
+        '<section class="slide" data-type="compare">x</section>'
+        '<section class="slide" data-type="quote">x</section>'
+        '<section class="slide" data-type="closing">x</section>'
         "</body></html>"
     )
     result = validate_deck(_write(tmp_path, html), grammar=EDITORIAL_MONOCLE_GRAMMAR)
@@ -198,10 +198,10 @@ def test_low_distinct_types_warning(tmp_path: Path):
     # 8 slides but only 3 distinct types (cover, thesis, closing).
     html = (
         "<html><body>"
-        '<section class="slide" data-type="cover"></section>'
-        + '<section class="slide" data-type="thesis"></section>'
+        '<section class="slide" data-type="cover">x</section>'
+        + '<section class="slide" data-type="thesis">x</section>'
         * 6
-        + '<section class="slide" data-type="closing"></section>'
+        + '<section class="slide" data-type="closing">x</section>'
         "</body></html>"
     )
     result = validate_deck(_write(tmp_path, html), grammar=EDITORIAL_MONOCLE_GRAMMAR)
