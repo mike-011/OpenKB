@@ -34,6 +34,14 @@
   "watchOff": "Not running · new files auto-compile once started",
   "stop": "Stop",
   "startWatch": "Start watching",
+  "watchEvent": {
+    "file_start": "Adding",
+    "file_done": "Finished",
+    "error": "Error",
+    "watcher_draining": "Finishing the last files",
+    "watcher_stopped": "Watching stopped",
+    "unknown": "Unknown event"
+  },
   "noCompiledDocs": "No compiled documents yet",
   "recompileAll": "Recompile all",
   "recompileConfirm_one": "Recompile {{count}} document?",
@@ -42,7 +50,14 @@
   "recompileConfirmButton": "Recompile",
   "lint": "Structure check",
   "recompileHeading": "Recompile",
-  "recompileSummary": "· {{total}} total · {{recompiled}} compiled · {{skipped}} skipped",
+  "recompileSummary": "· {{total}} total · {{recompiled}} compiled · {{partial}} incomplete · {{skipped}} skipped",
+  "recompileStatus": {
+    "ok": "Compiled",
+    "partial": "Incomplete",
+    "skipped": "Skipped",
+    "error": "Error",
+    "unknown": "Unknown result"
+  },
   "preparing": "Preparing…",
   "dangerHeading": "Danger zone",
   "dangerDesc": "Permanently delete this knowledge base — its raw documents, compiled wiki, skills, decks and settings. Your other files in the folder stay. This cannot be undone.",

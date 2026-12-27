@@ -22,6 +22,10 @@ export interface WikiDocument {
   type: string
   display_type: string
   pages: number | null
+  /** `partial`: some concept or entity pages of the document are missing. */
+  status?: string
+  missing_concepts?: string[]
+  missing_entities?: string[]
 }
 
 /**
