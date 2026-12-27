@@ -106,6 +106,15 @@ runs a scoped `lint --fix` to clean any dangling `[[wikilinks]]`. For long local
 PDFs it also clears the PageIndex state, and deletes the document that `add`
 uploaded to PageIndex Cloud. Use `--dry-run` first when unsure.
 
+A removal is all or nothing: when a step fails, the files are put back, and the
+message says why. If `remove` was killed, the next command puts them back. The
+backup needs about 1 MB of free space. On a full disk `remove` says so and works
+without a backup; if it fails then, run it again to finish. A file in `raw/` that
+is a link, or is in a linked folder, is deleted last, after everything else worked.
+
+`remove` stops, as `add` does, when `index.md` or a folder of `wiki/` is a link to
+a place outside of the knowledge base. `log.md` may be such a link.
+
 ---
 
 ## `recompile` — regenerate wiki pages
