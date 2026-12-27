@@ -38,6 +38,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `removed_text.py` — overwrites what `openkb remove` leaves in the SQLite files.
 - **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
 - **Sources:** `source_cmd.py` — `openkb source` bindings & sync (S3, Google Drive, OneDrive).
+- **Markdown reading:** `markdown_code.py` — where the indented code blocks are.
 - **connectors/ (remote backends):** `connectors/s3.py`, `connectors/gdrive.py`, `connectors/onedrive.py` — list & download; `connectors/backend.py` — shared backend interface; `connectors/oauth.py` — loopback OAuth sign-in; `connectors/credentials.py` — credential resolution.
 - **Links:** `url_guard.py` — refuse links to addresses that are not public.
 - **connectors/ (binding plumbing):** `connectors/model.py` — binding records & object identities; `connectors/store.py` — `connectors` list in `.openkb/config.yaml`; `connectors/state.py` — derived sync status (`.openkb/connector-state.json`); `connectors/sync.py` — sync bindings through `add_single_file`; `connectors/endpoint_address.py` — which addresses an S3 endpoint may use.

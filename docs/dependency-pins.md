@@ -44,29 +44,64 @@ free to take the incompatible release.
 
 All values are the versions `uv.lock` resolves for the `api` extra, so the
 pip-based boot jobs test the same runtime as the locked `check` job. State of
-2026-12-26:
+2026-12-27:
 
-- `fastapi==0.139.0` — its `FastAPI.__call__` has no `_native_telemetry` hook at
-  all (checked on the installed wheel), so the telemetry crash above has no code
-  path on this line.
-- `starlette==1.11.2` — `fastapi` 0.139.0 asks only for `starlette>=0.46.0`, so
+- `fastapi==0.168.4` — it has the `_native_telemetry` hook, which `fastapi` got
+  in 0.142.0. The hook sends nothing by default, see
+  [Telemetry in `fastapi`](#telemetry-in-fastapi). The crash above cannot come
+  back with this pair: `fastapi` 0.165.2 fixed its side, and
+  `opentelemetry-api` 1.46.2 accepts the old call too.
+- `starlette==1.11.2` — `fastapi` 0.168.4 asks only for `starlette>=1.6.0`, so
   without a pin every install could get another version. Since 1.10.0 its
   `TestClient` prefers `httpx2`; with `httpx`, which the container boot smoke
   installs, it still works and prints a `StarletteDeprecationWarning`.
 - `uvicorn==0.58.0`, `python-multipart==0.0.37` — the lock versions; pinned
   because the boot jobs resolve independently of the lock.
-- `opentelemetry-api==1.46.2` — comes with the all-extras install through
-  `google-api-core`. The first pin was 1.45.2, because `get_logger()` of 1.46.0
-  refused the positional call that `fastapi`'s telemetry makes. That reason is
-  gone: 1.46.2 accepts this call again (checked with the installed package). It
-  stays pinned so that a later `fastapi` with telemetry does not meet an
-  unchecked release such as 1.46.0.
+- `opentelemetry-api==1.46.2` — `fastapi` imports it and asks only for
+  `opentelemetry-api>=1.44.0`; `google-api-core` needs it too. The first pin was
+  1.45.2, because `get_logger()` of 1.46.0 refused the positional call of
+  `fastapi` 0.165.1. That reason is gone. It stays pinned so that `fastapi` does
+  not meet an unchecked release such as 1.46.0.
 
 The set as first pinned on 2026-12-04 was `fastapi` 0.139.0, `starlette` 1.0.0,
 `uvicorn` 0.47.0, `python-multipart` 0.0.29 and `opentelemetry-api` 1.45.2. The
-dependency group of 2026-12-24 moved all of them except `fastapi`.
+dependency group of 2026-12-24 moved all of them except `fastapi`, which moved to
+0.168.4 on 2026-12-27 (#928).
 **Before `fastapi` is bumped, repeat the boot check** (see "Bumping any of
 these").
+
+## Telemetry in `fastapi`
+
+Checked for 0.168.4 on 2026-12-27, in the code of the wheel and by running the
+OpenKB CE server (#928).
+
+- **By default nothing is recorded and nothing is sent.** The hook works only
+  when an OpenTelemetry provider is set up in the process. OpenKB CE sets up
+  none, and its extras install only `opentelemetry-api`, which has no exporter.
+- **There is no built-in address.** `fastapi` has no server of its own for this
+  data. It goes only to the address in the `OTEL_EXPORTER_OTLP_*` variables, or
+  to the provider that somebody set up.
+- **To turn it on**, the operator must do three things: install
+  `fastapi[opentelemetry]`, set such an address, and set
+  `FASTAPI_OTEL_AUTO_CONFIGURE=true`. The address alone does nothing since
+  0.143.0; in 0.142.x no such switch was needed. A provider that other code in the process
+  sets up turns the hook on as well.
+- **What it then sends:** the method, path, query string, status and time of each
+  request, the server address, the names of the steps inside a request, and the
+  text and stack trace of unhandled exceptions. Paths and query strings can hold
+  names of knowledge bases and pages. Request bodies are not sent.
+- **To turn it off again**, remove `FASTAPI_OTEL_AUTO_CONFIGURE`, or set
+  `OTEL_SDK_DISABLED=true`.
+
+The run: `openkb` with all extras on Python 3.11 and 3.12, every outgoing
+connection of the process recorded, a local collector as the address. Without variables, and
+with the address alone, there was no connection, also with the OpenTelemetry SDK
+and exporter installed (3.12). With all three steps the collector received traces
+and metrics, so the test does see the data when it is sent.
+
+Sources: `fastapi/telemetry/_runtime.py` and `_asgi.py` in the wheel, and the
+[release notes](https://fastapi.tiangolo.com/release-notes/) of 0.142.0, 0.143.0
+and 0.165.2.
 
 ## Verification performed for this pin set
 
@@ -84,18 +119,24 @@ live uvicorn server.
 `GET /` returns 404 in the smoke because the SPA bundle is not built in that
 install; the smoke only asserts `< 500`, as before.
 
-`uv lock` was regenerated with the uv version CI pins (0.10.2); the lock diff is
-metadata only (the extra's specifiers), no resolved version changes, so
-`uv sync --locked` in the `check` job is unaffected.
+For `fastapi` 0.168.4 (2026-12-27) the same check was run on a wheel with all
+extras, on Python 3.11 and 3.12: `boot_smoke.py` passes, and a live
+`GET /api/v1/kbs` answers 200. It answers 200 with the telemetry turned on, too
+(3.12).
+
+For the first set, `uv lock` was regenerated with the uv version CI pins
+(0.10.2); the lock diff is metadata only (the extra's specifiers), no resolved
+version changes, so `uv sync --locked` in the `check` job is unaffected.
 
 ## Bumping any of these
 
 1. Bump in a branch that also runs `container-smoke` and `web-e2e`.
 2. Confirm the pair `fastapi` ↔ `opentelemetry-api` on a fresh install **with
-   all extras** (the telemetry path only exists once otel-api is installed),
-   on the Python versions CI uses (3.11 in `container-smoke`, 3.12 in
-   `web-e2e`).
-3. Re-run `uv lock` with the uv version from `.github/workflows/ci.yml`, commit
+   all extras**, on the Python versions CI uses (3.11 in `container-smoke`, 3.12
+   in `web-e2e`).
+3. For `fastapi`, check that its telemetry is still off by default (see
+   [Telemetry in `fastapi`](#telemetry-in-fastapi)).
+4. Re-run `uv lock` with the uv version from `.github/workflows/ci.yml`, commit
    the lockfile, and keep the pip-based jobs and the lock on the same versions.
 
 ## Enforcement
