@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BookOpen, ExternalLink, Github, Globe, Rocket } from 'lucide-react'
 import { getMeta } from '@/api/meta'
+import { REPO_URL } from '@/lib/repo'
 
 // Labels resolve at render time via `t(\`about.links.${id}\`)`; href/icon are code.
 const LINKS: { id: string; href: string; icon: typeof Globe }[] = [
-  { id: 'repo', href: 'https://github.com/VectifyAI/OpenKB', icon: Github },
+  { id: 'repo', href: REPO_URL, icon: Github },
   { id: 'pageindex', href: 'https://github.com/VectifyAI/PageIndex', icon: Github },
   { id: 'docs', href: 'https://docs.pageindex.ai', icon: BookOpen },
   { id: 'company', href: 'https://vectify.ai', icon: Globe },
@@ -64,6 +65,17 @@ export default function AboutTab() {
       <p className="text-[12.5px] text-muted-foreground">
         fork: OpenKB Community Edition by sysadmins
       </p>
+      <p className="text-[12.5px] text-muted-foreground">
+        {t('about.origin')}{' '}
+        <a
+          href="https://github.com/VectifyAI/OpenKB"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-accent-brand hover:underline"
+        >
+          VectifyAI/OpenKB
+        </a>
+      </p>
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {LINKS.map((l) => (
@@ -82,7 +94,7 @@ export default function AboutTab() {
       </div>
 
       <a
-        href="https://github.com/VectifyAI/OpenKB/releases"
+        href={`${REPO_URL}/releases`}
         target="_blank"
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent-brand hover:underline"
@@ -91,7 +103,7 @@ export default function AboutTab() {
       </a>
 
       <a
-        href="https://github.com/mike-011/OpenKB"
+        href={REPO_URL}
         target="_blank"
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent-brand hover:underline"

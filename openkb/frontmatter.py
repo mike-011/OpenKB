@@ -14,6 +14,16 @@ import re
 
 import yaml
 
+# Frontmatter delimiters are lines of their own (#612).
+_OPENING_RE = re.compile(r"---[ \t]*\r?\n")
+_CLOSING_RE = re.compile(r"\n---[ \t]*(?:\r?\n|\Z)")
+# A block of a model that is not valid YAML, for example with a second colon in
+# an unquoted title: keys of a page at the start of the lines, no blank line.
+_BROKEN_BLOCK_RE = re.compile(
+    r"---[ \t]*\r?\n(?:(?:title|type|description|sources|aliases|tags)[ \t]*:[^\n]*\n"
+    r"(?:(?:[ \t]+|-[ \t])[^\s][^\n]*\n)*)+---[ \t]*(?:\r?\n|\Z)"
+)
+
 
 def kv_line(key: str, value: str) -> str:
     """Render ``key: "value"`` with the value JSON-quoted (always single-line).
@@ -61,18 +71,32 @@ def split(text: str) -> tuple[str, str] | None:
     ``frontmatter_block + body == text`` exactly (lossless).
 
     Returns ``None`` when ``text`` has no well-formed frontmatter: no leading
-    ``---`` or no line-anchored closing ``---``. Because the closing delimiter
-    must start a line (``\\n---``), a ``---`` inside a quoted value is ignored.
+    ``---`` line or no closing ``---`` line. Both delimiters must be a line of
+    their own (#612): ``----``, ``---|---`` or ``--- text`` are Markdown, not
+    delimiters. Because the closing delimiter must start a line, a ``---``
+    inside a quoted value is ignored.
     """
-    if not text.startswith("---"):
+    opening = _OPENING_RE.match(text)
+    if opening is None:
         return None
-    nl = text.find("\n---", 3)
-    if nl == -1:
+    closing = _CLOSING_RE.search(text, opening.end() - 1)
+    if closing is None:
         return None
-    after = text.find("\n", nl + 1)  # newline ending the closing '---' line
-    if after == -1:
-        return text, ""
-    return text[: after + 1], text[after + 1 :]
+    return text[: closing.end()], text[closing.end() :]
+
+
+def strip_generated(text: str) -> str:
+    """Remove a frontmatter block that a model put in front of its text.
+
+    Only a block that holds YAML keys is removed, or one that has only the keys
+    of a page but is not valid YAML. Text that merely starts with
+    a horizontal rule and has a second one later is left alone (#612): there
+    the "block" is the first part of the page.
+    """
+    parts = split(text)
+    if parts is None or not (parse(parts[0]) or _BROKEN_BLOCK_RE.fullmatch(parts[0])):
+        return text
+    return parts[1].lstrip("\n")
 
 
 def parse(text: str) -> dict:
