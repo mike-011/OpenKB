@@ -80,38 +80,31 @@ def test_scan_returns_sdk_shape(tmp_path: Path):
     assert Path(s["path"]) == sk_dir.resolve()
 
 
-def test_scan_skips_dirs_without_skill_md(tmp_path: Path):
-    """A subdirectory under skills/ that doesn't have SKILL.md is ignored,
-    not an error."""
-    (tmp_path / "skills" / "no-skill-here").mkdir(parents=True)
-    (tmp_path / "skills" / "no-skill-here" / "README.md").write_text("nope")
-    _write_skill(tmp_path / "skills", "real-skill")
-    skills = scan_local_skills(tmp_path)
-    assert [s["name"] for s in skills] == ["real-skill"]
-
-
-def test_scan_skips_skill_without_description(tmp_path: Path):
-    """SDK requires both name and description; missing description ->
-    silently skipped (don't crash, don't include)."""
-    sk_dir = tmp_path / "skills" / "no-desc"
-    sk_dir.mkdir(parents=True)
-    (sk_dir / "SKILL.md").write_text("---\nname: no-desc\n---\nbody")
-    # And one well-formed one for control
+@pytest.mark.parametrize(
+    ("file_name", "text", "found"),
+    [
+        pytest.param("README.md", "nope", [], id="no-skill-md"),
+        # The SDK requires a description.
+        pytest.param("SKILL.md", "---\nname: other\n---\nbody", [], id="no-description"),
+        # A user need not write the name twice.
+        pytest.param(
+            "SKILL.md", "---\ndescription: x\n---\nbody", ["my-deck"], id="directory-is-the-name"
+        ),
+        pytest.param(
+            "SKILL.md",
+            "---\nname: other\ndescription: x\n---\nbody",
+            ["other"],
+            id="own-name-wins",
+        ),
+    ],
+)
+def test_scan_reads_name_and_description(tmp_path: Path, file_name, text, found):
+    """An incomplete skill is left out and never hides the good one next to it."""
+    (tmp_path / "skills" / "my-deck").mkdir(parents=True)
+    (tmp_path / "skills" / "my-deck" / file_name).write_text(text)
     _write_skill(tmp_path / "skills", "well-formed")
     skills = scan_local_skills(tmp_path)
-    assert [s["name"] for s in skills] == ["well-formed"]
-
-
-def test_scan_falls_back_to_dir_name_when_frontmatter_omits_name(tmp_path: Path):
-    """If frontmatter has ``description`` but no ``name``, the scanner
-    uses the directory name as a sane default. This lets a user drop a
-    skill into ``~/.openkb/skills/my-deck/`` without writing the name
-    twice."""
-    sk_dir = tmp_path / "skills" / "dir-name-only"
-    sk_dir.mkdir(parents=True)
-    (sk_dir / "SKILL.md").write_text("---\ndescription: x\n---\nbody")
-    skills = scan_local_skills(tmp_path)
-    assert [s["name"] for s in skills] == ["dir-name-only"]
+    assert [s["name"] for s in skills] == [*found, "well-formed"]
 
 
 def test_scan_truncates_long_description_to_1024(tmp_path: Path):
@@ -190,53 +183,29 @@ def test_kb_skill_overrides_bundled(tmp_path: Path, monkeypatch):
 # ─── _parse_frontmatter ──────────────────────────────────────────────────
 
 
-def test_parse_frontmatter_happy_path():
-    text = "---\nname: foo\ndescription: bar\n---\nbody text"
-    meta, body = _parse_frontmatter(text)
-    assert meta == {"name": "foo", "description": "bar"}
-    assert body == "body text"
-
-
-def test_parse_frontmatter_returns_empty_when_no_delim():
-    """No leading ``---`` means no frontmatter; return ({}, full_text)."""
-    text = "just a body, no frontmatter"
-    meta, body = _parse_frontmatter(text)
-    assert meta == {}
-    assert body == text
-
-
-def test_parse_frontmatter_returns_empty_when_unclosed():
-    """Frontmatter that opens with ``---`` but never closes is malformed;
-    treat as no frontmatter rather than raising."""
-    text = "---\nname: foo\nbut no closing"
-    meta, body = _parse_frontmatter(text)
-    assert meta == {}
-    assert body == text  # everything passed through as body
-
-
-def test_parse_frontmatter_handles_malformed_yaml():
-    """Malformed YAML inside the delimiters shouldn't crash; return
-    ({}, body). Caller is responsible for asserting required keys."""
-    text = "---\n: : :\nname: foo\n---\nbody"
-    meta, body = _parse_frontmatter(text)
-    assert meta == {}
-    assert body == "body"
-
-
-def test_parse_frontmatter_non_dict_yaml_returns_empty():
-    """If the frontmatter parses but isn't a dict (e.g. a YAML list),
-    treat as empty metadata rather than trying to use it."""
-    text = "---\n- item-1\n- item-2\n---\nbody"
-    meta, body = _parse_frontmatter(text)
-    assert meta == {}
-    # body is correctly extracted even though metadata was discarded
-    assert body == "body"
-
-
-def test_parse_frontmatter_preserves_body_with_dashes():
-    """Body containing standalone ``---`` (a Markdown horizontal rule) is
-    preserved intact — only the FIRST closing ``---`` ends frontmatter."""
-    text = "---\nname: foo\ndescription: bar\n---\nIntro\n\n---\n\nMore body"
-    meta, body = _parse_frontmatter(text)
-    assert meta == {"name": "foo", "description": "bar"}
-    assert body == "Intro\n\n---\n\nMore body"
+@pytest.mark.parametrize(
+    ("text", "meta", "body"),
+    [
+        pytest.param(
+            "---\nname: foo\ndescription: bar\n---\nbody text",
+            {"name": "foo", "description": "bar"},
+            "body text",
+            id="well-formed",
+        ),
+        # Only the first closing ``---`` ends the frontmatter; the next is a rule.
+        pytest.param(
+            "---\nname: foo\n---\nIntro\n\n---\n\nMore body",
+            {"name": "foo"},
+            "Intro\n\n---\n\nMore body",
+            id="rule-in-the-body",
+        ),
+        # Without frontmatter the whole text is the body.
+        pytest.param("just a body", {}, "just a body", id="no-delimiter"),
+        pytest.param("---\nname: foo\nbody", {}, "---\nname: foo\nbody", id="never-closed"),
+        # Unusable metadata is dropped; the body is kept.
+        pytest.param("---\n: : :\nname: foo\n---\nbody", {}, "body", id="malformed-yaml"),
+        pytest.param("---\n- item-1\n- item-2\n---\nbody", {}, "body", id="yaml-list"),
+    ],
+)
+def test_parse_frontmatter(text, meta, body):
+    assert _parse_frontmatter(text) == (meta, body)
