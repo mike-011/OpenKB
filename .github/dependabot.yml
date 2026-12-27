@@ -20,18 +20,13 @@ updates:
     target-branch: "dev"
     schedule:
       interval: "weekly"
-    # 4, not 3: the litellm pull request stays open and red, and must not use up
-    # the others' quota.
-    open-pull-requests-limit: 4
+    open-pull-requests-limit: 3
     groups:
       # Each pins the other exactly, so neither can move alone (#440).
       aws:
         patterns: ["boto3", "botocore"]
       python:
         patterns: ["*"]
-        # litellm > 1.100.5 breaks pageindex (litellm.get_api_key was removed).
-        # Excluded, not ignored: it still gets its own pull request.
-        exclude-patterns: ["litellm"]
         update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"

@@ -14,6 +14,7 @@ export default function KbList() {
   const { t } = useTranslation(['kbList', 'common'])
   const navigate = useNavigate()
   const [kbs, setKbs] = useState<KbSummary[]>([])
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   // Date formatting stays a runtime value; only the surrounding copy is i18n'd.
   const formatCompile = (last: string | null): string =>
@@ -22,7 +23,7 @@ export default function KbList() {
   useEffect(() => {
     listKbs()
       .then(r => setKbs(r.knowledge_bases))
-      .catch(() => setKbs([]))
+      .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)))
   }, [])
 
   return (
@@ -42,6 +43,12 @@ export default function KbList() {
             </button>
           </CreateKbDialog>
         </div>
+
+        {loadError && (
+          <div className="mt-6 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">
+            {t('loadError', { error: loadError })}
+          </div>
+        )}
 
         <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-4">
           {kbs.map((kb, i) => (

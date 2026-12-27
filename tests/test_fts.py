@@ -5,6 +5,9 @@ no LLM involved.
 """
 
 import json
+import sqlite3
+
+import pytest
 
 from openkb.fts import (
     _bigramize,
@@ -48,7 +51,7 @@ class TestFtsExpr:
     def test_latin_gets_prefix_star(self):
         # Terms are quoted so keyword tokens stay literal words (#200).
         and_expr, _, _ = _fts_expr("transformer")
-        assert and_expr == '"transformer"*'
+        assert and_expr == '"transform"*'
 
     def test_mixed_token_is_adjacency_phrase(self):
         and_expr, _, _ = _fts_expr("ETA公司")
@@ -121,6 +124,27 @@ class TestIndexAndSearch:
         page_hit = next(h for h in hits if h["kind"] == "page")
         assert page_hit["path"] == "sources/long-doc.json" and page_hit["page"] == 7
 
+    @pytest.mark.parametrize(
+        ("query", "text"),
+        [
+            ("дежурного администратора", "Отвечает дежурный администратор."),
+            ("оновленням служби", "Оновлення служб триває годину."),
+            ("aktualizacji serwerów", "Aktualizacja serwera trwa godzinę."),
+            ("Prüfberichte", "Der Prüfbericht liegt bei."),
+        ],
+    )
+    def test_other_endings_are_found_and_shown(self, tmp_path, query, text):
+        kb_dir = _make_kb(tmp_path)
+        page = kb_dir / "wiki" / "summaries" / "a.md"
+        page.write_text("filler " * 100 + text, encoding="utf-8")
+        (hit,) = search(kb_dir, query)
+        assert hit["path"] == "summaries/a.md"
+        assert text.split()[1] in hit["snippet"]
+
+    def test_names_with_digits_and_short_words_are_not_shortened(self):
+        expr, _, _ = _fts_expr("karta99x max_tokens port")
+        assert expr == '"karta99x"* AND "max_tokens"* AND "port"*'
+
     def test_multi_term_and_with_or_fallback(self, tmp_path):
         kb_dir = _make_kb(tmp_path)
         self._seed(kb_dir)
@@ -190,6 +214,55 @@ class TestIndexAndSearch:
         # ensure_index (not rebuild) must notice the new file
         hits = search(kb_dir, "墨西哥")
         assert any(h["path"] == "entities/jester.md" for h in hits)
+
+    def test_update_equals_rebuild_and_deletes_in_one_pass(self, tmp_path):
+        from openkb import fts
+
+        kb_dir = _make_kb(tmp_path)
+        pages = kb_dir / "wiki" / "summaries"
+        for name in ("same", "changed", "changed'2", "removed"):
+            (pages / f"{name}.md").write_text(f"old {name}", encoding="utf-8")
+
+        def sync():
+            statements = []
+            con = fts._connect(fts.fts_db_path(kb_dir))
+            con.set_trace_callback(statements.append)
+            fts._sync(con, kb_dir / "wiki")
+            rows = con.execute("SELECT content, raw, kind, path, page FROM fts").fetchall()
+            files = con.execute("SELECT path, mtime, size FROM files").fetchall()
+            con.close()
+            deletes = [s for s in statements if s.startswith("DELETE FROM fts WHERE")]
+            return sorted(rows, key=str), sorted(files), len(deletes)
+
+        fts.fts_db_path(kb_dir).parent.mkdir(parents=True, exist_ok=True)
+        assert sync()[2] == 0
+        for name in ("changed", "changed'2", "new"):
+            (pages / f"{name}.md").write_text(f"a newer text of {name}", encoding="utf-8")
+        (pages / "removed.md").unlink()
+        rows, files, deletes = sync()
+        assert deletes == 1
+        fts.fts_db_path(kb_dir).unlink()
+        assert sync() == (rows, files, 0)
+
+    def test_two_searches_that_build_at_once_do_not_double_the_rows(self, tmp_path, monkeypatch):
+        from openkb import fts
+
+        kb_dir = _make_kb(tmp_path)
+        self._seed(kb_dir)
+        read_wiki = fts._iter_targets
+
+        def other_search_finishes_first(wiki_root):
+            targets = list(read_wiki(wiki_root))
+            monkeypatch.setattr(fts, "_iter_targets", read_wiki)
+            fts.ensure_index(kb_dir)
+            return targets
+
+        monkeypatch.setattr(fts, "_iter_targets", other_search_finishes_first)
+        fts.ensure_index(kb_dir)
+        with sqlite3.connect(fts.fts_db_path(kb_dir)) as con:
+            places = con.execute("SELECT path, page FROM fts").fetchall()
+        con.close()
+        assert places and len(places) == len(set(places))
 
     def test_ensure_index_creates_db(self, tmp_path):
         kb_dir = _make_kb(tmp_path)
