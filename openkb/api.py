@@ -104,6 +104,9 @@ from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
 from openkb.api_security import add_request_guards, ensure_safe_bind, unread_token_hint
 from openkb.api_stream import event_stream
+from openkb.api_telemetry import telemetry_config
+from openkb.api_unwritable import EXCEPTION_HANDLERS
+from openkb.api_values import init_dir
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -115,7 +118,6 @@ from openkb.config import (
     DEFAULT_CONFIG,
     resolve_credential_bundle,
     resolve_effective_config,
-    resolve_init_kb_dir,
     validate_kb_name,
 )
 from openkb.envfile import load_env_file
@@ -168,7 +170,12 @@ def create_app() -> FastAPI:
         finally:
             registry.stop_all()
 
-    app = FastAPI(title="OpenKB API", lifespan=lifespan)
+    app = FastAPI(
+        title="OpenKB API",
+        lifespan=lifespan,
+        telemetry=telemetry_config(),
+        exception_handlers=EXCEPTION_HANDLERS,
+    )
 
     _configure_http(app)
     add_request_guards(app, max_upload_bytes=MAX_UPLOAD_REQUEST_BYTES)
@@ -228,7 +235,7 @@ def create_app() -> FastAPI:
     ) -> InitResponse:
         try:
             kb_name = validate_kb_name(request.kb)
-            kb_dir = resolve_init_kb_dir(kb_name, request.path)
+            kb_dir = init_dir(kb_name, request.path)
             # Run lock-holding work in a threadpool so each request gets its
             # own threading.local (kb_ingest_lock reentrancy is per-thread)
             # and the event loop is not blocked by file I/O / flock.

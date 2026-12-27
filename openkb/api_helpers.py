@@ -49,6 +49,7 @@ from openkb.api_uploads import (
     uploads_released,
     uploads_released_after_stream,
 )
+from openkb.api_values import check_credential
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -172,10 +173,9 @@ def _init_kb_for_api(
     openai_api_base: str | None,
 ) -> dict:
     """Run ``initialize_kb`` + ``register_kb_alias``; not on the event loop (file locks)."""
-    # Each value becomes one line of ``.env``; a line break would add more lines.
     for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
-        if value is not None and "".join(value.splitlines()) != value:
-            raise ValueError(f"{name} must not contain newline characters")
+        if value is not None:
+            check_credential(name, value)
     if model is not None:  # the rule of the settings; its error is a ValueError
         from openkb.api_models import _KbConfigWritable
 

@@ -17,6 +17,15 @@ export function uploadReason(
   return t(`kb:upload.failReason.${file.reason_code}`, { defaultValue: message })
 }
 
+/** What to check in a file that was added, or null when there is nothing. */
+export function uploadWarning(
+  t: TFunction,
+  file: { status: string; warning_code?: string | null; message?: string },
+) {
+  if (!file.warning_code || !['added', 'added_partial'].includes(file.status)) return null
+  return t(`kb:upload.warning.${file.warning_code}`, { defaultValue: file.message ?? '' })
+}
+
 /** The status of one file in the language of the interface. A status this page
  *  does not know gets a neutral text, never its internal name. */
 export function fileStatusText(t: TFunction, status: string) {
