@@ -553,6 +553,176 @@ def test_hardlinked_dir_rollback_prunes_new_nested_blob_dirs(tmp_path):
     assert not (files / "col" / "newdoc").exists()  # empty new dir pruned
 
 
+# --- #840: nothing is deleted before the old content is copied ---------------
+
+
+def _fails_on_call(monkeypatch, name: str, number: int) -> None:
+    """Make call ``number`` of ``shutil.<name>`` hit a full disk, once."""
+    import shutil
+
+    real = getattr(shutil, name)
+    calls = 0
+
+    def copy(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == number:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(shutil, name, copy)
+
+
+def _no_hard_links(monkeypatch) -> None:
+    def link(*_args, **_kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", link)
+
+
+def test_hardlinked_dir_rollback_needs_no_space(tmp_path, monkeypatch):
+    """A full disk does not stop it: the old pages are links to the backup."""
+    import shutil
+
+    from openkb.locks import atomic_write_text
+
+    concepts = tmp_path / "wiki" / "concepts"
+    concepts.mkdir(parents=True)
+    for name in ("a.md", "b.md"):
+        (concepts / name).write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(tmp_path, [concepts], operation="add", hardlink_dirs={concepts})
+    atomic_write_text(concepts / "a.md", "after")
+    (concepts / "b.md").unlink()
+
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        for name in ("copy2", "copyfile", "copyfileobj"):
+            patched.setattr(shutil, name, full)
+        snapshot.rollback()
+
+    pages = {p.name: p.read_text(encoding="utf-8") for p in concepts.iterdir()}
+    assert pages == {"a.md": "before", "b.md": "before"}
+    assert [p.name for p in concepts.parent.iterdir()] == ["concepts"]
+
+    # The backup keeps its content when a restored page is written again.
+    atomic_write_text(concepts / "a.md", "later")
+    backup = snapshot.entries[concepts.resolve()]
+    assert (backup / "a.md").read_text(encoding="utf-8") == "before"
+
+
+def test_hardlinked_dir_rollback_puts_a_page_where_a_folder_stands(tmp_path):
+    concepts = tmp_path / "wiki" / "concepts"
+    concepts.mkdir(parents=True)
+    (concepts / "Ї.md").write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(tmp_path, [concepts], operation="add", hardlink_dirs={concepts})
+    (concepts / "Ї.md").unlink()
+    (concepts / "Ї.md" / "sub").mkdir(parents=True)
+    (concepts / "Ї.md" / "sub" / "x.md").write_text("after", encoding="utf-8")
+
+    snapshot.rollback()
+
+    assert (concepts / "Ї.md").read_text(encoding="utf-8") == "before"
+    assert [p.name for p in concepts.iterdir()] == ["Ї.md"]
+
+
+def test_hardlinked_dir_rollback_with_failed_copy_loses_no_page(tmp_path, monkeypatch):
+    """The live pages stay until all old ones are copied (#840)."""
+    from openkb.locks import atomic_write_text
+
+    concepts = tmp_path / "wiki" / "concepts"
+    concepts.mkdir(parents=True)
+    for name in ("a.md", "b.md"):
+        (concepts / name).write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(tmp_path, [concepts], operation="add", hardlink_dirs={concepts})
+    for name in ("a.md", "b.md", "new.md"):
+        atomic_write_text(concepts / name, "after")
+    _no_hard_links(monkeypatch)
+    _fails_on_call(monkeypatch, "copy2", 2)
+
+    with pytest.raises(OSError, match="No space left"):
+        snapshot.rollback()
+
+    pages = {p.name: p.read_text(encoding="utf-8") for p in concepts.iterdir()}
+    assert pages == {"a.md": "after", "b.md": "after", "new.md": "after"}
+
+    snapshot.rollback()  # the disk has room again
+
+    pages = {p.name: p.read_text(encoding="utf-8") for p in concepts.iterdir()}
+    assert pages == {"a.md": "before", "b.md": "before"}
+    assert [p.name for p in concepts.parent.iterdir()] == ["concepts"]
+
+
+def _file_replaced_by_folder(kb_dir: Path, name: str = "page.md"):
+    """A snapshot of ``wiki/<name>``, and a folder that stands there now."""
+    page = kb_dir / "wiki" / name
+    page.parent.mkdir(parents=True)
+    page.write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(kb_dir, [page], operation="add")
+    page.unlink()
+    page.mkdir()
+    (page / "inner.md").write_text("after", encoding="utf-8")
+    return snapshot, page
+
+
+def test_failed_file_restore_keeps_the_folder_in_its_place(tmp_path, monkeypatch):
+    """The folder goes only when the old file is copied (#840)."""
+    snapshot, page = _file_replaced_by_folder(tmp_path)
+    _fails_on_call(monkeypatch, "copyfileobj", 1)
+
+    with pytest.raises(OSError, match="No space left"):
+        snapshot.rollback()
+
+    assert (page / "inner.md").read_text(encoding="utf-8") == "after"
+
+    snapshot.rollback()  # the disk has room again
+
+    assert page.read_text(encoding="utf-8") == "before"
+    assert [p.name for p in page.parent.iterdir()] == ["page.md"]
+
+
+def test_recovery_removes_what_a_killed_file_restore_left(tmp_path, monkeypatch):
+    import shutil
+
+    snapshot, page = _file_replaced_by_folder(tmp_path, "page [1].md")
+
+    class Killed(BaseException):
+        pass
+
+    def rmtree(path, *_args, **_kwargs):
+        raise Killed
+
+    with monkeypatch.context() as patched:  # killed before the folder is deleted
+        patched.setattr(shutil, "rmtree", rmtree)
+        with pytest.raises(Killed):
+            snapshot.rollback()
+    assert len(list(page.parent.iterdir())) == 2
+
+    recover_pending_journals(tmp_path)
+
+    assert page.read_text(encoding="utf-8") == "before"
+    assert [p.name for p in page.parent.iterdir()] == ["page [1].md"]
+
+
+def test_failed_rename_of_a_restored_file_puts_the_folder_back(tmp_path, monkeypatch):
+    snapshot, page = _file_replaced_by_folder(tmp_path)
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if Path(dst) == page and Path(src).is_file():
+            raise PermissionError(errno.EACCES, "Permission denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    with pytest.raises(PermissionError):
+        snapshot.rollback()
+
+    assert (page / "inner.md").read_text(encoding="utf-8") == "after"
+    assert [p.name for p in page.parent.iterdir()] == ["page.md"]
+
+
 # --- track_new: cheap blob-store rollback without whole-tree snapshot -------
 
 
@@ -621,3 +791,140 @@ def test_snapshot_add_paths_excludes_blob_store(tmp_path):
     assert (tmp_path / ".openkb" / "files") not in paths
     # hashes.json / pageindex.db are still snapshotted eagerly.
     assert (tmp_path / ".openkb" / "hashes.json") in paths
+
+
+# --- #613: a rollback stays inside the KB folder it runs in --------------------
+
+
+def _kb_with_interrupted_add(root: Path) -> Path:
+    """A KB where an add wrote half a summary and the process then stopped."""
+    kb_dir = root / "kb"
+    (kb_dir / ".openkb").mkdir(parents=True)
+    (kb_dir / ".openkb" / "hashes.json").write_text('{"h1": {}}', encoding="utf-8")
+    summary = kb_dir / "wiki" / "summaries" / "doc.md"
+    summary.parent.mkdir(parents=True)
+    snapshot_paths(kb_dir, [kb_dir / ".openkb" / "hashes.json", summary], operation="add")
+    summary.write_text("half written", encoding="utf-8")
+    return kb_dir
+
+
+def test_recovery_in_a_copy_leaves_the_original_alone(tmp_path):
+    import shutil
+
+    kb_dir = _kb_with_interrupted_add(tmp_path)
+    copy = tmp_path / "copy"
+    shutil.copytree(kb_dir, copy)
+    # The original recovers, and the document is then added for good.
+    recover_pending_journals(kb_dir)
+    (kb_dir / "wiki" / "summaries" / "doc.md").write_text("good", encoding="utf-8")
+    (kb_dir / ".openkb" / "hashes.json").write_text('{"h1": {}, "h2": {}}', encoding="utf-8")
+
+    messages = recover_pending_journals(copy)
+
+    assert any("Rolled back interrupted add journal" in m for m in messages)
+    assert (kb_dir / "wiki" / "summaries" / "doc.md").read_text(encoding="utf-8") == "good"
+    assert "h2" in (kb_dir / ".openkb" / "hashes.json").read_text(encoding="utf-8")
+    assert not (copy / "wiki" / "summaries" / "doc.md").exists()
+    assert (copy / ".openkb" / "hashes.json").read_text(encoding="utf-8") == '{"h1": {}}'
+
+
+def test_recovery_follows_a_moved_kb(tmp_path):
+    kb_dir = _kb_with_interrupted_add(tmp_path)
+    moved = tmp_path / "elsewhere" / "kb"
+    moved.parent.mkdir()
+    kb_dir.rename(moved)
+
+    messages = recover_pending_journals(moved)
+
+    assert any("Rolled back interrupted add journal" in m for m in messages)
+    assert not (moved / "wiki" / "summaries" / "doc.md").exists()
+    assert not kb_dir.exists()  # nothing is recreated at the old path
+    assert not any((moved / ".openkb" / "staging").glob("rollback-*"))
+
+
+def _write_v1_journal(kb_dir: Path, old_kb_dir: Path, entries: list[dict]) -> Path:
+    import json
+
+    journal = kb_dir / ".openkb" / "journal" / "abc.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "operation": "add",
+                "status": "active",
+                "kb_dir": str(old_kb_dir),
+                "backup_dir": str(old_kb_dir / ".openkb" / "staging" / "rollback-abc"),
+                "entries": entries,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return journal
+
+
+def test_recovery_maps_an_old_format_journal_into_the_current_folder(tmp_path):
+    """Version 1 journals hold absolute paths of the folder the KB had then."""
+    old = tmp_path / "old-place"
+    kb_dir = tmp_path / "kb"
+    backup = kb_dir / ".openkb" / "staging" / "rollback-abc" / "wiki" / "index.md"
+    backup.parent.mkdir(parents=True)
+    backup.write_text("before", encoding="utf-8")
+    (kb_dir / "wiki").mkdir()
+    (kb_dir / "wiki" / "index.md").write_text("after", encoding="utf-8")
+    (kb_dir / "wiki" / "new.md").write_text("new", encoding="utf-8")
+    _write_v1_journal(
+        kb_dir,
+        old,
+        [
+            {
+                "target": str(old / "wiki" / "index.md"),
+                "backup": str(old / ".openkb" / "staging" / "rollback-abc" / "wiki" / "index.md"),
+            },
+            {"target": str(old / "wiki" / "new.md"), "backup": None},
+        ],
+    )
+
+    recover_pending_journals(kb_dir)
+
+    assert (kb_dir / "wiki" / "index.md").read_text(encoding="utf-8") == "before"
+    assert not (kb_dir / "wiki" / "new.md").exists()
+    assert not old.exists()
+
+
+@pytest.mark.parametrize("form", ["absolute", "dotdot", "symlink", "backup"])
+def test_recovery_refuses_a_journal_that_points_outside(tmp_path, form):
+    import json
+
+    outside = tmp_path / "outside"
+    (outside / "docs").mkdir(parents=True)
+    (outside / "docs" / "keep.txt").write_text("keep", encoding="utf-8")
+    (outside / "profile").write_text("mine", encoding="utf-8")
+    kb_dir = tmp_path / "kb"
+    (kb_dir / ".openkb" / "journal").mkdir(parents=True)
+    (kb_dir / "wiki").mkdir()
+    (kb_dir / "payload").write_text("other", encoding="utf-8")
+    if form == "absolute":
+        entries = [{"target": str(outside / "docs"), "backup": None}]
+    elif form == "dotdot":
+        entries = [{"target": "../outside/docs", "backup": None}]
+    elif form == "symlink":
+        (kb_dir / "wiki" / "link").symlink_to(outside)
+        entries = [{"target": "wiki/link/docs", "backup": None}]
+    else:  # a backup that is not in the staging folder is not a backup
+        entries = [{"target": "wiki/x.md", "backup": "payload"}]
+    journal = kb_dir / ".openkb" / "journal" / "abc.json"
+    journal.write_text(
+        json.dumps({"version": 2, "operation": "add", "status": "active", "entries": entries}),
+        encoding="utf-8",
+    )
+
+    messages = recover_pending_journals(kb_dir)
+
+    assert any("Refused mutation journal" in m for m in messages)
+    assert (outside / "docs" / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert (outside / "profile").read_text(encoding="utf-8") == "mine"
+    assert not (kb_dir / "wiki" / "x.md").exists()
+    assert not journal.exists()
+    assert journal.with_suffix(".refused").exists()
+    assert recover_pending_journals(kb_dir) == []  # it is not tried again

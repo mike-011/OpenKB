@@ -1,4 +1,4 @@
-import { apiFetch, apiStream, getToken, getApiBase } from "./client"
+import { apiFetch, apiRequest, apiStream } from "./client"
 import i18n from "@/lib/i18n"
 import type { ReasonDetails } from "@/lib/uploadReason"
 
@@ -11,6 +11,8 @@ export interface AddFileItem {
   /** Why the file failed or was not processed; texts in `kb:upload.failReason`. */
   reason_code?: string | null
   reason_details?: ReasonDetails | null
+  /** PageIndex Cloud documents that are no longer used but were not deleted. */
+  cloud_failed?: string[]
 }
 
 /** What to do with a file named like a document: make it the new version of
@@ -22,6 +24,8 @@ export interface AddResult {
   kb: string
   files: AddFileItem[]
   added_count: number
+  /** Added, but some wiki pages could not be written (`added_partial`). */
+  added_partial_count?: number
   skipped_count: number
   failed_count: number
 }
@@ -63,12 +67,10 @@ export type UploadEvent =
  * Upload documents via multipart `POST /api/v1/add` with `stream=true`, calling
  * `onEvent` as the backend reports per-file progress over SSE.
  *
- * This does NOT go through `apiStream` because the body is `FormData`, not JSON
- * — but the bearer token must still be attached by hand so the request carries
- * `Authorization` when a token is set. The SSE frame parsing mirrors
- * `apiStream` in `client.ts`. Events map to `_stream_add_uploads`:
+ * This does NOT go through `apiStream` because the body is `FormData`, not JSON.
+ * The SSE frame parsing mirrors `apiStream` in `client.ts`. Events map to `_stream_add_uploads`:
  *   `file_start` → compile starting for one file,
- *   `file_done`  → that file's `AddFileItem` (status added/skipped/failed),
+ *   `file_done`  → that file's `AddFileItem` (status added/added_partial/skipped/failed),
  *   `final`      → the summary `AddResponse`,
  *   `error`      → a stream-level failure message.
  *
@@ -95,13 +97,7 @@ export async function streamUpload(
   form.append("stream", "true")
   form.append("on_conflict", onConflict)
   files.forEach((f) => form.append("files", f))
-  const token = getToken()
-  const res = await fetch(getApiBase().replace(/\/$/, "") + "/api/v1/add", {
-    method: "POST",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    body: form,
-    signal,
-  })
+  const res = await apiRequest("/api/v1/add", { method: "POST", body: form, signal })
   if (!res.ok || !res.body) {
     let detail = `${res.status} ${res.statusText}`
     try {
@@ -169,6 +165,8 @@ export interface RemoveResult {
   doc_name?: string | null
   pageindex_error?: string | null
   message?: string | null
+  /** PageIndex Cloud documents that were not deleted. */
+  cloud_failed?: string[]
 }
 
 /**

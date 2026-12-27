@@ -11,6 +11,7 @@ import click
 from openkb.add_failure import note_failure, note_kept
 from openkb.locks import kb_ingest_lock_held
 from openkb.mutation import MutationSnapshot, snapshot_paths
+from openkb.removed_text import sync_search_index
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ class AddMutationPlan:
     touched_paths: Sequence[Path]
     body: MutationBody
     post_commit_hooks: Sequence[PostCommitHook] = field(default_factory=tuple)
+    # Run after a rollback, also after a failed one: undo what is outside the KB.
+    rollback_hooks: Sequence[Callable[[], None]] = field(default_factory=tuple)
     hardlink_dirs: set[Path] = field(default_factory=set)
     staging_dirs: Sequence[Path | None] = field(default_factory=tuple)
 
@@ -81,6 +84,11 @@ def _rollback_snapshot(plan: AddMutationPlan, snapshot) -> Path | None:
             f"{snapshot.journal_path}"
         )
     _cleanup_staging_dirs(plan.staging_dirs)
+    for hook in plan.rollback_hooks:
+        try:
+            hook()
+        except Exception as exc:
+            logger.warning("Rollback hook failed for %s: %s", plan.operation, exc)
     return snapshot.journal_path if rollback_error is not None else None
 
 
@@ -133,6 +141,7 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
             hook()
         except Exception as exc:
             logger.warning("Post-commit hook failed for %s: %s", plan.operation, exc)
+    sync_search_index(kb_dir)  # the pages of an older version leave the index
 
     cleanup_error = snapshot.discard_best_effort()
     if cleanup_error is not None:

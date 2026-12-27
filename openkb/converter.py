@@ -15,6 +15,7 @@ from pathlib import Path
 import pymupdf
 
 from openkb.config import resolve_effective_config
+from openkb.excel import EXCEL_EXTENSIONS, excel_to_markdown
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.mutation import publish_new_file
@@ -56,9 +57,26 @@ def _registry_path(path: Path, kb_dir: Path) -> str:
     return resolved_path.as_posix()
 
 
-_SAFE_STEM_RE = re.compile(r"[^\w\-]+")
+_WORD_CHAR_RE = re.compile(r"\w")
 _SUFFIX_LEN = 8
 _MAX_STEM_LEN = 40
+
+
+def _hyphenate_unsafe(text: str) -> str:
+    """Replace each run of characters that do not belong in a name with a hyphen.
+
+    ``\\w`` does not match combining marks, so the vowel signs of Hindi, Tamil
+    and similar scripts are kept here (#631). A mark is kept only after a kept
+    letter or digit: the variation selector of an emoji goes with the emoji.
+    """
+    chars: list[str] = []
+    in_word = False
+    for char in text:
+        in_word = bool(_WORD_CHAR_RE.match(char)) or (
+            in_word and unicodedata.category(char) in ("Mn", "Mc")
+        )
+        chars.append(char if in_word or char == "-" else " ")
+    return re.sub(" +", "-", "".join(chars))
 
 
 def _sanitize_stem(stem: str) -> str:
@@ -71,7 +89,7 @@ def _sanitize_stem(stem: str) -> str:
     different overlong stems sharing the same prefix don't collide.
     """
     normalized = unicodedata.normalize("NFKC", stem)
-    cleaned = _SAFE_STEM_RE.sub("-", normalized).strip("-") or "document"
+    cleaned = _hyphenate_unsafe(normalized).strip("-") or "document"
     if len(cleaned) > _MAX_STEM_LEN:
         digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
         cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-')}-{digest}"
@@ -81,15 +99,19 @@ def _sanitize_stem(stem: str) -> str:
 def _name_taken(candidate: str, registry: HashRegistry) -> bool:
     """True when ``candidate`` is claimed by another registered document.
 
+    Case is ignored: Windows and macOS see ``Report`` and ``report`` as one
+    file, so the second document would overwrite the first (#553).
+
     The registry is the single authority on ownership: artifacts on disk
     without a registry entry are either leftovers of a failed ingest of
     this same source (must be adoptable so a retry keeps its clean name)
     or out-of-contract manual drops — both are overwritten, matching
     pre-collision-fix behaviour for unclaimed files. Not in raw/, see below.
     """
+    wanted = candidate.casefold()
     for meta in registry.all_entries().values():
         entry_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
-        if unicodedata.normalize("NFKC", entry_name) == candidate:
+        if unicodedata.normalize("NFKC", entry_name).casefold() == wanted:
             return True
     return False
 
@@ -246,9 +268,21 @@ def resolve_doc_name_from_key(stem: str, path_key: str, registry: HashRegistry) 
     return candidate
 
 
+class PdfPasswordError(ValueError):
+    """The PDF cannot be read without its password (#553)."""
+
+
 def get_pdf_page_count(path: Path) -> int:
-    """Return the number of pages in the PDF at *path* using pymupdf."""
+    """Return the number of pages in the PDF at *path* using pymupdf.
+
+    Raises ``PdfPasswordError`` for a PDF that needs a password to open.
+    """
     with pymupdf.open(str(path)) as doc:
+        if doc.needs_pass:
+            raise PdfPasswordError(
+                f"{path.name} is protected by a password. "
+                "Remove the password, then add the file again."
+            )
         return doc.page_count
 
 
@@ -319,7 +353,8 @@ def convert_document(
     3. If PDF and page count >= threshold → return :attr:`ConvertResult.is_long_doc`.
     4. If ``.md`` — read, process relative images, save to ``wiki/sources/``.
     5. If a script — decode it and wrap the code in a code block.
-    6. Otherwise — run MarkItDown, extract base64 images, save to ``wiki/sources/``.
+    6. Otherwise — run MarkItDown or ``excel.py``, extract base64 images,
+       save to ``wiki/sources/``.
     7. Register hash in the registry.
     """
     with kb_ingest_lock(kb_dir / ".openkb"):
@@ -424,6 +459,8 @@ def convert_document(
             markdown = script_to_markdown(src)
         elif src.suffix.lower() == ".txt" and (text := decode_if_cyrillic(src.read_bytes())):
             markdown = text
+        elif src.suffix.lower() in EXCEL_EXTENSIONS and (table := excel_to_markdown(src)):
+            markdown = table
         else:
             # Non-PDF, non-MD: use markitdown (docx, pptx, html, etc.).
             # Imported lazily: markitdown pulls in magika → onnxruntime (tens
@@ -437,6 +474,9 @@ def convert_document(
             mid = MarkItDown()
             result = mid.convert(str(src), keep_data_uris=True)
             markdown = result.text_content
+            if src.suffix.lower() == ".csv":
+                # Excel writes empty rows into a CSV file as well (#588).
+                markdown = re.sub(r"(?m)^\|[ |]*\|\n?", "", markdown)
             markdown = extract_base64_images(markdown, doc_name, images_dir)
 
         _require_text(markdown, src)
