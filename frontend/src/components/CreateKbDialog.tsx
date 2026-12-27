@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ChevronDown, Loader2, Plus } from 'lucide-react'
+import { toast } from 'sonner'
 import { createKb, listKbs } from '@/api/kb'
 import { cn } from '@/lib/utils'
 
@@ -67,7 +68,8 @@ export default function CreateKbDialog({ children }: { children: ReactNode }) {
     try {
       const path = customPath.trim()
       // Resolution is by name regardless of path, so navigation is unchanged.
-      await createKb(path ? { kb: trimmed, path } : { kb: trimmed })
+      const { kept } = await createKb(path ? { kb: trimmed, path } : { kb: trimmed })
+      if (kept?.length) toast.info(t('kbList:create.kept', { files: kept.join(', ') }))
       // Broadcast so any live KB list (e.g. AppSidebar) re-fetches without a
       // full reload; mirrors the old app's `openkb:reload-kbs` signal.
       window.dispatchEvent(new CustomEvent('openkb:reload-kbs'))
@@ -81,7 +83,7 @@ export default function CreateKbDialog({ children }: { children: ReactNode }) {
       setError(errMsg(e))
       setSubmitting(false)
     }
-  }, [trimmed, customPath, submitting, navigate])
+  }, [trimmed, customPath, submitting, navigate, t])
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -101,7 +103,7 @@ export default function CreateKbDialog({ children }: { children: ReactNode }) {
             <div className="fixed inset-0 z-50 grid place-items-center p-4">
               <Dialog.Content asChild forceMount>
                 <motion.div
-                  className="w-full max-w-[440px] glass border border-[hsl(var(--glass-border))] shadow-glass-lg rounded-apple-lg p-6"
+                  className="w-full max-w-[440px] max-h-[calc(100dvh-2rem)] overflow-y-auto glass border border-[hsl(var(--glass-border))] shadow-glass-lg rounded-apple-lg p-6"
                   initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
                   animate={reduce ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
                   exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
