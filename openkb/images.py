@@ -41,9 +41,9 @@ _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
     r"|(?<!`)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 )
-# The alt text of ![alt]. Without a limit the time for many ``![`` in a row grows with
-# the square of their number.
-_ALT = r"[^\]]{0,2000}"
+# The alt text of ![alt]. It stops at the next "![", so that many links that are
+# not closed cannot make the search slow.
+_ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*){0,200}"
 # Matches code, ![alt](data:...) and the definition ``[label]: <data:...>``.
 _BASE64_RE = re.compile(
     _CODE
@@ -59,7 +59,7 @@ _BASE64_RE = re.compile(
 )
 # Matches code, ![alt][label], ![label][] and ![label].
 _REFERENCE_USE_RE = re.compile(
-    _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\]]*)\]|(?![\[(]))", re.MULTILINE
+    _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
 # File suffixes of picture types that are not named like their suffix.

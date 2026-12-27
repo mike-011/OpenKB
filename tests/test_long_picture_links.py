@@ -40,6 +40,7 @@ FORMS = {
     "title in parentheses": f"![a](x.png ({LONG}))",
     "escaped title": '![a](x.png "' + "\\a" * (SIZE // 2) + '")',
     "not closed": f"![a]({LONG}",
+    "exclamation marks": f"![{'!' * SIZE}](x.png)",
 }
 
 
@@ -132,7 +133,7 @@ def test_a_long_encoded_cyrillic_path_is_copied(tmp_path):
 
 @pytest.mark.parametrize("function", ["copy", "extract"])
 def test_many_open_brackets_do_not_take_long(tmp_path, function):
-    text = "![" * 20_000
+    text = "![" * 20_000 + "![Опис" * 5_000
     start = time.process_time()
     if function == "copy":
         result = copy_relative_images(text, tmp_path, "doc", tmp_path / "o")
@@ -141,3 +142,12 @@ def test_many_open_brackets_do_not_take_long(tmp_path, function):
 
     assert result == text
     assert time.process_time() - start < 4  # without a limit about 7 s each
+
+
+def test_an_open_bracket_does_not_hide_the_next_picture(tmp_path):
+    (tmp_path / "x.png").write_bytes(PNG)
+    text = f"![Опис {'дуже довгий ' * 500}! ![a](x.png)"
+
+    result = copy_relative_images(text, tmp_path, "doc", tmp_path / "o")
+
+    assert result == text.replace("x.png", "images/doc/x.png")
