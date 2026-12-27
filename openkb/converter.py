@@ -387,13 +387,20 @@ def convert_document(
                 file_hash=file_hash,
                 doc_name=stored.get("doc_name") or Path(stored.get("name", src.name)).stem,
             )
-        doc_name = resolve_doc_name(
-            src,
-            kb_dir,
-            registry,
-            persist_legacy=staging_dir is None,
-            path_key=identity,
-        )
+        from openkb import doc_names
+
+        shared = doc_names.shared_name(registry, identity or src_key)
+        if shared is not None:
+            # The other names keep the document, this one gets its own (#874).
+            doc_name = doc_names.free_doc_name(src.stem, identity or src_key, registry)
+        else:
+            doc_name = resolve_doc_name(
+                src,
+                kb_dir,
+                registry,
+                persist_legacy=staging_dir is None,
+                path_key=identity,
+            )
 
         # ------------------------------------------------------------------
         # 2. Copy to raw/
@@ -406,7 +413,10 @@ def convert_document(
             raw_dest = src
         else:
             suffix = src.suffix.lower()
-            own_name, old_hash = _own_raw_file(doc_name, suffix, kb_dir, registry)
+            if shared is not None:
+                own_name, old_hash = doc_names.own_raw_file(shared[1], shared[0], suffix)
+            else:
+                own_name, old_hash = _own_raw_file(doc_name, suffix, kb_dir, registry)
             if own_name is not None:
                 refuse_if_edited(kb_dir / "raw" / own_name, kb_dir, old_hash, file_hash)
                 replaces_raw = os.path.lexists(kb_dir / "raw" / own_name)

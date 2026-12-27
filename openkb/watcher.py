@@ -31,8 +31,13 @@ def _files_in(raw_dir: Path) -> set[str]:
 
 
 def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
-    """Those of *paths* whose content is in the registry or earlier in *paths*."""
+    """Those of *paths* that an add would only skip.
+
+    Known content under a name that is not recorded yet is not one of them: the
+    add records the name (#874).
+    """
     from openkb.converter import _registry_path
+    from openkb.doc_names import is_settled
 
     hashes: dict[str, str] = {}
     for path in paths:
@@ -43,15 +48,11 @@ def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
     # The lock waits for a document that is being added right now.
     with kb_read_lock(kb_dir / ".openkb"):
         registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-    seen = set(registry.all_entries())
-    known = set()
-    for path, file_hash in hashes.items():
-        if file_hash in seen or registry.is_old_original(
-            _registry_path(Path(path), kb_dir), file_hash
-        ):
-            known.add(path)
-        seen.add(file_hash)
-    return known
+    return {
+        path
+        for path, file_hash in hashes.items()
+        if is_settled(registry, file_hash, _registry_path(Path(path), kb_dir))
+    }
 
 
 class DebouncedHandler(FileSystemEventHandler):

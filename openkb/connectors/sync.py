@@ -36,6 +36,7 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
+from openkb.doc_names import all_names
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
@@ -167,10 +168,15 @@ def _previous_reasons(kb_dir: Path, binding: Binding) -> dict[str, str]:
 
 
 def _doc_id_for(registry: HashRegistry, identity: str) -> str | None:
-    """The remove identifier (doc_name, else filename) compiled from ``identity``."""
+    """The remove identifier (doc_name, else filename) compiled from ``identity``.
+
+    ``identity`` itself when the document has other names: only this one goes.
+    """
     for meta in registry.all_entries().values():
-        if meta.get("path") != identity:
+        if identity not in [record.get("path") for record in all_names(meta)]:
             continue
+        if meta.get("names"):
+            return identity
         name = meta.get("doc_name") or meta.get("name")
         return str(name) if isinstance(name, str) and name else None
     return None
@@ -331,6 +337,8 @@ def _sync_one(
     for identity in previous:
         if identity in remote_ids:
             continue
+        # Read again: a renamed object has just given its document a further name.
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
         doc_id = _doc_id_for(registry, identity)
         if doc_id is None:
             continue
