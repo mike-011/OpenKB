@@ -121,11 +121,35 @@ def announce_host(kb_dir: Path, address: str, source: str) -> bool:
 
     The host only: a login, the path and the query part may hold a secret.
     """
-    target = _Target(address.strip(), source)
-    if not _is_news([_host_key(kb_dir, target)]):
+    return _announce(kb_dir, [_Target(address.strip(), source)])
+
+
+def _announce(kb_dir: Path, targets: list[_Target]) -> bool:
+    """One line for all *targets*, each with its own way; True when it was logged.
+
+    An address of the user is not named, only what the knowledge base changes on the
+    way to it. A line that would say nothing new in this run is left out.
+    """
+    hosts: dict[_Way, dict[tuple[Path, str], str]] = {}  # the same way: said once
+    for target in targets:
+        named = hosts.setdefault(_way(kb_dir, target.address), {})
+        if target.source:
+            named.setdefault(_host_key(kb_dir, target), _target_text(target))
+    keys = [key for named in hosts.values() for key in named]
+    keys += [(kb_dir, f"way: {way}") for way in hosts if way.proxy or way.check]
+    if not keys or not _is_news(keys):
         return False
-    level = NOTICE if _is_local(target.address) else logging.WARNING
-    logger.log(level, "LLM requests of %s go to %s.", kb_dir, _target_text(target))
+    parts, others = [], []
+    for way, named in hosts.items():
+        if named:
+            parts.append(f"to {' and '.join(named.values())}{way.proxy}{way.check}{way.reader}")
+        elif way.proxy or way.check:
+            others.append(f"{way.proxy.strip() or 'out'}{way.check}{way.reader}")
+    line = "; all others go ".join(["; ".join(parts), *others] if parts else others)
+    local = all(way.local for way in hosts) and all(
+        _is_local(t.address) for t in targets if t.source
+    )
+    logger.log(NOTICE if local else logging.WARNING, "LLM requests of %s go %s.", kb_dir, line)
     return True
 
 
@@ -141,21 +165,7 @@ def announce_process_host(kb_dir: Path, model: str, gateway: str | None = None) 
     It names the hosts, a proxy and a certificate check that is not the usual one,
     as far as the knowledge base brought them. True when it was logged.
     """
-    targets = _process_targets(kb_dir, model, gateway)
-    ways = [_way(kb_dir, target.address) for target in targets]
-    way = next((w for w in ways if w.proxy or w.check), _Way())
-    own = {_host_key(kb_dir, target): target for target in reversed(targets) if target.source}
-    keys = [*own]
-    if way.proxy or way.check:
-        keys.append((kb_dir, f"way: {way}"))
-    if not keys or not _is_news(keys):
-        return False
-    texts = " and ".join(_target_text(target) for target in reversed(own.values()))
-    line = f" to {texts}" if texts else ""
-    line = (line + way.proxy or " out") + way.check + way.reader
-    local = way.local and all(_is_local(target.address) for target in own.values())
-    logger.log(NOTICE if local else logging.WARNING, "LLM requests of %s go%s.", kb_dir, line)
-    return True
+    return _announce(kb_dir, _process_targets(kb_dir, model, gateway))
 
 
 def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Target]:
@@ -336,7 +346,9 @@ def announce_request_host(kb_dir: Path) -> None:
         if value:
             announce_host(kb_dir, value, f"{name} in .env")
             return
-        if resolve_env_value(name, kb_dir):
+        value = resolve_env_value(name, kb_dir)
+        if value:
+            _announce(kb_dir, [_Target(value)])  # on the CLI the proxy may still be news
             return
 
 

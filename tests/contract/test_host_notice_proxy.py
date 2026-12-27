@@ -198,6 +198,33 @@ def test_ollama_behind_the_switch_names_the_hosts_that_got_requests(
     assert f"go to {a} (LITELLM_PROXY_API_BASE in .env)" in _notice(done.stdout + done.stderr)
 
 
+@pytest.mark.parametrize("case", ["one proxy", "switch from the shell", "two proxies"])
+def test_a_proxy_that_reads_one_of_two_addresses_is_named(tmp_path, stubs, case):
+    """A is ``https://`` and gets the questions; B is ``http://`` and gets the documents."""
+    (p, at_p), (q, at_q) = stubs(), stubs()
+    switch = f"USE_LITELLM_PROXY=true\nLITELLM_PROXY_API_BASE=https://{HOST}\n"
+    proxies = f"ALL_PROXY=http://{p}\n"
+    if case == "two proxies":
+        proxies = f"HTTPS_PROXY=http://{p}\nHTTP_PROXY=http://{q}\n"
+    shell = {}
+    if case == "switch from the shell":
+        shell, switch = dict(line.split("=") for line in switch.split()), ""
+    kb = _make_kb(tmp_path, "model: ollama/x\n")
+    (kb / ".env").write_text(f"{switch}OLLAMA_API_BASE=http://b.example.com:11434\n{proxies}")
+    done, others = _run(tmp_path, kb, ["add", str(kb / "notes.md")], shell=shell)
+    output = done.stdout + done.stderr
+    assert "[OK]" in done.stdout and others == [], output
+    reader, seen, name = (q, at_q, "HTTP_PROXY") if at_q else (p, at_p, "ALL_PROXY")
+    assert seen and {what for what, _ in seen} == {"POST"}  # in clear text through the proxy
+    notice = _notice(output)
+    assert (
+        f"to b.example.com:11434 (OLLAMA_API_BASE in .env, for compiling documents) through the "
+        f"proxy {reader} ({name} in .env): the proxy can read them and the key"
+    ) in notice
+    assert f"through the proxy {p} (" in notice
+    assert bool(at_q) == (case == "two proxies")
+
+
 def test_a_number_as_the_model_is_one_line(tmp_path):
     kb = _make_kb(tmp_path, "model: 5\n")
     done = subprocess.run(

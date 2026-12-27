@@ -215,6 +215,77 @@ def test_the_switch_of_litellm_names_the_real_hosts(tmp_path, caplog, config, en
     assert _lines(_kb(tmp_path, config, *env), caplog) == [line]
 
 
+SECURE_A = "LITELLM_PROXY_API_BASE=https://a.example.com"
+FOR_B = f"{FROM_B[:-1]}, for compiling documents)"
+OTHER = "http://other.example.net:3128"
+READ = READS[:-1]
+
+
+@pytest.mark.parametrize(
+    "shell,env,line",
+    [
+        (
+            [],
+            [ON, SECURE_A, B, f"ALL_PROXY={PROXY}"],
+            f"go to {FROM_A} {THROUGH} (ALL_PROXY in .env); "
+            f"to {FOR_B} {THROUGH} (ALL_PROXY in .env){READ}.",
+        ),
+        (
+            [],
+            [ON, SECURE_A, B, f"HTTPS_PROXY={PROXY}", f"HTTP_PROXY={PROXY}"],
+            f"go to {FROM_A} {THROUGH} (HTTPS_PROXY in .env); "
+            f"to {FOR_B} {THROUGH} (HTTP_PROXY in .env){READ}.",
+        ),
+        (
+            [ON, SECURE_A],
+            [B, f"ALL_PROXY={PROXY}"],
+            f"go to {FOR_B} {THROUGH} (ALL_PROXY in .env){READ}; "
+            f"all others go {THROUGH} (ALL_PROXY in .env).",
+        ),
+        (
+            [],
+            [ON, SECURE_A, B, f"HTTPS_PROXY={PROXY}", f"HTTP_PROXY={OTHER}"],
+            f"go to {FROM_A} {THROUGH} (HTTPS_PROXY in .env); "
+            f"to {FOR_B} through the proxy other.example.net:3128 (HTTP_PROXY in .env){READ}.",
+        ),
+        # The address of the user is not named, the proxy and the check on the way to it are.
+        (
+            [B],
+            [ON, SECURE_A, "SSL_VERIFY=False", f"HTTP_PROXY={PROXY}"],
+            f"go to {FROM_A} without a certificate check (SSL_VERIFY in .env): "
+            "a host on the way can read them and the key; "
+            f"all others go {THROUGH} (HTTP_PROXY in .env){READ}.",
+        ),
+    ],
+)
+def test_two_addresses_have_each_their_own_way(tmp_path, caplog, monkeypatch, shell, env, line):
+    for name, _, value in (setting.partition("=") for setting in shell):
+        monkeypatch.setenv(name, value)
+    assert _lines(_kb(tmp_path, "model: ollama/x\n", *env), caplog) == [line]
+    assert caplog.records[-1].levelname == "WARNING"
+
+
+@pytest.mark.parametrize("place", ["shell", "file"])
+def test_a_later_address_of_a_long_pdf_names_its_proxy(tmp_path, caplog, monkeypatch, place):
+    """PageIndex gets ``OPENAI_API_BASE`` also when the switch sends the rest elsewhere."""
+    address = "OPENAI_API_BASE=http://c.example.com"
+    env = [ON, SECURE_A, f"ALL_PROXY={PROXY}"]
+    if place == "shell":
+        monkeypatch.setenv(*address.split("="))
+    else:
+        env.append(address)
+    kb = _kb(tmp_path, "model: openai/x\n", *env)
+
+    def use(kb):
+        _setup_llm_key(kb)
+        resolve_credential_bundle(kb)
+
+    first, second = _lines(kb, caplog, use)
+    assert first == f"go to {FROM_A} {THROUGH} (ALL_PROXY in .env)."
+    named = "to c.example.com (OPENAI_API_BASE in .env) " if place == "file" else ""
+    assert second == f"go {named}{THROUGH} (ALL_PROXY in .env){READS}"
+
+
 @pytest.mark.parametrize(
     "address,shown,level",
     [
