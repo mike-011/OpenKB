@@ -158,7 +158,9 @@ def delete_wiki_page(kb_dir: Path, path: str, *, dry_run: bool = False) -> dict:
         # the page's own entry line was already removed above). Surgical restrict
         # leaves pre-existing dangling links elsewhere untouched (like remove).
         restrict = [wiki / f"{ref}.md" for ref in backlinks] + [wiki / "index.md"]
-        files_changed, ghosts_stripped = fix_broken_links(wiki, restrict_to=restrict)
+        files_changed, ghosts_stripped = fix_broken_links(
+            wiki, restrict_to=restrict, deleted=[f"{section}/{real_stem}"]
+        )
         sync_search_index(kb_dir)
 
     return {
