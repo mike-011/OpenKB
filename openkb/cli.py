@@ -2093,7 +2093,7 @@ def save_exploration(kb_dir: Path, question: str, answer: str) -> Path | None:
         # encourages [[wikilinks]] but the agent's view of "which pages
         # exist" can drift from disk reality.
         known = list_existing_wiki_targets(kb_dir / "wiki")
-        cleaned_answer, _ = strip_ghost_wikilinks(answer, known)
+        cleaned_answer, _ = strip_ghost_wikilinks(answer, known, wiki=kb_dir / "wiki")
 
         slug = re.sub(r"[^a-z0-9]+", "-", question.lower()).strip("-")[:60]
         if not slug:
@@ -3595,12 +3595,12 @@ def lint(ctx, fix):
         click.echo("No knowledge base found. Run `openkb init` first.")
         ctx.exit(1)
     if fix:
-        from openkb.lint import fix_broken_links
+        from openkb.lint import repair_links
 
         with kb_ingest_lock(kb_dir / ".openkb"):
-            files_changed, ghosts = fix_broken_links(kb_dir / "wiki")
+            files_changed, removed, rewritten = repair_links(kb_dir / "wiki")
         if files_changed:
-            click.echo(f"Fixed {ghosts} wikilink(s) across {files_changed} file(s).")
+            click.echo(f"Fixed {removed + rewritten} wikilink(s) across {files_changed} file(s).")
         else:
             click.echo("Nothing to fix — all wikilinks resolve.")
     if not asyncio.run(run_lint(kb_dir)):
@@ -4756,10 +4756,10 @@ def get_kb_status(kb_dir: Path) -> dict[str, Any]:
     }
 
 
-def _fix_summary(files_changed: int | None, ghosts: int | None) -> str:
+def _fix_summary(files_changed: int | None, fixed: int | None) -> str:
     """One-line summary of a ``lint --fix`` pass (mirrors the CLI wording)."""
     if files_changed:
-        return f"Fixed {ghosts} wikilink(s) across {files_changed} file(s)."
+        return f"Fixed {fixed} wikilink(s) across {files_changed} file(s)."
     return "Nothing to fix — all wikilinks resolve."
 
 
@@ -4773,12 +4773,12 @@ async def run_lint_report(
     returning only a path. Skips with a structured payload when there is
     nothing to lint.
 
-    When ``fix`` is True, ``fix_broken_links`` runs first under the KB ingest
+    When ``fix`` is True, ``repair_links`` runs first under the KB ingest
     lock (mirroring ``openkb lint --fix``), so the report reflects the
     post-fix state and the fix counts are returned as
     ``lint_files_changed`` / ``lint_ghosts_removed``.
     """
-    from openkb.lint import fix_broken_links, run_structural_lint
+    from openkb.lint import repair_links, run_structural_lint
     from openkb.agent.linter import run_knowledge_lint
     from openkb.agent.query import build_run_config_from_bundle
 
@@ -4786,14 +4786,18 @@ async def run_lint_report(
     # skip/report logic, so the report and message reflect the post-fix state.
     lint_files_changed: int | None = None
     lint_ghosts_removed: int | None = None
+    links_fixed: int | None = None
     if fix:
 
-        def fix_links() -> tuple[int, int]:
+        def fix_links() -> tuple[int, int, int]:
             with kb_ingest_lock(kb_dir / ".openkb"):
-                return fix_broken_links(kb_dir / "wiki")
+                return repair_links(kb_dir / "wiki")
 
         # In a thread: the wait for the lock must not stop the API server (#570).
-        lint_files_changed, lint_ghosts_removed = await asyncio.to_thread(fix_links)
+        files_changed, removed, rewritten = await asyncio.to_thread(fix_links)
+        lint_files_changed = files_changed
+        lint_ghosts_removed = removed
+        links_fixed = removed + rewritten
 
     openkb_dir = kb_dir / ".openkb"
     hashes_file = openkb_dir / "hashes.json"
@@ -4802,7 +4806,7 @@ async def run_lint_report(
     if not hashes:
         message = "Nothing to lint - no documents indexed yet. Run `openkb add` first."
         if fix:
-            message = f"{_fix_summary(lint_files_changed, lint_ghosts_removed)} {message}"
+            message = f"{_fix_summary(lint_files_changed, links_fixed)} {message}"
         if echo:
             click.echo(message)
         return {
@@ -4860,7 +4864,7 @@ async def run_lint_report(
 
     message = "Lint report written."
     if fix:
-        message = f"{_fix_summary(lint_files_changed, lint_ghosts_removed)} {message}"
+        message = f"{_fix_summary(lint_files_changed, links_fixed)} {message}"
     return {
         "skipped": False,
         "reason": None,
