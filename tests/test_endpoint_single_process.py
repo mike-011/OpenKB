@@ -106,7 +106,8 @@ class _Server:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _FakeLlm)
         self.httpd.hits = []  # type: ignore[attr-defined]
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        # The default looks for the stop signal every 0.5 s, and close() waits for that.
+        threading.Thread(target=self.httpd.serve_forever, args=(0.01,), daemon=True).start()
 
     @property
     def hits(self) -> list[str]:
