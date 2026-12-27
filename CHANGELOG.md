@@ -31,6 +31,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- The REST API refuses a key, a model address, a folder or a name that it cannot store,
+  with a 4xx and the reason. Most of them ended in a 500, and a model name with half of a
+  character made the settings unreadable. A key with `${...}` is refused at init too: it was
+  stored and read back as something else (#958).
 - Long PDFs added to two knowledge bases at the same time could end the server with a
   segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
   the model still run in parallel (#911).
