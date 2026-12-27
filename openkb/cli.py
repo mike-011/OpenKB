@@ -2249,7 +2249,16 @@ def _build_remove_plan(
         )
 
     source_file_marker = f"summaries/{doc_name}.md"
+    from openkb.agent.compiler import unreadable_pages
+
+    kept = {d: unreadable_pages(wiki_dir / d, doc_name) for d in ("concepts", "entities")}
+    for page_dir, slugs in kept.items():
+        for slug in slugs:
+            note = "frontmatter cannot be read: take this doc out by hand"
+            actions.append(RemoveAction("KEEP", f"wiki/{page_dir}/{slug}.md  ({note})"))
+
     affected_concepts = scan_affected_pages(wiki_dir / "concepts", source_file_marker)
+    affected_concepts = [page for page in affected_concepts if page[0] not in kept["concepts"]]
     concept_deletes = [s for s, r in affected_concepts if r == 0 and not keep_empty]
     concept_edits = [s for s, r in affected_concepts if r > 0 or keep_empty]
     for slug in concept_deletes:
@@ -2260,6 +2269,7 @@ def _build_remove_plan(
         )
 
     affected_entities = scan_affected_pages(wiki_dir / "entities", source_file_marker)
+    affected_entities = [page for page in affected_entities if page[0] not in kept["entities"]]
     entity_deletes = [s for s, r in affected_entities if r == 0 and not keep_empty]
     entity_edits = [s for s, r in affected_entities if r > 0 or keep_empty]
     for slug in entity_deletes:
