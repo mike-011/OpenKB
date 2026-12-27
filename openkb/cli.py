@@ -865,18 +865,30 @@ def _delete_if_auto_cleanup_enabled(
             return False
 
 
-def _files_to_add(folder: Path, kb_dir: Path) -> list[Path]:
-    """Return the documents that an add of ``folder`` takes, sorted.
+def _files_to_add(folder: Path, kb_dir: Path) -> tuple[list[Path], list[Path]]:
+    """Return the documents that an add of ``folder`` takes, and the hidden ones it skips.
 
     Never the KB's own wiki/ pages, .openkb/ internals or output/ (#192, #561, #670).
+    Hidden is what ``openkb watch`` calls hidden (#857). Both lists are sorted.
     """
-    return [
-        f
-        for f in sorted(folder.rglob("*"))
-        if f.is_file()
-        and f.suffix.lower() in SUPPORTED_EXTENSIONS
-        and not _is_kb_internal_path(f, kb_dir)
-    ]
+    from openkb.watcher import is_hidden
+
+    files: list[Path] = []
+    hidden: list[Path] = []
+    for f in sorted(folder.rglob("*")):
+        if (
+            f.is_file()
+            and f.suffix.lower() in SUPPORTED_EXTENSIONS
+            and not _is_kb_internal_path(f, kb_dir)
+        ):
+            (hidden if is_hidden(f, folder) else files).append(f)
+    return files, hidden
+
+
+def _hidden_note(hidden: list[Path], names: bool = False) -> str:
+    """Say how many hidden files a folder add skipped, with their ``names`` if asked."""
+    note = f"Skipped {len(hidden)} hidden file(s): the name of the file or its folder starts with a dot."
+    return note + "".join(f"\n  - {path}" for path in hidden) if names else note
 
 
 @dataclass
@@ -1541,6 +1553,7 @@ def cli(ctx, verbose, kb_dir_override):
     if verbose:
         logging.getLogger("openkb").setLevel(logging.DEBUG)
     ctx.ensure_object(dict)
+    ctx.obj["verbose"] = verbose
     if kb_dir_override:
         ctx.obj["kb_dir_override"] = Path(kb_dir_override)
     else:
@@ -1815,7 +1828,8 @@ def add(ctx, path, from_pageindex_cloud):
     failed/deleted counts) is printed at the end, and — if
     ``auto_delete_added_files`` is enabled — now-empty subdirectories under
     ``raw/`` are cleaned up. Directory ingestion always skips the KB's own
-    ``wiki/``, ``.openkb/`` and ``output/`` trees (#192, #670).
+    ``wiki/``, ``.openkb/`` and ``output/`` trees (#192, #670), hidden files
+    and files in hidden folders; ``openkb -v add`` lists the hidden ones.
 
     Alternatively, pass --from-pageindex-cloud <DOC_ID> to import a document
     that is already indexed in PageIndex Cloud, with no local file. Requires
@@ -1895,7 +1909,9 @@ def add(ctx, path, from_pageindex_cloud):
             ctx.exit(1)
 
     if target.is_dir():
-        files = _files_to_add(target, kb_dir)
+        files, hidden = _files_to_add(target, kb_dir)
+        if hidden:
+            click.echo(_hidden_note(hidden, names=ctx.obj.get("verbose", False)))
         if not files:
             click.echo(f"No supported files found in {target}.")
             return
