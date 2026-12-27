@@ -19,6 +19,7 @@ from agents import AgentHooks
 from litellm.integrations.custom_logger import CustomLogger
 
 from openkb.add_failure import TooLong
+from openkb.library_lock import uses_pymupdf
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,12 @@ def refuse_long_document(name: str, text: str, length: int | None, model: str) -
         _refuse(name, tokens, length, model)
 
 
+@uses_pymupdf
+def _page_texts(pdf: Path) -> list[str]:
+    with pymupdf.open(str(pdf)) as doc:
+        return [page.get_text() for page in doc]
+
+
 def refuse_long_pdf(name: str, pdf: Path, length: int | None, model: str) -> None:
     """Refuse a long PDF when a piece that PageIndex sends may not fit.
 
@@ -169,8 +176,7 @@ def refuse_long_pdf(name: str, pdf: Path, length: int | None, model: str) -> Non
     """
     if length is None:
         return
-    with pymupdf.open(str(pdf)) as doc:
-        pages = [litellm.token_counter(model=model, text=page.get_text()) for page in doc]
+    pages = [litellm.token_counter(model=model, text=text) for text in _page_texts(pdf)]
     section = max(
         (sum(pages[start : start + _PAGEINDEX_SECTION_PAGES]) for start in range(len(pages))),
         default=0,
