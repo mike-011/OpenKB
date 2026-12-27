@@ -92,6 +92,7 @@ from openkb.converter import (
     _sanitize_stem,
     convert_document,
     is_empty_file,
+    publish_raw_copy,
     resolve_doc_name_from_key,
     source_key,
 )
@@ -158,6 +159,12 @@ _KNOWN_PROVIDER_KEYS = (
 # handled by LiteLLM itself) — no API key env var is needed, so the
 # missing-key warning would be a false alarm for them.
 _OAUTH_PROVIDERS = {"chatgpt", "github_copilot"}
+
+# A local server, or the cloud's own credentials: no API key either.
+_KEYLESS_PROVIDERS = {"ollama", "ollama_chat", "bedrock", "bedrock_converse", "vertex_ai"}
+
+# Other variables LiteLLM accepts instead of ``<PROVIDER>_API_KEY``.
+_OTHER_KEY_NAMES = {"gemini": ("GOOGLE_API_KEY",)}
 
 
 def _extract_provider(model: str) -> str | None:
@@ -257,9 +264,11 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         # Check if any provider key is already set. OAuth-based providers
         # (ChatGPT subscription, GitHub Copilot) don't use API keys at all,
         # so the warning is skipped for them.
-        check_keys = (f"{provider.upper()}_API_KEY",) if provider else _KNOWN_PROVIDER_KEYS
+        check_keys: tuple[str, ...] = _KNOWN_PROVIDER_KEYS
+        if provider:
+            check_keys = (f"{provider.upper()}_API_KEY", *_OTHER_KEY_NAMES.get(provider, ()))
         has_key = any(os.environ.get(k) for k in check_keys)
-        if not has_key and provider not in _OAUTH_PROVIDERS:
+        if not has_key and provider not in _OAUTH_PROVIDERS | _KEYLESS_PROVIDERS:
             click.echo(
                 "Warning: No LLM API key found. Set one of:\n"
                 f"  1. {kb_dir / '.env' if kb_dir else '<kb_dir>/.env'} — LLM_API_KEY=sk-...\n"
@@ -1117,6 +1126,7 @@ def _add_single_file_locked_impl(
 
     final_raw, final_source = _final_artifact_paths(result, kb_dir)
     changed_raw = final_raw
+    raw_to_write: Path | None = None  # staged copy
     if staging_dir is not None and final_raw is not None:
         staged_raw = staging_dir / "raw" / final_raw.name
         if final_raw.resolve() == file_path.resolve() and not final_raw.is_symlink():
@@ -1124,10 +1134,30 @@ def _add_single_file_locked_impl(
             # rollback, would make a running watch start the next add (#687).
             staged_raw.unlink(missing_ok=True)
             changed_raw = None
+        elif staged_raw.is_file():
+            raw_to_write = staged_raw
+            if not result.replaces_raw:
+                # Not in the snapshot: a rollback would delete or rewrite a file that
+                # the user puts there. It is tracked once it is written (#712).
+                changed_raw = None
+
+    def write_raw(snapshot) -> None:
+        nonlocal final_raw
+        if raw_to_write is None or final_raw is None:
+            return
+        raw_hash = HashRegistry.hash_file(raw_to_write)
+        created = False
+        if not result.replaces_raw:
+            final_raw, created = publish_raw_copy(
+                raw_to_write, raw_hash, doc_name, file_path, identity, kb_dir
+            )
+        if created or result.replaces_raw:  # a new version is written by publish_staged_tree
+            snapshot.note_written(final_raw, raw_hash)
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
     def commit_body(snapshot) -> None:
+        write_raw(snapshot)
         nonlocal index_result, compile_outcome
         _remove_old_version(kb_dir, doc_name, result.is_long_doc, staging_dir is not None)
         publish_staged_tree(staging_dir, kb_dir)
@@ -1564,6 +1594,36 @@ def cli(ctx, verbose, kb_dir_override):
             ctx.obj["kb_dir_override"] = None
 
 
+class _CommandLock:
+    """The KB lock of one command; it is free while the user is being asked."""
+
+    def __init__(self, openkb_dir: Path, *, exclusive: bool):
+        self._openkb_dir = openkb_dir
+        self._take = kb_ingest_lock if exclusive else kb_read_lock
+        self._held = None
+
+    def __enter__(self):
+        self._held = self._take(self._openkb_dir)
+        self._held.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        held, self._held = self._held, None
+        return held.__exit__(*exc_info) if held else None
+
+    def confirm(self, text: str) -> bool:
+        """Ask without the lock. The caller must read the KB again after a yes."""
+        self.__exit__(None, None, None)
+        if not click.confirm(text, default=False):
+            return False
+        if not self._openkb_dir.is_dir():
+            # Taking the lock would create the folder of a deleted KB again.
+            click.echo("The knowledge base was deleted while you were answering.")
+            raise click.exceptions.Exit(1)
+        self.__enter__()
+        return True
+
+
 def _with_kb_lock(*, exclusive: bool):
     """Wrap a Click command in the appropriate KB lock when a KB exists."""
 
@@ -1573,10 +1633,8 @@ def _with_kb_lock(*, exclusive: bool):
             kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
             if kb_dir is None:
                 return fn(ctx, *args, **kwargs)
-            if exclusive:
-                with kb_ingest_lock(kb_dir / ".openkb"):
-                    return fn(ctx, *args, **kwargs)
-            with kb_read_lock(kb_dir / ".openkb"):
+            with _CommandLock(kb_dir / ".openkb", exclusive=exclusive) as lock:
+                ctx.meta["openkb.lock"] = lock
                 return fn(ctx, *args, **kwargs)
 
         return wrapper
@@ -1726,6 +1784,10 @@ def init(ctx, model, language):
         click.echo("Knowledge base already initialized.")
         return
 
+    # Offer what applies without a value of its own: the global default, else
+    # the built-in one. Enter returns "", so only a real choice is stored (#572).
+    defaults = resolve_effective_config(openkb_dir.parent)[0]
+
     # Interactive prompts
     click.echo("Pick an LLM in `provider/model` LiteLLM format:")
     click.echo("  OpenAI:    gpt-5.4, gpt-5.4-mini")
@@ -1737,13 +1799,11 @@ def init(ctx, model, language):
     if model is None and _stdin_is_tty():
         model = _coerce_model(
             click.prompt(
-                f"Model (enter for default {DEFAULT_CONFIG['model']})",
-                default=DEFAULT_CONFIG["model"],
+                f"Model (enter for default {defaults['model']})",
+                default="",
                 show_default=False,
             )
         )
-    if not model:
-        model = DEFAULT_CONFIG["model"]
     api_key = click.prompt(
         "LLM API Key (saved to .env, enter to skip)",
         default="",
@@ -1753,13 +1813,11 @@ def init(ctx, model, language):
     if language is None and _stdin_is_tty():
         language = _coerce_language(
             click.prompt(
-                f"Wiki language (enter for default {DEFAULT_CONFIG['language']})",
-                default=DEFAULT_CONFIG["language"],
+                f"Wiki language (enter for default {defaults['language']})",
+                default="",
                 show_default=False,
             )
         )
-    if not language:
-        language = DEFAULT_CONFIG["language"]
     # Create directory structure
     (root / "raw").mkdir(exist_ok=True)
     (root / "wiki/sources/images").mkdir(parents=True, exist_ok=True)
@@ -1777,9 +1835,9 @@ def init(ctx, model, language):
     config = {
         "model": model,
         "language": language,
-        "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
     }
-    save_config(openkb_dir / "config.yaml", config)
+    # Values written here win over the global ones, so write only the chosen ones.
+    save_config(openkb_dir / "config.yaml", {k: v for k, v in config.items() if v})
     atomic_write_json(openkb_dir / "hashes.json", {})
 
     # Keep .env out of git: API keys and refresh tokens land there
@@ -2637,9 +2695,20 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         return
 
     if not yes:
-        if not click.confirm("Proceed?", default=False):
+        if not ctx.meta["openkb.lock"].confirm("Proceed?"):
             click.echo("Aborted.")
             return
+        # Another command may have run while we waited: do only what was shown.
+        registry = HashRegistry(openkb_dir / "hashes.json")
+        matches = _resolve_doc_identifier(registry, identifier)
+        if len(matches) != 1 or plan != _build_remove_plan(
+            kb_dir, *matches[0], keep_raw=keep_raw, keep_empty=keep_empty
+        ):
+            click.echo(
+                "The knowledge base changed while you were answering. "
+                "Nothing was removed; run the command again."
+            )
+            ctx.exit(1)
 
     result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
 
@@ -2856,9 +2925,12 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
             "summaries and rewriting concept pages with the current logic.\n"
             "Manual edits to those pages will be overwritten."
         )
-        if not click.confirm("Proceed?", default=False):
+        if not ctx.meta["openkb.lock"].confirm("Proceed?"):
             click.echo("Aborted.")
             return
+        # Documents may have been added or removed while we waited.
+        registry = HashRegistry(openkb_dir / "hashes.json")
+        targets = list(registry.all_entries().items())
 
     if refresh_schema:
         _refresh_schema(wiki_dir)
@@ -3094,6 +3166,7 @@ async def iter_recompile(
             _setup_llm_key(kb_dir)
         config = resolve_effective_config(kb_dir)[0]
         model: str = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
+        max_concurrency = resolve_concurrency(config) or DEFAULT_COMPILE_CONCURRENCY
 
         from openkb.agent import compiler
 
@@ -3140,7 +3213,13 @@ async def iter_recompile(
                     start = time.time()
                     try:
                         compile_result = await compiler.compile_long_doc(
-                            name, summary_path, doc_id, kb_dir, model, bundle=bundle
+                            name,
+                            summary_path,
+                            doc_id,
+                            kb_dir,
+                            model,
+                            bundle=bundle,
+                            max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
                         doc = {
@@ -3181,7 +3260,12 @@ async def iter_recompile(
                     start = time.time()
                     try:
                         compile_result = await compiler.compile_short_doc(
-                            name, source_path, kb_dir, model, bundle=bundle
+                            name,
+                            source_path,
+                            kb_dir,
+                            model,
+                            bundle=bundle,
+                            max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
                         doc = {
@@ -4169,6 +4253,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
         click.echo("No knowledge base found. Run `openkb init` first.", err=True)
         ctx.exit(1)
 
+    err = _validate_skill_name(name)
+    if err:
+        click.echo(f"[ERROR] {err}", err=True)
+        ctx.exit(1)
+
     skill_dir = _skill_dir(kb_dir, name)
     if not skill_dir.is_dir():
         click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
@@ -4184,7 +4273,11 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     eval_set: list[EvalPrompt] | None = None
     if eval_set_path:
-        eval_set = load_eval_set(Path(eval_set_path))
+        try:
+            eval_set = load_eval_set(Path(eval_set_path))
+        except RuntimeError as exc:
+            click.echo(f"[ERROR] {exc}", err=True)
+            ctx.exit(1)
         click.echo(f"Loaded eval set from {eval_set_path} ({len(eval_set)} prompts).")
     else:
         click.echo(f"Generating eval set for '{name}' (count={count} per side)...")
@@ -4228,6 +4321,15 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
             tail = f" — {gap.reason}" if gap.reason else ""
             click.echo(f"  - {gap.prompt.question}{tail}")
 
+    if result.trigger_ambiguous:
+        click.echo(
+            f"\n[WARN] The trigger grader gave no clear answer on "
+            f"{len(result.trigger_ambiguous)} prompt(s) — excluded from "
+            f"the trigger score. Try a more capable model:"
+        )
+        for prompt in result.trigger_ambiguous:
+            click.echo(f"  - {prompt.question}")
+
     if result.coverage_ambiguous:
         click.echo(
             f"\n[WARN] Coverage grader returned unparseable output on "
@@ -4251,6 +4353,7 @@ def skill_eval(ctx, name, save_flag, eval_set_path, count):
 
     if (
         not result.misses
+        and not result.trigger_ambiguous
         and not result.coverage_misses
         and not result.coverage_ambiguous
         and not result.trigger_errors
@@ -4465,64 +4568,39 @@ def initialize_kb(
     openkb_dir.mkdir()
     # Seed config.yaml: an explicit model wins; otherwise inherit the
     # operator's project-root config.yaml (model/language/optional blocks)
-    # so a KB created via the REST UI matches the deployed setup instead of
-    # the hardcoded DEFAULT_CONFIG (gpt-5.4 / en). Defaults are the last resort.
+    # so a KB created via the REST UI matches the deployed setup. Nothing else
+    # is written: the global and built-in defaults then stay in effect (#572).
     template_config = Path.cwd() / "config.yaml"
     if model is not None:
-        config = {
-            "model": model,
-            "language": DEFAULT_CONFIG["language"],
-            "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
-        }
-        save_config(openkb_dir / "config.yaml", config)
+        save_config(openkb_dir / "config.yaml", {"model": model})
     elif template_config.exists():
         shutil.copy2(template_config, openkb_dir / "config.yaml")
     else:
-        config = {
-            "model": DEFAULT_CONFIG["model"],
-            "language": DEFAULT_CONFIG["language"],
-            "pageindex_threshold": DEFAULT_CONFIG["pageindex_threshold"],
-        }
-        save_config(openkb_dir / "config.yaml", config)
+        save_config(openkb_dir / "config.yaml", {})
     atomic_write_json(openkb_dir / "hashes.json", {})
 
-    # Seed KB-local .env: inherit LLM credentials from the project-root .env so
-    # a new KB can run queries/compiles out of the box. REST-server variables
-    # (OPENKB_API_TOKEN, OPENKB_KB_ROOT, ...) are filtered out — they scope to
-    # the server, not a single KB. Explicit api_key/openai_api_base params
-    # override anything inherited. Precedence: default -> template -> explicit.
+    # The KB-local .env gets only what this request passed. Nothing is copied
+    # from the server's .env: it holds unrelated secrets, and a copy would win
+    # over a key changed on the server later. The server reads its own .env.
     env_path = kb_dir / ".env"
     can_write_env = not env_path.exists()
     env_pairs: dict[str, str] = {}
     if can_write_env:
         env_pairs["LITELLM_LOCAL_MODEL_COST_MAP"] = "true"
-        template_env = Path.cwd() / ".env"
-        if template_env.exists():
-            for raw in template_env.read_text(encoding="utf-8").splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, val = line.partition("=")
-                key = key.strip()
-                # Skip REST-server variables; keep LLM/provider config.
-                if key.startswith("OPENKB_"):
-                    continue
-                env_pairs[key] = val.strip()
         if api_key:
             env_pairs["LLM_API_KEY"] = api_key
         if openai_api_base:
             env_pairs["OPENAI_API_BASE"] = openai_api_base
-        if env_pairs:
-            env_path.write_text(
-                "".join(f"{k}={v}\n" for k, v in env_pairs.items()),
-                encoding="utf-8",
-            )
+        env_path.write_text(
+            "".join(f"{k}={v}\n" for k, v in env_pairs.items()),
+            encoding="utf-8",
+        )
         os.chmod(env_path, 0o600)
 
     # Keep .env out of git: API keys and refresh tokens land there
     _gitignore_env(kb_dir)
 
-    register_kb(kb_dir)
+    register_kb(kb_dir, keep_default=True)
     return {
         "kb_dir": str(kb_dir),
         "created": True,
@@ -4582,11 +4660,13 @@ def get_kb_list(kb_dir: Path) -> dict[str, Any]:
 def get_kb_status(kb_dir: Path) -> dict[str, Any]:
     """Return structured status for the knowledge base (REST ``/status``)."""
     wiki_dir = kb_dir / "wiki"
-    subdirs = ["sources", "summaries", "concepts", "reports"]
+    subdirs = ["sources", "summaries", "concepts", "entities", "reports"]
     directories = {}
     for subdir in subdirs:
         path = wiki_dir / subdir
         directories[subdir] = len(list(path.glob("*.md"))) if path.exists() else 0
+    # The source of a long document is JSON, one file per document.
+    directories["sources"] += len(list((wiki_dir / "sources").glob("*.json")))
 
     raw_dir = kb_dir / "raw"
     raw_count = len([f for f in raw_dir.iterdir() if f.is_file()]) if raw_dir.exists() else 0
@@ -4594,15 +4674,13 @@ def get_kb_status(kb_dir: Path) -> dict[str, Any]:
     hashes_file = kb_dir / ".openkb" / "hashes.json"
     hashes = json.loads(hashes_file.read_text(encoding="utf-8")) if hashes_file.exists() else {}
 
-    summaries = (
-        list((wiki_dir / "summaries").glob("*.md")) if (wiki_dir / "summaries").exists() else []
-    )
+    compiled = [p for sub in PAGE_CONTENT_DIRS for p in (wiki_dir / sub).glob("*.md")]
     reports = list((wiki_dir / "reports").glob("*.md")) if (wiki_dir / "reports").exists() else []
     return {
         "directories": directories,
         "raw_count": raw_count,
         "total_indexed": len(hashes),
-        "last_compile": _newest_mtime_iso(summaries),
+        "last_compile": _newest_mtime_iso(compiled),
         "last_lint": _newest_mtime_iso(reports),
     }
 
