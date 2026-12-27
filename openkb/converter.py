@@ -17,6 +17,7 @@ import pymupdf
 from openkb.config import resolve_effective_config
 from openkb.excel import EXCEL_EXTENSIONS, excel_to_markdown
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
+from openkb.library_lock import uses_pymupdf
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.mutation import publish_new_file
 from openkb.script_pages import is_long_script
@@ -281,6 +282,7 @@ class PdfPasswordError(ValueError):
     """The PDF cannot be read without its password (#553)."""
 
 
+@uses_pymupdf
 def get_pdf_page_count(path: Path) -> int:
     """Return the number of pages in the PDF at *path* using pymupdf.
 
@@ -327,6 +329,12 @@ def _scan_error(src: Path) -> NoTextError:
     )
 
 
+@uses_pymupdf
+def _pdf_to_markdown(src: Path, doc_name: str, images_dir: Path) -> str:
+    return convert_pdf_with_images(src, doc_name, images_dir)
+
+
+@uses_pymupdf
 def _pdf_has_text(path: Path) -> bool:
     """True when a page of the PDF has a letter or a digit."""
     with pymupdf.open(str(path)) as doc:
@@ -461,9 +469,10 @@ def convert_document(
         if src.suffix.lower() == ".md":
             markdown = decode_if_cyrillic(src.read_bytes()) or src.read_text(encoding="utf-8")
             markdown = copy_relative_images(markdown, src.parent, doc_name, images_dir)
+            markdown = extract_base64_images(markdown, doc_name, images_dir)
         elif src.suffix.lower() == ".pdf":
             # Use pymupdf dict-mode for PDFs: text + images inline at correct positions
-            markdown = convert_pdf_with_images(src, doc_name, images_dir)
+            markdown = _pdf_to_markdown(src, doc_name, images_dir)
         elif src.suffix.lower() in SCRIPT_LANGUAGES:
             markdown = script_to_markdown(src)
         elif src.suffix.lower() == ".txt" and (text := decode_if_cyrillic(src.read_bytes())):

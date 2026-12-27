@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from openkb.agent.compiler import (
@@ -514,6 +515,53 @@ def test_cli_remove_yes_executes_full_plan(kb_dir):
 
     # Log appended
     assert "remove" in (kb_dir / "wiki" / "log.md").read_text()
+
+
+def test_cli_remove_with_an_impossible_date_in_a_page(kb_dir):
+    """The document goes, the page with the unreadable frontmatter stays (#849)."""
+    _seed_two_doc_kb(kb_dir)
+    page = kb_dir / "wiki" / "concepts" / "attention.md"
+    text = page.read_text(encoding="utf-8").replace("brief: A", "brief: Увага\ndate: 2026-02-30")
+    page.write_text(text, encoding="utf-8")
+
+    result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
+    left = page.read_text(encoding="utf-8")
+    assert left.startswith('---\nsources: ["summaries/llm-h_l.md"]\nbrief: Увага\n')
+    assert "date: 2026-02-30\n---\n" in left
+
+
+@pytest.mark.parametrize("page_dir", ["concepts", "entities"])
+@pytest.mark.parametrize("bad", ["date: 2026-02-30", "note: a: b"])
+@pytest.mark.parametrize(
+    ("sources", "action"),
+    [
+        ("sources: [summaries/attention-h_a.md]", "DELETE"),
+        ("sources: [summaries/attention-h_a.md, summaries/llm-h_l.md]", "MODIFY"),
+        ("sources:\n  - summaries/attention-h_a.md\n  - 2026-02-30", "MODIFY"),
+    ],
+    ids=["only", "shared", "date in the list"],
+)
+def test_preview_and_removal_agree_on_an_unreadable_page(kb_dir, page_dir, bad, sources, action):
+    """The preview names what happens to a page that YAML cannot read (#849)."""
+    _seed_two_doc_kb(kb_dir)
+    page = kb_dir / "wiki" / page_dir / "увага.md"
+    page.parent.mkdir(exist_ok=True)
+    page.write_text(f"---\n{sources}\n{bad}\n---\n# Увага\n", encoding="utf-8")
+
+    preview = _invoke(kb_dir, ["remove", "attention.pdf", "--dry-run"])
+    assert preview.exit_code == 0, preview.output
+    (listed,) = [line for line in preview.output.splitlines() if "увага.md" in line]
+    assert action in listed
+
+    result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert page.exists() == (action == "MODIFY")
+    if action == "MODIFY":
+        left = page.read_text(encoding="utf-8")
+        assert "attention-h_a" not in left and f"\n{bad}\n---\n# Увага\n" in left
 
 
 def test_cli_remove_keep_raw_preserves_file(kb_dir):

@@ -12,7 +12,7 @@ from benchmarks import model_suite as ms
 
 P = "192.168.0.203"
 
-# (input, expected) — every row is also checked for idempotence below.
+# (input, expected)
 LEAKS = [
     # (a) an IPv4 literal followed by sentence punctuation
     ("upstream refused by 192.168.0.9.", f"upstream refused by {P}."),
@@ -112,11 +112,7 @@ class TestScrubberLeaks:
     @pytest.mark.parametrize(("text", "expected"), LEAKS)
     def test_identifier_is_masked(self, text, expected):
         assert ms.mask_endpoint(text) == expected
-
-    @pytest.mark.parametrize(("text", "expected"), LEAKS)
-    def test_masking_is_idempotent(self, text, expected):
-        once = ms.mask_endpoint(text)
-        assert ms.mask_endpoint(once) == once
+        assert ms.mask_endpoint(expected) == expected  # masking twice changes nothing
 
     def test_query_secret_does_not_survive(self):
         masked = ms.mask_endpoint("POST http://192.168.0.9:11434/api/chat?api_key=sk-test-123&x=1")

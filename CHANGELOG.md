@@ -27,6 +27,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- Long PDFs added to two knowledge bases at the same time could end the server with a
+  segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
+  the model still run in parallel (#911).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
@@ -39,6 +42,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   carries raw exception text or a server path; the full error goes to the log (#526, #703).
 - An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
   cloud metadata address) is refused on the command line and over REST (#526).
+- A source sync over the REST API (`POST /api/v1/connectors/sync`) no longer sets the
+  model address, key and headers of its knowledge base for the whole server. Until the
+  next restart, questions of other knowledge bases without an address of their own went to
+  that address, with their own key (#909).
 - Two S3 bindings with the same bucket name at different endpoints and overlapping prefixes
   no longer replace and delete each other's documents: the second one is refused, and two
   that are saved already are not synced until one of them is removed (#742).
