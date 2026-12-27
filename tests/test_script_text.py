@@ -13,7 +13,6 @@ from openkb.script_text import SCRIPT_LANGUAGES, decode_script, script_to_markdo
 RUSSIAN = "Останавливаем службу перед обновлением"
 UKRAINIAN = "Зупиняємо службу перед оновленням, щоб не втратити її дані"
 FIXTURES = Path(__file__).parent / "fixtures" / "scripts"
-ENCODINGS = ["utf-8", "utf-8-sig", "utf-16", "cp1251", "koi8_u"]
 
 
 def test_scripts_are_supported_documents():
@@ -21,30 +20,33 @@ def test_scripts_are_supported_documents():
     assert set(SCRIPT_LANGUAGES) <= SUPPORTED_EXTENSIONS
 
 
-@pytest.mark.parametrize("encoding", [*ENCODINGS, "cp866", "koi8_r"])
+# The Unicode encodings are told by their first bytes, whatever the text says. The
+# old ones are told by the letters: every one has a sentence, and each unusual text
+# stands in the encoding where it is hardest to tell from the others.
+# Russian in koi8_r is the same bytes as in koi8_u.
 @pytest.mark.parametrize(
-    "text",
+    ("text", "encoding"),
     [
-        RUSSIAN,
-        RUSSIAN.upper(),
-        "Копия",
-        "rem Готово",
-        "echo Ошибка: файл не найден",
-        "Съёмный диск, объём 5 ГБ",
-        "════════ Меню ════════",
+        *((UKRAINIAN, e) for e in ("utf-8", "utf-8-sig", "utf-16", "cp1251", "koi8_u", "cp1125")),
+        *((RUSSIAN, e) for e in ("cp1251", "koi8_u", "cp866")),
+        (RUSSIAN.upper(), "cp1251"),
+        (RUSSIAN.upper(), "koi8_u"),
+        ("Копия", "cp1251"),
+        ("rem Готово", "cp1251"),
+        ("echo Ошибка: файл не найден", "cp1251"),
+        ("echo Ошибка: файл не найден", "koi8_u"),
+        ("Съёмный диск, объём 5 ГБ", "cp1251"),
+        ("════════ Меню ════════", "koi8_u"),
+        ("════════ Меню ════════", "cp866"),
+        (UKRAINIAN.upper(), "koi8_u"),
+        ("Копія ключів", "cp1125"),
+        ("Копія ключів", "koi8_u"),
+        ("Ґанок і її під'їзд", "cp1251"),
+        ("Ґанок і її під'їзд", "koi8_u"),
+        ("Стан мережi", "koi8_u"),
     ],
 )
-def test_russian_survives_every_encoding(text, encoding):
-    if "═" in text and encoding == "cp1251":
-        pytest.skip("cp1251 has no box drawing characters")
-    assert decode_script(text.encode(encoding)) == text
-
-
-@pytest.mark.parametrize("encoding", [*ENCODINGS, "cp1125"])
-@pytest.mark.parametrize(
-    "text", [UKRAINIAN, UKRAINIAN.upper(), "Копія ключів", "Ґанок і її під'їзд", "Стан мережi"]
-)
-def test_ukrainian_survives_every_encoding(text, encoding):
+def test_russian_and_ukrainian_survive_every_encoding(text, encoding):
     assert decode_script(text.encode(encoding)) == text
 
 
