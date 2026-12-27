@@ -44,9 +44,20 @@ openkb init --model anthropic/claude-sonnet-4-6 --language en
 openkb init -m gpt-5.4 -l ru
 ```
 
-> **Non-interactive (pipes/CI):** prompts are gated on a TTY. When stdin isn't a
-> terminal, `init` uses the defaults instead of hanging, so
-> `printf 'gpt-5.4\n\nen\n' | openkb init` works in a script.
+> **Non-interactive (pipes/CI):** when stdin isn't a terminal, `init` does not ask
+> for the model or the language. It still asks for the API key and reads one line
+> for it. So give the model and the language as flags, and an empty line for the
+> key: `echo | openkb init -m gpt-5.4 -l en`
+>
+> Do not pipe a model name or a language: a line that is read for the key question
+> is saved to `.env` as `LLM_API_KEY`. If the script is started from a terminal,
+> the key question is asked on that terminal and the pipe is not read: press Enter
+> there to skip.
+
+The model and language that `init` offers come from the global defaults in
+`~/.config/openkb/global.yaml`, or are the built-in ones. Only a value you type or
+pass as a flag is written to `.openkb/config.yaml`. The rest is left out, so a later
+change of the global defaults reaches the knowledge base.
 
 `init` creates: `raw/`, `wiki/{summaries,concepts,entities,sources/images}`,
 `wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, `.openkb/config.yaml`, and a
@@ -369,6 +380,11 @@ LLM_API_KEY=your-key-here
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
 
+The command line reads no other `.env` file: not one of the current folder
+outside the knowledge base, and not one near the installed package. The
+libraries it uses do not read one either: OpenKB CE sets
+`PYTHON_DOTENV_DISABLED=1` for itself and for the programs it starts.
+
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
 `OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local
@@ -381,6 +397,17 @@ first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
 
+The server also reads the `.env` of the folder it is started in, and no other
+one: not a `.env` in a folder above it, and not one of a checkout when it is
+started from another folder. A knowledge
+base created in the web interface does not get a copy of that file: its own
+`.env` holds only the key and endpoint typed for it, so a key changed on the
+server reaches it. To use such a knowledge base from the command line too, put
+the key in `~/.config/openkb/.env`. Knowledge bases made before this change
+still have the copy; remove the lines you do not need from their `.env`.
+Creating one in the web interface does not change the default knowledge base
+of the command line, unless there was none.
+
 OpenKB merges rotated tokens into `<kb>/.env` in place — comment lines in that
 file survive the merge — and refuses values containing line breaks, because
 the file is line-oriented.
@@ -392,9 +419,17 @@ the file is line-oriented.
 Most commands need to know which KB they act on. Resolution order:
 
 1. `--kb-dir /path/to/kb` (or `OPENKB_DIR=/path/to/kb`) — explicit override.
-2. Walk up from the current directory looking for a `.openkb/` folder.
+2. Walk up from the current directory looking for a folder with
+   `.openkb/config.yaml`.
 3. The global default registered by `openkb use <path>` (stored in
    `~/.config/openkb/global.yaml`).
+
+A folder is a KB only if it has `.openkb/config.yaml`. An `.openkb/` folder
+without this file does not count, so your own skills in `~/.openkb/skills/` do
+not turn the home folder into a KB. `openkb init` works in such a folder, but it
+refuses when the folder has a document list (`.openkb/hashes.json`) or a wiki: this
+is a KB that lost its settings. Put `.openkb/config.yaml` back; an empty file is
+enough.
 
 ```bash
 # Run a query against a specific KB from anywhere

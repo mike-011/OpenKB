@@ -86,7 +86,8 @@ def _extract_get_image_path(item: dict[str, Any]) -> str | None:
         payload = json.loads(arguments)
     except json.JSONDecodeError:
         return None
-    image_path = payload.get("image_path")
+    # The model may send valid JSON that is not an object: "null", "[]".
+    image_path = payload.get("image_path") if isinstance(payload, dict) else None
     if isinstance(image_path, str) and image_path:
         return image_path
     return None
