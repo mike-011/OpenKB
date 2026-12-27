@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TextIO
 
@@ -23,6 +24,7 @@ import click
 import portalocker
 
 from openkb import fts
+from openkb.mutation import snapshot_paths
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
@@ -130,6 +132,46 @@ def purge_search_index(kb_dir: Path) -> None:
             con.close()
     except (OSError, sqlite3.Error):
         _warn(db_path.name)
+
+
+class RemovalFailedError(Exception):
+    """A step of a removal failed; the text says in what state the KB is."""
+
+
+@contextmanager
+def all_or_nothing(kb_dir: Path, name: str, wiki_paths: list[Path], raw: list[Path]):
+    """Undo the changes to these paths when a step of the removal of ``name`` fails (#894).
+
+    After a crash the next command undoes them, as for an add. What was deleted
+    from PageIndex does not come back; removing the document again finishes that.
+    """
+    # The writers replace or delete these, so a hard link is a safe backup: it
+    # takes no space, for a removal that is to free a full disk. A raw file that
+    # is a link, or is in a linked folder, may be outside of the KB: no backup.
+    root = kb_dir.resolve() / "raw"
+    linked = [*wiki_paths, *(path for path in raw if path.resolve() == root / path.name)]
+    snapshot = snapshot_paths(
+        kb_dir,
+        [kb_dir / ".openkb" / "hashes.json", kb_dir / "wiki" / "log.md", *linked],
+        operation="remove",
+        details={"name": name},
+        hardlink_dirs=set(linked),
+    )
+    try:
+        yield
+        snapshot.mark_committed()
+    except BaseException as exc:
+        state = "Nothing was removed."
+        if snapshot.rollback_best_effort() is None:
+            snapshot.discard_best_effort()
+            sync_search_index(kb_dir)
+        else:
+            state = "The next command restores what was removed already."
+        if not isinstance(exc, Exception):
+            raise
+        reason = f"{type(exc).__name__}: {exc}"
+        raise RemovalFailedError(f"Could not remove {name}: {reason}. {state}") from exc
+    snapshot.discard_best_effort()
 
 
 def sync_search_index(kb_dir: Path) -> None:

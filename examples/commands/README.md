@@ -106,6 +106,11 @@ runs a scoped `lint --fix` to clean any dangling `[[wikilinks]]`. For long local
 PDFs it also clears the PageIndex state, and deletes the document that `add`
 uploaded to PageIndex Cloud. Use `--dry-run` first when unsure.
 
+A removal is all or nothing: when a step fails, for example because the disk is
+full, the files are put back, and the message says why. If `remove` was killed,
+the next command puts them back. What was deleted from PageIndex does not come
+back; run `remove` again.
+
 ---
 
 ## `recompile` — regenerate wiki pages

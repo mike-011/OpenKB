@@ -15,6 +15,12 @@ import re
 import yaml
 
 
+def _json_utf8(value) -> str:
+    """JSON that can be written as UTF-8: half of a character pair stays an escape (#894)."""
+    text = json.dumps(value, ensure_ascii=False)
+    return re.sub("[\ud800-\udfff]", lambda half: f"\\u{ord(half[0]):04x}", text)
+
+
 def kv_line(key: str, value: str) -> str:
     """Render ``key: "value"`` with the value JSON-quoted (always single-line).
 
@@ -22,12 +28,12 @@ def kv_line(key: str, value: str) -> str:
     correctly escaped (newlines, quotes, colons, control chars), and never
     auto-promoted to a block scalar.
     """
-    return f"{key}: {json.dumps(value, ensure_ascii=False)}"
+    return f"{key}: {_json_utf8(value)}"
 
 
 def list_line(key: str, items) -> str:
     """Render ``key: ["a", "b"]`` as JSON-style YAML (always single-line)."""
-    return f"{key}: {json.dumps(list(items), ensure_ascii=False)}"
+    return f"{key}: {_json_utf8(list(items))}"
 
 
 def block(lines: list[str]) -> str:

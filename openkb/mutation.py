@@ -305,6 +305,8 @@ class MutationSnapshot:
                 else:
                     target.unlink(missing_ok=True)
                 continue
+            if target.is_file() and backup.is_file() and os.path.samefile(target, backup):
+                continue  # a hard link: the file was not replaced
             target.parent.mkdir(parents=True, exist_ok=True)
             if backup.is_dir():
                 _restore_dir_by_swap(backup, target)
@@ -525,7 +527,7 @@ def snapshot_paths(
 ) -> MutationSnapshot:
     """Snapshot final KB paths before a mutation starts.
 
-    ``hardlink_dirs`` marks directories whose backup may be hardlinks instead
+    ``hardlink_dirs`` marks directories (or files) whose backup may be hardlinks instead
     of copies (O(1), no per-file byte copy). A directory is only safe to list
     here if every writer into it is either atomic temp+replace (new inode, so
     the hardlink backup keeps the old bytes) or append-only. This is the
@@ -562,6 +564,8 @@ def snapshot_paths(
                     snapshot.hardlinked_dirs.add(target)
                 else:
                     shutil.copytree(target, backup)
+            elif target in hardlink_resolved:
+                _hardlink_or_copy(str(target), str(backup))
             else:
                 _copy_file_atomic(target, backup)
             snapshot.entries[target] = backup

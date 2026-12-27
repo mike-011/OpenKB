@@ -2445,7 +2445,30 @@ def _execute_remove_plan(
     *,
     keep_empty: bool,
 ) -> RemoveResult:
-    """Carry out a remove plan. Registry write is the commit point.
+    """Carry out a remove plan, or leave the KB as it is (``RemovalFailedError``)."""
+    from openkb.indexer import release_cloud_documents, uploaded_documents
+    from openkb.removed_text import all_or_nothing
+
+    wiki_dir = kb_dir / "wiki"
+    pages = [plan.summary_path, plan.source_md, plan.source_json, plan.images_dir]
+    pages += [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
+    raw_files = [path for path in [plan.raw_path, *plan.other_raw_files] if path]
+    uploaded_before = uploaded_documents(kb_dir)
+    with all_or_nothing(kb_dir, plan.name, pages, raw_files):
+        result = _remove_document_files(kb_dir, plan, registry, keep_empty=keep_empty)
+    if result.status == "removed":
+        release_cloud_documents(kb_dir, uploaded_before)
+    return result
+
+
+def _remove_document_files(
+    kb_dir: Path,
+    plan: RemovePlan,
+    registry,
+    *,
+    keep_empty: bool,
+) -> RemoveResult:
+    """Do the steps of a remove plan inside ``all_or_nothing``.
 
     Every step before ``registry.remove_by_hash`` is idempotent, so a
     PageIndex failure leaves the entry (with its ``doc_id``) intact for a
@@ -2519,14 +2542,10 @@ def _execute_remove_plan(
                 ),
             )
 
-    from openkb.indexer import release_cloud_documents, uploaded_documents
-
-    uploaded_before = uploaded_documents(kb_dir)
     registry.remove_by_hash(plan.file_hash)
     for raw_file in filter(None, [plan.raw_path, *plan.other_raw_files]):
         raw_file.unlink(missing_ok=True)  # of a link only the link, not its target
     append_log(wiki_dir, "remove", name)
-    release_cloud_documents(kb_dir, uploaded_before)
     return RemoveResult(
         status="removed",
         name=name,
@@ -2728,7 +2747,13 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
             )
             ctx.exit(1)
 
-    result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
+    from openkb.removed_text import RemovalFailedError
+
+    try:
+        result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
+    except RemovalFailedError as exc:
+        logging.getLogger(__name__).debug("Removal failed", exc_info=True)
+        raise click.ClickException(str(exc)) from exc
 
     if result.lint_files_changed:
         click.echo(
