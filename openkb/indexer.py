@@ -523,7 +523,11 @@ def _page_numbers(window: Any) -> set[int]:
 
 
 def _ranges(numbers: set[int]) -> str:
-    """``{3, 4, 5, 9}`` as ``3-5, 9``; at most ten parts, so that it fits a log line."""
+    """``{3, 4, 5, 9}`` as ``3-5, 9``; at most ten parts, so that it fits a log line.
+
+    ``(+12)`` at the end is the number of pages left out. It needs no translation, and
+    the texts that show the list go on with a full stop (#968).
+    """
     parts: list[list[int]] = []
     for number in sorted(numbers):
         if parts and number == parts[-1][1] + 1:
@@ -531,7 +535,8 @@ def _ranges(numbers: set[int]) -> str:
         else:
             parts.append([number, number])
     texts = [str(a) if a == b else f"{a}-{b}" for a, b in parts]
-    return ", ".join(texts[:10]) + (", ..." if len(texts) > 10 else "")
+    left = sum(b - a + 1 for a, b in parts[10:])
+    return ", ".join(texts[:10]) + (f" (+{left})" if left else "")
 
 
 def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict[str, Any]]:

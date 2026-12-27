@@ -37,7 +37,7 @@ from openkb.config import (
     resolve_entity_types,
     save_config,
 )
-from openkb.config_files import read_mapping
+from openkb.config_files import _as_threshold, read_mapping
 from openkb.envfile import merge_env_file
 
 logger = logging.getLogger(__name__)
@@ -102,7 +102,7 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
         global_values=GlobalConfigValues(
             model=global_config.get("model"),
             language=global_config.get("language"),
-            pageindex_threshold=global_config.get("pageindex_threshold"),
+            pageindex_threshold=_as_threshold(global_config.get("pageindex_threshold")),
             entity_types=global_config.get("entity_types"),
         ),
     )
@@ -197,6 +197,7 @@ def read_global_config() -> GlobalConfigResponse:
     from dotenv import dotenv_values
 
     gc = load_global_config()
+    threshold = _as_threshold(gc.get("pageindex_threshold"))
     # GLOBAL_CONFIG_DIR is read through the module object (not imported by name)
     # because tests monkeypatch openkb.config.GLOBAL_CONFIG_DIR per test.
     env_path = _config_module.GLOBAL_CONFIG_DIR / ".env"
@@ -206,7 +207,9 @@ def read_global_config() -> GlobalConfigResponse:
     return GlobalConfigResponse(
         model=gc.get("model", DEFAULT_CONFIG["model"]),
         language=gc.get("language", DEFAULT_CONFIG["language"]),
-        pageindex_threshold=gc.get("pageindex_threshold", DEFAULT_CONFIG["pageindex_threshold"]),
+        pageindex_threshold=(
+            DEFAULT_CONFIG["pageindex_threshold"] if threshold is None else threshold
+        ),
         # Effective global vocabulary (cleaned; defaults to DEFAULT_ENTITY_TYPES).
         entity_types=resolve_entity_types(gc, warn=False),
         # Report the EFFECTIVE root (env > global.yaml kb_root > default) via the

@@ -15,6 +15,7 @@ from openkb.config_files import _as_threshold, _read_yaml
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
+from openkb.stored_settings import usable_settings
 
 logger = logging.getLogger(__name__)
 
@@ -442,7 +443,7 @@ def load_config(config_path: Path) -> dict[str, Any]:
     config = dict(DEFAULT_CONFIG)
     if config_path.exists():
         data = _read_yaml(config_path) or {}
-        config.update(data)
+        config.update(usable_settings(data, config_path))
         threshold = _as_threshold(config["pageindex_threshold"])
         config["pageindex_threshold"] = (
             DEFAULT_CONFIG["pageindex_threshold"] if threshold is None else threshold
@@ -456,8 +457,8 @@ def save_config(config_path: Path, config: dict) -> None:
 
 
 def load_global_config() -> dict[str, Any]:
-    """Load the global config from ~/.config/openkb/global.yaml."""
-    return _load_global_config_unlocked()
+    """The settings of ~/.config/openkb/global.yaml, for reading only: damaged ones are left out."""
+    return usable_settings(_load_global_config_unlocked(), GLOBAL_CONFIG_PATH)
 
 
 # Whitelisted scalar keys that global.yaml may provide as shared defaults for
@@ -532,6 +533,7 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
+        kb_config = usable_settings(kb_config, kb_path)
         _warn_ignored_keys(kb_path, kb_config)
         for key, value in kb_config.items():
             if key == "pageindex_threshold":
@@ -587,7 +589,7 @@ def kb_root_dir() -> Path:
     configured_root = os.environ.get("OPENKB_KB_ROOT")
     if configured_root:
         return Path(configured_root).expanduser().resolve()
-    global_root = _load_global_config_unlocked().get("kb_root")
+    global_root = load_global_config().get("kb_root")
     if isinstance(global_root, str) and global_root.strip():
         return Path(global_root).expanduser().resolve()
     return (GLOBAL_CONFIG_DIR / "kbs").resolve()
