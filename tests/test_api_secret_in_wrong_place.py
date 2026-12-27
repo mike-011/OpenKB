@@ -2,29 +2,27 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import logging
-import pkgutil
+import os
 import re
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, SecretStr
 
-import openkb
 from openkb.api import create_app
-from openkb.api_unwritable import MAX_SHOWN, holds_secret
+from openkb.shown_value import MAX_SHOWN, shown
 
-MARKER = "sk-0MARKER0123456789"  # 20 characters, as the shortest key in use
+MARKER = "sk-0MARKER0123456789"  # 20 characters, as the access key id of AWS
 JSON = {"Content-Type": "application/json"}
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch) -> TestClient:
     monkeypatch.chdir(tmp_path)
-    for name in ("OPENKB_API_TOKEN", "OPENKB_KB_ROOT"):
+    # Without a key no route reaches a provider.
+    keys = [name for name in os.environ if name.endswith("_API_KEY")]
+    for name in ("OPENKB_API_TOKEN", "OPENKB_KB_ROOT", *keys):
         monkeypatch.delenv(name, raising=False)
     return TestClient(create_app(), base_url="http://localhost", raise_server_exceptions=False)
 
@@ -100,7 +98,7 @@ def test_no_route_repeats_it_in_an_answer_or_a_log_line(client, caplog):
                 send("unknown field", method, path, json={**known, "more": value, MARKER: value})
                 for name, schema in fields.items():
                     if isinstance(value, str) and _takes_text(schema):
-                        continue  # a valid value there; a name in it may be repeated
+                        continue  # valid there: see the next test
                     send(name, method, path, json={**known, name: value})
             send("broken JSON", method, path, content=f'{{"kb": "{MARKER}', headers=JSON)
         elif kind:
@@ -125,76 +123,104 @@ def _takes_text(schema: dict) -> bool:
     return schema.get("type") == "string" or any(map(_takes_text, schema.get("anyOf", [])))
 
 
-# Fields of requests that take text and hold no secret. A new field is not in this list, so
-# the test below fails until somebody decides: add it here, or let ``holds_secret`` know it.
+TEXTS = {
+    "long": "sk-0MARKER" + "x" * 98,  # longer than a model may be
+    "short": MARKER,
+    "line break": "sk-0MARKER01234567\nx",
+    "half a character": "sk-0MARKER01234567\ud800",
+    "path": "concepts/sk-0MARKER0123456789",
+}
+# Answers of 200 that hold what was stored.
+STORED = {
+    ("PATCH", "/api/v1/config", "openai_api_base"),
+    ("PATCH", "/api/v1/kb/config", "openai_api_base"),
+}
+
+
+def test_no_refusal_repeats_a_long_text_from_a_field_for_text(client):
+    """Every field that takes text, in a knowledge base that exists and with valid other values."""
+    assert client.post("/api/v1/init", json={"kb": "k"}).status_code == 200
+    statuses: list[int] = []
+    repeated = []
+
+    def check(answer, method: str, path: str, name: str, kind: str) -> None:
+        statuses.append(answer.status_code)
+        if "0MARKER" in answer.text and (method, path, name) not in STORED:
+            repeated.append((method, path, name, kind, answer.status_code, answer.text[:200]))
+
+    for method, path, fields, parameters, body_type in _operations():
+        url = re.sub(r"\{.*?\}", "none", path)
+        texts = {name for name, schema in fields.items() if _takes_text(schema)}
+        others = {name: "none" for name in texts} | {"kb": "k"}
+        others |= {"stream": False} if "stream" in fields else {}
+        query = {p["name"]: "none" for p in parameters if p["in"] == "query" and p.get("required")}
+        query |= {"kb": "k"} if "kb" in query else {}
+        for kind, text in TEXTS.items():
+            for name in texts if body_type == "application/json" else ():
+                body = json.dumps({**others, name: text})
+                check(
+                    client.request(method, url, content=body, headers=JSON),
+                    method,
+                    path,
+                    name,
+                    kind,
+                )
+            for parameter in parameters:
+                if parameter["in"] == "query" and _takes_text(parameter["schema"]):
+                    asked = {**query, parameter["name"]: text.replace("\ud800", "")}
+                    name = parameter["name"]
+                    check(client.request(method, url, params=asked), method, path, name, kind)
+            if "{" in path:
+                url_with = re.sub(r"\{.*?\}", "sk-0MARKER0123456789", path)
+                check(client.request(method, url_with, params=query), method, path, "in path", kind)
+    assert repeated == []
+    assert {400, 404} <= set(statuses)
+
+
+def test_init_words_a_refused_model_as_the_settings_do(client):
+    for text in TEXTS["long"], TEXTS["line break"], TEXTS["half a character"]:
+        body = json.dumps({"kb": "a", "model": text})
+        answer = client.post("/api/v1/init", content=body, headers=JSON)
+        change = json.dumps({"config": {"model": text}})
+        expected = client.patch("/api/v1/config", content=change, headers=JSON)
+        assert (answer.status_code, answer.json()) == (400, expected.json())
+        assert answer.json()["detail"].startswith("Invalid value for config field 'model': ")
+
+
+def test_an_upload_and_a_name_that_is_taken(client):
+    files = {"files": ("a." + MARKER, b"x")}
+    long = "sk-0MARKER0123456789"
+    assert client.post("/api/v1/init", json={"kb": long}).status_code == 200
+    again = client.post("/api/v1/init", json={"kb": long})
+    upload = client.post("/api/v1/add", data={"kb": long, "stream": "false"}, files=files)
+    for answer in (again, upload):
+        assert answer.status_code == 400
+        assert "0marker" not in answer.text.lower()
+
+
+def test_short_names_are_shown_in_full(client):
+    answer = client.post("/api/v1/list", json={"kb": "no-such-name"})
+    assert answer.json()["detail"] == "Not a knowledge base: no-such-name"
+    assert shown("a" * MAX_SHOWN) == "a" * MAX_SHOWN
+    assert shown("concepts/attention-is") == "concepts… (21 characters)"
+
+
+# Fields of requests that take text and hold no key. A new one is not in this list, so the
+# test below fails until somebody decides: a ``SecretStr``, or a line here.
 NO_SECRET = {
     *("kb", "kb_root", "path", "name", "confirm_name", "doc_name", "identifier", "hash"),
     *("model", "question", "message", "intent", "content", "version", "session_id", "stream"),
     *("provider", "bucket", "region", "prefix", "folder"),
+    *("openai_api_base", "endpoint_url"),  # addresses; the settings show them
 }
 
 
 def test_every_field_that_takes_text_is_a_known_one():
-    undecided = set()
+    text, secret = set(), set()
     for _method, _path, fields, parameters, _kind in _operations():
-        every = {**fields, **{p["name"]: p["schema"] for p in parameters}}
-        undecided |= {n for n, s in every.items() if _takes_text(s) and not holds_secret(n)}
-    assert sorted(undecided - NO_SECRET) == []
-    assert sorted(NO_SECRET - undecided) == [], "no longer a field"
-
-
-def _models(base: type = BaseModel) -> list[type[BaseModel]]:
-    for module in pkgutil.iter_modules(openkb.__path__, "openkb."):
-        if module.name.startswith("openkb.api"):
-            importlib.import_module(module.name)
-    found, todo = [], [base]
-    while todo:
-        for model in todo.pop().__subclasses__():
-            todo.append(model)
-            if model.__module__.startswith("openkb."):
-                found.append(model)
-    return found
-
-
-def test_every_secret_field_is_known_to_the_rule():
-    names = {
-        name
-        for model in _models()
-        for name, field in model.model_fields.items()
-        if "SecretStr" in repr(field.annotation)
-    }
-    assert "api_key" in names
-    assert [name for name in names if not holds_secret(name)] == []
-
-
-def test_every_key_is_a_secret_field():
-    """Plain text would put the key into the printed form of the request."""
-    plain = [
-        (model.__name__, name)
-        for model in _models()
-        if model.__name__.endswith("Request")
-        for name, field in model.model_fields.items()
-        if holds_secret(name) and "SecretStr" not in repr(field.annotation)
-    ]
-    # Addresses: shown in the settings, but never repeated in a refusal.
-    assert {name for _model, name in plain} <= {"openai_api_base", "endpoint_url"}
-    assert SecretStr("x") and "x" not in repr(SecretStr("x"))
-
-
-def test_every_secret_of_the_documentation_is_known_to_the_rule():
-    text = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
-    names = set(re.findall(r"^#? ?([A-Z][A-Z0-9_]+)=", text, re.MULTILINE))
-    ordinary = {"OPENKB_KB_ROOT", "OPENKB_GDRIVE_CLIENT_ID", "OPENKB_ONEDRIVE_CLIENT_ID"}
-    assert {"LLM_API_KEY", "OPENKB_API_TOKEN", "OPENKB_S3_SECRET_ACCESS_KEY"} <= names
-    assert {name for name in names if not holds_secret(name)} == ordinary
-
-
-@pytest.mark.parametrize(
-    "name", ["passphrase", "pwd", "cookie", "dsn", "jwt", "password", "bearer", "login"]
-)
-def test_likely_names_of_new_secrets_are_known(name):
-    assert holds_secret(name)
-
-
-def test_the_limit_is_below_the_shortest_key():
-    assert MAX_SHOWN < len(MARKER) == 20
+        for name, schema in {**fields, **{p["name"]: p["schema"] for p in parameters}}.items():
+            if _takes_text(schema):
+                (secret if '"password"' in json.dumps(schema) else text).add(name)
+    assert sorted(text - NO_SECRET) == []
+    assert sorted(NO_SECRET - text) == [], "no longer a field"
+    assert secret == {"api_key"}

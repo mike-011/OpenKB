@@ -30,6 +30,7 @@ from openkb.lint import (
 )
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.removed_text import sync_search_index
+from openkb.shown_value import shown
 
 # Compiled page types the user may EDIT (a recompile can still regenerate them):
 # concept/entity synthesis PLUS per-document summaries. index/log/reports are
@@ -56,9 +57,9 @@ def validate_page_ref(
         raise ValueError("page ref must be '<section>/<name>' (e.g. concepts/attention)")
     section, stem = parts
     if section not in allowed:
-        raise ValueError(f"section must be one of {allowed}, got {section!r}")
+        raise ValueError(f"section must be one of {allowed}, got {shown(section)!r}")
     if not stem or stem in (".", "..") or stem.startswith(".") or "\\" in stem:
-        raise ValueError(f"invalid page name: {stem!r}")
+        raise ValueError(f"invalid page name: {shown(stem)!r}")
     return section, stem
 
 

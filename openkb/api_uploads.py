@@ -24,6 +24,7 @@ from openkb.cli import (
 from openkb.converter import _registry_path
 from openkb.locks import kb_ingest_lock
 from openkb.removed_text import own_upload_folder, release_upload_folder
+from openkb.shown_value import shown
 from openkb.state import HashRegistry
 
 P = ParamSpec("P")
@@ -102,7 +103,8 @@ def refuse_if_nothing_supported(reserved: list[tuple[Path, str]], kb_dir: Path) 
     raise HTTPException(
         status_code=400,
         detail=(
-            f"Unsupported file type: {suffix}. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+            f"Unsupported file type: {shown(suffix)}. "
+            f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
         ),
     )
 

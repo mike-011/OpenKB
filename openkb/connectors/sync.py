@@ -36,6 +36,7 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
+from openkb.shown_value import shown
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
@@ -557,10 +558,10 @@ def sync_bindings(
             return SyncOutcome(
                 reports=[
                     BindingReport(
-                        name=name,
+                        name=shown(name),
                         provider="",
                         ok=False,
-                        error=f"No binding named {name!r}.",
+                        error=f"No binding named {shown(name)!r}.",
                     )
                 ]
             )

@@ -45,6 +45,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **REST API (core):** `api.py` — FastAPI REST service (query & chat); `api_helpers.py` — HTTP helpers & SSE streams; `api_detached.py` — streams whose work goes on when the client has gone; `api_models.py` — Pydantic request/response models; `api_config.py`/`api_config_router.py` — global & KB config endpoints; `api_kbs.py`/`api_kbs_router.py` — KB discovery & lifecycle; `api_security.py` — host, origin and upload-size guards, SPA mount and bind guard for the REST service; `kb_admin.py` — physical KB delete + registry cleanup.
 - **REST API (surfaces):** `api_documents_router.py`/`documents.py` — document source text; `api_pages_router.py` — wiki-page read/delete; `api_connectors_router.py` — REST mirror of `openkb source`; `api_graph.py` — knowledge-graph endpoints; `api_output.py` — path-validated `output/**.html` for the Workbench.
 - `api_stream.py` — event-stream responses that send a sign of life to proxies.
+- `shown_value.py` — how a refusal of the REST API names a value: short names in full, others cut.
 - `api_telemetry.py` — the OpenTelemetry hook of `fastapi`, off unless `OPENKB_API_TELEMETRY` is set.
 - `api_unwritable.py` — a refusal can name a value that an answer cannot hold, such as NaN.
 - `api_values.py` — checks of request values that a file or an answer cannot hold (keys, paths, names).

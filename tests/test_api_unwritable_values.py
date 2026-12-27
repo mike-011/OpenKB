@@ -14,11 +14,11 @@ from fastapi.testclient import TestClient
 from openkb.api import create_app
 
 VALUES = {
-    "half a character": (r'"\ud800"', r"\ud800"),
-    "not a number": ("NaN", "nan"),
-    "infinity": ("-Infinity", "-inf"),
-    "inside a list": (r'["\ud800", NaN]', None),  # lists and objects are not repeated
-    "inside an object": (r'{"\ud800": Infinity}', None),
+    "half a character": r'"\ud800"',
+    "not a number": "NaN",
+    "infinity": "-Infinity",
+    "inside a list": r'["\ud800", NaN]',
+    "inside an object": r'{"\ud800": Infinity}',
 }
 
 
@@ -40,14 +40,14 @@ def _strict(text: str):
     return json.loads(text, parse_constant=refuse)
 
 
-@pytest.mark.parametrize("sent, shown", VALUES.values(), ids=VALUES)
-def test_init_names_the_refused_name(client, sent, shown):
+@pytest.mark.parametrize("sent", VALUES.values(), ids=VALUES)
+def test_init_names_the_refused_name(client, sent):
     answer = _send(client, "POST", "/api/v1/init", f'{{"kb": {sent}}}')
     assert answer.status_code == 422, answer.text
     (error,) = _strict(answer.text)["detail"]
     assert error["loc"] == ["body", "kb"]
     assert error["msg"]
-    assert error.get("input") == shown
+    assert "input" not in error  # no refusal repeats a value (#968)
 
 
 def _routes_with_a_knowledge_base() -> list[tuple[str, str]]:
@@ -69,7 +69,7 @@ def test_every_route_that_takes_a_knowledge_base_refuses_with_a_reason(client):
     answers = {
         (path, sent): _send(client, method, path, f'{{"kb": {sent}}}').status_code
         for method, path in routes
-        for sent, _shown in VALUES.values()
+        for sent in VALUES.values()
     }
     assert {key: code for key, code in answers.items() if code >= 500} == {}
 
@@ -89,5 +89,5 @@ def test_a_refusal_after_the_check_can_name_the_value(client):
 def test_an_ordinary_refusal_is_unchanged(client):
     answer = _send(client, "POST", "/api/v1/init", '{"kb": "Київ", "model": 5}')
     (error,) = answer.json()["detail"]
-    assert (error["type"], error["input"]) == ("string_type", 5)
+    assert (error["loc"], error["type"]) == (["body", "model"], "string_type")
     assert _send(client, "GET", "/api/v1/nothing-here", "").status_code == 404

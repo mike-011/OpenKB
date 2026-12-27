@@ -47,6 +47,7 @@ import litellm
 
 litellm.suppress_debug_info = True
 
+from openkb.shown_value import shown
 from openkb.add_failure import (
     WARNINGS,
     add_warning,
@@ -3275,7 +3276,7 @@ async def iter_recompile(
                 yield {
                     "event": "error",
                     "code": 404,
-                    "message": f"No document matching '{doc_name}' found in the KB.",
+                    "message": f"No document matching '{shown(doc_name)}' found in the KB.",
                 }
                 return
             if len(matches) > 1:

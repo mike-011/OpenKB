@@ -70,6 +70,7 @@ from openkb.config import (
 from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
+from openkb.shown_value import shown
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -159,7 +160,7 @@ def _resolve_kb(value: str) -> Path:
     if not _is_kb_dir(kb_dir):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Not a knowledge base: {value}",
+            detail=f"Not a knowledge base: {shown(value)}",
         )
     return kb_dir
 
@@ -428,7 +429,7 @@ def _load_or_create_session(kb_dir: Path, session_id: str | None) -> ChatSession
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {session_id}",
+                detail=f"Chat session not found: {shown(session_id)}",
             ) from exc
 
     config = resolve_effective_config(kb_dir)[0]
@@ -666,7 +667,7 @@ async def _iter_deck(
         await gen.run()
         gen.require_good_deck()
     except Exception as exc:
-        yield generation_error("Deck generation", exc)
+        yield generation_error("Deck generation", exc, request.name)
         return
     yield {
         "event": "final",
@@ -706,7 +707,7 @@ async def _iter_skill(
     try:
         await gen.run()
     except Exception as exc:
-        yield generation_error("Skill generation", exc)
+        yield generation_error("Skill generation", exc, request.name)
         return
     yield {
         "event": "final",
@@ -737,7 +738,7 @@ async def _stream_watch_events(
     state = await run_in_threadpool(registry.get, kb)  # a start may hold its lock
     yield _sse("start", {"endpoint": "watch", "kb": kb, "active": state is not None})
     if state is None:
-        yield _sse("error", {"message": f"No active watcher for KB: {kb}"})
+        yield _sse("error", {"message": f"No active watcher for KB: {shown(kb)}"})
         yield _sse("done", {})
         return
     if timeout_seconds is None:

@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from openkb import config as _config_module
+from openkb.api_errors import invalid_setting
 from openkb.api_models import (
     _KB_CONFIG_WRITABLE_KEYS,
     GlobalConfigPatchRequest,
@@ -25,7 +26,6 @@ from openkb.api_models import (
     KbConfigResponse,
     _KbConfigWritable,
 )
-from openkb.api_unwritable import MAX_SHOWN
 from openkb.api_values import check_credential, check_kb_root
 from openkb.config import (
     DEFAULT_CONFIG,
@@ -40,15 +40,16 @@ from openkb.config import (
 )
 from openkb.config_files import read_mapping
 from openkb.envfile import merge_env_file
+from openkb.shown_value import shown
 
 logger = logging.getLogger(__name__)
 
 
 def _unknown_fields(names: set[str]) -> str:
-    """A long name can be a key that was sent in the wrong place (#968)."""
-    shown = sorted(name if len(name) <= MAX_SHOWN else "(a long name)" for name in names)
+    """A name can be a key that was sent in the wrong place (#968)."""
+    unknown = ", ".join(sorted(map(shown, names)))
     known = ", ".join(sorted(_KB_CONFIG_WRITABLE_KEYS))
-    return f"Unknown config field(s): {', '.join(shown)}. Known fields: {known}"
+    return f"Unknown config field(s): {unknown}. Known fields: {known}"
 
 
 def _reject_bad_credentials(
@@ -142,12 +143,7 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
         try:
             validated = _KbConfigWritable.model_validate(request.config)
         except ValidationError as exc:
-            first = exc.errors()[0]
-            field = ".".join(str(p) for p in first.get("loc", ())) or "config"
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid value for config field '{field}': {first['msg']}",
-            ) from exc
+            raise HTTPException(status_code=400, detail=invalid_setting(exc)) from exc
         config_path = kb_dir / ".openkb" / "config.yaml"
         # RAW read of the KB's own config.yaml — NOT load_config(), which
         # merges in DEFAULT_CONFIG. Merging defaults here would materialize
@@ -291,12 +287,7 @@ def apply_global_config_patch(request: GlobalConfigPatchRequest) -> None:
         try:
             validated = _KbConfigWritable.model_validate(request.config)
         except ValidationError as exc:
-            first = exc.errors()[0]
-            field = ".".join(str(p) for p in first.get("loc", ())) or "config"
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid value for config field '{field}': {first['msg']}",
-            ) from exc
+            raise HTTPException(status_code=400, detail=invalid_setting(exc)) from exc
         dumped = validated.model_dump(exclude_unset=True)
 
     if dumped is None and not write_env and not write_kb_root:

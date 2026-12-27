@@ -125,6 +125,7 @@ from openkb.host_notice import announce_start_folder
 from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
+from openkb.shown_value import shown
 from openkb.watch_service import WatchRegistry
 
 logger = logging.getLogger(__name__)
@@ -386,7 +387,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {request.session_id}",
+                detail=f"Chat session not found: {shown(request.session_id)}",
             ) from exc
         except Exception as exc:
             raise server_error("Load session", exc) from exc
@@ -412,7 +413,7 @@ def create_app() -> FastAPI:
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {request.session_id}",
+                detail=f"Chat session not found: {shown(request.session_id)}",
             )
         return ChatSessionDeleteResponse(deleted=True)
 
@@ -560,7 +561,7 @@ def create_app() -> FastAPI:
         if not registry.stop(request.kb):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No active watcher for KB: {request.kb}",
+                detail=f"No active watcher for KB: {shown(request.kb)}",
             )
         # active=False in both cases: the watcher is gone, or its worker still
         # finishes a document but new files are no longer noticed.
@@ -649,7 +650,7 @@ def create_app() -> FastAPI:
         if not index.startswith(f"{root}{os.sep}"):
             raise HTTPException(status_code=400, detail="Invalid deck name.")
         if not os.path.isfile(index):
-            raise HTTPException(status_code=404, detail=f"Deck not found: {name}")
+            raise HTTPException(status_code=404, detail=f"Deck not found: {shown(name)}")
         return await artifact_file(index, request)
 
     @app.post("/api/v1/skill", response_model=SkillResponse)
@@ -718,7 +719,7 @@ def create_app() -> FastAPI:
         if not target.is_relative_to(root):
             raise HTTPException(status_code=400, detail="Invalid skill name.")
         if not target.is_dir():
-            raise HTTPException(status_code=404, detail=f"Skill not found: {name}")
+            raise HTTPException(status_code=404, detail=f"Skill not found: {shown(name)}")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for f in target.rglob("*"):

@@ -80,13 +80,16 @@ def test_the_refusal_still_names_the_field(client, value):
     assert error["msg"] and "input" not in error
 
 
-def test_a_short_plain_value_is_still_shown(client):
-    for value in (5, 1.5, True):
+def test_no_refusal_repeats_even_a_short_value(client):
+    """The password of a gateway, or a PIN sent as a number, can be short (#968)."""
+    for value in (4711, 1.5, True, None):
         (error,) = client.post("/api/v1/init", json={"kb": value}).json()["detail"]
-        assert error["input"] == value
-    body = {"kb": "k", "doc_name": "d", "stream": "maybe"}
-    (error,) = client.post("/api/v1/recompile", json=body).json()["detail"]
-    assert (error["loc"], error["input"]) == (["body", "stream"], "maybe")
+        assert error["loc"] == ["body", "kb"] and "input" not in error
+    body = {"kb": "k", "doc_name": "d", "stream": "Pw9!short"}
+    answer = client.post("/api/v1/recompile", json=body)
+    (error,) = answer.json()["detail"]
+    assert (error["loc"], error["type"]) == (["body", "stream"], "bool_parsing")
+    assert "Pw9" not in answer.text
 
 
 def test_a_value_with_many_levels(client):

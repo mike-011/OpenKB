@@ -23,6 +23,7 @@ from openkb.connectors.state import BUSY_MESSAGE, LOCK_TIMEOUT_SECONDS, KbBusyEr
 from openkb.connectors.store import remove_binding, upsert_binding
 from openkb.connectors.sync import binding_views, sync_bindings
 from openkb.kb_queue import QueueTimeoutError, run_for_kb_within, run_sync_for_kb
+from openkb.shown_value import shown
 
 connectors_router = APIRouter()
 
@@ -170,7 +171,9 @@ async def remove_connector_endpoint(
             LOCK_TIMEOUT_SECONDS, remove_binding, kb_dir, request.name
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=f"No binding named {request.name!r}.") from exc
+        raise HTTPException(
+            status_code=404, detail=f"No binding named {shown(request.name)!r}."
+        ) from exc
     except KbBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except QueueTimeoutError as exc:
