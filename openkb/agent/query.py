@@ -24,6 +24,7 @@ from openkb.agent.tools import (
 )
 from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.context_length import context_guard
+from openkb.llm_endpoint import llm_route, request_model
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
@@ -286,7 +287,7 @@ def build_query_agent(
         hooks=context_guard(model, bundle),
         instructions=instructions,
         tools=[search, read_file, read_files, list_directory, get_page_content, get_image],
-        model=f"litellm/{rewrite_ollama_model(model)}",
+        model=f"litellm/{rewrite_ollama_model(request_model(model, bundle))}",
         model_settings=ModelSettings(**model_settings),
     )
 
@@ -567,6 +568,7 @@ async def run_query(
 
     wiki_root = str(kb_dir / "wiki")
 
+    model = request_model(model, bundle)
     agent = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
     if not stream:
@@ -675,9 +677,10 @@ def build_run_config_from_bundle(model: str, bundle: "LlmCredentialBundle | None
     from agents import RunConfig
     from agents.extensions.models.litellm_model import LitellmModel
 
+    route = llm_route(model, bundle)
     litellm_model = LitellmModel(
-        model=rewrite_ollama_model(model),
-        base_url=bundle.base_url,
-        api_key=bundle.api_key,
+        model=rewrite_ollama_model(route.model),
+        base_url=route.api_base,
+        api_key=route.api_key,
     )
     return RunConfig(model=litellm_model)

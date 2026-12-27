@@ -371,6 +371,8 @@ class LlmCredentialBundle:
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit: bool = False
     context_length: int | None = None
+    # ``base_url`` is the gateway in front of every model of this KB (#423).
+    gateway: bool = False
 
 
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
@@ -391,7 +393,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
-    from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
+    from openkb.llm_endpoint import configured_api_base, resolve_env_value, resolve_llm_endpoint
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
@@ -420,6 +422,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         parallel_tool_calls=parallel_tool_calls,
         parallel_tool_calls_explicit=parallel_tool_calls_explicit,
         context_length=context_length,
+        gateway=configured_api_base(kb_dir) is not None,
     )
 
 

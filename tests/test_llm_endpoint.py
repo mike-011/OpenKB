@@ -385,21 +385,25 @@ def test_a_config_api_base_that_is_not_an_http_url_is_an_error(tmp_path, value):
         resolve_llm_endpoint(kb)
 
 
-def test_a_bare_routing_name_behind_a_gateway_is_explained(tmp_path):
-    kb = _kb_with_config(tmp_path, "model: local/qwen3-8b\napi_base: http://g.example.com/v1\n")
-    with pytest.raises(GatewayConfigError, match="openai/local/qwen3-8b"):
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://user:s3cret-pass@g.example.com/v1",
+        "https://s3cret-pass@g.example.com/v1",
+        "https://user:s3cret/pass@g.example.com/v1",
+        " HTTP://user:s3cret-pass@g.example.com/v1 ",
+    ],
+)
+def test_a_login_in_the_config_api_base_is_refused_and_not_shown(tmp_path, caplog, value):
+    kb = _kb_with_config(tmp_path, f'model: openai/x\napi_base: "{value}"\n')
+    with pytest.raises(GatewayConfigError, match="LLM_API_KEY") as error:
         resolve_llm_endpoint(kb)
+    assert "s3cret" not in error.value.message + caplog.text
 
 
-@pytest.mark.parametrize("model", ["gpt-5.4", "openai/local/x", "litellm/ollama/x"])
-def test_names_litellm_understands_are_accepted(tmp_path, model):
-    kb = _kb_with_config(tmp_path, f"model: {model}\napi_base: http://g.example.com/v1\n")
-    assert resolve_llm_endpoint(kb) == "http://g.example.com/v1"
-
-
-def test_the_upstream_is_logged_once_and_without_credentials(tmp_path, monkeypatch, caplog):
+def test_the_upstream_is_logged_once_and_only_its_host(tmp_path, monkeypatch, caplog):
     kb = _kb_with_config(
-        tmp_path, "model: openai/x\napi_base: http://user:s3cret@once.example.com/v1\n"
+        tmp_path, "model: openai/x\napi_base: http://once.example.com/v1?token=s3cret\n"
     )
     monkeypatch.setenv("OPENAI_API_BASE", "http://saved.example.com/v1")
     with caplog.at_level(logging.WARNING, logger="openkb"):

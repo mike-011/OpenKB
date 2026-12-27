@@ -47,6 +47,7 @@ from openkb.context_length import (
 )
 from openkb.entity_types import clean_entity_type, entity_type_title
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
+from openkb.llm_endpoint import LlmRoute, llm_route
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
 from openkb.schema import INDEX_SEED, get_agents_md
@@ -589,6 +590,23 @@ async def _consume_stream_async(stream, step_name: str, t0: float) -> list:
     return chunks
 
 
+def _set_connection(kwargs: dict, route: LlmRoute, bundle) -> None:
+    """Put the address and the key of ``route`` into the arguments of a call.
+
+    An explicit ``api_base=`` of the caller wins (#243).
+    """
+    if bundle is not None:
+        kwargs.setdefault("api_key", route.api_key)
+        kwargs.setdefault("base_url", route.api_base)
+    elif "api_base" not in kwargs:
+        if route.api_base:
+            kwargs["api_base"] = route.api_base
+        elif is_ollama_backend(route.model):
+            logger.debug("No address is set for %s: LiteLLM asks localhost:11434", route.model)
+        if route.api_key:
+            kwargs.setdefault("api_key", route.api_key)
+
+
 def _llm_call(
     model: str,
     messages: list[dict],
@@ -615,6 +633,8 @@ def _llm_call(
     (4xx, truncation, validation) are
     raised immediately.
     """
+    route = llm_route(model, bundle)
+    model = route.model
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
     if extra_headers:
@@ -623,21 +643,7 @@ def _llm_call(
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
     ensure_fits(model, messages, bundle)
-    if bundle is not None:
-        kwargs.setdefault("api_key", bundle.api_key)
-        kwargs.setdefault("base_url", bundle.base_url)
-    elif "api_base" not in kwargs and is_ollama_backend(model):
-        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE, so
-        # the endpoint from the one pure resolver (#222) is passed explicitly
-        # -- only for Ollama models: forcing it on another provider would
-        # misroute its requests (#243). An explicit ``api_base=`` still wins.
-        # No bundle = a CLI process: its order, over the environment that
-        # ``cli._setup_llm_key`` already merged the KB ``.env`` into (#389).
-        from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
-
-        _api_base = resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST)
-        if _api_base:
-            kwargs.setdefault("api_base", _api_base)
+    _set_connection(kwargs, route, bundle)
 
     # LiteLLM's internal retry tier is switched off under the one retry
     # policy (openkb/agent/retry_policy.py): the attempt loop below is the
@@ -769,6 +775,8 @@ async def _llm_call_async(
     Transient errors are retried under the same one retry policy; permanent
     errors are raised immediately — exactly as in ``_llm_call`` (#195).
     """
+    route = llm_route(model, bundle)
+    model = route.model
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
     if extra_headers:
@@ -777,21 +785,7 @@ async def _llm_call_async(
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
     ensure_fits(model, messages, bundle)
-    if bundle is not None:
-        kwargs.setdefault("api_key", bundle.api_key)
-        kwargs.setdefault("base_url", bundle.base_url)
-    elif "api_base" not in kwargs and is_ollama_backend(model):
-        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE, so
-        # the endpoint from the one pure resolver (#222) is passed explicitly
-        # -- only for Ollama models: forcing it on another provider would
-        # misroute its requests (#243). An explicit ``api_base=`` still wins.
-        # No bundle = a CLI process: its order, over the environment that
-        # ``cli._setup_llm_key`` already merged the KB ``.env`` into (#389).
-        from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
-
-        _api_base = resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST)
-        if _api_base:
-            kwargs.setdefault("api_base", _api_base)
+    _set_connection(kwargs, route, bundle)
 
     # LiteLLM's internal retry tier is switched off under the one retry
     # policy (openkb/agent/retry_policy.py): the attempt loop below is the

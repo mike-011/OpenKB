@@ -224,7 +224,15 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if global_env.exists():
         load_dotenv(global_env, override=False)
 
+    from openkb.llm_endpoint import (
+        PROCESS_FIRST,
+        configured_api_base,
+        resolve_llm_endpoint,
+        use_gateway,
+    )
+
     api_key = os.environ.get("LLM_API_KEY", "")
+    gateway = configured_api_base(kb_dir)
 
     # Try to resolve the active provider, extra headers, and request timeout
     # from the KB config
@@ -244,7 +252,8 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
         # internally, so no config_path.exists() gate is needed.
         config = resolve_effective_config(kb_dir)[0]
         model = rewrite_ollama_model(config.get("model", DEFAULT_CONFIG["model"]))
-        provider = _extract_provider(str(model))
+        # A gateway speaks the OpenAI protocol for every model (#423).
+        provider = "openai" if gateway else _extract_provider(str(model))
         extra_headers, timeout, litellm_settings = resolve_per_request_overrides(config)
         parallel_tool_calls, parallel_tool_calls_explicit = resolve_parallel_tool_calls(config)
         context_length = resolve_context_length(config)
@@ -277,8 +286,9 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
                 os.environ[provider_env] = api_key
 
         # Fallback: also set common provider keys so multi-provider
-        # configs (e.g. PageIndex Cloud) still work
-        for env_var in _KNOWN_PROVIDER_KEYS:
+        # configs (e.g. PageIndex Cloud) still work. Never the key of a
+        # gateway: it must not reach the host of a provider (#423).
+        for env_var in () if gateway else _KNOWN_PROVIDER_KEYS:
             if not os.environ.get(env_var):
                 os.environ[env_var] = api_key
 
@@ -288,16 +298,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
-    from openkb.llm_endpoint import PROCESS_FIRST, configured_api_base, resolve_llm_endpoint
-
-    gateway = configured_api_base(kb_dir)
-    if gateway:
-        # The KB names one upstream for all its models (#423). LiteLLM reads
-        # these for OpenAI-compatible and Ollama calls; a value left in the
-        # shell must not take precedence.
-        for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE"):
-            os.environ[name] = gateway
-
+    use_gateway(gateway, api_key or os.environ.get("OPENAI_API_KEY"))
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
     if endpoint:
         # Ollama-scoped only: a process-global ``litellm.api_base`` would

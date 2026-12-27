@@ -10,6 +10,7 @@ from agents.model_settings import ModelSettings
 from openkb.agent.tools import list_wiki_files, read_wiki_file
 from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.context_length import context_guard
+from openkb.llm_endpoint import request_model
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
@@ -99,7 +100,7 @@ def build_lint_agent(
         hooks=context_guard(model, bundle),
         instructions=instructions,
         tools=[list_files, read_file],
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model, bundle)}",
         model_settings=ModelSettings(**model_settings),
     )
 

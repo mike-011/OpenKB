@@ -12,8 +12,8 @@ concurrent requests.
 :func:`resolve_llm_endpoint` is now the single decision point. It is pure —
 ``os.environ`` and ``litellm`` are never written — and callers apply the answer
 explicitly where it belongs: the CLI (a single-KB process) in
-``cli._setup_llm_key``, REST per request via ``config.LlmCredentialBundle``, and
-bare LLM calls via the ``api_base`` kwarg in ``agent.compiler``.
+``cli._setup_llm_key``, REST per request via ``config.LlmCredentialBundle``.
+:func:`llm_route` turns it into the model name, address and key of a call.
 
 One process, one order (#389). The two surfaces rank the same three layers
 differently, and each keeps the order its users were promised:
@@ -39,10 +39,13 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 import click
+
+if TYPE_CHECKING:
+    from openkb.config import LlmCredentialBundle
 
 logger = logging.getLogger(__name__)
 
@@ -122,16 +125,24 @@ def configured_api_base(kb_dir: Path | None) -> str | None:
     value = config.get("api_base")
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
+    from openkb.url_ingest import has_login
+
+    # REST shows these texts too, so they name no folder of the server.
+    if isinstance(value, str) and has_login(value):
+        raise GatewayConfigError(
+            "api_base in .openkb/config.yaml must not hold a user name or a password "
+            "(https://user:password@host/...). Write the address without them and put "
+            "the key of the gateway into LLM_API_KEY in the .env file."
+        )
     host = _upstream_host(value.strip()) if isinstance(value, str) else None
     if host is None:
         raise GatewayConfigError(
-            f"api_base in {kb_dir / '.openkb' / 'config.yaml'} must be an http:// or https:// URL."
+            "api_base in .openkb/config.yaml must be an http:// or https:// URL."
         )
-    _check_model_name(str(config.get("model") or ""))
     base = value.strip()
     if (kb_dir, base) not in _announced:
         _announced.add((kb_dir, base))
-        # Host only: the URL may carry credentials.
+        # Host only: a query part of the URL may hold a token.
         logger.warning("LLM requests of %s go to %s (api_base in config.yaml).", kb_dir, host)
         for name in (_GENERIC_VAR, _OLLAMA_VAR):
             other = resolve_env_value(name, kb_dir)
@@ -150,19 +161,6 @@ def _upstream_host(value: str) -> str | None:
     if url.scheme not in ("http", "https") or not host:
         return None
     return host if port is None else f"{host}:{port}"
-
-
-def _check_model_name(model: str) -> None:
-    """Explain a bare gateway name before LiteLLM fails on it obscurely."""
-    prefix, slash, _ = model.removeprefix("litellm/").partition("/")
-    if not slash:
-        return
-    import litellm
-
-    if prefix not in {str(getattr(p, "value", p)) for p in litellm.provider_list}:
-        raise GatewayConfigError(
-            f"Model '{model}' names no provider. Behind api_base write it as 'openai/{model}'."
-        )
 
 
 def resolve_llm_endpoint(
@@ -216,3 +214,96 @@ def resolve_llm_endpoint(
         autodetect=resolve_env_value("OPENKB_LOCAL_AUTODETECT", kb_dir, precedence=precedence),
         env_sources=(kb_values, os.environ, global_values),
     )
+
+
+# --- Where one request goes (#423) ---
+#
+# The settings above become the arguments of a call here. Every place that calls
+# a model asks ``llm_route`` (or ``request_model`` for the name alone): compile,
+# query, chat, lint, skills and decks, the watcher and the PageIndex calls, on
+# the command line and over REST.
+#
+# A knowledge base with ``api_base`` in its ``config.yaml`` is behind a gateway
+# that speaks the OpenAI protocol. LiteLLM picks the protocol, and for some
+# providers also the host, from the prefix of the model name. So a request for a
+# gateway always gets the prefix ``openai/``; any other prefix is a part of the
+# name the gateway routes on.
+
+_OPENAI = "openai/"
+
+
+class LlmRoute(NamedTuple):
+    model: str
+    api_base: str | None = None
+    api_key: str | None = None
+
+
+# The gateway of a CLI process, which serves one knowledge base. REST requests
+# carry theirs in the credential bundle.
+_process_gateway: tuple[str, str | None] | None = None
+
+
+def use_gateway(api_base: str | None, api_key: str | None = None) -> None:
+    """Make *api_base* the only LLM host of this CLI process; ``None`` clears it.
+
+    Agents name their model by a string, so LiteLLM finds the address in the
+    process state. ``litellm.api_base`` comes before every variable, and before
+    a value from the ``litellm:`` block of the config.
+    """
+    global _process_gateway
+    import litellm
+
+    if api_base:
+        _process_gateway = (api_base, api_key or None)
+        litellm.api_base = api_base
+        for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_API_BASE"):
+            os.environ[name] = api_base
+    elif _process_gateway is not None:
+        if litellm.api_base == _process_gateway[0]:
+            litellm.api_base = None
+        _process_gateway = None
+
+
+def gateway_model(model: str) -> str:
+    """*model* as LiteLLM needs it to send the name to a gateway unchanged.
+
+    ``openai/<name>`` sends ``<name>``. Any other name is sent in full, also a
+    bare one and one that starts with a provider. ``ollama_chat/`` is only
+    LiteLLM's second spelling of ``ollama/`` and the CLI writes it itself, so
+    both reach the gateway as ``ollama/``.
+    """
+    name = model.strip().removeprefix("litellm/")
+    if name.startswith(_OPENAI):
+        return name
+    if name.startswith("ollama_chat/"):
+        name = "ollama/" + name.removeprefix("ollama_chat/")
+    return _OPENAI + name
+
+
+def request_model(model: str, bundle: LlmCredentialBundle | None = None) -> str:
+    """The model name of :func:`llm_route`, for places that need only the name."""
+    behind_gateway = _process_gateway is not None if bundle is None else bundle.gateway is True
+    return gateway_model(model) if behind_gateway else model
+
+
+def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute:
+    """The one decision where a request for *model* goes and with which key.
+
+    *bundle* is the one of a REST request; without it this is a CLI process.
+    An ``api_base`` or ``api_key`` of ``None`` leaves the choice to LiteLLM.
+    """
+    model = request_model(model, bundle)
+    if bundle is not None:
+        return LlmRoute(model, bundle.base_url, bundle.api_key)
+    if _process_gateway is not None:
+        return LlmRoute(model, *_process_gateway)
+
+    from openkb.agent.ollama_adapter import is_ollama_backend
+
+    if not is_ollama_backend(model):
+        return LlmRoute(model)
+    # The ollama_chat provider of LiteLLM does not read OPENAI_API_BASE, so the
+    # endpoint is passed explicitly, for Ollama models only: another provider
+    # would be sent to the wrong host (#243). The order is the one of the CLI,
+    # over the environment that ``cli._setup_llm_key`` has filled (#389).
+    return LlmRoute(model, resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST))

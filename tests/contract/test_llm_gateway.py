@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from openkb.api import create_app
 from openkb.cli import cli
+from openkb.llm_endpoint import use_gateway
 
 pytestmark = pytest.mark.contract
 
@@ -27,6 +28,19 @@ MODELS = {
     "openai/cloud/claude-sonnet": "cloud/claude-sonnet",
     # A category that looks like a provider must not reroute anything.
     "openai/ollama/llama3": "ollama/llama3",
+}
+# REST must agree with the command line (see test_llm_gateway_hosts.py).
+OTHER_PREFIXES = {
+    name: name
+    for name in (
+        "anthropic/claude-sonnet-4-5",
+        "mistral/mistral-large-latest",
+        "gemini/gemini-2.5-pro",
+        "ollama/llama3",
+        "openrouter/anthropic/claude-sonnet",
+        "local/qwen3-8b",
+        "qwen3-8b",
+    )
 }
 KEY = "fake-gateway-key-000000000000"
 ANSWER = json.dumps(
@@ -92,6 +106,7 @@ def clean_env(monkeypatch, tmp_path):
 
     monkeypatch.setattr(litellm, "api_key", None)
     yield
+    use_gateway(None)
     os.environ.clear()
     os.environ.update(saved)
 
@@ -126,7 +141,7 @@ def test_cli_add_and_query_go_through_the_kb_gateway(tmp_path, gateway, model, s
     _assert_all_through_gateway(sent)
 
 
-@pytest.mark.parametrize("model,sent", MODELS.items())
+@pytest.mark.parametrize("model,sent", (MODELS | OTHER_PREFIXES).items())
 def test_rest_add_query_and_chat_go_through_the_kb_gateway(
     tmp_path, gateway, monkeypatch, model, sent
 ):
@@ -152,14 +167,24 @@ def test_rest_add_query_and_chat_go_through_the_kb_gateway(
     _assert_all_through_gateway(sent)
 
 
-def test_an_unusable_api_base_is_reported_to_cli_and_rest(tmp_path, monkeypatch):
-    kb = _make_kb(tmp_path, "openai/local/qwen3-8b", "gateway.example.com")
+@pytest.mark.parametrize(
+    "base,reason",
+    [
+        ("gateway.example.com", "must be an http:// or https:// URL"),
+        ("https://user:s3cret-pass@gateway.example.com/v1", "user name or a password"),
+    ],
+)
+def test_an_unusable_api_base_is_reported_to_cli_and_rest(tmp_path, monkeypatch, base, reason):
+    """No text names the password or a folder of the server."""
+    kb = _make_kb(tmp_path, "openai/local/qwen3-8b", base)
     result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "query", "What restarts?"])
     assert result.exit_code != 0
-    assert "api_base" in result.output and "http" in result.output
+    assert "api_base" in result.output and reason in result.output
+    assert "s3cret" not in result.output
 
     monkeypatch.setattr("openkb.api._resolve_kb", lambda name: kb)
     client = TestClient(create_app(), base_url="http://localhost")
     response = client.post("/api/v1/query", json={"kb": "k", "question": "?", "stream": False})
     assert response.status_code == 400, response.text
-    assert "api_base" in response.json()["detail"]
+    assert "api_base" in response.json()["detail"] and reason in response.json()["detail"]
+    assert "s3cret" not in response.text and str(tmp_path) not in response.text

@@ -39,6 +39,7 @@ from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.agent.skills import _parse_frontmatter, scan_local_skills
 from openkb.agent.tools import read_kb_file, write_kb_file
 from openkb.config import LlmCredentialBundle, resolve_effective_config
+from openkb.llm_endpoint import request_model
 from openkb.skill import path_inside
 
 MAX_TURNS = 80
@@ -167,6 +168,7 @@ async def run_skill(
 
     wiki_root = str(kb_dir / "wiki")
     kb_root = str(kb_dir)
+    model = request_model(model, bundle)
     base = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
     @function_tool

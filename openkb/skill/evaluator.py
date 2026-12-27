@@ -48,6 +48,7 @@ from agents.model_settings import ModelSettings
 
 from openkb.config import get_extra_headers, get_timeout_extra_args
 from openkb.context_length import context_guard
+from openkb.llm_endpoint import request_model
 from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
 EVAL_DEFAULT_COUNT = 10  # 10 trigger + 10 no-trigger = 20 prompts
@@ -285,7 +286,7 @@ async def generate_eval_set(
         name="eval-set-generator",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -347,7 +348,7 @@ async def grade_one(
         name="trigger-grader",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -397,7 +398,7 @@ async def grade_coverage(
         name="coverage-grader",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),

@@ -317,13 +317,13 @@ headers; other providers ignore them.
 
 Some deployments send every LLM call through one OpenAI-compatible gateway,
 which owns routing, failover and the provider keys, with local and cloud
-models behind it. OpenKB then needs one base URL, one key and the gateway's
+models behind it. OpenKB CE then needs one base URL, one key and the gateway's
 model names.
 
 `.openkb/config.yaml`:
 
 ```yaml
-model: openai/local/qwen3-8b     # openai/<name the gateway routes on>
+model: openai/local/qwen3-8b     # the gateway receives local/qwen3-8b
 api_base: https://gateway.example.com/v1
 ```
 
@@ -333,15 +333,26 @@ api_base: https://gateway.example.com/v1
 LLM_API_KEY=your-gateway-key
 ```
 
-- Always write the model as `openai/<gateway name>`. `openai/` selects the
-  protocol and is removed; the rest reaches the gateway unchanged, even when it
-  looks like a provider (`openai/ollama/llama3` sends `ollama/llama3`).
+- Every model call goes to `api_base`, in the OpenAI protocol, whatever the model
+  name starts with. The name says only what the gateway receives:
+
+  | `model` | The gateway receives |
+  |---|---|
+  | `openai/local/qwen3-8b` | `local/qwen3-8b` (a leading `openai/` is removed) |
+  | `anthropic/claude-sonnet`, `mistral/…`, `gemini/…`, `openrouter/…` | the full name, with the prefix |
+  | `ollama/llama3` or `ollama_chat/llama3` | `ollama/llama3` |
+  | `qwen3-8b`, `local/qwen3-8b` | the name as written |
+
+  If the name on the gateway itself starts with `openai/`, write `openai/` twice.
 - To move to a cloud backend, change only the name, for example
   `model: openai/cloud/claude-sonnet`.
 - `api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
-- `api_base` must be an `http://` or `https://` URL; anything else is an error.
+- `LLM_API_KEY` is sent to `api_base` only. It is not copied to the key variables
+  of other providers. Without `LLM_API_KEY` the gateway gets `OPENAI_API_KEY`.
+- `api_base` must be an `http://` or `https://` URL without a user name or a
+  password in it; anything else is an error.
   The host is logged once per run, with a warning if a base from the
   environment or the saved settings is being ignored.
 - Your key is sent to whatever `api_base` names. Read `config.yaml` before

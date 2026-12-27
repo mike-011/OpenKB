@@ -1,0 +1,91 @@
+"""Where a request goes, under which name and with which key (#423).
+
+What LiteLLM does with the answer: ``tests/contract/test_llm_gateway_hosts.py``.
+"""
+
+from __future__ import annotations
+
+import os
+
+import litellm
+import pytest
+
+from openkb.cli import _KNOWN_PROVIDER_KEYS, _setup_llm_key
+from openkb.config import LlmCredentialBundle, resolve_credential_bundle
+from openkb.llm_endpoint import LlmRoute, gateway_model, llm_route, use_gateway
+
+GATEWAY = "http://gateway.example.com/v1"
+KEY = "fake-gateway-key"
+
+
+@pytest.fixture(autouse=True)
+def clean_process(monkeypatch, tmp_path):
+    saved = dict(os.environ)
+    for name in list(os.environ):
+        if name.endswith(("_API_KEY", "_API_BASE", "_BASE_URL")):
+            del os.environ[name]
+    monkeypatch.setattr("openkb.config.GLOBAL_CONFIG_DIR", tmp_path / "global")
+    monkeypatch.setattr(litellm, "api_key", None)
+    monkeypatch.setattr(litellm, "api_base", None)
+    yield
+    use_gateway(None)
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+def _kb(tmp_path, config: str):
+    (tmp_path / "kb" / ".openkb").mkdir(parents=True)
+    (tmp_path / "kb" / ".openkb" / "config.yaml").write_text(config)
+    (tmp_path / "kb" / ".env").write_text(f"LLM_API_KEY={KEY}\n")
+    return tmp_path / "kb"
+
+
+@pytest.mark.parametrize(
+    "model,sent",
+    [
+        ("openai/local/x", "local/x"),
+        ("openai/openai/x", "openai/x"),
+        ("litellm/openai/x", "x"),
+        ("anthropic/x", "anthropic/x"),
+        ("ollama/x", "ollama/x"),
+        ("ollama_chat/x", "ollama/x"),
+        ("litellm/ollama_chat/x", "ollama/x"),
+        ("openai/ollama_chat/x", "ollama_chat/x"),
+        ("local/x", "local/x"),
+        ("x", "x"),
+    ],
+)
+def test_the_name_a_gateway_receives(model, sent):
+    routed = gateway_model(model)
+    assert litellm.get_llm_provider(routed, api_base=GATEWAY)[:2] == (sent, "openai")
+    assert gateway_model(routed) == routed
+
+
+def test_cli_and_rest_make_the_same_decision(tmp_path):
+    kb = _kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n")
+    expected = LlmRoute("openai/anthropic/x", GATEWAY, KEY)
+    assert llm_route("anthropic/x", resolve_credential_bundle(kb)) == expected
+    _setup_llm_key(kb)
+    assert llm_route("anthropic/x") == expected
+
+
+def test_the_gateway_key_is_not_given_to_the_providers(tmp_path):
+    _setup_llm_key(_kb(tmp_path, f"model: anthropic/x\napi_base: {GATEWAY}\n"))
+    holders = {name for name in _KNOWN_PROVIDER_KEYS if os.environ.get(name)}
+    assert holders == {"OPENAI_API_KEY"}
+    assert os.environ["OPENAI_BASE_URL"] == litellm.api_base == GATEWAY
+
+
+def test_the_litellm_block_does_not_move_the_requests(tmp_path):
+    other = "http://other.example.com/v1"
+    config = f"model: openai/x\napi_base: {GATEWAY}\nlitellm:\n  api_base: {other}\n"
+    _setup_llm_key(_kb(tmp_path, config))
+    assert litellm.api_base == GATEWAY
+
+
+@pytest.mark.parametrize("model", ["anthropic/x", "gpt-5.4", "ollama/x"])
+def test_without_a_gateway_the_model_name_stays(model):
+    bundle = LlmCredentialBundle(api_key=KEY, base_url="http://env.example.com")
+    assert llm_route(model, bundle) == LlmRoute(model, "http://env.example.com", KEY)
+    os.environ["LLM_API_KEY"] = KEY  # no search for a local server
+    assert llm_route(model) == LlmRoute(model)

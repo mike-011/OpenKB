@@ -22,7 +22,7 @@ from pageindex.utils import fallback_summary
 
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
-from openkb.llm_endpoint import PROCESS_FIRST, resolve_env_value
+from openkb.llm_endpoint import PROCESS_FIRST, request_model, resolve_env_value
 from openkb.locks import atomic_write_text
 from openkb.tree_renderer import render_summary_md
 
@@ -208,7 +208,7 @@ def _local_client(
 ) -> PageIndexLocalClient:
     """A PageIndex client that indexes on this machine, with this KB's model."""
     kwargs: dict[str, Any] = {
-        "model": config.get("model", "gpt-5.4"),
+        "model": request_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
     backend = _index_backend(bundle)
@@ -319,7 +319,9 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
-    _check_model(config.get("model", "gpt-5.4"), _index_backend(bundle) or {})
+    _check_model(
+        request_model(config.get("model", "gpt-5.4"), bundle), _index_backend(bundle) or {}
+    )
     staging = kb_dir / ".openkb" / "staging"
     staging.mkdir(parents=True, exist_ok=True)
     errors: list[tuple[str, Exception]] = []
