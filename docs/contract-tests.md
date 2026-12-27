@@ -12,7 +12,7 @@ production code uses.
 
 | File | Boundary |
 |---|---|
-| `tests/contract/test_pageindex_contract.py` | `pageindex` — `PageIndexClient` kwargs, `Collection.get_document`/`get_page_content`/`add`, `IndexConfig` fields, plus an AST audit of `openkb/indexer.py` call-site keywords against the real signatures |
+| `tests/contract/test_pageindex_contract.py` | `pageindex` — the arguments and answers of `PageIndexLocalClient` and `PageIndexCloudClient` that OpenKB CE uses, plus an AST audit of `openkb/indexer.py` call-site keywords against the real signatures |
 | `tests/contract/test_pageindex_credentials.py` | `pageindex` — the client starts with a key forwarded in `llm_params` when the environment holds no provider key (#201) |
 | `tests/contract/test_litellm_client_cache_contract.py` | `litellm` client cache — the private internals `openkb/agent/llm_clients.py` reads to close the clients of one event loop (#833) |
 | `tests/contract/test_dotenv_switch_contract.py` | `python-dotenv`, `litellm`, `pageindex`, `agents` — with the switch set in `openkb/__init__.py` none of them opens a `.env` file (#672) |
