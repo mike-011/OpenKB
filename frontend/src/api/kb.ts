@@ -34,6 +34,8 @@ export interface InitResponse {
   kb: string
   created: boolean
   env_written: { api_key: boolean; openai_api_base: boolean }
+  /** Wiki files that were already in the folder. */
+  kept?: string[]
   message: string
 }
 
@@ -88,7 +90,7 @@ export interface KbConfig {
 export interface KbConfigPatch {
   config?: Partial<Pick<KbConfig, "model" | "language" | "pageindex_threshold">> & {
     /** A list sets/overrides for this KB; `null` reverts to inherited. Values
-     *  are cleaned server-side (lowercase, `[a-z0-9 _-]`, dedupe, + "other"). */
+     *  are cleaned server-side (lowercase, no punctuation, dedupe, + "other"). */
     entity_types?: string[] | null
   }
   api_key?: string | null

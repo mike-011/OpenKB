@@ -35,6 +35,9 @@ openkb add https://arxiv.org/pdf/2509.11420        # a URL
 openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud doc
 ```
 
+- **Hidden files** and files in hidden folders (the name starts with a dot) are
+  skipped when you add a folder, as in `openkb watch`; `openkb -v add <folder>`
+  lists them. A hidden file that you name directly is added.
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
   .txt .csv .sh .bat .cmd` (plus URLs).
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
@@ -47,6 +50,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Files without text** are skipped, and this is not a failure: an empty file, or
   a PDF that is only pictures of pages (a scan). After a folder add, the empty
   files are listed under the summary. Run text recognition (OCR) on a scan first.
+- **A password in a link typed in `openkb chat`** is cut out before the line is
+  written to the chat history, the saved session, `/save` transcripts and
+  `wiki/log.md`.
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
