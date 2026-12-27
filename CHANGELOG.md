@@ -42,6 +42,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   carries raw exception text or a server path; the full error goes to the log (#526, #703).
 - An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
   cloud metadata address) is refused on the command line and over REST (#526).
+- A source sync over the REST API (`POST /api/v1/connectors/sync`) no longer sets the
+  model address, key and headers of its knowledge base for the whole server. Until the
+  next restart, questions of other knowledge bases without an address of their own went to
+  that address, with their own key (#909).
 - Two S3 bindings with the same bucket name at different endpoints and overlapping prefixes
   no longer replace and delete each other's documents: the second one is refused, and two
   that are saved already are not synced until one of them is removed (#742).
