@@ -15,6 +15,7 @@ from pydantic import AfterValidator, ValidationError
 
 from openkb.config import resolve_init_kb_dir
 from openkb.envfile import _has_expansion, _has_line_separator
+from openkb.stored_settings import check_text
 
 # One limit for the names in every refusal of the REST API. It makes an accident harmless:
 # a key of a provider, pasted into a field for a name, does not come back. It is no
@@ -38,15 +39,6 @@ def invalid_setting(exc: ValidationError) -> str:
     return f"Invalid value for config field '{field}': {first['msg']}"
 
 
-def check_text(value: str) -> str:
-    """Refuse half of a surrogate pair: no file and no answer in UTF-8 can hold it."""
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:  # its text shows the value, which can be a secret
-        raise ValueError("must not contain half of a character (a lone surrogate)") from None
-    return value
-
-
 # For a field whose value an answer repeats. Not for a secret: a 422 shows the value.
 WritableText = Annotated[str, AfterValidator(check_text)]
 
@@ -54,8 +46,6 @@ _IN_A_CIRCLE = "its links lead in a circle"
 
 
 def _check_characters(name: str, value: str) -> None:
-    if "\0" in value:
-        raise ValueError(f"{name} must not contain a null character")
     try:
         check_text(value)
     except ValueError as exc:

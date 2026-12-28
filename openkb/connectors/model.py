@@ -8,6 +8,16 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from openkb.connectors.endpoint_address import is_link_local, is_public_host, literal_address
+from openkb.stored_settings import check_text
+
+
+def _checked(name: str, value: str) -> str:
+    """``value`` without spaces around it; refuse what no request or answer can hold (#977)."""
+    try:
+        return check_text(value.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} {exc}.") from None
+
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 # What botocore takes as a host name; anything else would fail only at sync.
@@ -175,8 +185,8 @@ def parse_s3_binding(
 ) -> S3Binding:
     cleaned_name = validate_binding_name(name)
     cleaned_endpoint = parse_s3_endpoint(endpoint_url)
-    cleaned_region = region.strip()
-    cleaned_bucket = bucket.strip()
+    cleaned_region = _checked("S3 region", region)
+    cleaned_bucket = _checked("S3 bucket", bucket)
     if not cleaned_region and cleaned_endpoint:
         cleaned_region = DEFAULT_ENDPOINT_REGION
     if not cleaned_region:
@@ -186,7 +196,7 @@ def parse_s3_binding(
         )
     if not cleaned_bucket or "/" in cleaned_bucket:
         raise ValueError("S3 bucket is required and cannot contain '/'.")
-    cleaned_prefix = prefix.strip()
+    cleaned_prefix = _checked("S3 prefix", prefix)
     if cleaned_prefix.startswith("/"):
         raise ValueError("S3 prefix must not start with '/'. An empty prefix is the bucket root.")
     return S3Binding(
@@ -265,7 +275,7 @@ class OneDriveBinding:
 
 def parse_onedrive_path(path: str) -> str:
     """A path from the drive root, without a leading slash."""
-    text = path.strip()
+    text = _checked("OneDrive path", path)
     if text.startswith("/") or "\\" in text or not text:
         raise ValueError(
             "OneDrive path must start at the drive root and must not begin with a slash."

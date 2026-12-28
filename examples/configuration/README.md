@@ -157,11 +157,15 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # auto_delete_added_files: true
 ```
 
+A key without a value (`language:`), with `null` or with an empty text (`""`) is not
+set: the global setting counts, or the default. Only `parallel_tool_calls` differs, see
+the table.
+
 | Key | Default | What it does |
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
-| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. `.inf` means never; the web interface shows it as 1000000000. A value that is no number counts as never too, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
+| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. To say "never", write `.inf`; the web interface shows it as 1000000000. An empty value, also `""`, is not set and does not mean never. Any other value that is no number counts as never, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
 | `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |

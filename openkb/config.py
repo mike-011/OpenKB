@@ -15,7 +15,7 @@ from openkb.config_files import UnusableModelError, _read_yaml
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
-from openkb.stored_settings import is_text, usable_settings
+from openkb.stored_settings import is_empty, is_text, usable_settings, without_empty
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ def _load_global_config_unlocked() -> dict[str, Any]:
     if GLOBAL_CONFIG_PATH.exists():
         data = _read_yaml(GLOBAL_CONFIG_PATH)
         if isinstance(data, dict):
-            return data
+            return without_empty(data)
     return {}
 
 
@@ -272,6 +272,9 @@ def resolve_per_request_overrides(
     extra_headers = resolve_extra_headers(config)
     timeout = resolve_timeout(config)
     litellm_settings = resolve_litellm_settings(config)
+    for key in ("extra_headers", "timeout"):  # an empty one leaves the top-level key alone
+        if is_empty(litellm_settings.get(key)):
+            litellm_settings.pop(key, None)
     if "extra_headers" in litellm_settings:
         extra_headers = resolve_extra_headers(
             {"extra_headers": litellm_settings.pop("extra_headers")}
@@ -449,8 +452,6 @@ def load_config(config_path: Path) -> dict[str, Any]:
     if config_path.exists():
         data = _read_yaml(config_path) or {}
         config.update(usable_settings(data, config_path))
-        if config["pageindex_threshold"] is None:
-            config["pageindex_threshold"] = DEFAULT_CONFIG["pageindex_threshold"]
     return config
 
 
@@ -509,9 +510,9 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
     KB did not), or ``'default'`` (neither did, so DEFAULT_CONFIG stands).
 
     Precedence is the standard one: a KB-set scalar wins over global, which wins
-    over the default. A scalar written as explicit ``null`` in the KB config
-    means "inherit" (matches the RFC 7386 revert semantics of the config PATCH)
-    and does NOT clobber the layer below. Non-scalar keys come only from the KB
+    over the default. A key written with an empty value (``null``, ``""``) in the KB
+    config means "inherit" (matches the RFC 7386 revert semantics of the config
+    PATCH) and does NOT clobber the layer below. Non-scalar keys come only from the KB
     file and are copied verbatim (including a meaningful ``null`` such as
     ``parallel_tool_calls: null``).
     """
@@ -537,13 +538,7 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         kb_config = usable_settings(kb_config, kb_path)
         _warn_ignored_keys(kb_path, kb_config)
         for key, value in kb_config.items():
-            # A GLOBAL_SCALAR_KEYS value explicitly nulled — or an empty
-            # entity_types list, since an empty vocabulary is meaningless —
-            # means "inherit": don't clobber the global/default layer, and keep
-            # `sources` reporting the layer that actually supplied the value. The
-            # gate is on GLOBAL_SCALAR_KEYS so non-scalar nulls (parallel_tool_calls) stay.
-            if key in GLOBAL_SCALAR_KEYS and (value is None or value == []):
-                continue
+            # An empty value means "inherit"; usable_settings has left it out.
             effective[key] = value
             if key in GLOBAL_SCALAR_KEYS:
                 sources[key] = "kb"

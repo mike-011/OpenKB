@@ -38,7 +38,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `removed_text.py` — overwrites what `openkb remove` leaves in the SQLite files.
 - **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
 - **Sources:** `source_cmd.py` — `openkb source` bindings & sync (S3, Google Drive, OneDrive).
-- **Stored settings:** `stored_settings.py` — leaves out values of `config.yaml` and `global.yaml` that cannot be used.
+- **Stored settings:** `stored_settings.py` — leaves out values of `config.yaml` and `global.yaml` that are empty or cannot be used; the text check for writing them.
 - **Markdown reading:** `markdown_code.py` — where the indented code blocks are.
 - **connectors/ (remote backends):** `connectors/s3.py`, `connectors/gdrive.py`, `connectors/onedrive.py` — list & download; `connectors/backend.py` — shared backend interface; `connectors/oauth.py` — loopback OAuth sign-in; `connectors/credentials.py` — credential resolution.
 - **Links:** `url_guard.py` — refuse links to addresses that are not public; `error_logins.py` — keeps the login of a proxy or model address out of errors, logs and files.
