@@ -239,4 +239,4 @@ def test_a_number_as_the_model_is_one_line(tmp_path):
     )
     assert done.returncode == 1 and "Traceback" not in done.stderr
     (line,) = done.stderr.strip().splitlines()
-    assert line.startswith("Error: Cannot read ") and line.endswith("not int")
+    assert line.startswith("Error: Cannot use ") and "'model' must be text" in line

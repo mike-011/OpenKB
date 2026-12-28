@@ -37,8 +37,9 @@ from openkb.config import (
     resolve_entity_types,
     save_config,
 )
-from openkb.config_files import read_mapping
+from openkb.config_files import UnusableModelError, read_mapping
 from openkb.envfile import merge_env_file
+from openkb.stored_settings import is_text
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
     effective, sources = resolve_effective_config(kb_dir)
     bundle = resolve_credential_bundle(kb_dir)
     global_config = load_global_config()
+    global_model = global_config.get("model")
     return KbConfigResponse(
         model=effective["model"],
         language=effective["language"],
@@ -100,7 +102,7 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
         has_api_key=bundle.api_key is not None,
         sources=sources,
         global_values=GlobalConfigValues(
-            model=global_config.get("model"),
+            model=global_model if is_text(global_model) else None,
             language=global_config.get("language"),
             pageindex_threshold=global_config.get("pageindex_threshold"),
             entity_types=global_config.get("entity_types"),
@@ -197,6 +199,8 @@ def read_global_config() -> GlobalConfigResponse:
     from dotenv import dotenv_values
 
     gc = load_global_config()
+    if not is_text(gc.get("model", "")):
+        raise UnusableModelError(_config_module.GLOBAL_CONFIG_PATH)
     # GLOBAL_CONFIG_DIR is read through the module object (not imported by name)
     # because tests monkeypatch openkb.config.GLOBAL_CONFIG_DIR per test.
     env_path = _config_module.GLOBAL_CONFIG_DIR / ".env"

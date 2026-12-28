@@ -12,7 +12,7 @@ import { deleteKb, getKbCloudDocuments, getKbConfig, patchKbConfig, type KbConfi
 import {
   watchStart, watchStop, watchStatus, runRecompile, runLint, type WatchStatus,
 } from '@/api/maintenance'
-import type { SseEvent } from '@/api/client'
+import { ApiError, type SseEvent } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { fileStatusText } from '@/lib/uploadReason'
@@ -20,6 +20,7 @@ import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
+import ModelRepair from '@/components/ModelRepair'
 import CloudIdList from '@/components/CloudIdList'
 import { toastCloudFailed } from '@/lib/cloudFailed'
 
@@ -137,6 +138,7 @@ function KbConfigSection({ kb }: { kb: string }) {
   const { t } = useTranslation(['kbSettings', 'common'])
   const [config, setConfig] = useState<KbConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [modelDamaged, setModelDamaged] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [apiBase, setApiBase] = useState('')
   const [busy, setBusy] = useState(false)
@@ -151,7 +153,11 @@ function KbConfigSection({ kb }: { kb: string }) {
     let cancelled = false
     getKbConfig(kb)
       .then((c) => !cancelled && apply(c))
-      .catch((e) => !cancelled && setLoadError(errMsg(e)))
+      .catch((e) => {
+        if (cancelled) return
+        setLoadError(errMsg(e))
+        setModelDamaged(e instanceof ApiError && e.status === 409)
+      })
     return () => {
       cancelled = true
     }
@@ -223,10 +229,21 @@ function KbConfigSection({ kb }: { kb: string }) {
     }
   }, [kb, apply, t])
 
+  const repairModel = async (value: string) => {
+    try {
+      apply(await patchKbConfig(kb, { config: { model: value } }))
+      setLoadError(null)
+      setModelDamaged(false)
+    } catch (e) {
+      toast.error(t('common:saveError', { error: errMsg(e) }))
+    }
+  }
+
   if (loadError) {
     return (
       <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12.5px] text-red-600 dark:text-red-400">
         {t('common:configLoadError', { error: loadError })}
+        {modelDamaged && <ModelRepair onSave={repairModel} />}
       </div>
     )
   }
