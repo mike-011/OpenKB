@@ -11,19 +11,32 @@ import os
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import AfterValidator
+from pydantic import AfterValidator, ValidationError
 
 from openkb.config import resolve_init_kb_dir
 from openkb.envfile import _has_expansion, _has_line_separator
+from openkb.stored_settings import check_text
+
+# One limit for the names in every refusal of the REST API. It makes an accident harmless:
+# a key of a provider, pasted into a field for a name, does not come back. It is no
+# protection for short secrets, such as the password of a gateway. What stands in a field
+# that is refused as such is therefore never repeated (``openkb/api_unwritable.py``).
+MAX_SHOWN = 16
+_START = 8
 
 
-def check_text(value: str) -> str:
-    """Refuse half of a surrogate pair: no file and no answer in UTF-8 can hold it."""
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:  # its text shows the value, which can be a secret
-        raise ValueError("must not contain half of a character (a lone surrogate)") from None
-    return value
+def shown(value: str) -> str:
+    """How a refusal names ``value``: in full, or by its start and its length (#968)."""
+    if len(value) <= MAX_SHOWN:
+        return value
+    return f"{value[:_START]}… ({len(value)} characters)"
+
+
+def invalid_setting(exc: ValidationError) -> str:
+    """Why a setting is refused. The text of ``exc`` itself holds the value (#968)."""
+    first = exc.errors(include_input=False)[0]
+    field = ".".join(str(part) for part in first["loc"]) or "config"
+    return f"Invalid value for config field '{field}': {first['msg']}"
 
 
 # For a field whose value an answer repeats. Not for a secret: a 422 shows the value.
@@ -33,8 +46,6 @@ _IN_A_CIRCLE = "its links lead in a circle"
 
 
 def _check_characters(name: str, value: str) -> None:
-    if "\0" in value:
-        raise ValueError(f"{name} must not contain a null character")
     try:
         check_text(value)
     except ValueError as exc:

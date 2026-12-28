@@ -100,7 +100,10 @@ def test_the_access_log_keeps_its_line(monkeypatch, caplog):
     monkeypatch.setenv("HTTPS_PROXY", "http://u:query@host")
     install_log_filter()
     logger = logging.getLogger("uvicorn.access")
-    with caplog.at_level(logging.INFO):
+    # A server that another test started has changed both.
+    monkeypatch.setattr(logger, "propagate", True)
+    monkeypatch.setattr(logger, "disabled", False)
+    with caplog.at_level(logging.INFO), caplog.at_level(logging.INFO, logger="uvicorn.access"):
         args = ("127.0.0.1:5", "POST", "/api/v1/query", "1.1", 200)
         logger.info('%s - "%s %s HTTP/%s" %d', *args)
     line = AccessFormatter("%(request_line)s %(status_code)s", use_colors=False).format(

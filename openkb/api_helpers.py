@@ -49,7 +49,7 @@ from openkb.api_uploads import (
     uploads_released,
     uploads_released_after_stream,
 )
-from openkb.api_values import check_credential
+from openkb.api_values import check_credential, shown
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -159,7 +159,7 @@ def _resolve_kb(value: str) -> Path:
     if not _is_kb_dir(kb_dir):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Not a knowledge base: {value}",
+            detail=f"Not a knowledge base: {shown(value)}",
         )
     return kb_dir
 
@@ -428,7 +428,7 @@ def _load_or_create_session(kb_dir: Path, session_id: str | None) -> ChatSession
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {session_id}",
+                detail=f"Chat session not found: {shown(session_id)}",
             ) from exc
 
     config = resolve_effective_config(kb_dir)[0]
@@ -666,7 +666,10 @@ async def _iter_deck(
         await gen.run()
         gen.require_good_deck()
     except Exception as exc:
-        yield generation_error("Deck generation", exc)
+        event = generation_error("Deck generation", exc)
+        # An existing or busy output is named in the text.
+        event["message"] = event["message"].replace(request.name, shown(request.name))
+        yield event
         return
     yield {
         "event": "final",
@@ -706,7 +709,10 @@ async def _iter_skill(
     try:
         await gen.run()
     except Exception as exc:
-        yield generation_error("Skill generation", exc)
+        event = generation_error("Skill generation", exc)
+        # An existing or busy output is named in the text.
+        event["message"] = event["message"].replace(request.name, shown(request.name))
+        yield event
         return
     yield {
         "event": "final",
@@ -737,7 +743,7 @@ async def _stream_watch_events(
     state = await run_in_threadpool(registry.get, kb)  # a start may hold its lock
     yield _sse("start", {"endpoint": "watch", "kb": kb, "active": state is not None})
     if state is None:
-        yield _sse("error", {"message": f"No active watcher for KB: {kb}"})
+        yield _sse("error", {"message": f"No active watcher for KB: {shown(kb)}"})
         yield _sse("done", {})
         return
     if timeout_seconds is None:

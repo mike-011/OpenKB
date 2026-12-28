@@ -24,6 +24,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
@@ -106,7 +107,7 @@ from openkb.api_security import add_request_guards, ensure_safe_bind, unread_tok
 from openkb.api_stream import event_stream
 from openkb.api_telemetry import telemetry_config
 from openkb.api_unwritable import EXCEPTION_HANDLERS
-from openkb.api_values import init_dir
+from openkb.api_values import init_dir, invalid_setting, shown
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -249,13 +250,15 @@ def create_app() -> FastAPI:
                 kb_dir,
                 kb_name,
                 model=request.model,
-                api_key=request.api_key,
+                api_key=request.api_key.get_secret_value() if request.api_key else None,
                 openai_api_base=request.openai_api_base,
             )
+        except ValidationError as exc:  # a setting; the text of the error holds its value
+            raise HTTPException(status_code=400, detail=invalid_setting(exc)) from exc
         except (ValueError, FileExistsError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=init_refusal(exc, request.kb),
+                detail=init_refusal(exc, shown(request.kb.strip())),
             ) from exc
         except Exception as exc:
             raise server_error("Init", exc) from exc
@@ -386,7 +389,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {request.session_id}",
+                detail=f"Chat session not found: {shown(request.session_id)}",
             ) from exc
         except Exception as exc:
             raise server_error("Load session", exc) from exc
@@ -412,7 +415,7 @@ def create_app() -> FastAPI:
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {request.session_id}",
+                detail=f"Chat session not found: {shown(request.session_id)}",
             )
         return ChatSessionDeleteResponse(deleted=True)
 
@@ -560,7 +563,7 @@ def create_app() -> FastAPI:
         if not registry.stop(request.kb):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No active watcher for KB: {request.kb}",
+                detail=f"No active watcher for KB: {shown(request.kb)}",
             )
         # active=False in both cases: the watcher is gone, or its worker still
         # finishes a document but new files are no longer noticed.
@@ -649,7 +652,7 @@ def create_app() -> FastAPI:
         if not index.startswith(f"{root}{os.sep}"):
             raise HTTPException(status_code=400, detail="Invalid deck name.")
         if not os.path.isfile(index):
-            raise HTTPException(status_code=404, detail=f"Deck not found: {name}")
+            raise HTTPException(status_code=404, detail=f"Deck not found: {shown(name)}")
         return await artifact_file(index, request)
 
     @app.post("/api/v1/skill", response_model=SkillResponse)
@@ -718,7 +721,7 @@ def create_app() -> FastAPI:
         if not target.is_relative_to(root):
             raise HTTPException(status_code=400, detail="Invalid skill name.")
         if not target.is_dir():
-            raise HTTPException(status_code=404, detail=f"Skill not found: {name}")
+            raise HTTPException(status_code=404, detail=f"Skill not found: {shown(name)}")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for f in target.rglob("*"):
