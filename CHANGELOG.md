@@ -12,11 +12,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 ## [0.7.0] — 2026-12-29
 
 Released on GitHub only, not on PyPI: install from the release file or by the repository
-address; the package is named `openkb`. 219 commits from `0.6.0-rc1` (23 December) to
-`0.7.0-rc1`: the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM
-gateway (#424), S3-compatible endpoints (#526), and the Python tests run in four
-processes (#831). `0.6.0` was not released: coming from `0.5`, read the `0.6.0-rc1`
-section too.
+address; the package is named `openkb`. The release file includes the Workbench (the web
+interface); an install by the repository address does not. Since `0.6.0-rc1` (23 December):
+the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM gateway
+(#424), S3-compatible endpoints (#526), and the Python tests run in four processes (#831).
+`0.6.0` was not released: coming from `0.5`, read the `0.6.0-rc1` section too.
 
 ### Changed
 

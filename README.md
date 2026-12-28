@@ -58,7 +58,7 @@ pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 - **Pin a release tag:**
 
   ```bash
-  pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.5.1"
+  pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.7.0"
   ```
 
 - **Install from source** (editable, for development):
