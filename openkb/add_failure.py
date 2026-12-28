@@ -58,6 +58,9 @@ WARNINGS = {
     "different",
     "cloud_pages_missing": "PageIndex Cloud gave no text for these pages: {pages}. The other "
     "pages are used. Check the missing ones in the original",
+    "summaries_missing": "The model gave no summary for {missing} of {sections} sections, so "
+    "their summary is the start of their text. To repeat it, remove the document and add it "
+    "again",
 }
 
 

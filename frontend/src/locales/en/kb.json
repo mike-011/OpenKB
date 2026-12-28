@@ -45,7 +45,8 @@
     },
     "warning": {
       "cloud_pages_missing": "PageIndex Cloud gave no text for these pages: {{pages}}. The other pages are used. Check the missing ones in the original.",
-      "xls_other_reader": "The reader for .xls files could not be used, so another one read this file. Check the result: empty rows and columns are kept, and dates and numbers can look different."
+      "xls_other_reader": "The reader for .xls files could not be used, so another one read this file. Check the result: empty rows and columns are kept, and dates and numbers can look different.",
+      "summaries_missing": "The model gave no summary for {{missing}} of {{sections}} sections, so their summary is the start of their text. To repeat it, delete the document and add it again."
     },
     "fileStatus": {
       "pending": "Waiting",
