@@ -56,9 +56,24 @@ WARNINGS = {
     "xls_other_reader": "The reader for .xls files could not be used, so another one read this "
     "file. Check the result: empty rows and columns are kept, and dates and numbers can look "
     "different",
+    "cloud_pages_missing": "PageIndex Cloud gave no text for these pages: {pages}. The other "
+    "pages are used. Check the missing ones in the original",
 }
 
-_warning: ContextVar[str | None] = ContextVar("openkb_add_warning", default=None)
+
+@dataclass(frozen=True)
+class AddWarning:
+    """What to check in a file that was added; safe to show to a user."""
+
+    code: str  # a key of ``WARNINGS``
+    details: dict[str, str] | None = None  # the values for the text
+
+    @property
+    def text(self) -> str:
+        return f"{WARNINGS[self.code].format(**(self.details or {}))}."
+
+
+_warning: ContextVar[AddWarning | None] = ContextVar("openkb_add_warning", default=None)
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 _too_long: ContextVar[TooLong | None] = ContextVar("openkb_add_too_long", default=None)
 _kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
@@ -83,12 +98,12 @@ def forget_failure() -> None:
     _warning.set(None)
 
 
-def note_warning(code: str) -> None:
+def note_warning(code: str, **details: str) -> None:
     """Keep what to check when the current add works, a key of ``WARNINGS`` (#958)."""
-    _warning.set(code)
+    _warning.set(AddWarning(code, details or None))
 
 
-def add_warning() -> str | None:
+def add_warning() -> AddWarning | None:
     return _warning.get()
 
 

@@ -21,6 +21,7 @@ from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalCli
 from pageindex.utils import fallback_summary
 
 from openkb import library_lock
+from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
@@ -412,6 +413,7 @@ def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | N
     failure is no error of the command: it gives one warning per document.
     ``api_key`` is for a knowledge base whose ``.env`` is gone already.
     """
+    from openkb.error_logins import shown_error
     from openkb.state import HashRegistry
 
     entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().values()
@@ -425,7 +427,7 @@ def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | N
                 continue  # gone already
             if (failed := _failed_deletes.get()) is not None:
                 failed.append(doc_id)
-            cause = " ".join(str(exc).split())[:200].rstrip(".")
+            cause = " ".join(shown_error(exc).split())[:200].rstrip(".")
             click.echo(
                 f"  [WARN] The document {doc_id} is no longer used but could not be deleted "
                 f"from PageIndex Cloud: {cause}. Delete it there by hand."
@@ -520,7 +522,11 @@ def _page_numbers(window: Any) -> set[int]:
 
 
 def _ranges(numbers: set[int]) -> str:
-    """``{3, 4, 5, 9}`` as ``3-5, 9``; at most ten parts, so that it fits a log line."""
+    """``{3, 4, 5, 9}`` as ``3-5, 9``; at most ten parts, so that it fits a log line.
+
+    ``(+12)`` at the end is the number of pages left out. It needs no translation, and
+    the texts that show the list go on with a full stop (#968).
+    """
     parts: list[list[int]] = []
     for number in sorted(numbers):
         if parts and number == parts[-1][1] + 1:
@@ -528,7 +534,8 @@ def _ranges(numbers: set[int]) -> str:
         else:
             parts.append([number, number])
     texts = [str(a) if a == b else f"{a}-{b}" for a, b in parts]
-    return ", ".join(texts[:10]) + (", ..." if len(texts) > 10 else "")
+    left = sum(b - a + 1 for a, b in parts[10:])
+    return ", ".join(texts[:10]) + (f" (+{left})" if left else "")
 
 
 def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict[str, Any]]:
@@ -568,6 +575,7 @@ def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict
             doc_id,
             _ranges(missing),
         )
+        note_warning("cloud_pages_missing", pages=_ranges(missing))  # for the web interface
     return pages
 
 

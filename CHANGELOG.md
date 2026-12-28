@@ -43,9 +43,22 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
   read instead (#947). The Workbench shows it with the result of the upload, and a file that
   nothing could read gets the advice to save it as `.xlsx` (#958).
+- The Workbench names the pages that PageIndex Cloud gave no text for, with the result of the
+  upload. A sync of a cloud source over REST and in the Workbench shows this warning and the
+  one for `.xls` files too. An entity type with half of a character is refused; it made the
+  settings unreadable. A folder for knowledge bases below a file is refused, and init
+  answers 400 when the server may not write to the folder (#964).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
+- `openkb init` and init over REST write the key and the model address so that they are read
+  back unchanged. Of a key such as `abc #def` only `abc` was left. A value that `.env` cannot
+  hold is refused before anything is created (#964).
+- A 422 of the REST API no longer repeats a key or a whole request. Init without `kb`, or with a
+  list as `api_key`, sent the key back in the answer (#964). It names the field and the
+  expected type, never the value: a key put in a place not meant for one came back too. Every
+  refusal that names a page, a document or a knowledge base shows at most 16 characters of the
+  name, else its start and its length. Init showed a long `model` (#968).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
@@ -71,11 +84,30 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
   cloud; one request for all pages was refused. When the cloud has no text for some pages, an
   add and an import go on to the last page, and a warning names the missing ones (#958).
+- A value in `config.yaml` or `global.yaml` that cannot be used, such as an entity type with half
+  of a character, no longer makes the settings unreadable. A warning names the key, the file and
+  the way out. What counts instead never sends more data away: with a `pageindex_threshold` that is
+  no number, PageIndex is not used for long PDFs, and `.inf` still means never. With a damaged
+  `model` nothing is sent; the command line and the REST API (409) say why, and the web interface
+  offers a field for a new one (#968).
+- A key without a value in `config.yaml` or `global.yaml`, such as `language:` or `model: ""`, is
+  not set: the setting below it or the default counts. In `global.yaml` it made the settings
+  unreadable, and an empty `known_kbs:` stopped the creation of a knowledge base. What reading
+  would refuse is refused before it is stored: a null character in a model, a language or an
+  entity type, `true` as `pageindex_threshold`, and such characters in the fields of a cloud
+  source, which ended in a 500 (#977).
+- A source in `config.yaml` with `prefix: 0` or `endpoint_url: 0`, the number, is not synced any
+  more and says why. `0` was read as "not set", so the whole bucket or Amazon S3 was meant.
+  Write `'0'` in quotes for a folder of that name, or leave the value empty (#977).
+- The Workbench can remove an entry of a cloud source whose name is damaged or missing, or whose
+  provider is unknown. Removing one with half of a character in its name ended in a 500 (#977).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
   hour; a redirect gets a clear error; the 512 MiB limit per file holds for S3 too; an entry
   of `config.yaml` that cannot be used is reported instead of left out (#746).
+- When a request fails, the error no longer shows the password of a proxy or model address
+  that has a login in it: console, logs, REST answers and saved files (#950).
 - S3 source: a listing that contradicts itself no longer removes documents; an error shows
   the code of the remote answer only when it is a plain word; every failed sync is saved in
   the status; an unknown host name and a dead port have different errors (#750).
@@ -89,7 +121,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   line and in the server log. It never asks and never blocks (#932). On the command line it
   also names a proxy and a switched-off certificate check from the knowledge base, and the
   right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
-  base says so in its log (#937).
+  base says so in its log (#937). On the command line the same line names the loggers of
+  LiteLLM that the `litellm:` block switches on (`success_callback: [langsmith]`): they get
+  copies of requests and answers, also with a gateway (#951). A logger that can get a text
+  is always named: also `deepeval` for failed requests, `callbacks` written as a mapping,
+  `supabase` in `input_callback`, and an address in `callback_settings` (#974).
 - `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
 
 ### Changed

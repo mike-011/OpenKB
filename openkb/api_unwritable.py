@@ -39,11 +39,14 @@ def _writable(value: Any, depth: int = 0) -> Any:
 
 
 async def _invalid_request(request: Request, exc: Exception) -> JSONResponse:
-    """The ``422`` of ``fastapi``. It repeats the refused value."""
+    """The ``422`` of ``fastapi``: the field, the type of the error and what is expected.
+
+    Without the refused value: a key or a password can be in any field and in any form,
+    and the client knows what it sent (#964, #968).
+    """
     assert isinstance(exc, RequestValidationError)
-    # Before the encoder, which fails on deep values and on bytes, and after it.
-    detail = _writable(jsonable_encoder(_writable(exc.errors())))
-    return JSONResponse({"detail": detail}, status_code=422)
+    errors = [{k: v for k, v in error.items() if k != "input"} for error in exc.errors()]
+    return JSONResponse({"detail": _writable(jsonable_encoder(_writable(errors)))}, 422)
 
 
 async def _refused_request(request: Request, exc: Exception) -> Response:

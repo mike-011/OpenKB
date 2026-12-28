@@ -47,7 +47,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from openkb import config
-from openkb.config_files import ConfigError
+from openkb.config_files import ConfigError, UnusableModelError
 
 logger = logging.getLogger(__name__)
 
@@ -316,7 +316,8 @@ async def _unreadable_settings(_request: Request, exc: Exception) -> JSONRespons
     if not isinstance(exc, ConfigError):
         raise exc
     logger.error("%s", exc.message)  # the full path stays in the server log
-    return JSONResponse({"detail": exc.public_message}, status_code=500)
+    status = 409 if isinstance(exc, UnusableModelError) else 500
+    return JSONResponse({"detail": exc.public_message}, status_code=status)
 
 
 def add_request_guards(app: FastAPI, *, max_upload_bytes: int) -> None:

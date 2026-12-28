@@ -95,6 +95,7 @@
     "prefixHint": "Пустой префикс — весь бакет",
     "endpointUrl": "Адрес эндпоинта",
     "endpointUrlHint": "Пусто для Amazon S3. Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com",
+    "unusable": "Записи в config.yaml, которые нельзя использовать",
     "notSynced": "Не синхронизировано с момента изменения",
     "synced": "Синхронизировано",
     "save": "Сохранить привязку",

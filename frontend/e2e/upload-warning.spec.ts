@@ -60,3 +60,43 @@ test("a file without a warning is a plain success", async ({ page }) => {
   await expect(toast(page)).toHaveAttribute("data-type", "success");
   await expect(page.getByText(added.message)).toHaveCount(0);
 });
+
+for (const [language, text] of [
+  ["en", "PageIndex Cloud gave no text for these pages: 3, 7-8. The other pages are used."],
+  ["ru", "PageIndex Cloud не вернул текст этих страниц: 3, 7-8. Остальные страницы использованы."],
+]) {
+  const warning = { warning_code: "cloud_pages_missing", warning_details: { pages: "3, 7-8" } };
+
+  test(`an upload names the missing pages (${language})`, async ({ page }) => {
+    await upload(page, language, warning);
+    await expect(page.locator("main").getByText(text)).toBeVisible();
+  });
+
+  test(`a cloud sync names the missing pages (${language})`, async ({ page }) => {
+    await mockApi(page);
+    await page.addInitScript((lang) => localStorage.setItem("openkb_lang", lang), language);
+    await page.route("**/api/v1/connectors?*", (route) =>
+      route.fulfill({
+        json: {
+          connectors: [
+            { name: "papers", provider: "s3", description: "s3://papers", stale: false, error: null },
+          ],
+        },
+      }),
+    );
+    await page.route("**/api/v1/connectors/sync", (route) =>
+      route.fulfill({
+        json: {
+          exit_code: 0,
+          results: [
+            { name: "papers", not_processed: [], warnings: [{ name: "long.pdf", message: "server", ...warning }] },
+          ],
+        },
+      }),
+    );
+    await page.goto(`/#/kb/${KB_ALPHA}`);
+    await page.getByRole("button", { name: /Documents|Документы/ }).first().click();
+    await page.getByRole("button", { name: /^(Sync|Синхронизировать)$/ }).click();
+    await expect(page.getByText(`long.pdf: ${text}`)).toBeVisible();
+  });
+}

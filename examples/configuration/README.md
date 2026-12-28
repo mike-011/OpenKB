@@ -157,11 +157,15 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # auto_delete_added_files: true
 ```
 
+A key without a value (`language:`), with `null` or with an empty text (`""`) is not
+set: the global setting counts, or the default. Only `parallel_tool_calls` differs, see
+the table.
+
 | Key | Default | What it does |
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
-| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. See [`pageindex-cloud/`](../pageindex-cloud/). |
+| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. To say "never", write `.inf`; the web interface shows it as 1000000000. An empty value, also `""`, is not set and does not mean never. Any other value that is no number counts as never, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
 | `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |
@@ -388,6 +392,14 @@ LLM_API_KEY=your-gateway-key
   on the command line for a proxy and a switched-off certificate check. See
   [A knowledge base decides where your data goes](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
+- A gateway does not stop the loggers of LiteLLM. `litellm: {success_callback:
+  [langsmith]}`, and the same with `failure_callback` or `callbacks`, sends copies of
+  requests and answers to the logger, on the command line. This is a feature, for example
+  for your own tracing, and what is set there is your responsibility: a knowledge base
+  from someone else can name a logger and, in its `.env`, the host of the logger. The
+  notice names the loggers; `athina` also gets your key. The API server does not use the
+  `litellm:` block, so it sends no copies.
+
 ## 3. API keys & providers
 
 Set one universal key and OpenKB routes it to the right provider based on your
@@ -399,6 +411,19 @@ Set one universal key and OpenKB routes it to the right provider based on your
 # Gemini:    LLM_API_KEY=AIza...
 LLM_API_KEY=your-key-here
 ```
+
+`openkb init` and the web interface write a key so that it is read back unchanged. Let them do
+it if the key has other characters than letters, digits, `-` and `_`. By hand, put such a key
+in single quotes, with `\'` for each single quote in it and `\\` for each backslash:
+
+| Key | Line in `.env` |
+|---|---|
+| `abc #def` | `LLM_API_KEY='abc #def'` |
+| `a'b` | `LLM_API_KEY='a\'b'` |
+| `a\b` | `LLM_API_KEY='a\\b'` |
+
+Without the quotes, ` #` and everything after it is lost. `'a'b'` and `'abc\'` are read as no key
+at all. A key with `${NAME}` in it cannot be written to `.env`: the name is replaced, with quotes too.
 
 - **Provider auto-detection:** `model: anthropic/claude-sonnet-4-6` → your
   `LLM_API_KEY` is exported as `ANTHROPIC_API_KEY` automatically.
