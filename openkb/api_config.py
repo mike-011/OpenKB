@@ -25,7 +25,7 @@ from openkb.api_models import (
     KbConfigResponse,
     _KbConfigWritable,
 )
-from openkb.api_values import check_credential, check_kb_root
+from openkb.api_values import check_credential, check_kb_root, invalid_setting, shown
 from openkb.config import (
     DEFAULT_CONFIG,
     _atomic_yaml_dump,
@@ -41,6 +41,13 @@ from openkb.config_files import read_mapping
 from openkb.envfile import merge_env_file
 
 logger = logging.getLogger(__name__)
+
+
+def _unknown_fields(names: set[str]) -> str:
+    """A name can be a key that was sent in the wrong place (#968)."""
+    unknown = ", ".join(sorted(map(shown, names)))
+    known = ", ".join(sorted(_KB_CONFIG_WRITABLE_KEYS))
+    return f"Unknown config field(s): {unknown}. Known fields: {known}"
 
 
 def _reject_bad_credentials(
@@ -127,19 +134,14 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=f"Unknown config field(s): {', '.join(sorted(unknown))}",
+                detail=_unknown_fields(unknown),
             )
         # Validate VALUE types before touching disk: a wrong-typed value is a
         # client error (400), and persisting it would 500 every future GET.
         try:
             validated = _KbConfigWritable.model_validate(request.config)
         except ValidationError as exc:
-            first = exc.errors()[0]
-            field = ".".join(str(p) for p in first.get("loc", ())) or "config"
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid value for config field '{field}': {first['msg']}",
-            ) from exc
+            raise HTTPException(status_code=400, detail=invalid_setting(exc)) from exc
         config_path = kb_dir / ".openkb" / "config.yaml"
         # RAW read of the KB's own config.yaml — NOT load_config(), which
         # merges in DEFAULT_CONFIG. Merging defaults here would materialize
@@ -278,17 +280,12 @@ def apply_global_config_patch(request: GlobalConfigPatchRequest) -> None:
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=f"Unknown config field(s): {', '.join(sorted(unknown))}",
+                detail=_unknown_fields(unknown),
             )
         try:
             validated = _KbConfigWritable.model_validate(request.config)
         except ValidationError as exc:
-            first = exc.errors()[0]
-            field = ".".join(str(p) for p in first.get("loc", ())) or "config"
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid value for config field '{field}': {first['msg']}",
-            ) from exc
+            raise HTTPException(status_code=400, detail=invalid_setting(exc)) from exc
         dumped = validated.model_dump(exclude_unset=True)
 
     if dumped is None and not write_env and not write_kb_root:
