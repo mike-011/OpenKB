@@ -61,7 +61,14 @@ The browser end-to-end tests live in `frontend` and run through Playwright. They
 
 ## Runs with a real model
 
-The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests (`-m live`) are left alone. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests are left alone: `-m live`, also joined to other marks with `and`, as in `-m "live and not contract"`. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+
+The guard works inside Python, so it has blind spots. Do not rely on it in these cases:
+
+- A child process that is not Python (`curl`), and a Python child that does not get the `PYTHONPATH` of the test: `python -I`, `python -E`, `env={}`, or a `PYTHONPATH` of its own that leaves out the old value. Such a child is not stopped. Pass `{**os.environ, ...}` and add to `PYTHONPATH` instead of replacing it.
+- A library that opens connections in compiled code.
+- A thread that outlives its test. It is refused, but the next test gets the blame, and after the last test nobody does. Join your threads.
+- A key that a module or session fixture puts into the environment is removed before the first test. Set it in a fixture of the test.
 
 The default is the Gemma 4 family on Ollama ([model page](https://ollama.com/library/gemma4)):
 

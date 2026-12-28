@@ -8,7 +8,7 @@ import pytest
 
 def pytest_configure(config):
     """Before any test module is imported: no keys and no way out (#957)."""
-    if config.option.markexpr.strip() == "live":
+    if network_guard.only_live_tests(config.option.markexpr):
         return  # the live tests need both
     network_guard.remove_private_names(os.environ)
     # LiteLLM would load its price list when it is imported, in compiled code.
