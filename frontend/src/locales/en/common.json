@@ -93,6 +93,7 @@
     "prefixHint": "Empty prefix is the whole bucket",
     "endpointUrl": "Endpoint URL",
     "endpointUrlHint": "Empty for Amazon S3. Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com",
+    "unusable": "Entries of config.yaml that cannot be used",
     "notSynced": "Not synced since this change",
     "synced": "Synced",
     "save": "Save binding",

@@ -14,6 +14,8 @@ On secrets specifically. The repository is public and GitHub blocks pushes conta
 
 A password inside a proxy or model address (`http://user:password@host`) is cut out of the errors, the log and the files that OpenKB CE writes. The debug switch `litellm: {set_verbose: true}` is the exception: with it LiteLLM prints its raw data, the password and the documents included. Read such an output before you share it.
 
+A key, a password or a token never goes into a URL: the REST API takes them only in the `Authorization` header or in the body of a request. The log of the API server shows the URL of every request, and in it only the names of knowledge bases, pages and files.
+
 ## A knowledge base decides where your data goes
 
 **Open only knowledge bases you trust.** A knowledge base folder has its own settings, and they decide which host gets the documents, the questions and the key of the model provider. The key may be yours: it can come from your shell or from `~/.config/openkb/.env`. These settings can name the host:
