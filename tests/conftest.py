@@ -5,6 +5,8 @@ import urllib.request
 import network_guard
 import pytest
 
+_GUARDED = pytest.StashKey[bool]()  # this run has started the guard and must stop it
+
 
 def pytest_configure(config):
     """Before any test module is imported: no keys and no way out (#957)."""
@@ -15,13 +17,14 @@ def pytest_configure(config):
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
     network_guard.use_packaged_token_files()
     try:
-        network_guard.start()
+        config.stash[_GUARDED] = network_guard.start()
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
 
 
-def pytest_unconfigure():
-    network_guard.stop()
+def pytest_unconfigure(config):
+    if config.stash.get(_GUARDED, False):  # not a run inside a test
+        network_guard.stop()
 
 
 def _fail_if_refused():

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import _socket
 import os
 import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import network_guard
 import pytest
@@ -80,6 +82,9 @@ _NAMES = "::1 localhost ip6-localhost # ip6-loopback"
         ("203.0.113.7 ip6-localhost", "ip6-localhost", socket.AF_UNSPEC, True),
         ("127.0.0.1 localhost", "LOCALHOST", socket.AF_INET, False),
         ("", "LOCALHOST", socket.AF_UNSPEC, True),
+        ("127.0.0.1 localhost", "localhost", socket.AF_UNSPEC, False),
+        ("127.0.0.1 localhost", "localhost", socket.AF_INET6, True),
+        (None, "localhost", socket.AF_UNSPEC, False),
         (None, "ip6-localhost", socket.AF_UNSPEC, True),
     ],
 )
@@ -113,6 +118,28 @@ def test_a_socket_does_not_look_up_a_name(use):
         with pytest.raises(OSError, match="Tests must not look up noname099.xyz"):
             use(sock, ("noname099.xyz", 443))
     assert network_guard.refused_hosts() == ["noname099.xyz"]
+
+
+class _Address(NamedTuple):
+    host: str
+    port: int
+
+
+@pytest.mark.parametrize("name", ["LOCALHOST", "ip6-localhost"])
+@pytest.mark.parametrize("kind", [socket.socket, _socket.socket])
+def test_a_name_for_the_other_family_is_refused(tmp_path, monkeypatch, name, kind):
+    file = tmp_path / "hosts"
+    file.write_text(f"127.0.0.1 {name}", encoding="utf-8")
+    monkeypatch.setattr(network_guard, "_HOSTS_FILE", file)
+    sock = kind(socket.AF_INET6, socket.SOCK_STREAM)
+    # What the hook gets from ``_socket``, after a lookup; no test may cause that lookup.
+    with pytest.raises(OSError, match=f"Tests must not .* {name}"):
+        if kind is _socket.socket:
+            network_guard._refuse_outside("socket.connect", (sock, (name, 9)))
+        else:
+            sock.connect(_Address(name, 9))
+    sock.close()
+    assert network_guard.refused_hosts() == [name]
 
 
 def test_a_socket_reaches_this_machine_by_name_without_a_lookup():
@@ -227,7 +254,7 @@ def _run_pytest(tmp_path, source, path, *options, **variables):
 # pytest-xdist starts its workers from a process that has the guard already.
 @pytest.mark.parametrize(
     "path",
-    [[TESTS], [TESTS / "network_guard" / "child", TESTS]],
+    [[TESTS], [os.environ.get("PYTHONPATH", ""), TESTS]],
     ids=["first process", "xdist worker"],
 )
 def test_a_test_that_hides_the_refusal_fails(tmp_path, path):
@@ -254,14 +281,99 @@ def test_sees_the_key():
     assert "1 passed" in output, output
 
 
-def test_a_temporary_folder_that_a_child_cannot_find_stops_the_run(tmp_path):
+_HIDES = """
+import os, socket, subprocess, sys
+REACH = "import socket; socket.create_connection(('8.8.8.8', 443), timeout=1)"
+
+def child(**options):
+    subprocess.run([sys.executable, "-c", REACH], stderr=subprocess.DEVNULL, **options)
+
+def test_hides_the_error():
+    try:
+        exec(REACH)
+    except OSError:
+        pass
+
+def test_child_hides_the_error():
+    child()
+"""
+
+
+@pytest.mark.parametrize("options", [["-m", "live"], []], ids=["live", "guarded"])
+@pytest.mark.parametrize("in_process", [False, True], ids=["child", "same process"])
+def test_a_run_inside_a_test_leaves_the_record_alone(tmp_path, options, in_process):
+    (tmp_path / "inner.py").write_text(
+        "import pytest\n@pytest.mark.live\ndef test_inner(): pass\n", encoding="utf-8"
+    )
+    arguments = ["-p", "conftest", "-p", "no:cacheprovider", *options, "inner.py"]
+    run = (
+        f"import pytest; assert pytest.main({arguments}) == 0"
+        if in_process
+        else f"subprocess.run([sys.executable, '-m', 'pytest', *{arguments}], check=True)"
+    )
+    source = _HIDES.replace("def child", f"def test_0():\n    {run}\n\ndef child")
+
+    output = _run_pytest(tmp_path, source, [TESTS])
+
+    assert "2 failed, 1 passed" in output, output
+
+
+def test_a_folder_with_a_similar_name_does_not_get_the_record(tmp_path):
+    (tmp_path / "network-guard-gaps").mkdir()
+    source = (
+        _HIDES
+        + """
+def test_child_with_a_longer_path():
+    path = os.pathsep.join([os.path.abspath("network-guard-gaps"), os.environ["PYTHONPATH"]])
+    child(env={**os.environ, "PYTHONPATH": path})
+"""
+    )
+    output = _run_pytest(tmp_path, source, [TESTS])
+
+    assert "3 failed" in output, output
+    assert list((tmp_path / "network-guard-gaps").iterdir()) == []
+
+
+def test_a_missing_record_is_an_error(tmp_path):
+    lose = """def test_0():
+    import network_guard, shutil
+    shutil.rmtree(os.path.dirname(network_guard._log))
+
+def child"""
+    output = _run_pytest(tmp_path, _HIDES.replace("def child", lose), [TESTS])
+
+    assert "FileNotFoundError" in output, output
+    assert "3 passed" not in output, output
+
+
+def test_a_relative_temporary_folder_keeps_the_record(tmp_path):
+    """Python 3.11 gives a relative path then."""
+    source = (
+        _HIDES
+        + """
+def test_child_elsewhere():
+    child(cwd="/")
+
+def test_after_a_change_of_the_folder(monkeypatch):
+    monkeypatch.chdir("/")
+    test_hides_the_error()
+"""
+    )
+    output = _run_pytest(tmp_path, source, [TESTS], TMPDIR=".")
+
+    assert "4 failed" in output, output
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_temporary_folder_that_a_child_cannot_find_stops_the_run(tmp_path, relative):
     folder = tmp_path / f"a{os.pathsep}b"
     try:
         folder.mkdir()
     except OSError:
         pytest.skip("this system does not allow such a name")
 
-    output = _run_pytest(tmp_path, _INNER, [TESTS], TMPDIR=str(folder))
+    place = folder if relative else tmp_path
+    output = _run_pytest(place, _INNER, [TESTS], TMPDIR="." if relative else str(folder))
 
     assert "ERROR: The tests cannot run with" in output, output
     assert " passed" not in output, output
