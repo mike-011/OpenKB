@@ -61,7 +61,7 @@ The browser end-to-end tests live in `frontend` and run through Playwright. They
 
 ## Runs with a real model
 
-The unit tests need no model and no key, and it stays that way: they use fakes. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests (`-m live`) are left alone. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
 
 The default is the Gemma 4 family on Ollama ([model page](https://ollama.com/library/gemma4)):
 
