@@ -8,17 +8,17 @@ The repository is public, which means every commit is visible to the entire inte
 
 The repository has three kinds of branches. `main` is stable: it moves only at a release, when we decide that what has accumulated in `dev` is ready to ship. `dev` is the integration branch: all work lands here and meets other work here. Short-lived branches cover a single task and are prefixed with its [commit type](docs/golden-principles.md#commit-types) — `feat/`, `fix/`, `docs/`, `chore/` and so on. They live exactly until the merge and are deleted automatically; there is nothing to clean up by hand.
 
-The direction is always the same: a task branches off `dev` and returns to `dev`. Nothing reaches `main` directly — only through `dev` at release time.
+The direction is always the same: a task branches off `dev` and returns to `dev`. Work does not go to `main` directly — it gets there through `dev`, at release time ([Release and hotfix](#release-and-hotfix)).
 
 # Hard rules
 
-Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request.
+Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request. The one exception is the release push to `main`, for which the owner opens the protection and closes it again.
 
-A pull request can be merged only when three conditions hold at once. The `check` and `web` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear.
+A pull request can be merged only when three conditions hold at once. The `check`, `web`, `container-smoke` and `web-e2e` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
 
-The merge result is checked once more after the merge: every squash commit on `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
+The merge result is checked once more after the merge: every push to `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
 
-There is exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server.
+A pull request has exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server. The only exception to squash is a merge that brings `main` into `dev` — the alignment for 0.7.0 and the merge back after a hotfix: that takes a true merge commit ([Release and hotfix](#release-and-hotfix)).
 
 And the main rule: **who merges depends on the class of the change** ([golden principles](docs/golden-principles.md#autonomy-classes)). Tests, documentation, CI infrastructure and UI fixes against the design contract may be merged by their author once the conditions of that class are met. Everything else waits for the repository owner: there, green checks are not permission, only a precondition. An outside contributor always prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
 
@@ -82,11 +82,11 @@ Rules:
 
 The frontend pins every npm dependency to an exact version in `frontend/package.json` — the same supply-chain rule as the Python side, enforced by `tests/test_dependency_policy.py` (a range specifier like `^` or `~` fails the test). Bump a pin only for a vetted reason, run `npm install` in `frontend` to refresh `package-lock.json`, and keep `npm run audit:prod` at zero production advisories — CI enforces the same command. One `overrides` entry keeps mermaid's nested katex on the app's vetted version, because mermaid 11.x declares a katex range whose line is itself vulnerable. Every pin, override or lock entry raised by hand — rather than by a resolver or a Dependabot pull request — is recorded with its advisory in [`docs/dependency-pins.md`](docs/dependency-pins.md); the same test fails on an override that is not named there.
 
-Upstream stopped moving in July 2026, so dependency fixes no longer arrive on their own. Dependabot fills that gap. Everything it opens targets `dev`, never `main`: work lands on `dev`, and only a release pull request promotes it.
+Upstream stopped moving in July 2026, so dependency fixes no longer arrive on their own. Dependabot fills that gap. Everything it opens targets `dev`, never `main`: work lands on `dev`, and only a release promotes it.
 
 The configuration is `.github/dependabot.yml` and it is commented line by line — each block says why it looks the way it does. If you change a group there, change this section too, otherwise the two drift apart.
 
-Dependabot reads that file from `main`, the default branch: a change to it has no effect until it is there, so it goes into `main` and, as with a hotfix, into `dev` as the same change.
+Dependabot reads that file from `main`, the default branch: a change to it has no effect until it is there. It gets there with the next release; a change that cannot wait is a [hotfix](#release-and-hotfix).
 
 Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
 
@@ -117,7 +117,15 @@ An approval means "I looked and I stand behind what I saw". If you did not check
 
 # Release and hotfix
 
-A release is the moment `dev` moves to `main`. First a pull request from `dev` to `main` — the only kind of pull request that moves the stable branch. After it merges, an annotated tag goes onto the head of `main`, and that tag is pushed to the server.
+A release is the moment `dev` moves to `main`. There is no release pull request: the repository owner moves `main` to the head of `dev` by a fast-forward push. No new commit is created, so both branches stay on one history.
+
+1. CI is green on the exact commit of `dev` that is going to be released.
+2. The owner opens the protection, so that `main` accepts a direct push.
+3. The owner fetches, checks that `origin/dev` is still that commit, and runs `git push origin origin/dev:main`.
+4. An annotated tag goes onto that commit, and the tag is pushed to the server. A pushed tag is not moved.
+5. The owner closes the protection again.
+
+**Never squash `dev` into `main`.** A squash creates a commit on `main` that `dev` does not have, and the two branches part: before 0.7.0 this had grown into 12 conflicting files. The history was aligned once for 0.7.0, by a true merge of `main` into `dev` (#999).
 
 The version is read from the tag, not from a file. In `pyproject.toml` the version is declared dynamic, and the build tool derives it from the tag name. The tag is therefore not decoration — it is the version number of the built package.
 
@@ -127,7 +135,7 @@ A published release cannot be edited afterwards — release immutability is enab
 
 And about the release itself: its notes are not a dump of every commit, but a short coherent description of what changed for the user. The full list is already in the history and in the pull requests.
 
-A hotfix is the single exception to "nothing reaches `main` except through `dev`". When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag — and must be brought back into `dev` as the same change. Otherwise the branches drift apart and the next release drags the already-fixed bug back in.
+A hotfix is the one change that reaches `main` without coming from `dev`. When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag. Afterwards `main` is merged back into `dev` once, with a true merge commit: a branch is cut from `dev`, `origin/main` is merged into it, and its pull request into `dev` is merged with **Create a merge commit**. For that moment the owner allows merge commits and switches the linear history rule off on `dev`, then switches both back. Do not bring the fix over as the same change by a squash: `dev` would still not have the commit of `main`, and the next fast-forward would be refused. The next release push carries that merge commit, so for that push the owner switches the linear history rule off on `main`, then on again.
 
 # Project name
 

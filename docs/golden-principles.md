@@ -231,12 +231,16 @@ ticket is integrated. The integrator role (`devteam-integrator`) runs it:
   (or the owner approved) and its checks are green;
 - integration merges one pull request at a time, by squash, in the order the
   queue ticket sets — "merge after #N" first;
+- a pull request that merges `main` into `dev` is not integrated this way: the
+  owner merges it with a merge commit, never by squash (CONTRIBUTING.md
+  "Release and hotfix");
 - a branch behind its target gets an update to the target and a fresh green run
   before the merge; a conflicted branch is never merged — it waits for a person;
 - no verdict, no merge: the integrator neither reviews nor edits code.
 
 The same role prepares the release: a draft `CHANGELOG.md` section, the release
-notes, and the annotated tag on `dev`.
+notes, and the annotated tag of a release candidate on `dev`. The tag of a release
+comes after `main` has been moved (CONTRIBUTING.md "Release and hotfix").
 
 ## Docs
 - **`AGENTS.md` is a map, not a manual.** Keep it short; deep/local docs live
