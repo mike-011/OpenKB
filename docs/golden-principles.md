@@ -167,7 +167,8 @@ show that a remaining test fails.
      Enforced by the `check` job in CI:
      `scripts/commit_lint.py` (PR title + every commit of the PR; the
      ticket rule is skipped for dependency pull requests — the one
-     documented exception, CONTRIBUTING.md "Dependency updates").
+     documented exception, CONTRIBUTING.md "Dependency updates"; commits
+     already on `main` are not checked again).
      The merge result is linted again on push to `dev` and `main` (#165).
   5. **Evidence** — CI run link(s) and test counts from a real run, pasted
      into the PR (checklist: `.github/pull_request_template.md`). A claim
