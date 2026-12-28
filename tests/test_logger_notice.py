@@ -1,6 +1,8 @@
 """The loggers of LiteLLM in the notice of a knowledge base (#951)."""
 
 import logging
+import sys
+from types import ModuleType
 
 import litellm
 import pytest
@@ -36,6 +38,8 @@ KEYS = {
 def clean_loggers(monkeypatch, clean_process):  # noqa: F811
     for name in LISTS:
         monkeypatch.setattr(litellm, name, [])
+    # LiteLLM needs the package of this logger; a stand-in is enough for the line.
+    monkeypatch.setitem(sys.modules, "sentry_sdk", ModuleType("sentry_sdk"))
     monkeypatch.setattr(litellm, "turn_off_message_logging", False)
     for lines in KEYS.values():
         for line in lines:

@@ -29,6 +29,13 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   `http://` to a host that is not local (#745). The Workbench shows the answer of the server
   to a saved cloud source, with this warning, until it is closed (#793).
 
+### Security
+
+- A knowledge base can no longer make LiteLLM install a package. For the loggers `sentry`,
+  `slack` and `supabase` LiteLLM ran `pip install` without a version when the package was
+  missing. The logger is left out now, one line names the package, and the command goes on
+  (#972).
+
 ### Fixed
 
 - The REST API refuses a key, a model address, a folder or a name that it cannot store,

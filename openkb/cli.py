@@ -106,6 +106,7 @@ from openkb.indexer import (
 )
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
+from openkb.logger_installs import without_installs
 from openkb.mutation import publish_staged_tree
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 from openkb.script_pages import index_long_script
@@ -280,7 +281,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     set_parallel_tool_calls(parallel_tool_calls, parallel_tool_calls_explicit)
     if gateway:
         switch_off_reroutes(kb_dir, litellm_settings)
-    _apply_litellm_settings(litellm_settings)
+    _apply_litellm_settings(without_installs(litellm_settings))
 
     if not api_key:
         # Check if any provider key is already set. OAuth-based providers

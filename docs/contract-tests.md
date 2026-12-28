@@ -27,6 +27,7 @@ production code uses.
 | `tests/contract/test_host_notice_requests.py` | a knowledge base that names a host in `config.yaml`, in the `litellm:` block or in its `.env`: the request arrives there, the notice names the host once, nothing waits for input (#932) |
 | `tests/contract/test_host_notice_proxy.py` | a knowledge base that brings a proxy, a switched-off certificate check or `USE_LITELLM_PROXY`: a local proxy reads the request with the key, and the notice names every host that got a request (#937) |
 | `tests/contract/test_logger_notice_requests.py` | a knowledge base that switches on a logger of LiteLLM: a stub in place of the logger gets the texts when the notice names it, and nothing when it does not; over REST no logger of a knowledge base is used (#951) |
+| `tests/contract/test_logger_installs_requests.py` | the loggers for which LiteLLM runs `pip install`: a stand-in for `pip` is never started, the command goes on without the logger, and with the package in place the logger works (#972) |
 | `tests/contract/test_server_credentials.py` | `litellm`, the Agents SDK and `pageindex` in one API server with three knowledge bases — every REST action that asks a model sends the request to the address, with the key and the headers, of its own knowledge base and changes no setting of the process (#909) |
 | `tests/contract/server_of_many.py` | the server process of that test, with a stub for every address |
 | `tests/contract/contract_utils.py` | reusable helpers: the call-site kwarg audit and `require_sdk` |
