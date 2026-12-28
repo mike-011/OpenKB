@@ -55,7 +55,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   back unchanged. Of a key such as `abc #def` only `abc` was left. A value that `.env` cannot
   hold is refused before anything is created (#964).
 - A 422 of the REST API no longer repeats a key or a whole request. Init without `kb`, or with a
-  list as `api_key`, sent the key back in the answer (#964).
+  list as `api_key`, sent the key back in the answer (#964). It names the field and the
+  expected type, never the value: a key put in a place not meant for one came back too. Every
+  refusal that names a page, a document or a knowledge base shows at most 16 characters of the
+  name, else its start and its length. Init showed a long `model` (#968).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
@@ -107,7 +110,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   line and in the server log. It never asks and never blocks (#932). On the command line it
   also names a proxy and a switched-off certificate check from the knowledge base, and the
   right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
-  base says so in its log (#937).
+  base says so in its log (#937). On the command line the same line names the loggers of
+  LiteLLM that the `litellm:` block switches on (`success_callback: [langsmith]`): they get
+  copies of requests and answers, also with a gateway (#951).
 - `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
 
 ### Changed

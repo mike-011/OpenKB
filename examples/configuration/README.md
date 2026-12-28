@@ -388,6 +388,14 @@ LLM_API_KEY=your-gateway-key
   on the command line for a proxy and a switched-off certificate check. See
   [A knowledge base decides where your data goes](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
+- A gateway does not stop the loggers of LiteLLM. `litellm: {success_callback:
+  [langsmith]}`, and the same with `failure_callback` or `callbacks`, sends copies of
+  requests and answers to the logger, on the command line. This is a feature, for example
+  for your own tracing, and what is set there is your responsibility: a knowledge base
+  from someone else can name a logger and, in its `.env`, the host of the logger. The
+  notice names the loggers; `athina` also gets your key. The API server does not use the
+  `litellm:` block, so it sends no copies.
+
 ## 3. API keys & providers
 
 Set one universal key and OpenKB routes it to the right provider based on your
@@ -400,9 +408,18 @@ Set one universal key and OpenKB routes it to the right provider based on your
 LLM_API_KEY=your-key-here
 ```
 
-A key with `#`, a space, a quote or a backslash needs single quotes when you write the file
-by hand: `LLM_API_KEY='abc #def'`. Otherwise the part after ` #` is lost. `openkb init` and
-the web interface set the quotes themselves.
+`openkb init` and the web interface write a key so that it is read back unchanged. Let them do
+it if the key has other characters than letters, digits, `-` and `_`. By hand, put such a key
+in single quotes, with `\'` for each single quote in it and `\\` for each backslash:
+
+| Key | Line in `.env` |
+|---|---|
+| `abc #def` | `LLM_API_KEY='abc #def'` |
+| `a'b` | `LLM_API_KEY='a\'b'` |
+| `a\b` | `LLM_API_KEY='a\\b'` |
+
+Without the quotes, ` #` and everything after it is lost. `'a'b'` and `'abc\'` are read as no key
+at all. A key with `${NAME}` in it cannot be written to `.env`: the name is replaced, with quotes too.
 
 - **Provider auto-detection:** `model: anthropic/claude-sonnet-4-6` → your
   `LLM_API_KEY` is exported as `ANTHROPIC_API_KEY` automatically.
