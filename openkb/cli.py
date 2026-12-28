@@ -110,6 +110,7 @@ from openkb.mutation import publish_staged_tree
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 from openkb.script_pages import index_long_script
 from openkb.script_text import SCRIPT_LANGUAGES
+from openkb.stored_settings import check_text
 
 # Suppress warnings after all imports — markitdown overrides filters at import time
 import warnings
@@ -1731,6 +1732,14 @@ _LANGUAGE_MAX_LEN = 50
 _MODEL_MAX_LEN = 100
 
 
+def _storable(name: str, value: str) -> str:
+    """Refuse what reading ``config.yaml`` would call damaged (#977)."""
+    try:
+        return check_text(value)
+    except ValueError as exc:
+        raise click.BadParameter(f"{name} {exc}", param_hint=f"'--{name}'") from None
+
+
 def _coerce_language(value: str | None) -> str | None:
     """Strip a language string; treat blanks as unset; reject unsafe values.
 
@@ -1755,7 +1764,7 @@ def _coerce_language(value: str | None) -> str | None:
             f"language must be {_LANGUAGE_MAX_LEN} characters or fewer with no control characters",
             param_hint="'--language'",
         )
-    return value
+    return _storable("language", value)
 
 
 def _language_option_callback(_ctx, _param, value):
@@ -1783,7 +1792,7 @@ def _coerce_model(value: str | None) -> str | None:
             f"model must be {_MODEL_MAX_LEN} characters or fewer with no control characters",
             param_hint="'--model'",
         )
-    return value
+    return _storable("model", value)
 
 
 def _model_option_callback(_ctx, _param, value):

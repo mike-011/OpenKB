@@ -48,27 +48,33 @@ def _read_raw(path: Path) -> dict[str, Any]:
 Binding = S3Binding | GDriveBinding | OneDriveBinding
 
 
+def _field(item: dict[str, Any], key: str) -> str:
+    """An empty value (``region:``) is no text ``None``."""
+    value = item.get(key)
+    return "" if value is None else str(value)
+
+
 def _parse_or_raise(item: object) -> Binding:
     if not isinstance(item, dict):
         raise ValueError("The entry is not a mapping.")
     provider = item.get("provider")
     if provider == "s3":
         return parse_s3_binding(
-            name=str(item.get("name", "")),
-            region=str(item.get("region", "")),
-            bucket=str(item.get("bucket", "")),
-            prefix=str(item.get("prefix", "") or ""),
-            endpoint_url=str(item.get("endpoint_url", "") or ""),
+            name=_field(item, "name"),
+            region=_field(item, "region"),
+            bucket=_field(item, "bucket"),
+            prefix=_field(item, "prefix"),
+            endpoint_url=_field(item, "endpoint_url"),
         )
     if provider == "gdrive":
         return parse_gdrive_binding(
-            name=str(item.get("name", "")),
-            folder=str(item.get("folder_id", "") or ""),
+            name=_field(item, "name"),
+            folder=_field(item, "folder_id"),
         )
     if provider == "onedrive":
         return parse_onedrive_binding(
-            name=str(item.get("name", "")),
-            path=str(item.get("path", "") or ""),
+            name=_field(item, "name"),
+            path=_field(item, "path"),
         )
     raise ValueError(f"Unknown provider {provider!r}.")
 
@@ -100,6 +106,11 @@ class UnusableBinding:
     reason: str
 
 
+def _shown(value: object) -> str:
+    """For the list: one damaged entry must not make all of them unreadable (#977)."""
+    return str(value or "").encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def unusable_bindings(kb_dir: Path) -> list[UnusableBinding]:
     found: list[UnusableBinding] = []
     for item in _saved_items(kb_dir):
@@ -109,8 +120,8 @@ def unusable_bindings(kb_dir: Path) -> list[UnusableBinding]:
             row = item if isinstance(item, dict) else {}
             found.append(
                 UnusableBinding(
-                    name=str(row.get("name") or "(no name)"),
-                    provider=str(row.get("provider") or ""),
+                    name=_shown(row.get("name")) or "(no name)",
+                    provider=_shown(row.get("provider")),
                     reason=f"This entry of .openkb/config.yaml cannot be used: {exc}",
                 )
             )

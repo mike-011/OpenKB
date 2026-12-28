@@ -484,7 +484,15 @@ class _KbConfigWritable(BaseModel):
             raise ValueError(exc.message) from exc
         if cleaned is None or cleaned.splitlines() != [cleaned]:
             raise ValueError(f"{info.field_name} must be one line of text")
-        return check_text(cleaned)
+        return cleaned
+
+    @field_validator("pageindex_threshold", mode="before")
+    @classmethod
+    def _no_switch(cls, value: Any) -> Any:
+        """``true`` became 1: every PDF would go to PageIndex (#977)."""
+        if isinstance(value, bool):
+            raise ValueError("must be a number of pages")
+        return value
 
     @field_validator("entity_types")
     @classmethod

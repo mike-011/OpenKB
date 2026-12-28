@@ -90,6 +90,12 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   no number, PageIndex is not used for long PDFs, and `.inf` still means never. With a damaged
   `model` nothing is sent; the command line and the REST API (409) say why, and the web interface
   offers a field for a new one (#968).
+- A key without a value in `config.yaml` or `global.yaml`, such as `language:` or `model: ""`, is
+  not set: the setting below it or the default counts. In `global.yaml` it made the settings
+  unreadable, and an empty `known_kbs:` stopped the creation of a knowledge base. What reading
+  would refuse is refused before it is stored: a null character in a model, a language or an
+  entity type, `true` as `pageindex_threshold`, and such characters in the fields of a cloud
+  source, which ended in a 500 (#977).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an

@@ -157,6 +157,10 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # auto_delete_added_files: true
 ```
 
+A key without a value (`language:`), with `null` or with an empty text (`""`) is not
+set: the global setting counts, or the default. Only `parallel_tool_calls` differs, see
+the table.
+
 | Key | Default | What it does |
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
