@@ -65,8 +65,9 @@ The unit tests need no model and no key, and it stays that way: they use fakes. 
 
 The guard works inside Python, so it has blind spots. Do not rely on it in these cases:
 
-- A child process that is not Python (`curl`), and a Python child that does not get the `PYTHONPATH` of the test: `python -I`, `python -E`, `env={}`, or a `PYTHONPATH` of its own that leaves out the old value. Such a child is not stopped. Pass `{**os.environ, ...}` and add to `PYTHONPATH` instead of replacing it.
-- A library that opens connections in compiled code.
+- A child process that is not Python (`curl`), and a Python child that does not load the guard from the `PYTHONPATH` of the test: `python -I`, `python -E`, `python -S`, `env={}`, or a `PYTHONPATH` of its own that leaves out the old value. Such a child is not stopped. Pass `{**os.environ, ...}` and add to `PYTHONPATH` instead of replacing it.
+- A library that opens connections in compiled code, and code that uses `_socket` directly.
+- The host name of your own machine. It may be looked up, so it can reach a DNS server if your hosts file lacks it.
 - A thread that outlives its test. It is refused, but the next test gets the blame, and after the last test nobody does. Join your threads.
 - A key that a module or session fixture puts into the environment is removed before the first test. Set it in a fixture of the test.
 

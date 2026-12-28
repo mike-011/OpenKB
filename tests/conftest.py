@@ -14,7 +14,10 @@ def pytest_configure(config):
     # LiteLLM would load its price list when it is imported, in compiled code.
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
     network_guard.use_packaged_token_files()
-    network_guard.start()
+    try:
+        network_guard.start()
+    except ValueError as error:
+        raise pytest.UsageError(str(error)) from None
 
 
 def pytest_unconfigure():

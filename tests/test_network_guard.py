@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import socket
 import subprocess
@@ -68,10 +67,58 @@ def test_this_machine_can_be_reached_by_a_host_in_bytes():
     assert network_guard.refused_hosts() == []
 
 
-@pytest.mark.parametrize("name", ["ip6-localhost", "IP6-Loopback"])
-def test_a_name_of_this_machine_can_be_looked_up(name):
-    with contextlib.suppress(socket.gaierror):  # not every hosts file has it
-        socket.getaddrinfo(name, 80)
+_NAMES = "::1 localhost ip6-localhost # ip6-loopback"
+
+
+@pytest.mark.parametrize(
+    ("hosts", "name", "family", "outside"),
+    [
+        (_NAMES, "ip6-localhost", socket.AF_UNSPEC, False),
+        (_NAMES, "IP6-Localhost", socket.AF_INET6, False),
+        (_NAMES, "ip6-localhost", socket.AF_INET, True),
+        (_NAMES, "ip6-loopback", socket.AF_UNSPEC, True),
+        ("203.0.113.7 ip6-localhost", "ip6-localhost", socket.AF_UNSPEC, True),
+        ("127.0.0.1 localhost", "LOCALHOST", socket.AF_INET, False),
+        ("", "LOCALHOST", socket.AF_UNSPEC, True),
+        (None, "ip6-localhost", socket.AF_UNSPEC, True),
+    ],
+)
+def test_a_name_of_this_machine_must_be_in_the_hosts_file(
+    tmp_path, monkeypatch, hosts, name, family, outside
+):
+    """Otherwise the lookup goes to a DNS server, which may answer with any address."""
+    file = tmp_path / "hosts"
+    if hosts is not None:
+        file.write_text(hosts, encoding="utf-8")
+    monkeypatch.setattr(network_guard, "_HOSTS_FILE", file)
+
+    assert network_guard._is_outside(name, family) is outside
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda sock, target: sock.bind(target),
+        lambda sock, target: sock.connect(target),
+        lambda sock, target: sock.connect_ex(target),
+        lambda sock, target: sock.sendto(b"x", target),
+        lambda sock, target: sock.sendto(b"x", 0, target),
+        lambda sock, target: sock.sendmsg([b"x"], [], 0, target),
+    ],
+    ids=["bind", "connect", "connect_ex", "sendto", "sendto with flags", "sendmsg"],
+)
+def test_a_socket_does_not_look_up_a_name(use):
+    """Python looks the name up in C, before it calls the audit hook."""
+    with socket.socket(type=socket.SOCK_DGRAM) as sock:
+        with pytest.raises(OSError, match="Tests must not look up noname099.xyz"):
+            use(sock, ("noname099.xyz", 443))
+    assert network_guard.refused_hosts() == ["noname099.xyz"]
+
+
+def test_a_socket_reaches_this_machine_by_name_without_a_lookup():
+    with socket.create_server(("127.0.0.1", 0)) as server, socket.socket() as client:
+        client.connect(("localhost", server.getsockname()[1]))
+        assert client.getpeername() == server.getsockname()
     assert network_guard.refused_hosts() == []
 
 
@@ -156,7 +203,7 @@ def test_counts_tokens_with_another_file():
 """
 
 
-def _run_pytest(tmp_path, source, path, *options):
+def _run_pytest(tmp_path, source, path, *options, **variables):
     """Run ``source`` in a pytest of its own, as somebody who has a key."""
     inner = tmp_path / "test_inner.py"
     inner.write_text(source, encoding="utf-8")
@@ -164,15 +211,17 @@ def _run_pytest(tmp_path, source, path, *options):
     env["PYTHONPATH"] = os.pathsep.join(map(str, path))
     env["TMPDIR"] = str(tmp_path)  # no token files from earlier downloads
     env.pop("TIKTOKEN_CACHE_DIR", None)
+    env.update(variables)
     command = [sys.executable, "-m", "pytest", "-p", "conftest", "-rN", "-p", "no:cacheprovider"]
-    return subprocess.run(
+    result = subprocess.run(
         [*command, *options, str(inner)],
         cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
         timeout=300,
-    ).stdout
+    )
+    return result.stdout + result.stderr
 
 
 # pytest-xdist starts its workers from a process that has the guard already.
@@ -182,7 +231,8 @@ def _run_pytest(tmp_path, source, path, *options):
     ids=["first process", "xdist worker"],
 )
 def test_a_test_that_hides_the_refusal_fails(tmp_path, path):
-    output = _run_pytest(tmp_path, _INNER, path)
+    # LiteLLM prefers this folder, if the person who runs the tests has set it.
+    output = _run_pytest(tmp_path, _INNER, path, CUSTOM_TIKTOKEN_CACHE_DIR=str(tmp_path / "own"))
 
     assert "3 failed, 8 passed" in output, output
     assert "test_hides_the_error" in output
@@ -202,3 +252,16 @@ def test_sees_the_key():
     output = _run_pytest(tmp_path, source, [TESTS], "-m", "live and not contract")
 
     assert "1 passed" in output, output
+
+
+def test_a_temporary_folder_that_a_child_cannot_find_stops_the_run(tmp_path):
+    folder = tmp_path / f"a{os.pathsep}b"
+    try:
+        folder.mkdir()
+    except OSError:
+        pytest.skip("this system does not allow such a name")
+
+    output = _run_pytest(tmp_path, _INNER, [TESTS], TMPDIR=str(folder))
+
+    assert "ERROR: The tests cannot run with" in output, output
+    assert " passed" not in output, output
