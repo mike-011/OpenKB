@@ -66,12 +66,14 @@ The unit tests need no model and no key, and it stays that way: they use fakes. 
 The guard works inside Python, so it has blind spots. Do not rely on it in these cases:
 
 - A child process that is not Python (`curl`), and a Python child that does not load the guard from the `PYTHONPATH` of the test: `python -I`, `python -E`, `python -S`, `env={}`, a `PYTHONPATH` of its own that leaves out the old value, or another `sitecustomize.py` in front of it. Such a child is not stopped. Pass `{**os.environ, ...}` and add to `PYTHONPATH` instead of replacing it.
+- A Python child that gets the `PYTHONPATH` of the test but not its `NETWORK_GUARD_LOG` is stopped, but nobody notices if it hides the error.
+- A checkout in a path with a colon: the children do not find the guard.
 - A library that opens connections in compiled code, and code that uses `_socket` directly.
 - The host name of your own machine. It may be looked up, so it can reach a DNS server if your hosts file lacks it.
-
-`localhost` must stand in your hosts file; the guard refuses it otherwise, because the lookup would go to a DNS server.
 - A thread that outlives its test. It is refused, but the next test gets the blame, and after the last test nobody does. Join your threads.
 - A key that a module or session fixture puts into the environment is removed before the first test. Set it in a fixture of the test.
+
+`localhost` must stand in your hosts file; the guard refuses it otherwise, because the lookup would go to a DNS server.
 
 The default is the Gemma 4 family on Ollama ([model page](https://ollama.com/library/gemma4)):
 

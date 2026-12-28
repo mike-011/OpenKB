@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import _socket
+import json
 import os
 import socket
 import subprocess
@@ -95,7 +96,7 @@ def test_a_name_of_this_machine_must_be_in_the_hosts_file(
     file = tmp_path / "hosts"
     if hosts is not None:
         file.write_text(hosts, encoding="utf-8")
-    monkeypatch.setattr(network_guard, "_HOSTS_FILE", file)
+    monkeypatch.setattr(network_guard, "_HOSTS_FILE", str(file))
 
     assert network_guard._is_outside(name, family) is outside
 
@@ -130,7 +131,7 @@ class _Address(NamedTuple):
 def test_a_name_for_the_other_family_is_refused(tmp_path, monkeypatch, name, kind):
     file = tmp_path / "hosts"
     file.write_text(f"127.0.0.1 {name}", encoding="utf-8")
-    monkeypatch.setattr(network_guard, "_HOSTS_FILE", file)
+    monkeypatch.setattr(network_guard, "_HOSTS_FILE", str(file))
     sock = kind(socket.AF_INET6, socket.SOCK_STREAM)
     # What the hook gets from ``_socket``, after a lookup; no test may cause that lookup.
     with pytest.raises(OSError, match=f"Tests must not .* {name}"):
@@ -139,7 +140,8 @@ def test_a_name_for_the_other_family_is_refused(tmp_path, monkeypatch, name, kin
         else:
             sock.connect(_Address(name, 9))
     sock.close()
-    assert network_guard.refused_hosts() == [name]
+    reason = "" if kind is _socket.socket else f" (not in {file} for this kind of address)"
+    assert network_guard.refused_hosts() == [name + reason]
 
 
 def test_a_socket_reaches_this_machine_by_name_without_a_lookup():
@@ -217,9 +219,10 @@ def test_hides_the_error():
 def test_child_hides_the_error():
     subprocess.run([sys.executable, "-c", REACH], stderr=subprocess.DEVNULL)
 
-def test_child_with_an_environment_of_its_own_hides_the_error():
+def test_child_without_the_name_of_the_file_is_refused():
     env = {"PYTHONPATH": os.environ["PYTHONPATH"]}
-    subprocess.run([sys.executable, "-c", REACH], stderr=subprocess.DEVNULL, env=env)
+    child = subprocess.run([sys.executable, "-c", REACH], capture_output=True, env=env)
+    assert b"Tests must not connect to 8.8.8.8" in child.stderr
 
 def test_counts_tokens_and_puts_the_environment_back():
     with mock.patch.dict(os.environ):
@@ -254,18 +257,17 @@ def _run_pytest(tmp_path, source, path, *options, **variables):
 # pytest-xdist starts its workers from a process that has the guard already.
 @pytest.mark.parametrize(
     "path",
-    [[TESTS], [os.environ.get("PYTHONPATH", ""), TESTS]],
+    [[TESTS], [TESTS / "network_guard" / "child", TESTS]],
     ids=["first process", "xdist worker"],
 )
 def test_a_test_that_hides_the_refusal_fails(tmp_path, path):
     # LiteLLM prefers this folder, if the person who runs the tests has set it.
     output = _run_pytest(tmp_path, _INNER, path, CUSTOM_TIKTOKEN_CACHE_DIR=str(tmp_path / "own"))
 
-    assert "3 failed, 8 passed" in output, output
+    assert "2 failed, 9 passed" in output, output
     assert "test_hides_the_error" in output
     assert "test_child_hides_the_error" in output
-    assert "test_child_with_an_environment_of_its_own_hides_the_error" in output
-    assert output.count("The test tried to reach 8.8.8.8. Tests must stay") == 3
+    assert output.count("The test tried to reach 8.8.8.8. Tests must stay") == 2
 
 
 def test_live_tests_keep_their_keys(tmp_path):
@@ -336,8 +338,8 @@ def test_child_with_a_longer_path():
 
 def test_a_missing_record_is_an_error(tmp_path):
     lose = """def test_0():
-    import network_guard, shutil
-    shutil.rmtree(os.path.dirname(network_guard._log))
+    import network_guard
+    os.unlink(network_guard._log)
 
 def child"""
     output = _run_pytest(tmp_path, _HIDES.replace("def child", lose), [TESTS])
@@ -364,16 +366,55 @@ def test_after_a_change_of_the_folder(monkeypatch):
     assert "4 failed" in output, output
 
 
-@pytest.mark.parametrize("relative", [False, True])
-def test_a_temporary_folder_that_a_child_cannot_find_stops_the_run(tmp_path, relative):
-    folder = tmp_path / f"a{os.pathsep}b"
+def test_a_temporary_folder_with_a_colon_keeps_the_record(tmp_path):
+    folder = tmp_path / "a:b"
     try:
         folder.mkdir()
     except OSError:
         pytest.skip("this system does not allow such a name")
 
-    place = folder if relative else tmp_path
-    output = _run_pytest(place, _INNER, [TESTS], TMPDIR="." if relative else str(folder))
+    output = _run_pytest(tmp_path, _HIDES, [TESTS], TMPDIR=str(folder))
 
-    assert "ERROR: The tests cannot run with" in output, output
-    assert " passed" not in output, output
+    assert "2 failed" in output, output
+
+
+def test_a_process_that_starts_after_the_run_is_refused(tmp_path):
+    source = """
+import json, os
+def test_leaves_its_environment():
+    with open("environment.json", "w") as file:
+        json.dump(dict(os.environ), file)
+"""
+    assert "1 passed" in _run_pytest(tmp_path, source, [TESTS])
+    env = json.loads((tmp_path / "environment.json").read_text(encoding="utf-8"))
+    code = "import socket; socket.create_connection(('8.8.8.8', 443), timeout=1)"
+
+    late = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+
+    assert "Tests must not connect to 8.8.8.8" in late.stderr
+
+
+def test_a_test_that_replaces_file_functions_keeps_the_record(tmp_path):
+    source = (
+        _HIDES
+        + """
+import builtins, pytest
+
+def full(*args, **kwargs):
+    raise OSError(28, "No space left on device")
+
+@pytest.mark.parametrize("owner, name", [(os, "open"), (os, "write"), (builtins, "open")])
+def test_replaced(monkeypatch, owner, name):
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, full)
+        test_hides_the_error()
+
+def test_replaced_write_does_nothing(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", lambda file, data: len(data))
+        test_hides_the_error()
+"""
+    )
+    output = _run_pytest(tmp_path, source, [TESTS])
+
+    assert "6 failed" in output, output

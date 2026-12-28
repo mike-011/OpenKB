@@ -1,8 +1,7 @@
 """Keep the tests on this machine and away from its keys (#957).
 
 ``tests/conftest.py`` starts the guard for the test process; processes that a test
-starts get it from a ``sitecustomize.py`` in the folder of the record, so a process
-that loads the guard always knows its record. Every attempt is refused and written
+starts get it from ``child/sitecustomize.py``. Every attempt is refused and written
 to a file, because the code under test may handle the error: then the test would
 pass and nobody would notice. The guard sees what Python opens, also when a test
 replaces a function of ``socket``. ``CONTRIBUTING.md`` lists what it does not see.
@@ -15,29 +14,20 @@ import importlib.util
 import ipaddress
 import os
 import re
-import shutil
 import socket
 import sys
 import tempfile
 from collections.abc import MutableMapping
 from pathlib import Path
 
-# Python runs this at the start of a process that a test has started. A pytest-xdist
-# worker imports the guard again: it must get this one, not a second copy.
-_CHILD = """
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("network_guard", {guard!r})
-guard = sys.modules["network_guard"] = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(guard)
-guard.guard_this_process({log!r})
-"""
+_LOG = "NETWORK_GUARD_LOG"  # tells a child process the file
 _THIS_MACHINE = ("localhost", "ip6-localhost", "ip6-loopback")
-_HOSTS_FILE = Path("/etc/hosts")
+_HOSTS_FILE = "/etc/hosts"
 # Methods that look a name up in C, before the audit hook; and the place of the address.
 _METHODS = {"bind": 0, "connect": 0, "connect_ex": 0, "sendto": -1, "sendmsg": 3}
 _log: str | None = None
-_folder: str | None = None  # set only in the process that made it
-_read = 0  # the part of the record that is done
+_owner = False  # this process made the file
+_open = open  # a test may replace it
 _hooked = False
 
 # A name with one of these words holds a key or an address of a provider or a proxy.
@@ -68,7 +58,8 @@ def _text(host: str | bytes | bytearray) -> str:
 def _in_hosts_file(name: str, family: int) -> bool:
     """Whether the lookup of a name of this machine ends at the hosts file, without DNS."""
     try:
-        lines = _HOSTS_FILE.read_text(encoding="utf-8", errors="replace").lower().splitlines()
+        with _open(_HOSTS_FILE, encoding="utf-8", errors="replace") as file:
+            lines = file.read().lower().splitlines()
     except OSError:
         return name == "localhost"  # Windows answers it without the file
     loopback = {socket.AF_INET: ("127.0.0.1",), socket.AF_INET6: ("::1",)}
@@ -103,8 +94,7 @@ def _refuse_outside(event: str, args: tuple) -> None:
         host = _text(args[0] or "")
         family = args[2] if event == "socket.getaddrinfo" else socket.AF_INET
         if _address(host) is None and _is_outside(host, family):  # an address needs no lookup
-            _note(host)
-            raise socket.gaierror(socket.EAI_NONAME, f"Tests must not look up {host}")
+            _refuse_lookup(host)
     elif event in ("socket.gethostbyaddr", "socket.getnameinfo"):
         host = _text(args[0][0] if event == "socket.getnameinfo" else args[0])
         # only these two are in the hosts file
@@ -115,9 +105,18 @@ def _refuse_outside(event: str, args: tuple) -> None:
         sock, target = args[0], args[1]
         if sock.family in (socket.AF_INET, socket.AF_INET6) and target:
             host = _text(target[0])
-            if _is_outside(host, sock.family):
+            # Of the names that ``_check_names_first`` did not see, only these two may pass.
+            known = host in ("", "localhost", socket.gethostname()) or _address(host) is not None
+            if not known or _is_outside(host, sock.family):
                 _note(host)
                 raise ConnectionRefusedError(f"Tests must not connect to {host}")
+
+
+def _refuse_lookup(host: str) -> None:
+    if host.lower() in _THIS_MACHINE:
+        host += f" (not in {_HOSTS_FILE} for this kind of address)"
+    _note(host)
+    raise socket.gaierror(socket.EAI_NONAME, f"Tests must not look up {host}")
 
 
 def _check_names_first(method: str, position: int) -> None:
@@ -132,8 +131,7 @@ def _check_names_first(method: str, position: int) -> None:
             host = _text(target[0]) if isinstance(target[0], (str, bytes, bytearray)) else ""
             if host and host != "<broadcast>" and _address(host) is None:
                 if _is_outside(host, self.family):
-                    _note(host)
-                    raise socket.gaierror(socket.EAI_NONAME, f"Tests must not look up {host}")
+                    _refuse_lookup(host)
                 if host.lower() in _THIS_MACHINE:
                     address = "127.0.0.1" if self.family == socket.AF_INET else "::1"
                     args = list(args)
@@ -145,9 +143,8 @@ def _check_names_first(method: str, position: int) -> None:
 
 def _note(host: str) -> None:
     if _log:
-        log = os.open(_log, os.O_WRONLY | os.O_APPEND)  # an error if the file is gone
-        os.write(log, f"{host}\n".encode(errors="replace"))
-        os.close(log)
+        with _open(_log, "a", encoding="utf-8") as log:
+            log.write(f"{host}\n")
 
 
 def use_packaged_token_files() -> None:
@@ -166,27 +163,23 @@ def use_packaged_token_files() -> None:
 
 def start() -> bool:
     """Guard this process and the Python processes it starts; False if it is done already."""
-    global _folder, _read
-    if _folder:
+    global _owner
+    if _owner:
         return False
-    place = os.path.abspath(tempfile.gettempdir())
-    if os.pathsep in place:  # a child process could not find it in PYTHONPATH
-        raise ValueError(f"The tests cannot run with {os.pathsep!r} in the path {place}")
-    _folder = tempfile.mkdtemp(prefix="network-guard-", dir=place)
-    _read = 0
-    log = Path(_folder, "log")
-    log.touch()
-    child = _CHILD.format(guard=os.path.abspath(__file__), log=str(log))
-    Path(_folder, "sitecustomize.py").write_text(child, encoding="utf-8")
+    handle, path = tempfile.mkstemp(prefix="network-guard-")
+    os.close(handle)
+    os.environ[_LOG] = path
+    child = str(Path(__file__).parent / "child")
     before = os.environ.get("PYTHONPATH")
-    os.environ["PYTHONPATH"] = os.pathsep.join([_folder, before] if before else [_folder])
-    guard_this_process(str(log))
+    os.environ["PYTHONPATH"] = os.pathsep.join([child, before] if before else [child])
+    guard_this_process()
+    _owner = True
     return True
 
 
-def guard_this_process(log: str) -> None:
+def guard_this_process() -> None:
     global _log, _hooked
-    _log = log
+    _log = os.environ.get(_LOG)
     if not _hooked:  # a hook cannot be removed, and one is enough
         sys.addaudithook(_refuse_outside)
         for method, position in _METHODS.items():
@@ -198,21 +191,21 @@ def guard_this_process(log: str) -> None:
 def refused_hosts() -> list[str]:
     """The hosts that were refused since the last call, each once.
 
-    Only the run that made the record reads it. A missing file is an error.
+    A missing file is an error. A live run inside a test reads the file of the outer
+    run, but leaves it as it is.
     """
-    global _read
-    if not _folder:
+    if not _log:
         return []
-    with open(os.path.join(_folder, "log"), "rb") as log:  # no Path: a test may act as Windows
-        log.seek(_read)
-        new = log.read()
-    _read += len(new)
-    return sorted(set(new.decode().splitlines()))
+    with _open(_log, "r+", encoding="utf-8") as log:
+        hosts = log.read().split("\n")
+        if _owner:
+            log.truncate(0)
+    return sorted(filter(None, set(hosts)))
 
 
 def stop() -> None:
-    """Remove the folder. The hook itself stays until the process ends."""
-    global _folder, _log
-    if _folder:
-        shutil.rmtree(_folder, ignore_errors=True)
-        _folder = _log = None
+    """Remove the file. The hook itself stays until the process ends."""
+    global _log, _owner
+    if _owner:
+        os.unlink(_log)
+        _log, _owner = None, False
