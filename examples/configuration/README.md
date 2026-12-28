@@ -161,7 +161,7 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
-| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. See [`pageindex-cloud/`](../pageindex-cloud/). |
+| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. `.inf` means never; the web interface shows it as 1000000000. A value that is no number counts as never too, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
 | `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |
@@ -408,9 +408,18 @@ Set one universal key and OpenKB routes it to the right provider based on your
 LLM_API_KEY=your-key-here
 ```
 
-A key with `#`, a space, a quote or a backslash needs single quotes when you write the file
-by hand: `LLM_API_KEY='abc #def'`. Otherwise the part after ` #` is lost. `openkb init` and
-the web interface set the quotes themselves.
+`openkb init` and the web interface write a key so that it is read back unchanged. Let them do
+it if the key has other characters than letters, digits, `-` and `_`. By hand, put such a key
+in single quotes, with `\'` for each single quote in it and `\\` for each backslash:
+
+| Key | Line in `.env` |
+|---|---|
+| `abc #def` | `LLM_API_KEY='abc #def'` |
+| `a'b` | `LLM_API_KEY='a\'b'` |
+| `a\b` | `LLM_API_KEY='a\\b'` |
+
+Without the quotes, ` #` and everything after it is lost. `'a'b'` and `'abc\'` are read as no key
+at all. A key with `${NAME}` in it cannot be written to `.env`: the name is replaced, with quotes too.
 
 - **Provider auto-detection:** `model: anthropic/claude-sonnet-4-6` → your
   `LLM_API_KEY` is exported as `ANTHROPIC_API_KEY` automatically.

@@ -62,7 +62,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   back unchanged. Of a key such as `abc #def` only `abc` was left. A value that `.env` cannot
   hold is refused before anything is created (#964).
 - A 422 of the REST API no longer repeats a key or a whole request. Init without `kb`, or with a
-  list as `api_key`, sent the key back in the answer (#964).
+  list as `api_key`, sent the key back in the answer (#964). It names the field and the
+  expected type, never the value: a key put in a place not meant for one came back too. Every
+  refusal that names a page, a document or a knowledge base shows at most 16 characters of the
+  name, else its start and its length. Init showed a long `model` (#968).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
@@ -88,6 +91,12 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
   cloud; one request for all pages was refused. When the cloud has no text for some pages, an
   add and an import go on to the last page, and a warning names the missing ones (#958).
+- A value in `config.yaml` or `global.yaml` that cannot be used, such as an entity type with half
+  of a character, no longer makes the settings unreadable. A warning names the key, the file and
+  the way out. What counts instead never sends more data away: with a `pageindex_threshold` that is
+  no number, PageIndex is not used for long PDFs, and `.inf` still means never. With a damaged
+  `model` nothing is sent; the command line and the REST API (409) say why, and the web interface
+  offers a field for a new one (#968).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an

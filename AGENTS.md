@@ -38,6 +38,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `removed_text.py` — overwrites what `openkb remove` leaves in the SQLite files.
 - **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
 - **Sources:** `source_cmd.py` — `openkb source` bindings & sync (S3, Google Drive, OneDrive).
+- **Stored settings:** `stored_settings.py` — leaves out values of `config.yaml` and `global.yaml` that cannot be used.
 - **Markdown reading:** `markdown_code.py` — where the indented code blocks are.
 - **connectors/ (remote backends):** `connectors/s3.py`, `connectors/gdrive.py`, `connectors/onedrive.py` — list & download; `connectors/backend.py` — shared backend interface; `connectors/oauth.py` — loopback OAuth sign-in; `connectors/credentials.py` — credential resolution.
 - **Links:** `url_guard.py` — refuse links to addresses that are not public; `error_logins.py` — keeps the login of a proxy or model address out of errors, logs and files.
@@ -47,7 +48,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `api_stream.py` — event-stream responses that send a sign of life to proxies.
 - `api_telemetry.py` — the OpenTelemetry hook of `fastapi`, off unless `OPENKB_API_TELEMETRY` is set.
 - `api_unwritable.py` — a refusal can name a value that an answer cannot hold, such as NaN.
-- `api_values.py` — checks of request values that a file or an answer cannot hold (keys, paths, names).
+- `api_values.py` — checks of request values that a file or an answer cannot hold (keys, paths, names), and how a refusal names a value.
 - **agent/ (LLM agents):** `agent/retry_policy.py` — the one LLM retry policy (classifier, backoff, attempt cap); `agent/compiler.py` — LLM wiki compiler *(large; see tech-debt)*; `agent/linter.py` — semantic (LLM) wiki lint (contradictions, gaps, staleness); `agent/chat.py`/`agent/chat_session.py` — chat over the wiki + session persistence *(chat.py large)*; `agent/query.py` — one-off query generator; `agent/picture_messages.py` — sends pictures from tools in a user message.
 - **agent/ (support):** `agent/tools.py` — shared wiki read/write tool functions used by query/linter (and by chat indirectly via `query.build_chat_agent`); `agent/skills.py`/`agent/skill_runner.py` — skill discovery & generic runner; `agent/ollama_adapter.py` — resilient Ollama wrapper (tool-call issues); `agent/answer_form.py` — tell a JSON answer from a Markdown one; `agent/llm_clients.py` — close the model clients of one event loop; `agent/_markdown.py` — terminal markdown rendering.
 - **skill/ — Skill Factory:** `skill/creator.py` — skill-create agent; `skill/generator.py` — shared `<kb>/output/<type>/` artifact generator; `skill/evaluator.py` — quality evaluation for compiled skills; `skill/validator.py` — deterministic structural validation; `skill/tools.py` — path-scoped write tool for the agent; `skill/workspace.py` — iteration history & rollback; `skill/marketplace.py` — Claude Code plugin marketplace manifest.
