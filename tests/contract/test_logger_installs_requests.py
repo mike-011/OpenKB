@@ -41,6 +41,7 @@ def stand_ins(tmp_path, monkeypatch):
     for module in MODULES.values():
         (folder / f"{module}.py").write_text(MISSING)
     monkeypatch.setenv("PYTHONPATH", str(folder))
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     monkeypatch.setenv("STAND_IN_ROWS", str(tmp_path / "rows.txt"))
     return folder, started
 
@@ -56,14 +57,21 @@ def _query(tmp_path, servers, block: str):  # noqa: F811
     return _openkb(tmp_path, kb, servers["provider"][0], ["query", QUESTION])[0]
 
 
-@pytest.mark.parametrize("key", ["success_callback", "failure_callback", "input_callback"])
-@pytest.mark.parametrize("name", MODULES)
-def test_no_install_is_started_and_the_command_goes_on(tmp_path, servers, stand_ins, name, key):  # noqa: F811
-    done = _query(tmp_path, servers, f"{{{key}: [{name}]}}")
+def test_no_install_is_started_and_the_command_goes_on(tmp_path, servers, stand_ins):  # noqa: F811
+    """One logger in each list; tests/test_logger_installs.py has every combination."""
+    lists = {
+        "success_callback": "sentry",
+        "failure_callback": "slack",
+        "input_callback": "supabase",
+    }
+    block = ", ".join(f"{key}: [{name}]" for key, name in lists.items())
+    done = _query(tmp_path, servers, f"{{{block}}}")
     assert not stand_ins[1].exists(), stand_ins[1].read_text()
     assert "Stub answer." in done.stdout and len(servers["gateway"][1]) == 1, done.stderr
     lines = [line for line in done.stderr.splitlines() if "is left out" in line]
-    assert len(lines) == 1 and f"The logger {name} (litellm: {key} in config.yaml)" in lines[0]
+    assert len(lines) == 3
+    for key, name in lists.items():
+        assert sum(f"The logger {name} (litellm: {key} in config.yaml)" in x for x in lines) == 1
 
 
 def test_with_the_package_the_logger_works(tmp_path, servers, stand_ins):  # noqa: F811
