@@ -3233,6 +3233,7 @@ async def iter_recompile(
     an async FastAPI endpoint. Reference ``compiler`` via the module so tests
     can patch ``openkb.agent.compiler.compile_*`` and see the call.
     """
+    from openkb.api_values import shown
     from openkb.state import HashRegistry
 
     openkb_dir = kb_dir / ".openkb"
@@ -3276,7 +3277,7 @@ async def iter_recompile(
                 yield {
                     "event": "error",
                     "code": 404,
-                    "message": f"No document matching '{doc_name}' found in the KB.",
+                    "message": f"No document matching '{shown(doc_name)}' found in the KB.",
                 }
                 return
             if len(matches) > 1:
