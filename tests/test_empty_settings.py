@@ -14,7 +14,8 @@ from openkb import config
 from openkb.api import create_app
 from openkb.cli import cli
 from openkb.config import load_config, resolve_effective_config, resolve_per_request_overrides
-from openkb.connectors.store import load_bindings
+from openkb.connectors.state import state_path
+from openkb.connectors.store import load_bindings, unusable_bindings
 from openkb.stored_settings import usable_settings
 
 CONFIG, KB_CONFIG = "/api/v1/config", "/api/v1/kb/config"
@@ -229,3 +230,84 @@ def test_an_empty_field_of_a_source_is_not_the_text_none(client):
     )
     (binding,) = load_bindings(_kb_file().parent.parent)
     assert (binding.name, binding.region) == ("a", "auto")
+
+
+def test_the_number_zero_as_prefix_is_not_guessed(client):
+    """It meant the whole bucket. As the folder ``0`` it would remove what is outside of it."""
+    row = {"provider": "s3", "region": "r", "bucket": "b"}
+    values = {"a": "0", "b": False, "c": [], "d": "x"}
+    rows = [{**row, "name": name, "prefix": value} for name, value in values.items()]
+    rows.append({**row, "name": "e", "endpoint_url": False})
+    rows.append({**row, "name": "f", "endpoint_url": 0})
+    rows.append({**row, "name": "g", "prefix": 0})
+    _kb_file().write_text(yaml.safe_dump({"connectors": rows}), encoding="utf-8")
+    kb_dir = _kb_file().parent.parent
+    found = {binding.name: binding for binding in load_bindings(kb_dir)}
+    assert {name: found[name].prefix for name in values} == {"a": "0", "b": "", "c": "", "d": "x"}
+    assert found["e"].endpoint_url == ""
+    reasons = {item.name: item.reason for item in unusable_bindings(kb_dir)}
+    assert set(reasons) == {"f", "g"}
+    assert "must start with http" in reasons["f"]
+    assert "Write '0' in quotes" in reasons["g"]
+
+
+GOOD = {"name": "good", "provider": "s3", "region": "r", "bucket": "b"}
+UNUSABLE = [
+    {**GOOD, "name": HALF},
+    {**GOOD, "name": ["x"]},
+    {**GOOD, "name": None},
+    {"provider": "s3"},
+    {**GOOD, "provider": "other"},
+    {"provider": HALF},
+    "text",
+    None,
+    5,
+]
+
+
+def _sources(client) -> list[dict]:
+    answer = client.get("/api/v1/connectors", params={"kb": "k"})
+    assert answer.status_code == 200, answer.text
+    return answer.json()["connectors"]
+
+
+@pytest.mark.parametrize("item", UNUSABLE, ids=repr)
+def test_every_entry_that_cannot_be_used_can_be_removed(client, item):
+    """Exactly this one, also when it has the name of a good one."""
+    _kb_file().write_text(yaml.safe_dump({"connectors": [GOOD, item]}), encoding="utf-8")
+    state = {"good": {"provider": "s3", "last_sync_at": "2026-12-28T00:00:00Z"}}
+    state_path(_kb_file().parent.parent).write_text(json.dumps(state), encoding="utf-8")
+    good, bad = _sources(client)
+    assert "entry_id" not in good
+    body = {"kb": "k", "entry_id": bad["entry_id"]}
+    answer = client.post("/api/v1/connectors/remove", json=body)
+    assert answer.status_code == 200, answer.text
+    assert _sources(client) == [good] and good["last_sync_at"]
+    again = client.post("/api/v1/connectors/remove", json=body)
+    assert (again.status_code, "Load the list again" in again.text) == (404, True)
+
+
+@pytest.mark.parametrize("stored", [5, 0, " 5 "])
+def test_a_source_is_removed_by_the_name_that_the_list_shows(client, stored):
+    text = yaml.safe_dump({"connectors": [{**GOOD, "name": stored}]})
+    _kb_file().write_text(text, encoding="utf-8")
+    (row,) = _sources(client)
+    body = {"kb": "k", "name": row["name"]}
+    assert client.post("/api/v1/connectors/remove", json=body).status_code == 200
+    assert _sources(client) == []
+
+
+def test_half_of_a_character_in_a_stored_name_is_no_error_after_the_removal(client):
+    text = yaml.safe_dump({"connectors": [{**GOOD, "name": HALF}]})
+    _kb_file().write_text(text, encoding="utf-8")
+    answer = _send(client, "POST", "/api/v1/connectors/remove", {"kb": "k", "name": HALF})
+    assert answer.status_code == 200, answer.text
+    assert _sources(client) == []
+
+
+@pytest.mark.parametrize("body", [{}, {"name": "a", "entry_id": "b"}, {"name": ""}])
+def test_a_removal_names_one_entry(client, body):
+    _kb_file().write_text(yaml.safe_dump({"connectors": ["text", GOOD]}), encoding="utf-8")
+    answer = client.post("/api/v1/connectors/remove", json={"kb": "k", **body})
+    assert answer.status_code in (404, 422), answer.text
+    assert len(_sources(client)) == 2

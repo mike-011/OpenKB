@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+import sys
 
-from fastapi.routing import APIRoute
+import pytest
+from fastapi import APIRouter, Query
 
+from openkb import api_connectors_router, api_output
 from openkb.api import create_app
 
 SECRET = re.compile(
@@ -13,40 +16,73 @@ SECRET = re.compile(
     r"|url|base|endpoint|bucket|header",
     re.IGNORECASE,
 )
+# What the log can show today: names of knowledge bases, pages and files, and two numbers.
+KNOWN = {"kb", "path", "name", "max_events", "timeout_seconds"}
 
 
-def _parameters() -> dict[str, set[str]]:
-    """Every name that a route reads from the address, with the paths that do."""
+def _in_the_address() -> dict[str, set[str]]:
+    """Every name that a route reads from the address, with the paths that do.
+
+    From the OpenAPI document: ``app.routes`` does not show the routes of a router.
+    """
     found: dict[str, set[str]] = {}
-
-    def walk(dependant, path: str) -> None:
-        for field in (*dependant.query_params, *dependant.path_params):
-            found.setdefault(field.alias, set()).add(path)
-        for inner in dependant.dependencies:
-            walk(inner, path)
-
-    def routes(items) -> None:
-        for route in items:
-            if isinstance(route, APIRoute):
-                walk(route.dependant, route.path)
-
-    routes(create_app().routes)
+    for path, methods in create_app().openapi()["paths"].items():
+        for operation in methods.values():
+            for parameter in operation.get("parameters", []):
+                if parameter["in"] in ("query", "path"):
+                    found.setdefault(parameter["name"], set()).add(path)
     return found
 
 
+def _secrets() -> dict[str, set[str]]:
+    return {name: paths for name, paths in _in_the_address().items() if SECRET.search(name)}
+
+
 def test_no_parameter_in_an_address_looks_like_a_secret():
-    found = _parameters()
-    # What the log can show today: names of knowledge bases, pages and files, and two numbers.
-    assert {"kb", "path", "name", "max_events", "timeout_seconds"} <= set(found)
-    bad = {name: sorted(paths) for name, paths in found.items() if SECRET.search(name)}
-    assert not bad, (
-        f"These go into the address of the request, and so into the log of the server: {bad}. "
+    found = _in_the_address()
+    assert KNOWN <= set(found)
+    routers = {"/api/v1/connectors", "/api/v1/output", "/api/v1/kb/config", "/api/v1/graph/html"}
+    assert routers <= found["kb"], "the routes of the routers are not checked any more"
+    assert not _secrets(), (
+        "These go into the address of the request, and so into the log of the server. "
         "Send the value in the body, or in a header, and see SECURITY.md."
     )
 
 
-def test_the_check_sees_such_a_parameter():
+@pytest.mark.parametrize(
+    "router", [api_connectors_router.connectors_router, api_output.output_router]
+)
+def test_the_check_sees_a_new_parameter_of_a_router(router):
+    before = list(router.routes)
+
+    @router.get("/api/v1/new")
+    def new(api_key: str = Query("")) -> None: ...
+
+    try:
+        assert _secrets() == {"api_key": {"/api/v1/new"}}
+    finally:
+        router.routes[:] = before
+
+
+def test_no_route_is_hidden_from_the_document():
+    """Such a route would not be checked, here and in the other sweeps over all routes."""
+    hidden = [
+        route
+        for router in [create_app().router, *_routers()]
+        for route in router.routes
+        if not getattr(route, "include_in_schema", True)
+    ]
+    documents = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+    assert {getattr(route, "path", "?") for route in hidden} <= documents
+
+
+def _routers():
+    for name, module in list(sys.modules.items()):
+        if name.startswith("openkb.api"):
+            yield from (v for v in vars(module).values() if isinstance(v, APIRouter))
+
+
+def test_the_names_that_look_like_a_secret():
     for name in ("api_key", "access_token", "openai_api_base", "client_secret", "password"):
         assert SECRET.search(name)
-    for name in ("kb", "path", "name", "max_events", "timeout_seconds"):
-        assert not SECRET.search(name)
+    assert not [name for name in KNOWN if SECRET.search(name)]

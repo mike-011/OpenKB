@@ -96,7 +96,9 @@ failure instead of opening a browser.
 An entry under `connectors` in `.openkb/config.yaml` that cannot be used (an
 invalid endpoint, an unknown provider) gets a failed row with the reason, so
 the exit code is 1, and `openkb source list` shows it. Correct it by hand, add
-it again under the same name, or remove it.
+it again under the same name, or remove it. The Workbench can remove every such entry, also
+one whose name is damaged or missing: `GET /api/v1/connectors` gives it an `entry_id`, and
+`POST /api/v1/connectors/remove` takes that instead of `name`.
 
 A provider error keeps its own fixed text in the report. Any other error
 (a failed compile, a file the server could not read) is logged in full, and
