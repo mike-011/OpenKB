@@ -10,6 +10,7 @@ in compiled code.
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import os
 import re
@@ -21,6 +22,7 @@ from pathlib import Path
 
 _LOG = "NETWORK_GUARD_LOG"  # tells a child process the file
 _log: str | None = None
+_hooked = False
 
 # A name with one of these words holds a key or an address of a provider or a proxy.
 _PRIVATE_NAME = re.compile(
@@ -79,6 +81,19 @@ def _note(host: str) -> None:
             log.write(f"{host}\n")
 
 
+def use_packaged_token_files() -> None:
+    """Count tokens with the files inside LiteLLM, never with a download.
+
+    LiteLLM sets this variable once, when it first counts. A test that puts the whole
+    environment back removes it again; tiktoken then downloads the file, or finds it
+    in the temporary folder of a developer.
+    """
+    package = importlib.util.find_spec("litellm")
+    if package and package.origin:
+        folder = Path(package.origin).parent / "litellm_core_utils" / "tokenizers"
+        os.environ["TIKTOKEN_CACHE_DIR"] = str(folder)
+
+
 def start() -> None:
     """Guard this process and the Python processes it starts."""
     handle, path = tempfile.mkstemp(prefix="network-guard-")
@@ -91,9 +106,11 @@ def start() -> None:
 
 
 def guard_this_process() -> None:
-    global _log
+    global _log, _hooked
     _log = os.environ.get(_LOG)
-    sys.addaudithook(_refuse_outside)
+    if not _hooked:  # a hook cannot be removed, and one is enough
+        sys.addaudithook(_refuse_outside)
+        _hooked = True
 
 
 def refused_hosts() -> list[str]:

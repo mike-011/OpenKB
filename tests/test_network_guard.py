@@ -61,6 +61,9 @@ def test_this_machine_can_be_reached(host):
 
 _INNER = """
 import os, socket, subprocess, sys
+from unittest import mock
+
+import litellm
 
 REACH = "import socket; socket.create_connection(('8.8.8.8', 443), timeout=1)"
 
@@ -89,20 +92,36 @@ def test_hides_the_error():
 
 def test_child_hides_the_error():
     subprocess.run([sys.executable, "-c", REACH], stderr=subprocess.DEVNULL)
+
+def test_counts_tokens_and_puts_the_environment_back():
+    with mock.patch.dict(os.environ):
+        litellm.token_counter(model="gpt-4", text="one two")
+
+def test_counts_tokens_with_another_file():
+    assert litellm.token_counter(model="gpt-4o-mini", text="one two") == 2
 """
 
 
-def test_a_test_that_hides_the_refusal_fails(tmp_path):
+# pytest-xdist starts its workers from a process that has the guard already.
+@pytest.mark.parametrize(
+    "path",
+    [[TESTS], [TESTS / "network_guard" / "child", TESTS]],
+    ids=["first process", "xdist worker"],
+)
+def test_a_test_that_hides_the_refusal_fails(tmp_path, path):
     inner = tmp_path / "test_inner.py"
     inner.write_text(_INNER, encoding="utf-8")
-    env = {**os.environ, "OPENAI_API_KEY": "sk-fake", "PYTHONPATH": str(TESTS)}
+    env = {**os.environ, "OPENAI_API_KEY": "sk-fake"}
+    env["PYTHONPATH"] = os.pathsep.join(map(str, path))
+    env["TMPDIR"] = str(tmp_path)  # no token files from earlier downloads
+    env.pop("TIKTOKEN_CACHE_DIR", None)
     command = [sys.executable, "-m", "pytest", "-p", "conftest", "-rN", "-p", "no:cacheprovider"]
 
     result = subprocess.run(
         [*command, str(inner)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300
     )
 
-    assert "2 failed, 5 passed" in result.stdout, result.stdout
+    assert "2 failed, 7 passed" in result.stdout, result.stdout
     assert "test_hides_the_error" in result.stdout
     assert "test_child_hides_the_error" in result.stdout
     assert result.stdout.count("The test tried to reach 8.8.8.8. Tests must stay") == 2

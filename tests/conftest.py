@@ -13,6 +13,7 @@ def pytest_configure(config):
     network_guard.remove_private_names(os.environ)
     # LiteLLM would load its price list when it is imported, in compiled code.
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    network_guard.use_packaged_token_files()
     network_guard.start()
 
 
