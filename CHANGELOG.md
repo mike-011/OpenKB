@@ -32,6 +32,8 @@ the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM g
 - Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
   after `litellm/`) is treated as an Ollama backend; before, the text anywhere
   in the name did (#423).
+- For contributors: the commit lint of a pull request does not check again the commits that
+  are already on `main` (`--ignore-reachable origin/main`, #815).
 
 ### Added
 

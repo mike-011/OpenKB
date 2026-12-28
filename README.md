@@ -44,24 +44,37 @@ OpenKB has two layers: a **wiki foundation** that compiles and maintains your kn
 
 # 🚀 Getting Started
 
+<a id="install"></a>
+
 ### Install
 
-This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). Install from this repository (needs Python 3.11–3.13):
+This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). It needs Python 3.11–3.13. Pick a way by whether you want the [Knowledge Workbench](#knowledge-workbench-web-ui), the web interface:
+
+**1. The release file — with the web interface.** The `.whl` file on the [release page](https://github.com/mike-011/OpenKB/releases) has it built in:
+
+```bash
+pip install "openkb[web] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
+openkb-web                       # http://127.0.0.1:7566/
+```
+
+**2. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
 
 ```bash
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
+**3. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
+
 <details>
 <summary><b><i>Other install options:</i></b></summary>
 
-- **Pin a release tag:**
+- **Pin a release tag** (by the repository address, so **no web interface**):
 
   ```bash
   pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.7.0"
   ```
 
-- **Install from source** (editable, for development):
+- **Install from source** (editable, for development; no web interface until you [build it](#knowledge-workbench-web-ui)):
 
   ```bash
   git clone https://github.com/mike-011/OpenKB.git
@@ -113,9 +126,11 @@ Subscription-based providers that authenticate via OAuth device flow (e.g. `chat
 
 **Where your data goes.** The settings of a knowledge base decide which host gets your documents, your questions and your key: `gateway_api_base` and the `litellm:` block in `.openkb/config.yaml`, and the addresses in its `.env`. This is by design, because a gateway such as LiteLLM or OmniRoute is a proxy for model requests. So **open only knowledge bases you trust**, and read these two files first when you got the folder from someone else. When the requests go to a host that the knowledge base itself names, OpenKB CE says so once per run, on the command line and in the server log. On the command line it also names a proxy and a switched-off certificate check from these files (together they let the proxy read everything), and a logger of LiteLLM, such as `success_callback: [langsmith]`, that gets copies of requests and answers even when a gateway is set. It does not ask and does not stop. More in [SECURITY.md](SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
+<a id="knowledge-workbench-web-ui"></a>
+
 ### Knowledge Workbench (Web UI)
 
-OpenKB ships a web UI, served by the REST API at `/`. The built UI is not stored in git, so build it once from a checkout (needs Node.js 22.22+), then start the server — no configuration needed:
+OpenKB ships a web UI, served by the REST API at `/`. The [release file](#install) has it built in. The built UI is not stored in git, so with a checkout build it once (needs Node.js 22.22+), then start the server — no configuration needed:
 
 ```bash
 git clone https://github.com/mike-011/OpenKB.git && cd OpenKB
@@ -125,6 +140,8 @@ openkb-web                       # serves the API + Workbench at http://127.0.0.
 ```
 
 Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. Requests are checked against a Host allow-list (loopback names by default — `OPENKB_ALLOWED_HOSTS` widens it), and `openkb-api` refuses to bind a non-loopback host without a token. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
+
+If the interface is missing from your install, the server still starts and the REST API answers, but `http://127.0.0.1:7566/` shows only `{"detail":"Not Found"}`.
 
 The Workbench UI speaks English and Russian — switch languages with the globe button in the top-right chrome (the cycle order is en → ru). A label missing from a translation falls back to English. UI strings live in `frontend/src/locales/{en,ru}/`, and `npm run i18n:check` (part of `npm run build`) keeps the bundles in sync: base keys are identical across the two locales, and every plural group carries exactly the forms its language needs (en `one/other`, ru `one/few/many/other`), so a count never falls back to English.
 
