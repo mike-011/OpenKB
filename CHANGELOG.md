@@ -9,12 +9,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
-## [0.7.0-rc1] — 2026-12-28
+## [0.7.0] — 2026-12-29
 
-Release candidate, tagged on `dev`. 219 commits since `0.6.0-rc1` (23 December):
-the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM
+Released on GitHub only, not on PyPI: install from the release file or by the repository
+address; the package is named `openkb`. 219 commits from `0.6.0-rc1` (23 December) to
+`0.7.0-rc1`: the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM
 gateway (#424), S3-compatible endpoints (#526), and the Python tests run in four
-processes (#831).
+processes (#831). `0.6.0` was not released: coming from `0.5`, read the `0.6.0-rc1`
+section too.
 
 ### Changed
 
@@ -39,6 +41,9 @@ processes (#831).
 - `openkb source add s3` and `POST /api/v1/connectors` warn when the endpoint uses plain
   `http://` to a host that is not local (#745). The Workbench shows the answer of the server
   to a saved cloud source, with this warning, until it is closed (#793).
+- `docs/local-llm/shared-instance/`: measured speed of one home machine that runs local
+  models, the time of `openkb add` and `openkb query` on it, and how to tell a queue from a
+  fault (#980).
 
 ### Fixed
 
@@ -310,6 +315,6 @@ runs.
 - [v0.5.0](https://github.com/mike-011/OpenKB/releases/tag/v0.5.0) — first release after
   the Knowledge Workbench line.
 
-[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.7.0-rc1..dev
+[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.7.0..dev
 [0.6.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.6.0-rc1
-[0.7.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.7.0-rc1
+[0.7.0]: https://github.com/mike-011/OpenKB/releases/tag/v0.7.0
