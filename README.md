@@ -152,9 +152,9 @@ The Workbench UI speaks English and Russian — switch languages with the globe 
 Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 works out of the box; any S3-compatible service — Cloudflare R2, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi and others — is reached through its endpoint with `--endpoint-url`. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`. Keys are read only from those variables and never written to the binding or the sync status.
 
 ```bash
-# from the release file: keeps the web interface
+# release file: use the address of the version you have installed
 pip install "openkb[web,s3] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
-# by the repository address: NO web interface
+# NO web interface: this git+https line replaces the package and removes it
 # pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env
 # OPENKB_S3_ACCESS_KEY_ID=...
@@ -198,9 +198,9 @@ An empty `--prefix` is the bucket root. `openkb source remove` deletes the bindi
 Bind a folder in the user's own Drive and compile those files into the local wiki. The client library is an optional extra. Create an OAuth client of type **Desktop app** in Google Cloud. Google's installed-app flow accepts the loopback redirect `http://127.0.0.1:7567/callback` (the [desktop-app guide](https://developers.google.com/identity/protocols/oauth2/native-app) documents `http://127.0.0.1:<port>`, and a Desktop client has no redirect-URI field to fill in). OpenKB listens on `127.0.0.1` only.
 
 ```bash
-# from the release file: keeps the web interface
+# release file: use the address of the version you have installed
 pip install "openkb[web,gdrive] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
-# by the repository address: NO web interface
+# NO web interface: this git+https line replaces the package and removes it
 # pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_GDRIVE_CLIENT_ID=...
@@ -217,9 +217,9 @@ Scope is read-only access to that user's Drive. `openkb source add gdrive --non-
 Bind a path in the user's own OneDrive (personal or work/school) and compile those files into the local wiki. Register an app on the Microsoft identity platform with the **Web** platform — a confidential client, because OpenKB refreshes tokens through `msal.ConfidentialClientApplication` and sends a **client secret** (create one under *Certificates & secrets*). Under *Web* → *Redirect URIs*, register the exact reply URL OpenKB sends: `http://localhost:7567/callback`. The portal's Redirect URIs box cannot add `http://127.0.0.1`; `http://localhost` is the accepted loopback form, and Microsoft's reply-URL rules ignore the port for that host while the path must match. OpenKB listens on `127.0.0.1` only. Scope is `Files.Read` plus `offline_access`. The common endpoint covers personal and work or school accounts.
 
 ```bash
-# from the release file: keeps the web interface
+# release file: use the address of the version you have installed
 pip install "openkb[web,onedrive] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
-# by the repository address: NO web interface
+# NO web interface: this git+https line replaces the package and removes it
 # pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_ONEDRIVE_CLIENT_ID=...
