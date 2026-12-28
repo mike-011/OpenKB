@@ -162,19 +162,23 @@ def use_packaged_token_files() -> None:
 
 
 def start() -> bool:
-    """Guard this process and the Python processes it starts; False if it is done already."""
-    global _owner
-    if _owner:
-        return False
-    handle, path = tempfile.mkstemp(prefix="network-guard-")
-    os.close(handle)
-    os.environ[_LOG] = path
+    """Guard this process and the Python processes it starts.
+
+    False if this process has a record already: a run inside a test keeps it. The
+    variables are set all the same, because the test may have changed them.
+    """
+    global _log, _owner
+    first = not _owner
+    if first:
+        handle, _log = tempfile.mkstemp(prefix="network-guard-")
+        os.close(handle)
+        _owner = True
+    os.environ[_LOG] = _log
     child = str(Path(__file__).parent / "child")
     before = os.environ.get("PYTHONPATH")
     os.environ["PYTHONPATH"] = os.pathsep.join([child, before] if before else [child])
     guard_this_process()
-    _owner = True
-    return True
+    return first
 
 
 def guard_this_process() -> None:
@@ -191,8 +195,9 @@ def guard_this_process() -> None:
 def refused_hosts() -> list[str]:
     """The hosts that were refused since the last call, each once.
 
-    A missing file is an error. A live run inside a test reads the file of the outer
-    run, but leaves it as it is.
+    A missing file is an error. A live run inside a test, in a process of its own, reads
+    the file of the outer run, but leaves it as it is. So one refusal fails every later
+    test of that live run too.
     """
     if not _log:
         return []

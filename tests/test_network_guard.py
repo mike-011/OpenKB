@@ -320,6 +320,43 @@ def test_a_run_inside_a_test_leaves_the_record_alone(tmp_path, options, in_proce
     assert "2 failed, 1 passed" in output, output
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "patch.setenv('PYTHONPATH', '/nowhere')",
+        "patch.delenv('PYTHONPATH')",
+        "[patch.delenv(name) for name in list(os.environ) if name != 'PATH']",
+        "patch.delenv('NETWORK_GUARD_LOG')",
+    ],
+    ids=["other path", "no path", "empty environment", "no record"],
+)
+def test_a_run_inside_a_test_that_changed_the_environment_guards_its_children(tmp_path, change):
+    """The inner run is in the same process, and the test ignores its result."""
+    (tmp_path / "inner.py").write_text(
+        """
+import subprocess, sys
+REACH = "import socket; socket.create_connection(('8.8.8.8', 443), timeout=1)"
+
+def test_child_hides_the_error():
+    child = subprocess.run([sys.executable, "-c", REACH], capture_output=True)
+    assert b"Tests must not connect to 8.8.8.8" in child.stderr
+""",
+        encoding="utf-8",
+    )
+    source = f"""
+import os, pytest
+
+def test_outer(monkeypatch):
+    with monkeypatch.context() as patch:
+        {change}
+        pytest.main(["-p", "conftest", "-p", "no:cacheprovider", "inner.py"])
+"""
+    output = _run_pytest(tmp_path, source, [TESTS], "-s")
+
+    assert "The test tried to reach 8.8.8.8. Tests must stay" in output, output
+    assert "AssertionError" not in output, output
+
+
 def test_a_folder_with_a_similar_name_does_not_get_the_record(tmp_path):
     (tmp_path / "network-guard-gaps").mkdir()
     source = (
