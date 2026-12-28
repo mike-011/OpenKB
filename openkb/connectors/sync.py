@@ -650,6 +650,7 @@ def binding_views(kb_dir: Path) -> list[dict[str, object]]:
             "description": item.reason,
             "stale": True,
             "error": item.reason,
+            "entry_id": item.entry_id,
         }
         for item in unusable_bindings(kb_dir)
     )

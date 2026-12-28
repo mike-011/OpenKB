@@ -96,7 +96,9 @@ failure instead of opening a browser.
 An entry under `connectors` in `.openkb/config.yaml` that cannot be used (an
 invalid endpoint, an unknown provider) gets a failed row with the reason, so
 the exit code is 1, and `openkb source list` shows it. Correct it by hand, add
-it again under the same name, or remove it.
+it again under the same name, or remove it. The Workbench can remove every such entry, also
+one whose name is damaged or missing: `GET /api/v1/connectors` gives it an `entry_id`, and
+`POST /api/v1/connectors/remove` takes that instead of `name`.
 
 A provider error keeps its own fixed text in the report. Any other error
 (a failed compile, a file the server could not read) is logged in full, and
@@ -150,5 +152,5 @@ as `not_processed`: `{name, reason_code, message}`, where `reason_code` is
 `reason_details`). Files that were added but should be checked are returned as
 `warnings`: `{name, warning_code, message}`, with the codes of `POST /api/v1/add`
 and, for `cloud_pages_missing`, the pages in `warning_details`. Covered by `tests/test_connectors.py`,
-`tests/test_gdrive.py`, `tests/test_onedrive.py` `tests/test_empty_files.py` and
+`tests/test_gdrive.py`, `tests/test_onedrive.py`, `tests/test_empty_files.py` and
 `tests/test_add_warnings.py`.

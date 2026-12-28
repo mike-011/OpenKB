@@ -121,7 +121,7 @@ def test_a_refused_value_with_many_levels(client, depth, start, end):
     text = _refused(client, "POST", INIT, body)
     # Python 3.11 refuses the deep ones while it reads the JSON, with a 400.
     unread = depth > 900 and text == "There was an error parsing the body"
-    assert unread or ("valid string" in text and "..." in text)
+    assert unread or ("valid string" in text and start * 2 not in text)
 
 
 def test_a_body_that_is_no_text(client):

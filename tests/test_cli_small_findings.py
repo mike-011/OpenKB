@@ -13,6 +13,7 @@ from click.testing import CliRunner
 from openkb import config
 from openkb.cli import _setup_llm_key, cli, get_kb_status, initialize_kb
 from openkb.locks import kb_ingest_lock_held
+from openkb.stored_settings import NEVER
 
 
 @pytest.fixture(autouse=True)
@@ -104,13 +105,14 @@ def test_threshold_as_text_is_a_number(tmp_path, loader):
     assert loaded["pageindex_threshold"] == 7
 
 
-def test_threshold_that_is_no_number_is_ignored(tmp_path):
+def test_threshold_that_is_no_number_never_means_a_lower_one(tmp_path):
+    """The global 30 could upload a document that the unknown value kept here (#968)."""
     kb = _make_kb(tmp_path / "kb")
     config.save_global_config({"pageindex_threshold": 30})
     (kb / ".openkb" / "config.yaml").write_text("pageindex_threshold: many\n", encoding="utf-8")
     effective, sources = config.resolve_effective_config(kb)
-    assert effective["pageindex_threshold"] == 30
-    assert sources["pageindex_threshold"] == "global"
+    assert effective["pageindex_threshold"] == NEVER
+    assert sources["pageindex_threshold"] == "kb"
 
 
 # --- alias and root knowledge base with one name -----------------------------

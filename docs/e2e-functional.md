@@ -94,8 +94,6 @@ parentheses against `frontend/e2e/`:
   base" arms the prompt; "Delete permanently" only gets `toHaveCount(1)`.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
-- **connector remove** (`POST /api/v1/connectors/remove`) — the Remove button is
-  never used. Saving a source is in `frontend/e2e/connector-save-message.spec.ts` (#793).
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.

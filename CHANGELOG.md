@@ -8,6 +8,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 (`0.6.0rc1` sorts below `0.6.0`).
 
 ## [Unreleased]
+
+## [0.7.0-rc1] — 2026-12-28
+
+Release candidate, tagged on `dev`. 219 commits since `0.6.0-rc1` (23 December):
+the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM
+gateway (#424), S3-compatible endpoints (#526), and the Python tests run in four
+processes (#831).
+
 ### Changed
 
 - A command that did not do what it was asked for ends with **exit code 1** (was 0 for
@@ -19,6 +27,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1` is set.
   `FASTAPI_OTEL_AUTO_CONFIGURE=true` or a provider set up by another library, such as
   LiteLLM with `callbacks: [otel]`, no longer turns it on (#945).
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
+  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
+  in the name did (#423).
 
 ### Added
 
@@ -55,7 +66,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   back unchanged. Of a key such as `abc #def` only `abc` was left. A value that `.env` cannot
   hold is refused before anything is created (#964).
 - A 422 of the REST API no longer repeats a key or a whole request. Init without `kb`, or with a
-  list as `api_key`, sent the key back in the answer (#964).
+  list as `api_key`, sent the key back in the answer (#964). It names the field and the
+  expected type, never the value: a key put in a place not meant for one came back too. Every
+  refusal that names a page, a document or a knowledge base shows at most 16 characters of the
+  name, else its start and its length. Init showed a long `model` (#968).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
@@ -81,6 +95,23 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
   cloud; one request for all pages was refused. When the cloud has no text for some pages, an
   add and an import go on to the last page, and a warning names the missing ones (#958).
+- A value in `config.yaml` or `global.yaml` that cannot be used, such as an entity type with half
+  of a character, no longer makes the settings unreadable. A warning names the key, the file and
+  the way out. What counts instead never sends more data away: with a `pageindex_threshold` that is
+  no number, PageIndex is not used for long PDFs, and `.inf` still means never. With a damaged
+  `model` nothing is sent; the command line and the REST API (409) say why, and the web interface
+  offers a field for a new one (#968).
+- A key without a value in `config.yaml` or `global.yaml`, such as `language:` or `model: ""`, is
+  not set: the setting below it or the default counts. In `global.yaml` it made the settings
+  unreadable, and an empty `known_kbs:` stopped the creation of a knowledge base. What reading
+  would refuse is refused before it is stored: a null character in a model, a language or an
+  entity type, `true` as `pageindex_threshold`, and such characters in the fields of a cloud
+  source, which ended in a 500 (#977).
+- A source in `config.yaml` with `prefix: 0` or `endpoint_url: 0`, the number, is not synced any
+  more and says why. `0` was read as "not set", so the whole bucket or Amazon S3 was meant.
+  Write `'0'` in quotes for a folder of that name, or leave the value empty (#977).
+- The Workbench can remove an entry of a cloud source whose name is damaged or missing, or whose
+  provider is unknown. Removing one with half of a character in its name ended in a 500 (#977).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
@@ -103,13 +134,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
   base says so in its log (#937). On the command line the same line names the loggers of
   LiteLLM that the `litellm:` block switches on (`success_callback: [langsmith]`): they get
-  copies of requests and answers, also with a gateway (#951).
+  copies of requests and answers, also with a gateway (#951). A logger that can get a text
+  is always named: also `deepeval` for failed requests, `callbacks` written as a mapping,
+  `supabase` in `input_callback`, and an address in `callback_settings` (#974).
 - `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
-
-### Changed
-- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
-  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
-  in the name did (#423).
 
 ### Removed
 
@@ -121,6 +149,42 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   (`options.num_ctx`, `keep_alive`, `think`). Set such values on the model server;
   for Ollama: `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_KEEP_ALIVE` or a Modelfile
   `PARAMETER`. A request of a knowledge base without the key is unchanged.
+
+### Dependencies at this tag
+
+- Python direct (163 packages resolved in `uv.lock`): pageindex 0.8.13, markitdown
+  0.1.10, trafilatura 2.4.0, click 8.5.1, watchdog 7.1.1, litellm 1.115.1,
+  openai-agents 0.30.0, openai 3.76.1, pyyaml 6.0.5, python-dotenv 1.2.4,
+  json-repair 0.64.10, prompt_toolkit 3.0.53, rich 15.0.0, portalocker 4.5.0,
+  pydantic 2.14.4, pymupdf 1.27.2.3, openpyxl 3.1.5, pandas 3.1.2.
+  Extras: fastapi 0.168.4, starlette 1.11.2, uvicorn 0.58.0, python-multipart 0.0.37,
+  opentelemetry-api 1.46.2 (web/api); boto3 1.43.124 (s3);
+  google-api-python-client 2.204.1, google-auth 2.63.7 (gdrive); msal 1.40.0 (onedrive);
+  pytest 9.2.0, pytest-asyncio 1.5.0, pytest-xdist 3.8.0, httpx 0.29.0, ruff 0.17.8,
+  mypy 2.5.0 (dev); mutmut 3.10.0 (mutation).
+- Frontend direct (exact pins): react 19.3.1, react-dom 19.3.1, react-router 8.5.5,
+  vite 8.4.5, typescript 5.9.3, tailwindcss 3.4.19, mermaid 13.0.0, katex 0.19.1,
+  zod 4.6.7, @playwright/test 1.66.1.
+- Left the Python lock: async-timeout, babel, distro, httpx-sse, justext,
+  lxml-html-clean, socksio, tld, tomli, types-requests. 25 packages entered it, among
+  them `pytest-xdist` and `execnet` (the four-process test run).
+
+### Upgrade notes
+
+- A command that did not do what it was asked for ends with exit code 1 instead of 0
+  (#571). Check scripts that relied on 0.
+- The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1`
+  is set (#945).
+- The `generation:` setting of `config.yaml` is removed (#690): the key loads with one
+  warning and is ignored; set sampling on the model server.
+- The model-suite numbers in `docs/local-llm/` were counted again under the present
+  rules (#773, #806, #940); no model was run again — the reports are from the November
+  and 23 December runs.
+
+### Not in this release
+
+- A fresh run of the model suite on this tag with the local models — issue #988.
+- The full leaderboard re-run on a pinned harness SHA (#380).
 
 ## [0.6.0-rc1] — 2026-12-23
 
@@ -246,5 +310,6 @@ runs.
 - [v0.5.0](https://github.com/mike-011/OpenKB/releases/tag/v0.5.0) — first release after
   the Knowledge Workbench line.
 
-[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.6.0-rc1..dev
+[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.7.0-rc1..dev
 [0.6.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.6.0-rc1
+[0.7.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.7.0-rc1
