@@ -11,8 +11,9 @@ humans steer, agents execute. Optimize changes for agent legibility.
 
 ## Branch & release flow
 - `main` is stable and moves only at a release; `dev` is the integration branch. Feature work branches off `dev` and returns to `dev`.
-- Both branches are protected: no direct pushes, a pull request is mandatory, the `check` and `web` checks must be green on the same revision, the branch must not be behind its target, and history stays linear.
-- The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
+- A release is a fast-forward push by the owner (`git push origin origin/dev:main`), never a squash of `dev` into `main`.
+- Both branches are protected: no direct pushes (except the release push), a pull request is mandatory, the `check` and `web` checks must be green on the same revision, the branch must not be behind its target, and history stays linear.
+- Pull requests are merged by **squash** only; the one exception is `main` merged back into `dev` after a hotfix (a merge commit). Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
 - Who merges depends on the change class (`docs/golden-principles.md`, "Who merges"); when in doubt, only the owner. Auto-merge is disabled.
 - A review ends with a verdict line at the top of its body: `## Review: ready to merge` or `## Review: needs changes`. Only a verdict from a reviewer of record (`paskoaleks1986-prog`, `paleroyal33-cmd`) or an `APPROVED` review from the owner counts — [review verdict](docs/golden-principles.md#review-verdict).
 - **Integration** — the `devteam-integrator` role merges ready pull requests into `dev` (squash, one at a time, in queue order) and prepares releases: changelog draft, release notes, tag on `dev` — [integration](docs/golden-principles.md#integration).
