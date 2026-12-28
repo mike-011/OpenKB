@@ -119,7 +119,7 @@ def test_an_ordinary_document_needs_one_download_and_no_warning(read):
 
 def test_many_gaps_fit_a_log_line(read):
     _pages, warnings = read("import", Cloud(list(range(1, 200, 2)), 199))
-    assert "no text for 99 page(s)" in warnings and ", 20, ..." in warnings
+    assert "no text for 99 page(s)" in warnings and ", 20 (+89)" in warnings
 
 
 def test_the_sample_for_finding_an_id_runs(monkeypatch, capsys):
