@@ -7,7 +7,9 @@ and nothing is blocked. Only the command line uses the block; the API server
 does not, so no logger gets a copy there.
 
 ``_LOGGERS`` was measured with the pinned LiteLLM and a local stub for every
-address (tests/contract/test_logger_notice_requests.py). Check it when LiteLLM is bumped.
+address (tests/contract/test_logger_notice_requests.py). A test fails when LiteLLM is
+bumped, so that somebody measures again. The rule: a logger that can get a text is named.
+Where it is not certain, the line says "can go to".
 """
 
 from __future__ import annotations
@@ -26,7 +28,9 @@ class _Logger(NamedTuple):
     addresses: tuple[str, ...]
     # Without them it sends nothing. "A|B": one of the two is enough.
     needs: tuple[str, ...] = ()
-    on_failure: bool = False  # ``failure_callback`` copies requests that failed
+    # ``failure_callback`` copies requests that failed. None: LiteLLM has code for it, but
+    # no copy was seen.
+    on_failure: bool | None = False
     with_key: bool = False  # the copy holds the key, and no setting takes the texts out
 
 
@@ -62,7 +66,7 @@ _LOGGERS = {
         ("DD_API_KEY|LITELLM_DD_AGENT_HOST", "DD_SITE|LITELLM_DD_AGENT_HOST"),
         on_failure=True,
     ),
-    "deepeval": _Logger(("https://api.confident-ai.com",), ("CONFIDENT_API_KEY",)),
+    "deepeval": _Logger(("https://api.confident-ai.com",), ("CONFIDENT_API_KEY",), on_failure=True),
     "galileo": _Logger(
         ("{GALILEO_BASE_URL}", "https://api.galileo.ai"),
         ("GALILEO_PROJECT_ID", "GALILEO_API_KEY|GALILEO_USERNAME"),
@@ -74,7 +78,9 @@ _LOGGERS = {
         on_failure=True,
     ),
     "literalai": _Logger(
-        ("{LITERAL_API_URL}", "https://cloud.getliteral.ai"), ("LITERAL_API_KEY",)
+        ("{LITERAL_API_URL}", "https://cloud.getliteral.ai"),
+        ("LITERAL_API_KEY",),
+        on_failure=None,
     ),
     "opik": _Logger(("{OPIK_URL_OVERRIDE}", "https://www.comet.com")),
     "posthog": _Logger(
@@ -85,9 +91,18 @@ _LOGGERS = {
 
 # Loggers that LiteLLM knows by an own test, not in its list of names.
 _OLDER = {"dynamodb", "lunary", "s3", "sentry", "slack", "supabase", "traceloop", "wandb"}
-# ``callbacks`` takes only the names of that list; these do nothing there.
+# The lists of LiteLLM, and the only names that work there (None means all). The lists with
+# an underscore are internal, but the ``litellm:`` block can set them too. Nothing gets a
+# text from ``service_callback``.
+_LISTS: dict[str, set[str] | None] = {
+    "callbacks": None,
+    "success_callback": None,
+    "failure_callback": None,
+    "input_callback": {"sentry", "supabase"},
+    "_async_success_callback": {"dynamodb", "openmeter"},
+}
+# ``callbacks`` takes only the names that LiteLLM has in a list; these do nothing there.
 _NOT_IN_CALLBACKS = _OLDER | {"athina", "helicone", "promptlayer"}
-_BEFORE = {"sentry", "supabase"}  # ``input_callback`` gives the request only to these
 # Names of that list that get no text: they change a request, count or bill.
 _NO_TEXTS = {
     "anthropic_cache_control_hook",
@@ -114,52 +129,72 @@ _NO_TEXTS = {
     "vector_store_pre_call_hook",
 }
 
-_ALL = "copies of requests and answers"
-
 
 def copies(kb_dir: Path) -> tuple[str, bool]:
     """The part of the notice about loggers, and whether every copy stays on this computer.
 
     The text is empty when no logger of the knowledge base gets a copy.
     """
-    import litellm
-
-    texts_off = litellm.turn_off_message_logging is True
     groups: dict[str, list[str]] = {}
     local, seen = True, set()
-    for setting in ("callbacks", "success_callback", "failure_callback", "input_callback"):
-        names = getattr(litellm, setting, None)
-        # After its first request LiteLLM adds objects to these lists.
-        for name in names if isinstance(names, list) else ():
-            if not isinstance(name, str) or name in seen:
+    for setting, only in _LISTS.items():
+        for name in _names(setting):
+            if name in seen or (only is not None and name not in only):
                 continue
-            if setting == "callbacks" and name in _NOT_IN_CALLBACKS:
-                continue
-            if setting == "input_callback" and name not in _BEFORE:
-                continue
-            source = f"litellm: {setting} in config.yaml"
-            failed = setting == "failure_callback"
-            if known := _LOGGERS.get(name):
-                if not _sends(known, failed) or (texts_off and not known.with_key):
-                    continue
-                address, own = _address(kb_dir, known)
-                start = "copies of failed requests" if failed else _ALL
-                start += ", with the key, go to" if known.with_key else " go to"
-                host = host_notice.shown_address(address)
-                item = f"{host} ({', '.join([name, source, *own])})"
-                local = local and host_notice.is_local(address)
-            elif not texts_off and _may_send(name):
-                # It needs a package or settings that are not checked here.
-                start, item, local = f"{_ALL} can go to the logger", f"{name} ({source})", False
-            else:
-                continue
-            seen.add(name)
-            groups.setdefault(start, []).append(item)
+            start, item, here = _copy(kb_dir, setting, name)
+            if start:
+                seen.add(name)
+                groups.setdefault(start, []).append(item)
+                local = local and here
     return "; ".join(f"{start} {' and '.join(items)}" for start, items in groups.items()), local
 
 
+def _names(setting: str) -> list[str]:
+    """The names in a list of LiteLLM, in the forms that it accepts.
+
+    ``callbacks`` can also be a mapping or a set. With such a form in another list, and with
+    a plain text or a nested list, LiteLLM refuses the request or finds no logger.
+    """
+    import litellm
+
+    names = getattr(litellm, setting, None)
+    forms = (list, dict, set) if setting == "callbacks" else (list,)
+    # After its first request LiteLLM adds objects to these lists.
+    return [name for name in names if isinstance(name, str)] if isinstance(names, forms) else []
+
+
+def _copy(kb_dir: Path, setting: str, name: str) -> tuple[str, str, bool]:
+    """``(start, logger, whether it is on this computer)``; the start is empty for no copy."""
+    import litellm
+
+    source = f"litellm: {setting} in config.yaml"
+    # ``sentry`` notes every request, whichever list names it.
+    failed = setting == "failure_callback" and name != "sentry"
+    known, sure = _LOGGERS.get(name), False
+    if setting == "callbacks" and name in _NOT_IN_CALLBACKS:
+        return "", "", True
+    if known:
+        if not _sends(known, failed):
+            return "", "", True
+        sure = not failed or known.on_failure is True
+        # Measured: the setting takes the texts out for all of them but ``athina``. It does
+        # not for ``supabase`` in ``input_callback``, so the others are named all the same.
+        if sure and litellm.turn_off_message_logging is True and not known.with_key:
+            return "", "", True
+    elif not _may_send(name):
+        return "", "", True
+    what = "copies of failed requests" if failed else "copies of requests and answers"
+    if known is None or not sure:
+        # It needs a package or settings that are not checked here, or was not measured.
+        return f"{what} can go to the logger", f"{name} ({source})", False
+    address, own = _address(kb_dir, known)
+    key = ", with the key," if known.with_key else ""
+    item = f"{host_notice.shown_address(address)} ({', '.join([name, source, *own])})"
+    return f"{what}{key} go to", item, host_notice.is_local(address)
+
+
 def _sends(known: _Logger, failed: bool) -> bool:
-    if failed and not known.on_failure:
+    if failed and known.on_failure is False:
         return False
     return all(any(os.environ.get(name) for name in need.split("|")) for need in known.needs)
 
@@ -167,9 +202,13 @@ def _sends(known: _Logger, failed: bool) -> bool:
 def _may_send(name: str) -> bool:
     import litellm
 
-    return name in _OLDER or (
-        name in litellm._known_custom_logger_compatible_callbacks and name not in _NO_TEXTS
-    )
+    if name in _OLDER:
+        return True
+    if name not in litellm._known_custom_logger_compatible_callbacks:
+        return False
+    # ``callback_settings`` can give a name an address of its own (seen for ``openmeter``).
+    settings = litellm.callback_settings
+    return name not in _NO_TEXTS or (isinstance(settings, dict) and name in settings)
 
 
 def _address(kb_dir: Path, known: _Logger) -> tuple[str, list[str]]:
