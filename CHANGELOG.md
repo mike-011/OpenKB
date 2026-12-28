@@ -43,6 +43,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
   read instead (#947). The Workbench shows it with the result of the upload, and a file that
   nothing could read gets the advice to save it as `.xlsx` (#958).
+- The Workbench names the pages that PageIndex Cloud gave no text for, with the result of the
+  upload. A sync of a cloud source over REST and in the Workbench shows this warning and the
+  one for `.xls` files too. An entity type with half of a character is refused; it made the
+  settings unreadable. A folder for knowledge bases below a file is refused, and init
+  answers 400 when the server may not write to the folder (#964).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
@@ -99,7 +104,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   line and in the server log. It never asks and never blocks (#932). On the command line it
   also names a proxy and a switched-off certificate check from the knowledge base, and the
   right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
-  base says so in its log (#937).
+  base says so in its log (#937). On the command line the same line names the loggers of
+  LiteLLM that the `litellm:` block switches on (`success_callback: [langsmith]`): they get
+  copies of requests and answers, also with a gateway (#951).
 - `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
 
 ### Changed

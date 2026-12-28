@@ -128,6 +128,8 @@ class AddFileItem(BaseModel):
     cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     # What to check in a file that was added, a key of ``add_failure.WARNINGS``.
     warning_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
+    # For ``cloud_pages_missing``: pages, such as "7, 20-25".
+    warning_details: dict[str, str] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
 class AddResponse(BaseModel):
@@ -483,6 +485,14 @@ class _KbConfigWritable(BaseModel):
         if cleaned is None or cleaned.splitlines() != [cleaned]:
             raise ValueError(f"{info.field_name} must be one line of text")
         return check_text(cleaned)
+
+    @field_validator("entity_types")
+    @classmethod
+    def _writable_types(cls, value: list[str] | None) -> list[str] | None:
+        """One that no answer can hold made the settings unreadable (#964)."""
+        for item in value or []:
+            check_text(item)
+        return value
 
 
 # Single source of truth for the writable config keys (derived from the model

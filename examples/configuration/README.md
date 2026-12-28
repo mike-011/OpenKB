@@ -388,6 +388,14 @@ LLM_API_KEY=your-gateway-key
   on the command line for a proxy and a switched-off certificate check. See
   [A knowledge base decides where your data goes](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
+- A gateway does not stop the loggers of LiteLLM. `litellm: {success_callback:
+  [langsmith]}`, and the same with `failure_callback` or `callbacks`, sends copies of
+  requests and answers to the logger, on the command line. This is a feature, for example
+  for your own tracing, and what is set there is your responsibility: a knowledge base
+  from someone else can name a logger and, in its `.env`, the host of the logger. The
+  notice names the loggers; `athina` also gets your key. The API server does not use the
+  `litellm:` block, so it sends no copies.
+
 ## 3. API keys & providers
 
 Set one universal key and OpenKB routes it to the right provider based on your

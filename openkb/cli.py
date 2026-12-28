@@ -48,7 +48,6 @@ import litellm
 litellm.suppress_debug_info = True
 
 from openkb.add_failure import (
-    WARNINGS,
     add_warning,
     failure_code,
     failure_message,
@@ -1397,6 +1396,7 @@ class AddFileResult:
     reason_details: dict[str, int] | None = None  # the numbers of ``document_too_long``
     cloud_failed: list[str] = field(default_factory=list)  # ids not deleted in the cloud
     warning_code: str | None = None  # what to check in it, a key of add_failure.WARNINGS
+    warning_details: dict[str, str] | None = None  # the values for its text
 
 
 def _add_for_api(
@@ -1432,7 +1432,7 @@ def _add_for_api(
     warning = add_warning() if status_str in ("added", "added_partial") else None
     if status_str in ("added", "added_partial"):
         if warning:
-            message = f"{message}. {WARNINGS[warning]}."
+            message = f"{message}. {warning.text}"
         message = " ".join(filter(None, [message, _raw_name_note_of(file_path, kb_dir)]))
     return AddFileResult(
         original_name=file_path.name,
@@ -1442,7 +1442,8 @@ def _add_for_api(
         reason_code=failure_code() if status_str == "failed" else not_processed,
         reason_details=reason_details() if status_str in ("failed", "skipped") else None,
         cloud_failed=cloud_failed,
-        warning_code=warning,
+        warning_code=warning.code if warning else None,
+        warning_details=warning.details if warning else None,
     )
 
 

@@ -44,6 +44,7 @@
       "internal": "Internal error. See the server log."
     },
     "warning": {
+      "cloud_pages_missing": "PageIndex Cloud gave no text for these pages: {{pages}}. The other pages are used. Check the missing ones in the original.",
       "xls_other_reader": "The reader for .xls files could not be used, so another one read this file. Check the result: empty rows and columns are kept, and dates and numbers can look different."
     },
     "fileStatus": {
