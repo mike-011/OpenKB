@@ -14,6 +14,9 @@ project), so install it from this repository:
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
+This gives **no web interface**. For it, install the release file, see
+[Install](../../README.md#install).
+
 If `openkb` isn't found *after* a successful install, the console-script directory
 isn't on your `PATH` (e.g. `pip --user` installs to `~/.local/bin`) — add it to
 `PATH`.

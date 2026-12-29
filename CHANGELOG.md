@@ -9,12 +9,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
-## [0.7.0-rc1] — 2026-12-28
+## [0.7.0] — 2026-12-29
 
-Release candidate, tagged on `dev`. 219 commits since `0.6.0-rc1` (23 December):
-the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM
-gateway (#424), S3-compatible endpoints (#526), and the Python tests run in four
-processes (#831).
+Released on GitHub only, not on PyPI: install from the release file or by the repository
+address; the package is named `openkb`. The release file includes the Workbench (the web
+interface); an install by the repository address does not. Since `0.6.0-rc1` (23 December):
+the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM gateway
+(#424), S3-compatible endpoints (#526), and the Python tests run in four processes (#831).
+`0.6.0` was not released: coming from `0.5`, read the `0.6.0-rc1` section too.
 
 ### Changed
 
@@ -30,6 +32,8 @@ processes (#831).
 - Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
   after `litellm/`) is treated as an Ollama backend; before, the text anywhere
   in the name did (#423).
+- For contributors: the commit lint of a pull request does not check again the commits that
+  are already on `main` (`--ignore-reachable origin/main`, #815).
 
 ### Added
 
@@ -39,6 +43,9 @@ processes (#831).
 - `openkb source add s3` and `POST /api/v1/connectors` warn when the endpoint uses plain
   `http://` to a host that is not local (#745). The Workbench shows the answer of the server
   to a saved cloud source, with this warning, until it is closed (#793).
+- `docs/local-llm/shared-instance/`: measured speed of one home machine that runs local
+  models, the time of `openkb add` and `openkb query` on it, and how to tell a queue from a
+  fault (#980).
 
 ### Fixed
 
@@ -138,6 +145,9 @@ processes (#831).
   is always named: also `deepeval` for failed requests, `callbacks` written as a mapping,
   `supabase` in `input_callback`, and an address in `callback_settings` (#974).
 - `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
+- The message about a missing connector library no longer suggests a command that removes
+  the web interface (#1008).
+- The source archive of a release no longer contains `frontend/node_modules` (#1009).
 
 ### Removed
 
@@ -171,6 +181,14 @@ processes (#831).
 
 ### Upgrade notes
 
+- **Python 3.11–3.13 is required. 3.10 is no longer supported, and 3.14 is not yet**
+  (#397, #428).
+- The command line reads `.env` only from the knowledge base and `~/.config/openkb/`. Keys
+  kept in a `.env` in the current folder or above it are no longer picked up (#672).
+- An S3 binding that reached another server through `AWS_ENDPOINT_URL`,
+  `AWS_ENDPOINT_URL_S3` or the AWS config file needs `--endpoint-url` now (#743).
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally after
+  `litellm/`) is treated as Ollama (#423).
 - A command that did not do what it was asked for ends with exit code 1 instead of 0
   (#571). Check scripts that relied on 0.
 - The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1`
@@ -180,6 +198,16 @@ processes (#831).
 - The model-suite numbers in `docs/local-llm/` were counted again under the present
   rules (#773, #806, #940); no model was run again — the reports are from the November
   and 23 December runs.
+
+### Known limitations
+
+- S3: tested live against Cloudflare R2; not run against Amazon S3 itself (#1014). The live
+  test is read-only: changed or deleted files were not run against a real service (#975).
+- Google Drive: not verified against a real Google account (#976, set-up guide #1015);
+  tested with stand-ins only. Shared drives are not supported, and Google Docs are not
+  exported.
+- OneDrive: not verified against a real Microsoft account (#370, #174, set-up guide
+  #1016); tested with stand-ins only. SharePoint is not supported.
 
 ### Not in this release
 
@@ -310,6 +338,6 @@ runs.
 - [v0.5.0](https://github.com/mike-011/OpenKB/releases/tag/v0.5.0) — first release after
   the Knowledge Workbench line.
 
-[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.7.0-rc1..dev
+[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.7.0..dev
 [0.6.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.6.0-rc1
-[0.7.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.7.0-rc1
+[0.7.0]: https://github.com/mike-011/OpenKB/releases/tag/v0.7.0
