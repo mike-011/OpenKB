@@ -18,6 +18,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   server starts, nor its list of beta headers for Claude models; it uses the copies in its
   package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again.
   `context_length` keeps a larger margin for Llama 2 and Code Llama (#984).
+- `openkb add` no longer hangs forever while it retries a model of the Responses API whose
+  answer failed while it was read (a server that speaks only the chat API, or a
+  `response.failed` event). The failed answer stayed open and could block the next attempt
+  with no time limit; now every answer is closed as soon as it is read or has failed (#985).
 
 ## [0.7.0] — 2026-12-29
 
