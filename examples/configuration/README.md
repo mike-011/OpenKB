@@ -278,8 +278,8 @@ are not affected, with the exception in the last point. LiteLLM then does not do
   you want a limit;
 - the chat template of a model from huggingface.co, for providers that take one text
   instead of a list of messages: `replicate/`, `sagemaker/`, `petals/`, `predibase/`,
-  `text-completion-codestral/`, `watsonx_text/` with gpt-oss and some `bedrock/invoke/`
-  models. The texts of the messages are then joined with spaces, without marks for the
+  `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss and some
+  `bedrock/invoke/` models. The texts of the messages are then joined with spaces, without marks for the
   roles, unless LiteLLM has a template for the model in its package (Llama 3 has one).
   Answers can be worse than with the template. Where the provider also has a chat
   interface, use that one: `watsonx/` or `sagemaker_chat/` need no template.

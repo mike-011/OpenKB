@@ -21,8 +21,8 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   line. The larger margin for Llama 2 also covers names like `llama-v2-7b-chat` (#1025).
 - Building a request makes no connection to huggingface.co any more. For providers that take
   one text instead of a list of messages (`replicate/`, `sagemaker/`, `petals/`,
-  `predibase/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss, some
-  `bedrock/invoke/` models) LiteLLM asked there for the chat template of the model; only the
+  `predibase/`, `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss,
+  some `bedrock/invoke/` models) LiteLLM asked there for the chat template of the model; only the
   name of the model was sent. Now the texts of the messages are joined with spaces, unless
   LiteLLM has a template for the model in its package. An answer can be worse where the
   template was found before; `LITELLM_OFFLINE_MODE=false` brings the download back (#1030).
