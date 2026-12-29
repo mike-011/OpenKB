@@ -128,7 +128,7 @@ def _fake_client(doc_id: str, sample_tree: dict, name: str = "sample.pdf"):
         "status": "completed",
     }
     client.get_tree.return_value = {"doc_id": doc_id, "result": sample_tree["structure"]}
-    client.get_page_content.return_value = []
+    client.get_ocr.return_value = {"status": "completed", "result": []}
     return client
 
 
@@ -378,14 +378,17 @@ class TestIndexLongDocumentInCloud:
         import json
 
         client = _fake_client("pi-cloud", sample_tree)
-        client.get_page_content.return_value = [{"page": 1, "text": "Cloud page."}]
+        client.get_ocr.return_value = {
+            "status": "completed",
+            "result": [{"page": 1, "text": "Cloud page."}],
+        }
 
         result = self._index(kb_dir, _pdf(tmp_path), client)
 
         assert result.doc_id == "pi-cloud"
         client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"))
         client.wait_document.assert_called_once_with("pi-cloud")
-        client.get_page_content.assert_called_once_with("pi-cloud", "1-10000")
+        client.get_ocr.assert_called_once_with("pi-cloud", format="page")
         pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
         assert pages == [{"page": 1, "content": "Cloud page.", "images": []}]
         client.delete_document.assert_not_called()
@@ -394,7 +397,7 @@ class TestIndexLongDocumentInCloud:
         import json
 
         client = _fake_client("pi-cloud", sample_tree)
-        client.get_page_content.side_effect = PageIndexAPIError("not ready")
+        client.get_ocr.return_value = {"status": "processing", "result": None}
 
         self._index(kb_dir, _pdf(tmp_path), client, local_pages=_fake_pages())
 
@@ -419,7 +422,10 @@ class TestImportCloudDocument:
 
         monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
         client = _fake_client("cloud-1", sample_tree, name="Cloud Paper.pdf")
-        client.get_page_content.return_value = [{"page": 1, "text": "Cloud page one."}]
+        client.get_ocr.return_value = {
+            "status": "completed",
+            "result": [{"page": 1, "text": "Cloud page one."}],
+        }
 
         with patch("openkb.indexer.PageIndexCloudClient", return_value=client) as cls:
             result = import_cloud_document("cloud-1", kb_dir, "pageindex-cloud:cloud-1")
@@ -470,103 +476,36 @@ def test_write_long_doc_artifacts_writes_json_and_summary(kb_dir, sample_tree):
     assert "doc_type: pageindex" in summary_path.read_text(encoding="utf-8")
 
 
-def test_fetch_cloud_pages_joins_windows(monkeypatch):
-    """_fetch_cloud_pages requests fixed windows (never a wider range) and
-    concatenates them, preserving real page numbers. The size is made small here;
-    ``tests/contract/test_pageindex_page_limit.py`` checks the real one.
-    """
+def test_fetch_cloud_pages_blank_page_does_not_drop_later_pages():
+    """(#557) A blank page does not end the import; later pages are kept."""
     from openkb.indexer import _fetch_cloud_pages
 
-    monkeypatch.setattr("openkb.indexer._CLOUD_PAGE_WINDOW", 1000)
-
-    def fake_get(doc_id, rng):
-        start = int(rng.split("-")[0])
-        if start == 1:
-            return [{"page": p, "content": f"p{p}"} for p in range(1, 1001)]
-        if start == 1001:
-            return [{"page": p, "content": f"p{p}"} for p in range(1001, 1501)]
-        return []
-
     col = MagicMock()
-    col.get_page_content.side_effect = fake_get
+    col.get_ocr.return_value = {
+        "status": "completed",
+        "result": [{"page": p, "content": "" if p == 2 else "x"} for p in range(1, 5)],
+    }
 
-    pages = _fetch_cloud_pages(col, "doc", 1500)
-    assert len(pages) == 1500
-    assert pages[0]["page"] == 1 and pages[-1]["page"] == 1500
-    ranges = [c.args[1] for c in col.get_page_content.call_args_list]
-    # The document has 1,500 pages, so the second window is the last one.
-    assert ranges == ["1-1000", "1001-2000"]
-    # Every requested window spans exactly the size of a window.
-    for r in ranges:
-        a, b = (int(x) for x in r.split("-"))
-        assert b - a + 1 == 1000
+    pages = _fetch_cloud_pages(col, "doc", 4)
+    assert [p["page"] for p in pages] == [1, 3, 4]
 
 
-def test_fetch_cloud_pages_full_window_triggers_next_fetch(monkeypatch):
-    """A doc whose pages exactly fill the first window must still fetch the next
-    one. Regression: bounding the loop by the tree's max page index dropped the
-    straggler page(s) of a doc whose tree under-reported its page count.
-    """
-    from openkb.indexer import _fetch_cloud_pages
-
-    monkeypatch.setattr("openkb.indexer._CLOUD_PAGE_WINDOW", 1000)
-
-    def fake_get(doc_id, rng):
-        start = int(rng.split("-")[0])
-        if start == 1:
-            return [{"page": p, "content": "x"} for p in range(1, 1001)]  # full window
-        if start == 1001:
-            return [{"page": 1001, "content": "x"}]  # one straggler past the window
-        return []
-
-    col = MagicMock()
-    col.get_page_content.side_effect = fake_get
-
-    pages = _fetch_cloud_pages(col, "doc", 1000)
-    assert [p["page"] for p in pages] == list(range(1, 1002))  # page 1001 NOT dropped
-
-
-def test_fetch_cloud_pages_blank_page_does_not_end_the_import(monkeypatch):
-    """(#557) 2,500 pages, page 7 blank: everything after page 1,000 was lost."""
-    from openkb.indexer import _fetch_cloud_pages
-
-    monkeypatch.setattr("openkb.indexer._CLOUD_PAGE_WINDOW", 1000)
-
-    def fake_get(doc_id, rng):
-        start, end = (int(x) for x in rng.split("-"))
-        return [
-            {"page": p, "content": "" if p == 7 else "x"} for p in range(start, min(end, 2500) + 1)
-        ]
-
-    col = MagicMock()
-    col.get_page_content.side_effect = fake_get
-
-    pages = _fetch_cloud_pages(col, "doc", 2500)
-    assert [p["page"] for p in pages] == [p for p in range(1, 2501) if p != 7]
-
-
-def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeypatch):
-    """A cloud tree with no integer page indices must NOT request a 100000-page
-    range (the client refuses it); it windows from page 1 instead.
-    """
-    from openkb.indexer import _CLOUD_PAGE_WINDOW, import_cloud_document
+def test_import_cloud_document_without_page_indices(kb_dir, monkeypatch):
+    """A cloud tree with no integer page indices still imports the pages."""
+    from openkb.indexer import import_cloud_document
 
     monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
     client = MagicMock()
     client.get_document.return_value = {"id": "c", "name": "NoIdx.pdf", "description": "d"}
     # no start/end_index anywhere
     client.get_tree.return_value = {"result": [{"title": "n", "nodes": []}]}
-    client.get_page_content.side_effect = lambda doc_id, rng: (
-        [{"page": 1, "text": "x"}] if rng == f"1-{_CLOUD_PAGE_WINDOW}" else []
-    )
+    client.get_ocr.return_value = {"status": "completed", "result": [{"page": 1, "text": "x"}]}
 
     with patch("openkb.indexer.PageIndexCloudClient", return_value=client):
         result = import_cloud_document("c", kb_dir, "pageindex-cloud:c")
 
     assert result.doc_id == "c"
-    for call in client.get_page_content.call_args_list:
-        a, b = (int(x) for x in call.args[1].split("-"))
-        assert b - a + 1 == _CLOUD_PAGE_WINDOW
+    client.get_ocr.assert_called_once_with("c", format="page")
 
 
 class TestWriteLongDocArtifactsAtomicWrites:

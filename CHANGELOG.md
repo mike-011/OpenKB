@@ -9,6 +9,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
+### Changed
+
+- OpenKB CE reads all pages of a PageIndex Cloud document with one download, also for a
+  document of 10,000 pages or more and for an import without a page count.
+
 ### Fixed
 
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
