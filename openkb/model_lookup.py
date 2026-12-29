@@ -9,18 +9,22 @@ use. Without it LiteLLM goes on as after a failed download: the number is not kn
 For a provider that takes one text instead of a list of messages, LiteLLM fetches the chat
 template of the model from huggingface.co while it builds the request, for any model name.
 Without it the texts of the messages are joined with spaces, as LiteLLM does by default.
+
+For most models behind watsonx_text/ LiteLLM builds no prompt at all, online or offline.
+OpenKB CE then sends the texts of the messages joined in the same way (#1035).
 """
 
 from __future__ import annotations
 
 import inspect
 from collections.abc import Callable
+from functools import wraps
 from typing import Any
 
 import litellm
 import litellm.utils
 from litellm.litellm_core_utils.offline_mode import is_offline_mode
-from litellm.litellm_core_utils.prompt_templates import huggingface_template_handler
+from litellm.litellm_core_utils.prompt_templates import factory, huggingface_template_handler
 
 # LiteLLM's own default (``default_pt``), and it also reads a text that comes in parts, as
 # the compiler sends a document. A part without text, such as a picture, is an error. It is
@@ -53,6 +57,59 @@ def _unless_offline(fetch: Callable[..., Any], offline: dict[str, str]) -> Calla
     return fetch_when_allowed_async if inspect.iscoroutinefunction(fetch) else fetch_when_allowed
 
 
+def _fill_missing_watsonx_prompt(
+    request: dict[str, Any], model: str, messages: Any
+) -> dict[str, Any]:
+    """Join the texts of *messages* when LiteLLM built no prompt for watsonx_text/."""
+    if request.get("input") is not None or not messages:
+        return request
+    # A message without content, such as an assistant calling a tool, has no text to send.
+    present = [m for m in messages if m.get("content") is not None]
+    for message in present:
+        content = message["content"]
+        parts = content if isinstance(content, list) else None
+        if not isinstance(content, str) and (
+            parts is None
+            or any(
+                not isinstance(part, dict) or not isinstance(part.get("text"), str)
+                for part in parts
+            )
+        ):
+            raise ValueError(
+                "A watsonx_text/ model takes only text, and this request holds other content. "
+                "Use watsonx/ with the same model."
+            )
+    request["input"] = factory.hf_chat_template(
+        model=model, messages=present, chat_template=_PLAIN_TEMPLATE
+    )
+    return request
+
+
+def _stop_empty_watsonx_prompts() -> None:
+    from litellm.llms.watsonx.completion.transformation import IBMWatsonXAIConfig
+
+    sync, asynchronous = (
+        IBMWatsonXAIConfig.transform_request,
+        IBMWatsonXAIConfig.async_transform_request,
+    )
+    sync_sig, async_sig = inspect.signature(sync), inspect.signature(asynchronous)
+
+    @wraps(sync)
+    def transform_request(self: Any, *args: Any, **kwargs: Any) -> Any:
+        request = sync(self, *args, **kwargs)
+        bound = sync_sig.bind(self, *args, **kwargs).arguments
+        return _fill_missing_watsonx_prompt(request, bound["model"], bound["messages"])
+
+    @wraps(asynchronous)
+    async def async_transform_request(self: Any, *args: Any, **kwargs: Any) -> Any:
+        request = await asynchronous(self, *args, **kwargs)
+        bound = async_sig.bind(self, *args, **kwargs).arguments
+        return _fill_missing_watsonx_prompt(request, bound["model"], bound["messages"])
+
+    IBMWatsonXAIConfig.transform_request = transform_request  # type: ignore[method-assign,assignment]
+    IBMWatsonXAIConfig.async_transform_request = async_transform_request  # type: ignore[method-assign,assignment]
+
+
 def stop_model_lookups() -> None:
     """Make ``LITELLM_OFFLINE_MODE`` cover the data and the chat template of a model, too.
 
@@ -79,3 +136,4 @@ def stop_model_lookups() -> None:
     for name, offline in _TEMPLATE_FETCHES.items():
         original = getattr(huggingface_template_handler, name)
         setattr(huggingface_template_handler, name, _unless_offline(original, offline))
+    _stop_empty_watsonx_prompts()

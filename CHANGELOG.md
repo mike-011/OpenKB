@@ -11,6 +11,7 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- A model behind `watsonx_text/` gets the text of the messages. For most models LiteLLM sent `"input": null`, so the answer had nothing to do with the document or the question. OpenKB CE now sends the texts of the messages joined with spaces when LiteLLM builds no prompt (#1035).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and
   after every answer, also when the model ran at another address; only the name of the model
