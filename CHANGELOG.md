@@ -11,6 +11,7 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- Questions, chat, the semantic lint and skills now stop with a clear message when the model would not receive the tools that read the wiki, such as a `replicate/` model. Before, with `drop_params` on, such a model could answer without reading the wiki, and without it the error spoke only of unsupported parameters. Adding documents with these models is unchanged (#1036).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and
   after every answer, also when the model ran at another address; only the name of the model
