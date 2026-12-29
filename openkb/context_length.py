@@ -21,6 +21,9 @@ from litellm.integrations.custom_logger import CustomLogger
 
 from openkb.add_failure import TooLong
 from openkb.library_lock import uses_pymupdf
+from openkb.model_lookup import stop_model_lookups
+
+stop_model_lookups()
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +34,7 @@ _ESTIMATE_MARGIN = 1.1
 # Llama 2 and Code Llama share a small vocabulary and need more tokens than the estimate.
 # The factor rests on published numbers for English: about 3.2 characters a token, where
 # Llama 3 has about 4. It is not measured for code or for other languages.
-_LLAMA_2 = re.compile(r"llama-?2(?!\d)|code-?llama", re.IGNORECASE)
+_LLAMA_2 = re.compile(r"llama-?v?2(?!\d)|code-?llama", re.IGNORECASE)
 _LLAMA_2_MARGIN = _ESTIMATE_MARGIN * 1.25
 # The context holds the prompt and the answer, so every request leaves room for one.
 _ANSWER_TOKENS = 2048

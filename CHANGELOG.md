@@ -11,6 +11,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
+  huggingface.co for the file `config.json` of the model before a document was compiled and
+  after every answer, also when the model ran at another address; only the name of the model
+  was sent. OpenKB CE itself did not use the number in that file. PageIndex no
+  longer downloads the model table in a Python program that imports `openkb.indexer`. To
+  fetch the model table, set both `LITELLM_OFFLINE_MODE=false` and
+  `LITELLM_LOCAL_MODEL_COST_MAP=false`; the second alone no longer does it on the command
+  line. The larger margin for Llama 2 also covers names like `llama-v2-7b-chat` (#1025).
 - Counting tokens makes no connection any more. For a model with `llama-3`, `llama-2` or
   `replicate` in its name, LiteLLM asked huggingface.co for a tokenizer file, also when the
   model ran on the same machine; now it uses an estimate. OpenKB CE sets
