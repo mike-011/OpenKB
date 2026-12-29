@@ -130,7 +130,7 @@ Subscription-based providers that authenticate via OAuth device flow (e.g. `chat
 
 ### Knowledge Workbench (Web UI)
 
-OpenKB ships a web UI, served by the REST API at `/`. The [release file](#install) has it built in. The built UI is not stored in git, so with a checkout build it once (needs Node.js 22.22+), then start the server — no configuration needed:
+OpenKB CE ships a web UI, served by the REST API at `/`. The [release file](#install) has it built in. The built UI is not stored in git, so with a checkout build it once (needs Node.js 22.22+), then start the server — no configuration needed:
 
 ```bash
 git clone https://github.com/mike-011/OpenKB.git && cd OpenKB
@@ -160,7 +160,7 @@ Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 ne
 ```bash
 # release file: use the address of the version you have installed
 pip install "openkb[web,s3] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
-# NO web interface: this git+https line replaces the package and removes it
+# NO web interface: this git+https line can replace the package and remove it
 # pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env
 # OPENKB_S3_ACCESS_KEY_ID=...
@@ -208,7 +208,7 @@ Bind a folder in the user's own Drive and compile those files into the local wik
 ```bash
 # release file: use the address of the version you have installed
 pip install "openkb[web,gdrive] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
-# NO web interface: this git+https line replaces the package and removes it
+# NO web interface: this git+https line can replace the package and remove it
 # pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_GDRIVE_CLIENT_ID=...
@@ -229,7 +229,7 @@ Bind a path in the user's own OneDrive (personal or work/school) and compile tho
 ```bash
 # release file: use the address of the version you have installed
 pip install "openkb[web,onedrive] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
-# NO web interface: this git+https line replaces the package and removes it
+# NO web interface: this git+https line can replace the package and remove it
 # pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_ONEDRIVE_CLIENT_ID=...
