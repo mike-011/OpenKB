@@ -141,7 +141,11 @@ openkb-web                       # serves the API + Workbench at http://127.0.0.
 
 Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. Requests are checked against a Host allow-list (loopback names by default — `OPENKB_ALLOWED_HOSTS` widens it), and `openkb-api` refuses to bind a non-loopback host without a token. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
 
-If the interface is missing from your install, the server still starts and the REST API answers, but `http://127.0.0.1:7566/` shows only `{"detail":"Not Found"}`.
+If the interface is missing from your install, the server still starts and the REST API answers, but `http://127.0.0.1:7566/` shows only `{"detail":"Not Found"}`. To add the interface to an existing install, force the reinstall — without it pip keeps the files of an install of the same version:
+
+```bash
+pip install --force-reinstall "openkb[web] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
+```
 
 The Workbench UI speaks English and Russian — switch languages with the globe button in the top-right chrome (the cycle order is en → ru). A label missing from a translation falls back to English. UI strings live in `frontend/src/locales/{en,ru}/`, and `npm run i18n:check` (part of `npm run build`) keeps the bundles in sync: base keys are identical across the two locales, and every plural group carries exactly the forms its language needs (en `one/other`, ru `one/few/many/other`), so a count never falls back to English.
 
@@ -149,7 +153,9 @@ The Workbench UI speaks English and Russian — switch languages with the globe 
 
 ### S3 and S3-compatible storage
 
-Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 works out of the box; any S3-compatible service — Cloudflare R2, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi and others — is reached through its endpoint with `--endpoint-url`. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`. Keys are read only from those variables and never written to the binding or the sync status.
+Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 needs no extra setting; any S3-compatible service — Cloudflare R2, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi and others — is reached through its endpoint with `--endpoint-url`. The SDK, `boto3`, is installed anyway with `litellm`; the `s3` extra pins the tested version. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`. Keys are read only from those variables and never written to the binding or the sync status.
+
+**Status:** tested live against Cloudflare R2 (read-only); not run against Amazon S3 itself (#1014). Reports are welcome.
 
 ```bash
 # release file: use the address of the version you have installed
@@ -197,6 +203,8 @@ An empty `--prefix` is the bucket root. `openkb source remove` deletes the bindi
 
 Bind a folder in the user's own Drive and compile those files into the local wiki. The client library is an optional extra. Create an OAuth client of type **Desktop app** in Google Cloud. Google's installed-app flow accepts the loopback redirect `http://127.0.0.1:7567/callback` (the [desktop-app guide](https://developers.google.com/identity/protocols/oauth2/native-app) documents `http://127.0.0.1:<port>`, and a Desktop client has no redirect-URI field to fill in). OpenKB listens on `127.0.0.1` only.
 
+**Status:** not verified against a real Google account (#976, set-up guide #1015); tested with stand-ins only. Shared drives are not supported, and Google Docs are not exported. Reports are welcome.
+
 ```bash
 # release file: use the address of the version you have installed
 pip install "openkb[web,gdrive] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
@@ -215,6 +223,8 @@ Scope is read-only access to that user's Drive. `openkb source add gdrive --non-
 ### OneDrive
 
 Bind a path in the user's own OneDrive (personal or work/school) and compile those files into the local wiki. Register an app on the Microsoft identity platform with the **Web** platform — a confidential client, because OpenKB refreshes tokens through `msal.ConfidentialClientApplication` and sends a **client secret** (create one under *Certificates & secrets*). Under *Web* → *Redirect URIs*, register the exact reply URL OpenKB sends: `http://localhost:7567/callback`. The portal's Redirect URIs box cannot add `http://127.0.0.1`; `http://localhost` is the accepted loopback form, and Microsoft's reply-URL rules ignore the port for that host while the path must match. OpenKB listens on `127.0.0.1` only. Scope is `Files.Read` plus `offline_access`. The common endpoint covers personal and work or school accounts.
+
+**Status:** not verified against a real Microsoft account (#370, #174, set-up guide #1016); tested with stand-ins only. SharePoint is not supported. Reports are welcome.
 
 ```bash
 # release file: use the address of the version you have installed
