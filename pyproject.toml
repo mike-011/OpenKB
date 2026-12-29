@@ -80,7 +80,7 @@ addopts = "-m 'not live'"
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "httpx==0.29.0",
     "ruff==0.17.8",
     "mypy==2.5.0",
@@ -112,7 +112,7 @@ mutation = ["mutmut==3.10.0"]
 #                             fastapi does not meet an unchecked release such as
 #                             1.46.0.
 web = [
-    "fastapi==0.168.4",
+    "fastapi==0.168.5",
     "starlette==1.11.2",
     "uvicorn==0.58.0",
     "python-multipart==0.0.37",
