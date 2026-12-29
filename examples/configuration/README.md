@@ -243,6 +243,11 @@ What the number does:
   of the model is usually not available, so 10% more is kept free. With 65536 a
   document may have about 55,000 tokens, with 32768 about 26,000, with 8192 only
   about 3,700, all with the instructions (`wiki/AGENTS.md` is a part of them).
+  For a model with `llama-2` in its name a document may have about a fifth less,
+  because Llama 2 needs more tokens for the same text.
+- **Counting makes no connection.** The tokens are counted on your machine with
+  files that come with LiteLLM. No tokenizer is downloaded from huggingface.co,
+  unless you set `disable_hf_tokenizer_download: false` in the `litellm:` block.
 - **A long PDF** (`pageindex_threshold`) is not sent as a whole. PageIndex reads it
   in pieces: groups of pages of up to about 20,000 tokens, and chapters of up to 11
   pages. The PDF is refused when its largest piece does not fit, so long PDFs need

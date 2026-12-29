@@ -23,10 +23,18 @@ from openkb.library_lock import uses_pymupdf
 
 logger = logging.getLogger(__name__)
 
+# LiteLLM counts for some model names (Llama 2 and 3, Replicate) with a tokenizer file
+# that it asks huggingface.co for. Counting makes no connection here (#984).
+# Process-wide, so it also covers what LiteLLM and PageIndex count on their own.
+litellm.disable_hf_tokenizer_download = True
+
 MIN_CONTEXT_LENGTH = 8192
 
 # Tokens are estimated: the model's own tokenizer is usually not available here.
 _ESTIMATE_MARGIN = 1.1
+# Llama 2 has a small vocabulary and needs more tokens than the estimate: for English
+# about 3.2 characters a token, where Llama 3 has about 4.
+_LLAMA_2_MARGIN = _ESTIMATE_MARGIN * 1.25
 # The context holds the prompt and the answer, so every request leaves room for one.
 _ANSWER_TOKENS = 2048
 # The requests after the first one repeat the document and add its summary and
@@ -77,16 +85,17 @@ def limit_text(length: int) -> str:
     return f"context_length {length} in config.yaml"
 
 
-def _room(length: int, reserve: int) -> int:
+def _room(length: int, reserve: int, model: str) -> int:
     """How many estimated tokens fit next to *reserve*, with the margin."""
-    return int((length - reserve) / _ESTIMATE_MARGIN)
+    margin = _LLAMA_2_MARGIN if "llama-2" in model.lower() else _ESTIMATE_MARGIN
+    return int((length - reserve) / margin)
 
 
 def _too_long(
     tokens: int, length: int, reserve: int, model: str, advice: str, name: str = ""
 ) -> litellm.ContextWindowExceededError:
     """The error for a request over the limit, with a text that is safe to show."""
-    room = _room(length, reserve)
+    room = _room(length, reserve, model)
     text = (
         f"it needs about {tokens} tokens in one request (a rough estimate), but at most "
         f"{room} fit into {limit_text(length)} next to the answer and a margin; {advice}"
@@ -102,7 +111,7 @@ def _too_long(
 def _refuse_if_longer(
     tokens: int, length: int, model: str, advice: str = "raise context_length"
 ) -> None:
-    if tokens > _room(length, _ANSWER_TOKENS):
+    if tokens > _room(length, _ANSWER_TOKENS, model):
         raise _too_long(tokens, length, _ANSWER_TOKENS, model, advice)
 
 
@@ -159,7 +168,7 @@ def refuse_long_document(name: str, text: str, length: int | None, model: str) -
     if length is None:
         return
     tokens = litellm.token_counter(model=model, text=text)
-    if tokens > _room(length, _DOCUMENT_RESERVE):
+    if tokens > _room(length, _DOCUMENT_RESERVE, model):
         _refuse(name, tokens, length, model)
 
 
@@ -182,7 +191,7 @@ def refuse_long_pdf(name: str, pdf: Path, length: int | None, model: str) -> Non
         default=0,
     )
     piece = max(section, min(sum(pages), _PAGEINDEX_GROUP_TOKENS))
-    if piece > _room(length, _DOCUMENT_RESERVE):
+    if piece > _room(length, _DOCUMENT_RESERVE, model):
         _refuse(name, piece, length, model)
 
 
@@ -216,5 +225,5 @@ def refuse_cut_requests(name: str, length: int | None, model: str) -> None:
     """
     largest = max(_request_sizes.get() or [0])
     _request_sizes.set(None)
-    if length is not None and largest > _room(length, _ANSWER_TOKENS):
+    if length is not None and largest > _room(length, _ANSWER_TOKENS, model):
         _refuse(name, largest, length, model)

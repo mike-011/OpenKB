@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
@@ -11,6 +13,7 @@ import litellm
 import pytest
 import yaml
 from agents import Runner
+from pageindex.utils import count_tokens
 
 from openkb.agent import compiler
 from openkb.agent.linter import build_lint_agent
@@ -90,6 +93,32 @@ def test_a_request_that_cannot_fit_is_not_sent():
         compiler._llm_call(OTHER, big, "summary")
     send.assert_not_called()
     assert "context_length 8192 in config.yaml" in str(e.value)
+
+
+@pytest.mark.parametrize("model", ["openai/meta-llama/Llama-3.1-8B-Instruct", "openai/llama-2-7b"])
+def test_counting_asks_no_other_machine_for_a_tokenizer(model):
+    """The network guard of the tests fails this test at the first lookup (#984)."""
+    set_context_length(MIN_CONTEXT_LENGTH)
+    ensure_fits(model, MESSAGES)
+    with pytest.raises(litellm.ContextWindowExceededError):
+        ensure_fits(model, [{"role": "user", "content": "word " * 20_000}])
+    assert count_tokens("hello", model=model) > 0  # PageIndex counts on its own
+
+
+@pytest.mark.parametrize("module", ["openkb.cli", "openkb.api"])
+def test_every_entry_point_turns_the_tokenizer_download_off(module):
+    code = f"import {module}, litellm; print(litellm.disable_hf_tokenizer_download)"
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert run.stdout.split()[-1] == "True"
+
+
+def test_llama_2_gets_a_larger_margin():
+    """It needs more tokens for the same text than the estimate says."""
+    set_context_length(MIN_CONTEXT_LENGTH)
+    messages = [{"role": "user", "content": "word " * 5_000}]
+    ensure_fits("openai/llama-3-8b", messages)
+    with pytest.raises(litellm.ContextWindowExceededError):
+        ensure_fits("openai/llama-2-7b-32k", messages)
 
 
 @pytest.fixture
