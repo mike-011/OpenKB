@@ -68,6 +68,11 @@ calls: it is cleared before the first one. An explicit `num_retries=N` passed
 by a caller directly to `_llm_call` is still forwarded unchanged (escape hatch
 for experiments; it voids the budget below, and needs `tenacity` installed).
 
+**A closed answer before the next attempt** — the sync call closes the HTTP
+response of an attempt when it is read or fails
+(`llm_clients.closed_after_use`). LiteLLM leaves a failed one of its Responses
+API open, and the next attempt could then wait for itself forever (#985).
+
 **A documented maximum number of provider calls** — `retry_policy.
 MAX_LLM_ATTEMPTS = 3` bounds one LLM call. The full pipeline budget:
 

@@ -8,6 +8,46 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 (`0.6.0rc1` sorts below `0.6.0`).
 
 ## [Unreleased]
+
+### Fixed
+
+- Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
+  huggingface.co for the file `config.json` of the model before a document was compiled and
+  after every answer, also when the model ran at another address; only the name of the model
+  was sent. OpenKB CE itself did not use the number in that file. PageIndex no
+  longer downloads the model table in a Python program that imports `openkb.indexer`. To
+  fetch the model table, set both `LITELLM_OFFLINE_MODE=false` and
+  `LITELLM_LOCAL_MODEL_COST_MAP=false`; the second alone no longer does it on the command
+  line. The larger margin for Llama 2 also covers names like `llama-v2-7b-chat` (#1025).
+- Building a request makes no connection to huggingface.co any more. For providers that take
+  one text instead of a list of messages (`replicate/`, `sagemaker/`, `petals/`,
+  `predibase/`, `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss,
+  some `bedrock/invoke/` models) LiteLLM asked there for the chat template of the model; only the
+  name of the model was sent. Now the texts of the messages are joined with spaces, unless
+  LiteLLM has a template for the model in its package. An answer can be worse where the
+  template was found before; `LITELLM_OFFLINE_MODE=false` brings the download back (#1030).
+- Counting tokens makes no connection any more. For a model with `llama-3`, `llama-2` or
+  `replicate` in its name, LiteLLM asked huggingface.co for a tokenizer file, also when the
+  model ran on the same machine; now it uses an estimate. OpenKB CE sets
+  `LITELLM_OFFLINE_MODE=true`, so LiteLLM also no longer fetches its model table when the API
+  server starts, nor its list of beta headers for Claude models; it uses the copies in its
+  package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again; the
+  model table also needs `LITELLM_LOCAL_MODEL_COST_MAP=false`.
+  `context_length` keeps a larger margin for Llama 2 and Code Llama (#984).
+- `openkb add` no longer hangs forever while it retries a model of the Responses API whose
+  answer failed while it was read (a server that speaks only the chat API, or a
+  `response.failed` event). The failed answer stayed open and could block the next attempt
+  with no time limit; now every answer is closed as soon as it is read or has failed (#985).
+
+## [0.7.0] — 2026-12-29
+
+Released on GitHub only, not on PyPI: install from the release file or by the repository
+address; the package is named `openkb`. The release file includes the Workbench (the web
+interface); an install by the repository address does not. Since `0.6.0-rc1` (23 December):
+the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM gateway
+(#424), S3-compatible endpoints (#526), and the Python tests run in four processes (#831).
+`0.6.0` was not released: coming from `0.5`, read the `0.6.0-rc1` section too.
+
 ### Changed
 
 - A command that did not do what it was asked for ends with **exit code 1** (was 0 for
@@ -19,6 +59,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1` is set.
   `FASTAPI_OTEL_AUTO_CONFIGURE=true` or a provider set up by another library, such as
   LiteLLM with `callbacks: [otel]`, no longer turns it on (#945).
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
+  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
+  in the name did (#423).
+- For contributors: the commit lint of a pull request does not check again the commits that
+  are already on `main` (`--ignore-reachable origin/main`, #815).
 
 ### Added
 
@@ -28,6 +73,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - `openkb source add s3` and `POST /api/v1/connectors` warn when the endpoint uses plain
   `http://` to a host that is not local (#745). The Workbench shows the answer of the server
   to a saved cloud source, with this warning, until it is closed (#793).
+- `docs/local-llm/shared-instance/`: measured speed of one home machine that runs local
+  models, the time of `openkb add` and `openkb query` on it, and how to tell a queue from a
+  fault (#980).
 
 ### Fixed
 
@@ -127,11 +175,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   is always named: also `deepeval` for failed requests, `callbacks` written as a mapping,
   `supabase` in `input_callback`, and an address in `callback_settings` (#974).
 - `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
-
-### Changed
-- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
-  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
-  in the name did (#423).
+- The message about a missing connector library no longer suggests a command that removes
+  the web interface (#1008).
+- The source archive of a release no longer contains `frontend/node_modules` (#1009).
 
 ### Removed
 
@@ -143,6 +189,60 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   (`options.num_ctx`, `keep_alive`, `think`). Set such values on the model server;
   for Ollama: `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_KEEP_ALIVE` or a Modelfile
   `PARAMETER`. A request of a knowledge base without the key is unchanged.
+
+### Dependencies at this tag
+
+- Python direct (163 packages resolved in `uv.lock`): pageindex 0.8.13, markitdown
+  0.1.10, trafilatura 2.4.0, click 8.5.1, watchdog 7.1.1, litellm 1.115.1,
+  openai-agents 0.30.0, openai 3.76.1, pyyaml 6.0.5, python-dotenv 1.2.4,
+  json-repair 0.64.10, prompt_toolkit 3.0.53, rich 15.0.0, portalocker 4.5.0,
+  pydantic 2.14.4, pymupdf 1.27.2.3, openpyxl 3.1.5, pandas 3.1.2.
+  Extras: fastapi 0.168.4, starlette 1.11.2, uvicorn 0.58.0, python-multipart 0.0.37,
+  opentelemetry-api 1.46.2 (web/api); boto3 1.43.124 (s3);
+  google-api-python-client 2.204.1, google-auth 2.63.7 (gdrive); msal 1.40.0 (onedrive);
+  pytest 9.2.0, pytest-asyncio 1.5.0, pytest-xdist 3.8.0, httpx 0.29.0, ruff 0.17.8,
+  mypy 2.5.0 (dev); mutmut 3.10.0 (mutation).
+- Frontend direct (exact pins): react 19.3.1, react-dom 19.3.1, react-router 8.5.5,
+  vite 8.4.5, typescript 5.9.3, tailwindcss 3.4.19, mermaid 13.0.0, katex 0.19.1,
+  zod 4.6.7, @playwright/test 1.66.1.
+- Left the Python lock: async-timeout, babel, distro, httpx-sse, justext,
+  lxml-html-clean, socksio, tld, tomli, types-requests. 25 packages entered it, among
+  them `pytest-xdist` and `execnet` (the four-process test run).
+
+### Upgrade notes
+
+- **Python 3.11–3.13 is required. 3.10 is no longer supported, and 3.14 is not yet**
+  (#397, #428).
+- The command line reads `.env` only from the knowledge base and `~/.config/openkb/`. Keys
+  kept in a `.env` in the current folder or above it are no longer picked up (#672).
+- An S3 binding that reached another server through `AWS_ENDPOINT_URL`,
+  `AWS_ENDPOINT_URL_S3` or the AWS config file needs `--endpoint-url` now (#743).
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally after
+  `litellm/`) is treated as Ollama (#423).
+- A command that did not do what it was asked for ends with exit code 1 instead of 0
+  (#571). Check scripts that relied on 0.
+- The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1`
+  is set (#945).
+- The `generation:` setting of `config.yaml` is removed (#690): the key loads with one
+  warning and is ignored; set sampling on the model server.
+- The model-suite numbers in `docs/local-llm/` were counted again under the present
+  rules (#773, #806, #940); no model was run again — the reports are from the November
+  and 23 December runs.
+
+### Known limitations
+
+- S3: tested live against Cloudflare R2; not run against Amazon S3 itself (#1014). The live
+  test is read-only: changed or deleted files were not run against a real service (#975).
+- Google Drive: not verified against a real Google account (#976, set-up guide #1015);
+  tested with stand-ins only. Shared drives are not supported, and Google Docs are not
+  exported.
+- OneDrive: not verified against a real Microsoft account (#370, #174, set-up guide
+  #1016); tested with stand-ins only. SharePoint is not supported.
+
+### Not in this release
+
+- A fresh run of the model suite on this tag with the local models — issue #988.
+- The full leaderboard re-run on a pinned harness SHA (#380).
 
 ## [0.6.0-rc1] — 2026-12-23
 
@@ -268,5 +368,6 @@ runs.
 - [v0.5.0](https://github.com/mike-011/OpenKB/releases/tag/v0.5.0) — first release after
   the Knowledge Workbench line.
 
-[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.6.0-rc1..dev
+[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.7.0..dev
 [0.6.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.6.0-rc1
+[0.7.0]: https://github.com/mike-011/OpenKB/releases/tag/v0.7.0
