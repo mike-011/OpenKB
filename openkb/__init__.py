@@ -10,6 +10,12 @@ import os
 # ``openkb.envfile.load_env_file``. Checked by tests/contract/test_dotenv_switch_contract.py.
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
+# LiteLLM fetches some files on its own: a tokenizer from huggingface.co when it counts
+# tokens for a Llama model (#984), its price list, and a list of headers for Claude. With
+# this variable it uses the copies in its package, or an estimate. A value that is already
+# set wins. It is read while LiteLLM is imported, so it stands here, like the switch above.
+os.environ.setdefault("LITELLM_OFFLINE_MODE", "true")
+
 from importlib.metadata import PackageNotFoundError  # noqa: E402
 from importlib.metadata import version as _version  # noqa: E402
 

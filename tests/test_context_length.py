@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib.resources import files
 from unittest.mock import patch
 
 import litellm
@@ -105,20 +107,78 @@ def test_counting_asks_no_other_machine_for_a_tokenizer(model):
     assert count_tokens("hello", model=model) > 0  # PageIndex counts on its own
 
 
-@pytest.mark.parametrize("module", ["openkb.cli", "openkb.api"])
-def test_every_entry_point_turns_the_tokenizer_download_off(module):
-    code = f"import {module}, litellm; print(litellm.disable_hf_tokenizer_download)"
-    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert run.stdout.split()[-1] == "True"
+def _run(code, **env):
+    """Run *code* in a new process that has no LiteLLM switch but those in *env*."""
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("LITELLM_")}
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**inherited, **env},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(run.stdout.splitlines()[-1])
 
 
-def test_llama_2_gets_a_larger_margin():
+@pytest.mark.parametrize(
+    "module", ["openkb.cli", "openkb.api", "openkb.indexer", "openkb.context_length"]
+)
+def test_no_entry_point_fetches_a_tokenizer_or_the_price_list(module):
+    # The network guard sees the tokenizer. The price list is loaded in compiled code,
+    # which it does not see, so LiteLLM is asked which address it used.
+    code = f"""
+import json, {module}, litellm
+from litellm.litellm_core_utils.get_model_cost_map import get_model_cost_map_source_info
+litellm.token_counter(model="openai/llama-3-8b", text="hello")
+litellm.token_counter(model="openai/llama-2-7b", text="hello")
+print(json.dumps(get_model_cost_map_source_info()["url"]))
+"""
+    assert _run(code) is None
+
+
+def test_the_users_own_offline_value_wins():
+    code = """
+import json, openkb.context_length, litellm, litellm.utils
+asked = []
+def fetch(name, **options):
+    asked.append(name)
+    raise OSError("no network in this test")
+litellm.utils.tokenizer_dispatch.from_pretrained = fetch
+litellm.token_counter(model="openai/llama-3-8b", text="hello")
+print(json.dumps(asked))
+"""
+    local = {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}
+    assert _run(code, LITELLM_OFFLINE_MODE="false", **local) == ["Xenova/llama-3-tokenizer"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Груша растёт в саду, и осенью её плоды собирают в большие корзины. ",
+        "Груша росте в саду, і восени її плоди збирають у великі кошики. ",
+    ],
+    ids=["ru", "uk"],
+)
+def test_deepseek_is_counted_with_its_own_tokenizer(text):
+    """The general estimate is much higher here, and documents that fit would be refused."""
+    packed = files("litellm.litellm_core_utils.tokenizers") / "deepseek_tokenizer.json"
+    own = litellm.create_tokenizer(packed.read_text(encoding="utf-8"))
+    text *= 100
+    count = litellm.token_counter(model="deepseek/deepseek-chat", text=text)
+    assert count == litellm.token_counter(custom_tokenizer=own, text=text)
+    assert count < litellm.token_counter(model=OTHER, text=text)
+
+
+@pytest.mark.parametrize(
+    "model", ["openai/llama-2-7b-32k", "ollama_chat/llama2:7b", "openai/codellama-7b"]
+)
+def test_llama_2_gets_a_larger_margin(model):
     """It needs more tokens for the same text than the estimate says."""
     set_context_length(MIN_CONTEXT_LENGTH)
     messages = [{"role": "user", "content": "word " * 5_000}]
-    ensure_fits("openai/llama-3-8b", messages)
+    ensure_fits("ollama_chat/llama3.2:3b", messages)
     with pytest.raises(litellm.ContextWindowExceededError):
-        ensure_fits("openai/llama-2-7b-32k", messages)
+        ensure_fits(model, messages)
 
 
 @pytest.fixture

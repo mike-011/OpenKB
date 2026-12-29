@@ -9,6 +9,7 @@ document that does not fit is refused when it is added (#708).
 from __future__ import annotations
 
 import logging
+import re
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterator, NoReturn
@@ -23,17 +24,14 @@ from openkb.library_lock import uses_pymupdf
 
 logger = logging.getLogger(__name__)
 
-# LiteLLM counts for some model names (Llama 2 and 3, Replicate) with a tokenizer file
-# that it asks huggingface.co for. Counting makes no connection here (#984).
-# Process-wide, so it also covers what LiteLLM and PageIndex count on their own.
-litellm.disable_hf_tokenizer_download = True
-
 MIN_CONTEXT_LENGTH = 8192
 
 # Tokens are estimated: the model's own tokenizer is usually not available here.
 _ESTIMATE_MARGIN = 1.1
-# Llama 2 has a small vocabulary and needs more tokens than the estimate: for English
-# about 3.2 characters a token, where Llama 3 has about 4.
+# Llama 2 and Code Llama share a small vocabulary and need more tokens than the estimate.
+# The factor rests on published numbers for English: about 3.2 characters a token, where
+# Llama 3 has about 4. It is not measured for code or for other languages.
+_LLAMA_2 = re.compile(r"llama-?2(?!\d)|code-?llama", re.IGNORECASE)
 _LLAMA_2_MARGIN = _ESTIMATE_MARGIN * 1.25
 # The context holds the prompt and the answer, so every request leaves room for one.
 _ANSWER_TOKENS = 2048
@@ -87,7 +85,7 @@ def limit_text(length: int) -> str:
 
 def _room(length: int, reserve: int, model: str) -> int:
     """How many estimated tokens fit next to *reserve*, with the margin."""
-    margin = _LLAMA_2_MARGIN if "llama-2" in model.lower() else _ESTIMATE_MARGIN
+    margin = _LLAMA_2_MARGIN if _LLAMA_2.search(model) else _ESTIMATE_MARGIN
     return int((length - reserve) / margin)
 
 
