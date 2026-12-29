@@ -20,6 +20,7 @@ production code uses.
 | `tests/contract/test_dotenv_switch_contract.py` | `python-dotenv`, `litellm`, `pageindex`, `agents` — with the switch set in `openkb/__init__.py` none of them opens a `.env` file (#672) |
 | `tests/contract/test_pdfium_lock_contract.py` | `pageindex`, `litellm` — PageIndex reads the whole PDF with PDFium before its first request, and LiteLLM calls `logger_fn` before that request (#911) |
 | `tests/contract/test_litellm_stream_contract.py` | `litellm` stream chunks — real `ModelResponseStream`/`StreamingChoices` through `openkb.agent.compiler._merge_stream_chunks` |
+| `tests/contract/test_llm_stream_closed_contract.py` | `litellm` and `httpcore` — the HTTP response of a Responses API answer is closed after use, also when the answer is broken or the model fails, so a garbage collection under the lock of the connection pool does not stop the thread (#985) |
 | `tests/contract/test_connector_sdk_contract.py` | connector SDKs — `boto3` (`S3Backend._s3`), `googleapiclient` (`_GoogleClient` + real request build), `msal` (`_GraphClient` / `_load_msal`) |
 | `tests/contract/test_llm_gateway.py` | LLM gateway — the real `litellm` and Agents SDK against an HTTP stub of one OpenAI-compatible gateway: where each request goes and which model id it carries |
 | `tests/contract/test_llm_gateway_reroutes.py` | the settings of LiteLLM that send a request elsewhere (`USE_LITELLM_PROXY`, `model_fallbacks`, `model_alias_map`): with a gateway set, the proxy and the provider get nothing, on the command line and over REST (#944) |

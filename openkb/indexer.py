@@ -26,7 +26,10 @@ from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
+from openkb.model_lookup import stop_model_lookups
 from openkb.tree_renderer import render_summary_md
+
+stop_model_lookups()
 
 logger = logging.getLogger(__name__)
 
