@@ -33,7 +33,7 @@ import litellm
 from openkb import frontmatter
 from openkb.agent import retry_policy
 from openkb.agent.answer_form import read_answer
-from openkb.agent.llm_clients import close_clients_of_this_loop
+from openkb.agent.llm_clients import close_clients_of_this_loop, closed_after_use
 from openkb.agent.ollama_adapter import is_ollama_backend
 from openkb.agent.page_names import (
     MAX_NAME_BYTES,
@@ -555,6 +555,11 @@ def _consume_stream(stream, step_name: str, t0: float) -> list:
     idle-timeout firing) propagates after being logged, so callers still see
     a complete failure — no partial buffer is ever returned.
     """
+    with closed_after_use(stream):
+        return _read_stream(stream, step_name, t0)
+
+
+def _read_stream(stream, step_name: str, t0: float) -> list:
     if not logger.isEnabledFor(logging.DEBUG):
         return list(stream)
 

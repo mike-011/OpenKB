@@ -13,8 +13,12 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 # LiteLLM fetches some files on its own: a tokenizer from huggingface.co when it counts
 # tokens for a Llama model (#984), its price list, and a list of headers for Claude. With
 # this variable it uses the copies in its package, or an estimate. A value that is already
-# set wins. It is read while LiteLLM is imported, so it stands here, like the switch above.
+# set wins. The price list is loaded while LiteLLM is imported, so the variable is set
+# here, like the switch above; for a tokenizer it is read at each count.
 os.environ.setdefault("LITELLM_OFFLINE_MODE", "true")
+# PageIndex has its own download of the price list. It looks only whether this variable is
+# set when it is imported, whatever the value (#1025).
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from importlib.metadata import PackageNotFoundError  # noqa: E402
 from importlib.metadata import version as _version  # noqa: E402
