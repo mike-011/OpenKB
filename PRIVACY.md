@@ -51,6 +51,8 @@ Your documents and questions go only to services that **you** configure. Their o
 - **Google Fonts**: when you open the web interface, your browser loads its fonts from `fonts.googleapis.com`. No documents or questions are sent with that request.
 - **GitHub**, when you run `openkb feedback`: it opens a new-issue page in your browser, filled with your message, the software and Python versions and the operating system.
 
+Counting the tokens of a text or a request makes no connection: it is done on your machine. LiteLLM, the library that talks to the language model, does not download a tokenizer from `huggingface.co`, nor its model table and its list of headers for Claude from `raw.githubusercontent.com`. It uses the copies in its package or an estimate. These downloads happen only if you set `LITELLM_OFFLINE_MODE=false` in the environment before the start.
+
 OpenKB CE does not use your data to train AI models. Whether a language model provider may do so is set by that provider's terms and your account settings with it.
 
 OpenKB CE's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.

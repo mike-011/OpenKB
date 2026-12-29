@@ -243,6 +243,10 @@ What the number does:
   of the model is usually not available, so 10% more is kept free. With 65536 a
   document may have about 55,000 tokens, with 32768 about 26,000, with 8192 only
   about 3,700, all with the instructions (`wiki/AGENTS.md` is a part of them).
+  For Llama 2 and Code Llama a document may have about a fifth less, because they
+  need more tokens for the same text.
+- **Counting makes no connection.** The tokens are counted on your machine with
+  files that come with LiteLLM. See "Files that LiteLLM fetches on its own" below.
 - **A long PDF** (`pageindex_threshold`) is not sent as a whole. PageIndex reads it
   in pieces: groups of pages of up to about 20,000 tokens, and chapters of up to 11
   pages. The PDF is refused when its largest piece does not fit, so long PDFs need
@@ -258,6 +262,24 @@ What the number does:
 
 To add a refused document, split it, or raise the length on the server and in
 `config.yaml`.
+
+### Files that LiteLLM fetches on its own
+
+OpenKB CE starts LiteLLM with `LITELLM_OFFLINE_MODE=true`. Requests to your model
+are not affected. LiteLLM then does not download:
+
+- a tokenizer from huggingface.co to count tokens for Llama models and Replicate
+  (it uses an estimate);
+- its table of models with prices and context sizes, and its list of beta headers
+  for Claude models (it uses the copies in its package, which are as old as the
+  installed version).
+
+To allow these downloads, set `LITELLM_OFFLINE_MODE=false` in the environment of the
+process before you start `openkb` or the API server. It does not work in a `.env`
+file or in the `litellm:` block: both are read too late. The command line and the API
+server keep the packed table of models also then, unless you set
+`LITELLM_LOCAL_MODEL_COST_MAP=false` for the command line; the API server may fetch
+it while it starts.
 
 ### The `litellm:` block
 
