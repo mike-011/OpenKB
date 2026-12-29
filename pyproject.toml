@@ -70,6 +70,7 @@ openkb-api = "openkb.api:main"
 testpaths = ["tests"]
 markers = [
     "contract: exercises the real pinned dependencies, offline",
+    "docs: reads documentation; the list is in tests/document_tests.py",
     "live: talks to a real external service; deselected by default, run with -m live",
 ]
 # Live tests need real credentials and network access, so the default run

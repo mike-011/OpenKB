@@ -24,7 +24,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What a pull request can break (#1018). `docs_only` is `true` only when every
+  # changed file is documentation; the rules are in scripts/ci_changes.py. Then
+  # `check` runs the tests that read documents, and the other jobs are skipped.
+  # A job skipped by its `if:` counts as passed for a required check. A filter
+  # on the trigger (`paths-ignore`) must not be used: the workflow would not
+  # start, and the pull request would wait for its required checks forever.
+  # The jobs below use `!cancelled()`: without it a failure of this job would
+  # skip them, and the pull request would look green. With it an empty output
+  # means "run everything". That is also the way of a push and a manual run.
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.files.outputs.docs_only }}
+    steps:
+      # The merge commit of the pull request and its two parents: the difference
+      # to the first parent is what the merge would change on the target.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - id: files
+        run: python3 scripts/ci_changes.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+
   check:
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -105,11 +133,13 @@ jobs:
         run: uv run --no-sync ruff format --check .
 
       - name: Mypy
+        if: needs.changes.outputs.docs_only != 'true'
         run: uv run --no-sync mypy openkb
 
+      # The whole suite, or for documentation the tests that read it (#1018).
       # Four processes, one for each core of the runner (#818).
       - name: Pytest
-        run: uv run --no-sync pytest -n 4
+        run: uv run --no-sync pytest -n 4 ${{ needs.changes.outputs.docs_only == 'true' && '-m docs' || '' }}
         env:
           # tests/test_message_lint.py: on pull_request events lint the PR
           # title and the PR's own commits. Both are empty outside PR events -
@@ -133,6 +163,8 @@ jobs:
   # locked dev+api set on each end, imports the package and runs the suite.
   python-versions:
     name: python ${{ matrix.python-version }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -166,6 +198,8 @@ jobs:
   # missing SDK into a red test (contract_utils.require_sdk) so the boundary
   # cannot quietly revert to mock-only coverage.
   contract-extras:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -181,15 +215,18 @@ jobs:
       - name: Install (locked, dev + api + connector extras)
         run: uv sync --locked --extra dev --extra api --extra gdrive --extra onedrive --python 3.12
 
+      # Four processes, as in `check`, which runs the same tests in parallel (#982).
       - name: Contract tests (real pinned dependencies)
         env:
           OPENKB_CONTRACT_EXTRAS_REQUIRED: "1"
-        run: uv run --no-sync pytest -m contract
+        run: uv run --no-sync pytest -n 4 -m contract
 
   # Build the Workbench SPA so a broken frontend (vite/config error, stale
   # package-lock, JS error) is caught here at PR time rather than only in
   # publish.yml after a release tag is pushed. Mirrors the release build step.
   web:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -228,6 +265,8 @@ jobs:
   # REST app (no LLM calls, no network beyond PyPI). Catches broken
   # wheels, missing deps and missing extras (#46 class).
   container-smoke:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -263,6 +302,8 @@ jobs:
   # from the wheel, boot the REST app and run DOM-level smoke against the
   # Studio shell (load, SPA fallback, API wiring). No LLM calls.
   web-e2e:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
