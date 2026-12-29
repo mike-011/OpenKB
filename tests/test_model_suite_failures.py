@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -62,6 +63,8 @@ def model():
 def _main(monkeypatch, tmp_path, base: str, groups: str) -> dict:
     argv = f"suite --model m --provider openai --api-base {base} --groups {groups} --label x"
     monkeypatch.setattr(sys, "argv", [*argv.split(), "--out", str(tmp_path)])
+    monkeypatch.setattr(ms, "RETRY_PAUSES", ())  # retries: tests/test_model_suite_slices.py
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # a stopped run keeps its folder
     ms.main()
     return _stored(tmp_path)
 
