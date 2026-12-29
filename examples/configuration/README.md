@@ -266,7 +266,7 @@ To add a refused document, split it, or raise the length on the server and in
 ### Files that LiteLLM fetches on its own
 
 OpenKB CE starts LiteLLM with `LITELLM_OFFLINE_MODE=true`. Requests to your model
-are not affected. LiteLLM then does not download:
+are not affected, with the exception in the last point. LiteLLM then does not download:
 
 - a tokenizer from huggingface.co to count tokens for Llama models and Replicate
   (it uses an estimate);
@@ -275,7 +275,14 @@ are not affected. LiteLLM then does not download:
   installed version);
 - the file `config.json` of a `huggingface/` model from huggingface.co, which it would
   read for a token limit. OpenKB CE does not use that number; set `context_length` if
-  you want a limit.
+  you want a limit;
+- the chat template of a model from huggingface.co, for providers that take one text
+  instead of a list of messages: `replicate/`, `sagemaker/`, `petals/`, `predibase/`,
+  `text-completion-codestral/`, `watsonx_text/` with gpt-oss and some `bedrock/invoke/`
+  models. The texts of the messages are then joined with spaces, without marks for the
+  roles, unless LiteLLM has a template for the model in its package (Llama 3 has one).
+  Answers can be worse than with the template. Where the provider also has a chat
+  interface, use that one: `watsonx/` or `sagemaker_chat/` need no template.
 
 To allow these downloads, set `LITELLM_OFFLINE_MODE=false` in the environment of the
 process before you start `openkb` or the API server. It does not work in a `.env`
@@ -392,8 +399,8 @@ LLM_API_KEY=your-gateway-key
   `USE_LITELLM_PROXY` on in the environment of the server, such a name goes to
   `<gateway_api_base>/chat/completions` instead: LiteLLM would send it to its proxy.
 - For a name with `huggingface/` in front, LiteLLM also reads the public model card
-  from `huggingface.co`. It sends the model name there, no key and no text. Give the
-  model another name on the gateway if that is not wanted.
+  from `huggingface.co`, but only with `LITELLM_OFFLINE_MODE=false`. It sends the model
+  name there, no key and no text.
 - To move to a cloud backend, change only the name, for example
   `model: openai/cloud/claude-sonnet`.
 - `gateway_api_base` applies to this knowledge base only and wins over
