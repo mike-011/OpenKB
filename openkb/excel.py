@@ -20,8 +20,19 @@ EXCEL_EXTENSIONS = (".xlsx", ".xls")
 
 logger = logging.getLogger(__name__)
 
+# The cell types and error codes of xlrd, which pandas uses to read .xls files.
+_XLS_NUMBER, _XLS_DATE, _XLS_ERROR = 2, 3, 5
 # xlrd marks duration cells with this type in our second reading; its own types are 0 to 6.
 _XLS_DURATION = 7
+_XLS_ERRORS = {
+    0x00: "#NULL!",
+    0x07: "#DIV/0!",
+    0x0F: "#VALUE!",
+    0x17: "#REF!",
+    0x1D: "#NAME?",
+    0x24: "#NUM!",
+    0x2A: "#N/A",
+}
 
 
 def _xlsx_sheets(path: Path) -> Generator[tuple[str, Iterable[Iterable[object]]]]:
@@ -37,15 +48,13 @@ def _xlsx_sheets(path: Path) -> Generator[tuple[str, Iterable[Iterable[object]]]
 
 
 def _xls_rows(frame: Any, sheet: Any, duration_sheet: Any) -> Iterator[Iterable[object]]:
-    import xlrd
-
     for r, row in enumerate(frame.itertuples(index=False, name=None)):
         values = list(row)
         if r < sheet.nrows:
             for c, kind in enumerate(sheet.row_types(r)):
-                if kind == xlrd.XL_CELL_ERROR and c < len(values):
+                if kind == _XLS_ERROR and c < len(values):
                     code = sheet.cell_value(r, c)
-                    values[c] = xlrd.error_text_from_code.get(code, values[c])
+                    values[c] = _XLS_ERRORS.get(code, values[c])
         if duration_sheet is not None and r < duration_sheet.nrows:
             for c, kind in enumerate(duration_sheet.row_types(r)):
                 if kind == _XLS_DURATION and c < len(values):
@@ -62,7 +71,6 @@ def _xls_sheets(path: Path) -> Generator[tuple[str, Iterable[Iterable[object]]]]
     # pandas 3.1 deprecates this engine. The console hides that warning (``cli.py``);
     # ``tests/test_xls_reader.py`` fails when the engine is gone (#947, #948).
     import pandas as pd
-    import xlrd
     from openpyxl.styles.numbers import is_timedelta_format
 
     with ExitStack() as stack:
@@ -82,11 +90,17 @@ def _xls_sheets(path: Path) -> Generator[tuple[str, Iterable[Iterable[object]]]]
             # pandas loses the number format of a cell. xlrd's formatting_info also
             # loads every formatted blank cell, which can fill the memory (#588).
             # Read again without those cells and let xlrd mark the durations instead.
-            durations = xlrd.open_workbook(str(path), on_demand=True, ragged_rows=True)
-            stack.callback(durations.release_resources)
+            second = stack.enter_context(
+                pd.ExcelFile(
+                    path,
+                    engine="xlrd",
+                    engine_kwargs={"on_demand": True, "ragged_rows": True},
+                )
+            )
+            durations = second.book
             mapping = durations._xf_index_to_xl_type_map
             for i in duration_formats:
-                if mapping.get(i) in (xlrd.XL_CELL_NUMBER, xlrd.XL_CELL_DATE):
+                if mapping.get(i) in (_XLS_NUMBER, _XLS_DATE):
                     mapping[i] = _XLS_DURATION
 
         for name, frame in sheets.items():
