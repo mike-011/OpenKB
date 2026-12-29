@@ -18,6 +18,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   server starts, nor its list of beta headers for Claude models; it uses the copies in its
   package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again.
   `context_length` keeps a larger margin for Llama 2 and Code Llama (#984).
+- The source archive of a release holds only the files that `pyproject.toml` names. A file that
+  git ignores outside the root `.gitignore`, such as a private note in `docs/`, could get into
+  it. `scripts/check_sdist.py` compares an archive with git before it is published (#1017).
 - `openkb add` no longer hangs forever while it retries a model of the Responses API whose
   answer failed while it was read (a server that speaks only the chat API, or a
   `response.failed` event). The failed answer stayed open and could block the next attempt
