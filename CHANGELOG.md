@@ -11,6 +11,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- `.xls` files keep the text of error cells such as `#DIV/0!`, as `.xlsx` files do, instead
+  of showing an empty cell. Durations in `.xls` and `.xlsx` are written as hours, minutes
+  and seconds (`30:00:00`); a long duration in `.xls` was written as a date in 1900 (#1040).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and
   after every answer, also when the model ran at another address; only the name of the model

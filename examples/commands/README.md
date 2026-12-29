@@ -42,6 +42,8 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   .txt .csv .sh .bat .cmd` (plus URLs). When an `.xls` file cannot be read as an old
   Excel file, a warning gives the reason and MarkItDown tries to read it instead. If
   that fails too, save the file as `.xlsx` in Excel or LibreOffice and add that one.
+  In both `.xls` and `.xlsx`, OpenKB CE keeps error cells such as `#DIV/0!` and writes
+  durations as hours, minutes and seconds, for example `30:00:00`.
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
   the file yourself and add it by its path. In the message for a path that does
   not exist, a login is shown as `***`.
