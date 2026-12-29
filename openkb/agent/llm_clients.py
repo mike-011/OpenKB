@@ -1,5 +1,7 @@
 """Close the model clients of one event loop and leave the others alone (#730).
 
+:func:`closed_after_use` does the same for the answer of one sync call (#985).
+
 The closing reads private LiteLLM internals. Each read is guarded, so an
 internal that a newer LiteLLM renames or removes never stops the clients
 already found from being closed, and never closes the clients of other loops
@@ -11,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 
 import litellm
@@ -18,6 +22,28 @@ import litellm
 logger = logging.getLogger(__name__)
 
 _warned: set[str] = set()
+
+
+@contextmanager
+def closed_after_use(stream: object) -> Iterator[None]:
+    """Close the HTTP response under a sync LiteLLM stream, however the reading ends (#985).
+
+    LiteLLM leaves the response of its Responses API open. Python then ends it in a
+    garbage collection, which can start while the same thread holds the lock of the
+    connection pool for the next request. Ending it needs that lock too, so the thread
+    waits for itself and the command never ends.
+    """
+    # Read before the first chunk: at an error LiteLLM forgets its inner stream.
+    answer = getattr(getattr(stream, "completion_stream", None), "streaming_response", None)
+    try:
+        yield
+    finally:
+        close = getattr(answer, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # the answer or its own error counts, not the closing
+                logger.debug("closing the answer of a model failed", exc_info=True)
 
 
 def _session_loop(client: object) -> object:
