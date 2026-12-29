@@ -62,3 +62,5 @@ contract surface (only the `_load_msal()` boundary is pinned).
 The two skipped tests are the ones for `googleapiclient` and `msal`; the CI job
 `contract-extras` runs them. The number grows with every new contract test, so
 compare it with the date above and not with today's run.
+
+A trial line for #1018, never merged.
