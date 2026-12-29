@@ -9,6 +9,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
+### Fixed
+
+- The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
+
 ## [0.7.0] — 2026-12-29
 
 Released on GitHub only, not on PyPI: install from the release file or by the repository
