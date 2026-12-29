@@ -12,6 +12,13 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 ### Fixed
 
 - The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
+- Counting tokens makes no connection any more. For a model with `llama-3`, `llama-2` or
+  `replicate` in its name, LiteLLM asked huggingface.co for a tokenizer file, also when the
+  model ran on the same machine; now it uses an estimate. OpenKB CE sets
+  `LITELLM_OFFLINE_MODE=true`, so LiteLLM also no longer fetches its model table when the API
+  server starts, nor its list of beta headers for Claude models; it uses the copies in its
+  package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again.
+  `context_length` keeps a larger margin for Llama 2 and Code Llama (#984).
 
 ## [0.7.0] — 2026-12-29
 
