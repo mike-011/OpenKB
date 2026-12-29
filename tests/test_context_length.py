@@ -170,7 +170,13 @@ def test_deepseek_is_counted_with_its_own_tokenizer(text):
 
 
 @pytest.mark.parametrize(
-    "model", ["openai/llama-2-7b-32k", "ollama_chat/llama2:7b", "openai/codellama-7b"]
+    "model",
+    [
+        "openai/llama-2-7b-32k",
+        "ollama_chat/llama2:7b",
+        "openai/codellama-7b",
+        "fireworks_ai/llama-v2-7b-chat",
+    ],
 )
 def test_llama_2_gets_a_larger_margin(model):
     """It needs more tokens for the same text than the estimate says."""

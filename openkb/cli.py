@@ -26,8 +26,6 @@ import os
 from agents import set_tracing_disabled
 
 set_tracing_disabled(True)
-# Use local model cost map — skip fetching from GitHub on every invocation
-os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 import click
 
