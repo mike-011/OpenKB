@@ -9,6 +9,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
+### Documentation
+
+- `PRIVACY.md` and the configuration guide name the LiteLLM providers that send the text
+  or the sign-in to a fixed host although `api_base` names another address (#1034).
+
 ### Fixed
 
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
