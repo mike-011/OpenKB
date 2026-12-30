@@ -94,7 +94,8 @@ circle. The sync then downloads them a second time and compiles each one again, 
 document gets the text that its object has now. When the sync is stopped or the model
 does not answer, the old documents stay, and the next sync goes on. This does not work
 between two sources, nor when a further object has one of these texts: then both
-documents keep their old text until you remove one of them with `openkb remove`.
+documents keep their old text. To solve that, remove both with `openkb remove`; the next
+sync adds them again.
 
 ### Two buckets of the same name
 

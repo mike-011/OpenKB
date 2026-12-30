@@ -9,13 +9,11 @@ import pytest
 from click.testing import CliRunner
 from s3_test_server import S3TestServer, make_kb, registry
 
-from openkb import cli
+from openkb import cli, doc_names, watcher
 from openkb.agent.compiler import CompileOutcome
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import sync_bindings
-from openkb.doc_names import all_names
-from openkb.watcher import _already_added
 
 pytest.importorskip("boto3")
 
@@ -139,14 +137,16 @@ def test_with_a_third_copy_a_removal_helps(kb, server):
     for _ in range(2):
         _sync(kb)
     assert sorted(_texts(kb).values()) == ["ONE", "TWO"]
-    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "s3://docs/b.md", "--yes"])
-    assert run.exit_code == 0, run.output
+    for name in ("a.md", "b.md"):
+        args = ["--kb-dir", str(kb), "remove", f"s3://docs/{name}", "--yes"]
+        run = CliRunner().invoke(cli.cli, args)
+        assert run.exit_code == 0, run.output
     for _ in range(2):
         _sync(kb)
     texts = {
         record["path"]: (kb / str(meta["source_path"])).read_text(encoding="utf-8").strip()
         for meta in registry(kb).all_entries().values()
-        for record in all_names(meta)
+        for record in doc_names.all_names(meta)
     }
     assert texts == {f"s3://docs/{name}": v.decode() for name, v in server.objects.items()}
 
@@ -179,7 +179,9 @@ def test_an_add_of_raw_after_a_stop_changes_nothing(kb, server, monkeypatch):
     _stopped_exchange(kb, server, monkeypatch)
     before = registry(kb).all_entries()
     copies = sorted((kb / "raw").iterdir())
-    assert _already_added([str(copy) for copy in copies], kb) == {str(copy) for copy in copies}
+    assert watcher._already_added([str(copy) for copy in copies], kb) == {
+        str(copy) for copy in copies
+    }
     run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(kb / "raw")])
     assert run.exit_code == 0, run.output
     assert registry(kb).all_entries() == before
