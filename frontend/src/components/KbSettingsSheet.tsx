@@ -202,7 +202,7 @@ function KbConfigSection({ kb }: { kb: string }) {
       const patch: Parameters<typeof patchKbConfig>[1] = {}
       const baseTrim = apiBase.trim()
       const currentBase = config.openai_api_base ?? ''
-      if (baseTrim !== currentBase) patch.openai_api_base = baseTrim === '' ? null : baseTrim
+      if (!config.api_base_setting && baseTrim !== currentBase) patch.openai_api_base = baseTrim === '' ? null : baseTrim
       if (apiKeyInput !== '') patch.api_key = apiKeyInput
       if (Object.keys(patch).length === 0) {
         toast.info(t('common:noChanges'))
@@ -337,12 +337,23 @@ function KbConfigSection({ kb }: { kb: string }) {
       <div>
         <label className="text-[12px] font-medium text-muted-foreground">{t('kbSettings:baseLabel')}</label>
         <input
-          value={apiBase}
-          disabled={busy}
+          aria-label={t('kbSettings:baseLabel')}
+          value={config.api_base_setting ? (config.openai_api_base ?? '') : apiBase}
+          disabled={busy || !!config.api_base_setting}
           onChange={(e) => setApiBase(e.target.value)}
           placeholder={t('kbSettings:basePlaceholder')}
           className="mt-1.5 w-full h-9 rounded-md border border-input bg-transparent px-3 text-[13px] font-mono2 outline-none focus-visible:ring-2 focus-visible:ring-ring focus:border-accent-brand"
         />
+        {config.api_base_setting && (
+          <p className="mt-1.5 text-[11.5px] text-muted-foreground break-words">
+            {t('kbSettings:baseLocked', { setting: config.api_base_setting })}
+          </p>
+        )}
+        {config.api_base_block_ignored && (
+          <p className="mt-1.5 text-[11.5px] text-muted-foreground break-words">
+            {t('kbSettings:baseBlockIgnored', { model: config.model })}
+          </p>
+        )}
       </div>
       <button
         onClick={saveCredentials}

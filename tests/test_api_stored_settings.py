@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 
+import litellm
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from openkb.api import create_app
 from openkb.api_models import GlobalConfigPatchRequest, KbConfigPatchRequest, _KbConfigWritable
+from openkb.config import kb_root_dir
 
 HALF = "\ud800"
 CONFIG, KB_CONFIG = "/api/v1/config", "/api/v1/kb/config"
@@ -54,3 +57,61 @@ def test_ordinary_entity_types_are_stored(client):
     answer = client.patch(CONFIG, json={"config": {"entity_types": types}})
     assert answer.status_code == 200
     assert set(types) <= set(client.get(KB_CONFIG, params={"kb": "k"}).json()["entity_types"])
+
+
+@pytest.mark.parametrize(
+    ("config", "setting", "ignored", "shown"),
+    [
+        ({}, None, False, "http://saved.example.com/v1"),
+        (
+            {
+                "gateway_api_base": "http://gateway.example.com/v1",
+                "litellm": {"api_base": "http://block.example.com/v1"},
+            },
+            "gateway_api_base",
+            False,
+            "http://gateway.example.com/v1",
+        ),
+        (
+            {"litellm": {"api_base": "http://block.example.com/v1"}},
+            "litellm: api_base",
+            False,
+            "http://block.example.com/v1",
+        ),
+        (
+            {"model": "replicate/x", "litellm": {"api_base": "http://block.example.com/v1"}},
+            None,
+            True,
+            "http://saved.example.com/v1",
+        ),
+    ],
+    ids=["no override", "gateway wins", "litellm block", "fixed host ignores block"],
+)
+def test_the_settings_name_the_address_in_force(
+    client, monkeypatch, config, setting, ignored, shown
+):
+    for name in ("OPENAI_API_BASE", "OLLAMA_API_BASE", "AWS_BEDROCK_RUNTIME_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        litellm.LiteLLMProxyChatConfig, "should_use_litellm_proxy_by_default", lambda: False
+    )
+    kb = kb_root_dir() / "k"
+    path = kb / ".openkb" / "config.yaml"
+    stored = yaml.safe_load(path.read_text(encoding="utf-8"))
+    path.write_text(yaml.safe_dump({**stored, "model": "openai/x", **config}), encoding="utf-8")
+    assert (
+        client.patch(
+            KB_CONFIG,
+            json={
+                "kb": "k",
+                "api_key": "fake-key",
+                "openai_api_base": "http://saved.example.com/v1",
+            },
+        ).status_code
+        == 200
+    )
+    answer = client.get(KB_CONFIG, params={"kb": "k"})
+    assert answer.status_code == 200, answer.text
+    data = answer.json()
+    assert (data.get("api_base_setting"), data.get("api_base_block_ignored")) == (setting, ignored)
+    assert data["openai_api_base"] == shown
