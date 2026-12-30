@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -904,6 +906,12 @@ def test_chat_rejects_invalid_session_id(monkeypatch, kb_dir, stream, session_id
 
 def test_chat_null_session_id_starts_new_session(monkeypatch, kb_dir):
     """A null session_id still means "new session" after the #239 validation."""
+
+    async def answer(agent, session, message, **kwargs):
+        yield {"event": "final", "data": {"answer": "Hello"}}
+
+    monkeypatch.setattr("openkb.api_helpers.build_chat_session_agent", lambda *a, **k: object())
+    monkeypatch.setattr("openkb.api_helpers.iter_chat_turn_events", answer)
     client = _client(monkeypatch)
     kb = _use_named_kb(monkeypatch, kb_dir)
 
@@ -914,7 +922,8 @@ def test_chat_null_session_id_starts_new_session(monkeypatch, kb_dir):
     )
 
     assert response.status_code == 200
-    assert _events_from_sse(response.text)[0]["event"] == "start"
+    events = [event["event"] for event in _events_from_sse(response.text)]
+    assert events == ["start", "final", "done"]
 
 
 def test_list_endpoint_returns_empty_inventory(monkeypatch, kb_dir):
@@ -967,6 +976,7 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
         {
             "hash": "abc123",
             "name": "paper.pdf",
+            "names": ["paper.pdf"],
             "type": "pdf",
             "display_type": "short",
             "pages": 12,
@@ -977,6 +987,7 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
         {
             "hash": "def456",
             "name": "notes.md",
+            "names": ["notes.md"],
             "type": "md",
             "display_type": "short",
             "pages": None,
@@ -1677,7 +1688,7 @@ def test_cors_wildcard_disables_credentials(monkeypatch):
     monkeypatch.setenv("OPENKB_CORS_ORIGINS", "*")
     from fastapi import FastAPI
 
-    from openkb.api import _configure_cors
+    from openkb.api_helpers import _configure_cors
 
     app = FastAPI()
     _configure_cors(app)
@@ -1697,7 +1708,7 @@ def test_cors_explicit_origins_keep_credentials(monkeypatch):
     monkeypatch.setenv("OPENKB_CORS_ORIGINS", "http://localhost:3000")
     from fastapi import FastAPI
 
-    from openkb.api import _configure_cors
+    from openkb.api_helpers import _configure_cors
 
     app = FastAPI()
     _configure_cors(app)
@@ -1733,29 +1744,52 @@ def test_meta_endpoint_returns_real_version(monkeypatch):
     assert isinstance(body["version"], str) and body["version"]
 
 
+_MEET_SECONDS = 20  # only a real block takes this long
+
+
+class _SecondRequest:
+    """Tells a running request that the second one waits for the lock, or came past it."""
+
+    def __init__(self, monkeypatch) -> None:
+        self._here = here = threading.Event()
+        self._running = 0
+        self.max_running = 0
+        self.came: list[bool] = []
+
+        class Lock(asyncio.Lock):
+            async def acquire(self) -> bool:
+                if self.locked():
+                    here.set()
+                return await super().acquire()
+
+        monkeypatch.setattr("openkb.api.asyncio.Lock", Lock)
+
+    async def wait(self) -> None:
+        """Work until the second request is here."""
+        self._running += 1
+        self.max_running = max(self.max_running, self._running)
+        if self._running == 2:
+            self._here.set()
+        self.came.append(await asyncio.to_thread(self._here.wait, _MEET_SECONDS))
+        self._running -= 1
+
+
 def test_concurrent_same_kb_lint_serialized(monkeypatch, kb_dir):
     """Two concurrent lint requests to the same KB must not overlap.
 
     Drives the real _kb_mutation_lock closure inside create_app() via two
-    concurrent ASGI requests. Without per-KB serialization, both would run
-    simultaneously and max_seen would be 2.
+    concurrent ASGI requests. The first one works until the second one waits for
+    the lock. Without per-KB serialization, the second one would run instead.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
     _use_named_kb(monkeypatch, kb_dir)
 
-    active = 0
-    max_seen = 0
+    second = _SecondRequest(monkeypatch)
 
     async def slow_lint(kb_dir_arg, *, fix, **kwargs):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+        await second.wait()
         return {"skipped": False, "message": "ok"}
 
     monkeypatch.setattr("openkb.api.run_lint_report", slow_lint)
@@ -1774,7 +1808,21 @@ def test_concurrent_same_kb_lint_serialized(monkeypatch, kb_dir):
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 1, f"expected max 1 concurrent lint, got {max_seen} (lock not serializing)"
+    assert second.max_running == 1, "two lints of one KB ran at the same time (not serialized)"
+    assert second.came == [True, True], "the second lint did not come to the lock"
+
+
+async def _meet(both: threading.Barrier) -> bool:
+    """Wait for the other request; False if it did not come in time.
+
+    A thread barrier, because each recompile runs in an event loop of its own.
+    Once one side gave up, the barrier is broken and the other side does not wait.
+    """
+    try:
+        await asyncio.to_thread(both.wait, _MEET_SECONDS)
+    except threading.BrokenBarrierError:
+        return False
+    return True
 
 
 def test_concurrent_readonly_lint_not_serialized(monkeypatch, kb_dir):
@@ -1783,25 +1831,19 @@ def test_concurrent_readonly_lint_not_serialized(monkeypatch, kb_dir):
     Only fix=True takes the per-KB mutation lock; read-only lint is a report
     and must not be serialized, otherwise read-only lint is over-constrained.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
     _use_named_kb(monkeypatch, kb_dir)
 
-    active = 0
-    max_seen = 0
+    both = threading.Barrier(2)
+    met: list[bool] = []
 
-    async def slow_lint(kb_dir_arg, *, fix, **kwargs):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+    async def meeting_lint(kb_dir_arg, *, fix, **kwargs):
+        met.append(await _meet(both))
         return {"skipped": False, "message": "ok"}
 
-    monkeypatch.setattr("openkb.api.run_lint_report", slow_lint)
+    monkeypatch.setattr("openkb.api.run_lint_report", meeting_lint)
 
     app = create_app()
 
@@ -1817,8 +1859,8 @@ def test_concurrent_readonly_lint_not_serialized(monkeypatch, kb_dir):
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 2, (
-        f"expected max 2 concurrent read-only lint, got {max_seen} (over-serialized)"
+    assert met == [True, True], (
+        f"two read-only lints did not run at the same time: {met} (over-serialized)"
     )
 
 
@@ -1902,26 +1944,19 @@ def test_concurrent_same_kb_recompile_serialized(monkeypatch, kb_dir):
 
     Mirrors test_concurrent_same_kb_lint_serialized but for the recompile path,
     which also relies on the per-KB asyncio.Lock. Without serialization both
-    async generators would be iterated concurrently and max_seen would be 2.
+    async generators would be iterated concurrently.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
     _use_named_kb(monkeypatch, kb_dir)
 
-    active = 0
-    max_seen = 0
+    second = _SecondRequest(monkeypatch)
 
     async def slow_iter_recompile(
         kb_dir_arg, doc_name, *, all_docs, dry_run, refresh_schema, **kwargs
     ):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+        await second.wait()
         yield {"event": "final", "recompiled": 0, "skipped": 0}
 
     monkeypatch.setattr("openkb.api.iter_recompile", slow_iter_recompile)
@@ -1944,20 +1979,17 @@ def test_concurrent_same_kb_recompile_serialized(monkeypatch, kb_dir):
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 1, (
-        f"expected max 1 concurrent recompile, got {max_seen} (lock not serializing)"
-    )
+    assert second.max_running == 1, "two recompiles of one KB ran at the same time (not serialized)"
+    assert second.came == [True, True], "the second recompile did not come to the lock"
 
 
 def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_factory):
     """Concurrent recompiles on different KBs must not serialize against each other.
 
     The per-KB lock is keyed by KB name, so two distinct KBs should run
-    concurrently (max_seen == 2). This guards against an accidental single
-    global lock that would serialize cross-KB traffic.
+    concurrently: each recompile waits for the other one. This guards against
+    an accidental single global lock that would serialize cross-KB traffic.
     """
-    import asyncio
-
     import httpx
 
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
@@ -1972,20 +2004,16 @@ def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_fac
 
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", resolve)
 
-    active = 0
-    max_seen = 0
+    both = threading.Barrier(2)
+    met: list[bool] = []
 
-    async def slow_iter_recompile(
+    async def meeting_iter_recompile(
         kb_dir_arg, doc_name, *, all_docs, dry_run, refresh_schema, **kwargs
     ):
-        nonlocal active, max_seen
-        active += 1
-        max_seen = max(max_seen, active)
-        await asyncio.sleep(0.1)
-        active -= 1
+        met.append(await _meet(both))
         yield {"event": "final", "recompiled": 0, "skipped": 0}
 
-    monkeypatch.setattr("openkb.api.iter_recompile", slow_iter_recompile)
+    monkeypatch.setattr("openkb.api.iter_recompile", meeting_iter_recompile)
 
     app = create_app()
 
@@ -2005,8 +2033,8 @@ def test_concurrent_different_kbs_do_not_block(monkeypatch, kb_dir, tmp_path_fac
     r1, r2 = asyncio.run(main())
     assert r1.status_code == 200
     assert r2.status_code == 200
-    assert max_seen == 2, (
-        f"expected 2 concurrent cross-KB recompiles, got {max_seen} (cross-KB serialized)"
+    assert met == [True, True], (
+        f"recompiles of two KBs did not run at the same time: {met} (cross-KB serialized)"
     )
 
 
@@ -2027,6 +2055,19 @@ def test_graph_endpoint_returns_build_graph_shape(monkeypatch, kb_dir):
     assert {n["id"] for n in body["nodes"]} == {"concepts/a", "concepts/b"}
     assert body["edges"] == [{"source": "concepts/a", "target": "concepts/b"}]
     assert body["types"] == ["concept"]
+
+
+def test_graph_endpoint_lists_a_page_with_an_impossible_date(monkeypatch, kb_dir):
+    client = _client(monkeypatch)
+    kb = _use_named_kb(monkeypatch, kb_dir)
+    concepts = kb_dir / "wiki" / "concepts"
+    (concepts / "дата.md").write_text("---\ndate: 2026-02-30\n---\nТекст", encoding="utf-8")
+    (concepts / "good.md").write_text("---\ntype: Concept\n---\nText", encoding="utf-8")
+
+    response = client.post("/api/v1/graph", json={"kb": kb}, headers=_auth())
+
+    assert response.status_code == 200
+    assert {n["id"] for n in response.json()["nodes"]} == {"concepts/дата", "concepts/good"}
 
 
 def test_graph_endpoint_empty_wiki_returns_empty_shape(monkeypatch, kb_dir):
@@ -3021,6 +3062,25 @@ def test_init_endpoint_creates_kb_at_custom_absolute_path(monkeypatch, tmp_path)
     body = client.get("/api/v1/kbs", headers=_auth()).json()
     entry = next(k for k in body["knowledge_bases"] if k["name"] == "outside-kb")
     assert entry["path"] == str(custom.resolve())
+
+
+@pytest.mark.parametrize("old_path", [None, "far"], ids=["in the root folder", "elsewhere"])
+def test_init_endpoint_refuses_the_name_of_another_kb(monkeypatch, tmp_path, old_path):
+    """Otherwise the name led to one base only, and nobody was told (#877)."""
+    client = _client(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path / "api-kbs"))
+    old = {"kb": "notes"} | ({"path": str(tmp_path / old_path)} if old_path else {})
+    assert client.post("/api/v1/init", json=old, headers=_auth()).status_code == 200
+    listed = client.get("/api/v1/kbs", headers=_auth()).json()
+
+    new = {"kb": "notes", "path": str(tmp_path / "new")}
+    response = client.post("/api/v1/init", json=new, headers=_auth())
+
+    assert response.status_code == 400
+    assert "Another knowledge base has the name notes" in response.json()["detail"]
+    assert not (tmp_path / "new").exists()
+    assert client.get("/api/v1/kbs", headers=_auth()).json() == listed
 
 
 def test_init_endpoint_rejects_relative_path(monkeypatch, tmp_path):

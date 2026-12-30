@@ -35,6 +35,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
@@ -402,11 +403,13 @@ async def _run_turn(
         async for event in iter_chat_turn_events(agent, session, user_input, config=config):
             kind, data = event["event"], event["data"]
             if kind == "delta":
+                text = data["text"]
                 if need_blank_before_text:
-                    sys.stdout.write("\n")
+                    # One empty line after the tool line, however the text starts.
+                    text = "\n" + text.lstrip("\n")
                     need_blank_before_text = False
                 last_was_text = True
-                sys.stdout.write(data["text"])
+                sys.stdout.write(text)
                 sys.stdout.flush()
             elif kind in ("tool_call", "reset"):
                 if last_was_text:
@@ -430,11 +433,7 @@ def _session_of(transcript: Path) -> object:
 
 
 def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Path:
-    from openkb.lint import (
-        build_norm_index,
-        list_existing_wiki_targets,
-        strip_ghost_wikilinks,
-    )
+    from openkb.lint import WikiLinks
 
     explore_dir = kb_dir / "wiki" / "explorations"
     explore_dir.mkdir(parents=True, exist_ok=True)
@@ -453,10 +452,8 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     # instructions encourage [[wikilinks]] but it can reference pages
     # that don't exist on disk). User turns are written verbatim — they
     # represent intentional user input, not LLM hallucination.
-    # Build the normalized index once and reuse for every turn — the
-    # whitelist is the same across the whole session.
-    known = list_existing_wiki_targets(kb_dir / "wiki")
-    norm_index = build_norm_index(known)
+    # Read the page names once and reuse them for every turn.
+    links = WikiLinks(kb_dir / "wiki")
 
     lines: list[str] = [
         "---",
@@ -474,7 +471,7 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
         lines.append(f"## [{i}] {u}")
         lines.append("")
         if a:
-            cleaned_a, _ = strip_ghost_wikilinks(a, known, norm_index=norm_index)
+            cleaned_a, _ = links.clean(a)
             lines.append(cleaned_a)
         else:
             lines.append("_(no response recorded)_")
@@ -623,7 +620,7 @@ async def _handle_slash_skill(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -761,7 +758,7 @@ async def _handle_slash_deck(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -806,7 +803,6 @@ async def _handle_slash(
         arg = arg[1:]
 
     if head in ("/exit", "/quit"):
-        _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
         return "exit"
 
     if head == "/help":
@@ -822,6 +818,9 @@ async def _handle_slash(
         return "new_session"
 
     if head == "/save":
+        from openkb.login_links import without_logins
+
+        arg = without_logins(arg)  # it becomes the file name (#888)
         if not session.user_turns:
             _fmt(style, ("class:error", "Nothing to save yet.\n"))
             return None
@@ -888,11 +887,14 @@ async def _handle_slash(
 
 
 def _deck_of(path: Path, kb_dir: Path) -> str | None:
-    """The name of the deck whose ``index.html`` is ``path``; not of a saved version."""
+    """The name of the deck whose ``index.html`` is ``path``; not of a saved version.
+
+    Give the path as the user typed it: a deck folder that is a link belongs to
+    the deck too, and its target is somewhere else (#877).
+    """
     from openkb.deck import decks_root
 
-    root = decks_root(kb_dir).resolve()
-    if path.name != "index.html" or path.parent.parent != root:
+    if path.name != "index.html" or path.parent.parent.resolve() != decks_root(kb_dir).resolve():
         return None
     return None if path.parent.name.endswith("-workspace") else path.parent.name
 
@@ -915,7 +917,8 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
         )
         return
 
-    target = (kb_dir / path).resolve() if not Path(path).is_absolute() else Path(path)
+    typed = kb_dir / path  # an absolute path stays as it is
+    target = typed.resolve() if not Path(path).is_absolute() else typed
     if not target.is_file():
         _fmt(style, ("class:error", f"[ERROR] File not found: {path}\n"))
         return
@@ -945,7 +948,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     _fmt(style, ("class:slash.ok", f"Critiquing {rel_str}...\n"))
 
     try:
-        if deck_name := _deck_of(target, kb_dir):
+        if deck_name := _deck_of(target, kb_dir) or _deck_of(typed, kb_dir):
             saved = await critique_deck(kb_dir=kb_dir, deck_name=deck_name, model=model)
             if saved is None:
                 _fmt(style, ("class:slash.ok", "The critic found nothing to change.\n"))
@@ -961,10 +964,10 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
             output_file=target,
         )
     except SkillNotFoundError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     _fmt(style, ("class:slash.ok", f"Critique pass complete: {rel_str}\n"))
@@ -1139,7 +1142,9 @@ async def run_chat(
     try:
         await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
     finally:
-        _log_rest(kb_dir, pending_log, use_color=_use_color(force_off=no_color))
+        use_color = _use_color(force_off=no_color)
+        _log_rest(kb_dir, pending_log, use_color=use_color)
+    _fmt(_build_style(use_color), ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
 
 
 async def _chat_loop(
@@ -1173,13 +1178,11 @@ async def _chat_loop(
         except KeyboardInterrupt:
             now = time.monotonic()
             if last_sigint and (now - last_sigint) < _SIGINT_EXIT_WINDOW:
-                _fmt(style, ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
                 return
             last_sigint = now
             _fmt(style, ("class:header", "\n(Press Ctrl-C again to exit)\n"))
             continue
         except EOFError:
-            _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
             return
 
         user_input = (user_input or "").strip()
@@ -1212,4 +1215,4 @@ async def _chat_loop(
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:
-            _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+            _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))

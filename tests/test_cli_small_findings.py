@@ -13,6 +13,7 @@ from click.testing import CliRunner
 from openkb import config
 from openkb.cli import _setup_llm_key, cli, get_kb_status, initialize_kb
 from openkb.locks import kb_ingest_lock_held
+from openkb.stored_settings import NEVER
 
 
 @pytest.fixture(autouse=True)
@@ -104,13 +105,14 @@ def test_threshold_as_text_is_a_number(tmp_path, loader):
     assert loaded["pageindex_threshold"] == 7
 
 
-def test_threshold_that_is_no_number_is_ignored(tmp_path):
+def test_threshold_that_is_no_number_never_means_a_lower_one(tmp_path):
+    """The global 30 could upload a document that the unknown value kept here (#968)."""
     kb = _make_kb(tmp_path / "kb")
     config.save_global_config({"pageindex_threshold": 30})
     (kb / ".openkb" / "config.yaml").write_text("pageindex_threshold: many\n", encoding="utf-8")
     effective, sources = config.resolve_effective_config(kb)
-    assert effective["pageindex_threshold"] == 30
-    assert sources["pageindex_threshold"] == "global"
+    assert effective["pageindex_threshold"] == NEVER
+    assert sources["pageindex_threshold"] == "kb"
 
 
 # --- alias and root knowledge base with one name -----------------------------
@@ -190,6 +192,24 @@ def test_web_creation_keeps_the_default_knowledge_base(tmp_path):
 
     assert config.load_global_config()["default_kb"] == str(mine.resolve())
     assert config.resolve_kb_alias("new") == (tmp_path / "new").resolve()
+
+
+def test_web_creation_hides_no_other_knowledge_base(tmp_path, monkeypatch):
+    """One made with the command line is listed by the name of its folder."""
+    from openkb.api_helpers import _init_kb_for_api
+
+    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path / "root"))
+    mine = _make_kb(tmp_path / "Documents" / "notes")
+    config.register_kb(mine)
+    new = tmp_path / "root" / "notes"
+    empty = {"model": None, "api_key": None, "openai_api_base": None}
+
+    with pytest.raises(ValueError, match="Another knowledge base has the name notes"):
+        _init_kb_for_api(new, "notes", **empty)
+
+    assert not new.exists()
+    assert config.resolve_kb_alias("notes") == mine.resolve()
+    _init_kb_for_api(tmp_path / "root" / "other", "other", **empty)
 
 
 def test_web_creation_sets_a_default_when_there_is_none(tmp_path):

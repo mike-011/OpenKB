@@ -2,7 +2,7 @@
 
 Opinionated, mechanical rules that keep this agent-generated codebase legible
 and consistent for future agent runs. Enforced by CI where possible - the
-repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dep_pins.py`,
+repo-rule lint suite (`tests/test_file_size.py`, `tests/test_dependency_policy.py`,
 `tests/test_message_lint.py`, `tests/test_workflow_lint.py`,
 `tests/test_docs_workflow.py`) checks size, pins, commit/PR-title shape,
 workflow hygiene and docs-vs-CI claims on every run; the rest are honored by
@@ -158,15 +158,17 @@ show that a remaining test fails.
   2. **Tests** — automated tests for the new/expected behavior. A bug fix
      needs a regression test proven to FAIL without the fix (run it against
      the old behavior first). Never delete or weaken a test for a green run.
-  3. **Docs** — update `docs/`, README, config examples, and test counts
-     whenever behavior or interfaces change.
+  3. **Docs** — update `docs/`, README and config examples whenever behavior
+     or interfaces change. No test counts there: they are wrong after the next
+     change.
   4. **Commit** — conventional message of one of the
      [commit types](#commit-types), one logical change per commit, the
      ticket referenced in the body ([placement](#ticket-reference)).
      Enforced by the `check` job in CI:
      `scripts/commit_lint.py` (PR title + every commit of the PR; the
      ticket rule is skipped for dependency pull requests — the one
-     documented exception, CONTRIBUTING.md "Dependency updates").
+     documented exception, CONTRIBUTING.md "Dependency updates"; commits
+     already on `main` are not checked again).
      The merge result is linted again on push to `dev` and `main` (#165).
   5. **Evidence** — CI run link(s) and test counts from a real run, pasted
      into the PR (checklist: `.github/pull_request_template.md`). A claim
@@ -229,12 +231,16 @@ ticket is integrated. The integrator role (`devteam-integrator`) runs it:
   (or the owner approved) and its checks are green;
 - integration merges one pull request at a time, by squash, in the order the
   queue ticket sets — "merge after #N" first;
+- a pull request that merges `main` into `dev` is not integrated this way: the
+  owner merges it with a merge commit, never by squash (CONTRIBUTING.md
+  "Release and hotfix");
 - a branch behind its target gets an update to the target and a fresh green run
   before the merge; a conflicted branch is never merged — it waits for a person;
 - no verdict, no merge: the integrator neither reviews nor edits code.
 
 The same role prepares the release: a draft `CHANGELOG.md` section, the release
-notes, and the annotated tag on `dev`.
+notes, and the annotated tag of a release candidate on `dev`. The tag of a release
+comes after `main` has been moved (CONTRIBUTING.md "Release and hotfix").
 
 ## Docs
 - **`AGENTS.md` is a map, not a manual.** Keep it short; deep/local docs live

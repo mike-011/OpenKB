@@ -8,6 +8,49 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 (`0.6.0rc1` sorts below `0.6.0`).
 
 ## [Unreleased]
+
+### Fixed
+
+- Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
+  huggingface.co for the file `config.json` of the model before a document was compiled and
+  after every answer, also when the model ran at another address; only the name of the model
+  was sent. OpenKB CE itself did not use the number in that file. PageIndex no
+  longer downloads the model table in a Python program that imports `openkb.indexer`. To
+  fetch the model table, set both `LITELLM_OFFLINE_MODE=false` and
+  `LITELLM_LOCAL_MODEL_COST_MAP=false`; the second alone no longer does it on the command
+  line. The larger margin for Llama 2 also covers names like `llama-v2-7b-chat` (#1025).
+- Building a request makes no connection to huggingface.co any more. For providers that take
+  one text instead of a list of messages (`replicate/`, `sagemaker/`, `petals/`,
+  `predibase/`, `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss,
+  some `bedrock/invoke/` models) LiteLLM asked there for the chat template of the model; only the
+  name of the model was sent. Now the texts of the messages are joined with spaces, unless
+  LiteLLM has a template for the model in its package. An answer can be worse where the
+  template was found before; `LITELLM_OFFLINE_MODE=false` brings the download back (#1030).
+- Counting tokens makes no connection any more. For a model with `llama-3`, `llama-2` or
+  `replicate` in its name, LiteLLM asked huggingface.co for a tokenizer file, also when the
+  model ran on the same machine; now it uses an estimate. OpenKB CE sets
+  `LITELLM_OFFLINE_MODE=true`, so LiteLLM also no longer fetches its model table when the API
+  server starts, nor its list of beta headers for Claude models; it uses the copies in its
+  package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again; the
+  model table also needs `LITELLM_LOCAL_MODEL_COST_MAP=false`.
+  `context_length` keeps a larger margin for Llama 2 and Code Llama (#984).
+- The source archive of a release holds only the files that `pyproject.toml` names. A file that
+  git ignores outside the root `.gitignore`, such as a private note in `docs/`, could get into
+  it. `scripts/check_sdist.py` compares an archive with git before it is published (#1017).
+- `openkb add` no longer hangs forever while it retries a model of the Responses API whose
+  answer failed while it was read (a server that speaks only the chat API, or a
+  `response.failed` event). The failed answer stayed open and could block the next attempt
+  with no time limit; now every answer is closed as soon as it is read or has failed (#985).
+
+## [0.7.0] — 2026-12-29
+
+Released on GitHub only, not on PyPI: install from the release file or by the repository
+address; the package is named `openkb`. The release file includes the Workbench (the web
+interface); an install by the repository address does not. Since `0.6.0-rc1` (23 December):
+the API and configuration sweep (#958, #964, #968), the per-knowledge-base LLM gateway
+(#424), S3-compatible endpoints (#526), and the Python tests run in four processes (#831).
+`0.6.0` was not released: coming from `0.5`, read the `0.6.0-rc1` section too.
+
 ### Changed
 
 - A command that did not do what it was asked for ends with **exit code 1** (was 0 for
@@ -15,6 +58,15 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   a failed `query`, `chat` or knowledge lint, `recompile` with a document that failed, was
   skipped or stayed partial, `skill eval` with failed grader calls. Answering "no" and
   "nothing to do" stay 0. Check scripts that relied on 0 (#571).
+
+- The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1` is set.
+  `FASTAPI_OTEL_AUTO_CONFIGURE=true` or a provider set up by another library, such as
+  LiteLLM with `callbacks: [otel]`, no longer turns it on (#945).
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally
+  after `litellm/`) is treated as an Ollama backend; before, the text anywhere
+  in the name did (#423).
+- For contributors: the commit lint of a pull request does not check again the commits that
+  are already on `main` (`--ignore-reachable origin/main`, #815).
 
 ### Added
 
@@ -24,12 +76,40 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - `openkb source add s3` and `POST /api/v1/connectors` warn when the endpoint uses plain
   `http://` to a host that is not local (#745). The Workbench shows the answer of the server
   to a saved cloud source, with this warning, until it is closed (#793).
+- `docs/local-llm/shared-instance/`: measured speed of one home machine that runs local
+  models, the time of `openkb add` and `openkb query` on it, and how to tell a queue from a
+  fault (#980).
 
 ### Fixed
 
+- The REST API refuses a key, a model address, a folder or a name that it cannot store,
+  with a 4xx and the reason. Most of them ended in a 500, and a model name with half of a
+  character made the settings unreadable. A key with `${...}` is refused at init too: it was
+  stored and read back as something else (#958).
+- Long PDFs added to two knowledge bases at the same time could end the server with a
+  segmentation fault. The PDF libraries are used by one thread at a time now; the calls to
+  the model still run in parallel (#911).
+- `openkb watch` looks through `raw/` again when the system dropped file events, so a document
+  is no longer left out in silence (#947).
+- A warning names an `.xls` file that its reader could not read and that MarkItDown tries to
+  read instead (#947). The Workbench shows it with the result of the upload, and a file that
+  nothing could read gets the advice to save it as `.xlsx` (#958).
+- The Workbench names the pages that PageIndex Cloud gave no text for, with the result of the
+  upload. A sync of a cloud source over REST and in the Workbench shows this warning and the
+  one for `.xls` files too. An entity type with half of a character is refused; it made the
+  settings unreadable. A folder for knowledge bases below a file is refused, and init
+  answers 400 when the server may not write to the folder (#964).
 - A `.env` above the installed packages or in or above the current folder is no longer read:
   its `OPENAI_API_BASE` got the key of the knowledge base. The server names such a file at
   start when it holds an `OPENKB_API_TOKEN` that is not used (#672).
+- `openkb init` and init over REST write the key and the model address so that they are read
+  back unchanged. Of a key such as `abc #def` only `abc` was left. A value that `.env` cannot
+  hold is refused before anything is created (#964).
+- A 422 of the REST API no longer repeats a key or a whole request. Init without `kb`, or with a
+  list as `api_key`, sent the key back in the answer (#964). It names the field and the
+  expected type, never the value: a key put in a place not meant for one came back too. Every
+  refusal that names a page, a document or a knowledge base shows at most 16 characters of the
+  name, else its start and its length. Init showed a long `model` (#968).
 - S3 sync no longer reads an answer that is not a complete `ListObjectsV2` listing
   (an HTML page, an empty body, a truncated page without a continuation token) as an empty
   or short bucket; the binding fails and no synced document is removed (#526).
@@ -39,6 +119,10 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   carries raw exception text or a server path; the full error goes to the log (#526, #703).
 - An S3 endpoint on a link-local address (`169.254.0.0/16`, `fe80::/10`, among them the
   cloud metadata address) is refused on the command line and over REST (#526).
+- A source sync over the REST API (`POST /api/v1/connectors/sync`) no longer sets the
+  model address, key and headers of its knowledge base for the whole server. Until the
+  next restart, questions of other knowledge bases without an address of their own went to
+  that address, with their own key (#909).
 - Two S3 bindings with the same bucket name at different endpoints and overlapping prefixes
   no longer replace and delete each other's documents: the second one is refused, and two
   that are saved already are not synced until one of them is removed (#742).
@@ -48,14 +132,55 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - The refusal of link-local S3 endpoints covers every spelling of an address (`2852039166`,
   `0xa9fea9fe`, octal and short forms) and, at sync, the addresses a host name resolves to
   (#749).
+- With a PageIndex key, `openkb add` reads the text of a PDF of more than 10,000 pages from the
+  cloud; one request for all pages was refused. When the cloud has no text for some pages, an
+  add and an import go on to the last page, and a warning names the missing ones (#958).
+- A value in `config.yaml` or `global.yaml` that cannot be used, such as an entity type with half
+  of a character, no longer makes the settings unreadable. A warning names the key, the file and
+  the way out. What counts instead never sends more data away: with a `pageindex_threshold` that is
+  no number, PageIndex is not used for long PDFs, and `.inf` still means never. With a damaged
+  `model` nothing is sent; the command line and the REST API (409) say why, and the web interface
+  offers a field for a new one (#968).
+- A key without a value in `config.yaml` or `global.yaml`, such as `language:` or `model: ""`, is
+  not set: the setting below it or the default counts. In `global.yaml` it made the settings
+  unreadable, and an empty `known_kbs:` stopped the creation of a knowledge base. What reading
+  would refuse is refused before it is stored: a null character in a model, a language or an
+  entity type, `true` as `pageindex_threshold`, and such characters in the fields of a cloud
+  source, which ended in a 500 (#977).
+- A source in `config.yaml` with `prefix: 0` or `endpoint_url: 0`, the number, is not synced any
+  more and says why. `0` was read as "not set", so the whole bucket or Amazon S3 was meant.
+  Write `'0'` in quotes for a folder of that name, or leave the value empty (#977).
+- The Workbench can remove an entry of a cloud source whose name is damaged or missing, or whose
+  provider is unknown. Removing one with half of a character in its name ended in a 500 (#977).
 - S3 source: a host name that no S3 client accepts (`min_io`, an unreplaced `<ACCOUNT_ID>`)
   is refused when the binding is added; a file name of 122 or more Cyrillic letters no
   longer fails; a server that does not answer is given up after minutes, not a quarter of an
   hour; a redirect gets a clear error; the 512 MiB limit per file holds for S3 too; an entry
   of `config.yaml` that cannot be used is reported instead of left out (#746).
+- When a request fails, the error no longer shows the password of a proxy or model address
+  that has a login in it: console, logs, REST answers and saved files (#950).
 - S3 source: a listing that contradicts itself no longer removes documents; an error shows
   the code of the remote answer only when it is a plain word; every failed sync is saved in
   the status; an unknown host name and a dead port have different errors (#750).
+- `gateway_api_base` in a knowledge base's `config.yaml` puts it behind one
+  OpenAI-compatible LLM gateway (#423). Every model call goes there, whatever
+  the model name starts with, and the key of the gateway goes to no other host. It also
+  wins over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), `model_fallbacks` and
+  `model_alias_map`, which sent questions past the gateway (#944).
+- When model requests go to a host that the knowledge base itself names (`gateway_api_base`,
+  the `litellm:` block, its `.env`), one warning per run says which host, on the command
+  line and in the server log. It never asks and never blocks (#932). On the command line it
+  also names a proxy and a switched-off certificate check from the knowledge base, and the
+  right hosts with `USE_LITELLM_PROXY`. A server started inside the folder of a knowledge
+  base says so in its log (#937). On the command line the same line names the loggers of
+  LiteLLM that the `litellm:` block switches on (`success_callback: [langsmith]`): they get
+  copies of requests and answers, also with a gateway (#951). A logger that can get a text
+  is always named: also `deepeval` for failed requests, `callbacks` written as a mapping,
+  `supabase` in `input_callback`, and an address in `callback_settings` (#974).
+- `model: 5` in `config.yaml` is a one-line error instead of a traceback (#937).
+- The message about a missing connector library no longer suggests a command that removes
+  the web interface (#1008).
+- The source archive of a release no longer contains `frontend/node_modules` (#1009).
 
 ### Removed
 
@@ -67,6 +192,60 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   (`options.num_ctx`, `keep_alive`, `think`). Set such values on the model server;
   for Ollama: `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_KEEP_ALIVE` or a Modelfile
   `PARAMETER`. A request of a knowledge base without the key is unchanged.
+
+### Dependencies at this tag
+
+- Python direct (163 packages resolved in `uv.lock`): pageindex 0.8.13, markitdown
+  0.1.10, trafilatura 2.4.0, click 8.5.1, watchdog 7.1.1, litellm 1.115.1,
+  openai-agents 0.30.0, openai 3.76.1, pyyaml 6.0.5, python-dotenv 1.2.4,
+  json-repair 0.64.10, prompt_toolkit 3.0.53, rich 15.0.0, portalocker 4.5.0,
+  pydantic 2.14.4, pymupdf 1.27.2.3, openpyxl 3.1.5, pandas 3.1.2.
+  Extras: fastapi 0.168.4, starlette 1.11.2, uvicorn 0.58.0, python-multipart 0.0.37,
+  opentelemetry-api 1.46.2 (web/api); boto3 1.43.124 (s3);
+  google-api-python-client 2.204.1, google-auth 2.63.7 (gdrive); msal 1.40.0 (onedrive);
+  pytest 9.2.0, pytest-asyncio 1.5.0, pytest-xdist 3.8.0, httpx 0.29.0, ruff 0.17.8,
+  mypy 2.5.0 (dev); mutmut 3.10.0 (mutation).
+- Frontend direct (exact pins): react 19.3.1, react-dom 19.3.1, react-router 8.5.5,
+  vite 8.4.5, typescript 5.9.3, tailwindcss 3.4.19, mermaid 13.0.0, katex 0.19.1,
+  zod 4.6.7, @playwright/test 1.66.1.
+- Left the Python lock: async-timeout, babel, distro, httpx-sse, justext,
+  lxml-html-clean, socksio, tld, tomli, types-requests. 25 packages entered it, among
+  them `pytest-xdist` and `execnet` (the four-process test run).
+
+### Upgrade notes
+
+- **Python 3.11–3.13 is required. 3.10 is no longer supported, and 3.14 is not yet**
+  (#397, #428).
+- The command line reads `.env` only from the knowledge base and `~/.config/openkb/`. Keys
+  kept in a `.env` in the current folder or above it are no longer picked up (#672).
+- An S3 binding that reached another server through `AWS_ENDPOINT_URL`,
+  `AWS_ENDPOINT_URL_S3` or the AWS config file needs `--endpoint-url` now (#743).
+- Only a model name that starts with `ollama/` or `ollama_chat/` (optionally after
+  `litellm/`) is treated as Ollama (#423).
+- A command that did not do what it was asked for ends with exit code 1 instead of 0
+  (#571). Check scripts that relied on 0.
+- The API server reports nothing over OpenTelemetry unless `OPENKB_API_TELEMETRY=1`
+  is set (#945).
+- The `generation:` setting of `config.yaml` is removed (#690): the key loads with one
+  warning and is ignored; set sampling on the model server.
+- The model-suite numbers in `docs/local-llm/` were counted again under the present
+  rules (#773, #806, #940); no model was run again — the reports are from the November
+  and 23 December runs.
+
+### Known limitations
+
+- S3: tested live against Cloudflare R2; not run against Amazon S3 itself (#1014). The live
+  test is read-only: changed or deleted files were not run against a real service (#975).
+- Google Drive: not verified against a real Google account (#976, set-up guide #1015);
+  tested with stand-ins only. Shared drives are not supported, and Google Docs are not
+  exported.
+- OneDrive: not verified against a real Microsoft account (#370, #174, set-up guide
+  #1016); tested with stand-ins only. SharePoint is not supported.
+
+### Not in this release
+
+- A fresh run of the model suite on this tag with the local models — issue #988.
+- The full leaderboard re-run on a pinned harness SHA (#380).
 
 ## [0.6.0-rc1] — 2026-12-23
 
@@ -192,5 +371,6 @@ runs.
 - [v0.5.0](https://github.com/mike-011/OpenKB/releases/tag/v0.5.0) — first release after
   the Knowledge Workbench line.
 
-[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.6.0-rc1..dev
+[Unreleased]: https://github.com/mike-011/OpenKB/compare/v0.7.0..dev
 [0.6.0-rc1]: https://github.com/mike-011/OpenKB/releases/tag/v0.6.0-rc1
+[0.7.0]: https://github.com/mike-011/OpenKB/releases/tag/v0.7.0

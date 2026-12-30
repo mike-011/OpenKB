@@ -47,6 +47,8 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from openkb import config
+from openkb.config_files import ConfigError, UnusableModelError
+from openkb.connectors.credentials import CONNECTOR_ENV_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -91,10 +93,16 @@ def is_loopback_bind(host: str) -> bool:
     return value in LOOPBACK_BIND_HOSTS or value.startswith("127.")
 
 
-def unread_token_files() -> list[Path]:
-    """``.env`` files with an ``OPENKB_API_TOKEN`` that the server does not read.
+# See ``llm_endpoint.resolve_env_value``.
+_MODEL_VARS = ("LLM_API_KEY", "OPENKB_LOCAL_AUTODETECT")
+# Read from the global file and from the one of a knowledge base.
+_KB_VARS = (*_MODEL_VARS, *CONNECTOR_ENV_KEYS)
 
-    The server takes the token from its environment and from the ``.env`` of the folder
+
+def _unread_settings() -> dict[Path, list[str]]:
+    """``.env`` files that the server does not read, with the names of its settings in them.
+
+    The server takes them from its environment and from the ``.env`` of the folder
     it is started in. Before #672 two libraries also loaded a ``.env`` above the installed
     packages or above the current folder, so a token there worked.
     """
@@ -103,14 +111,40 @@ def unread_token_files() -> list[Path]:
     for start in (Path(__file__), Path(sysconfig.get_path("purelib"))):
         folders += [folder for folder in start.absolute().parents if folder != here]
     folders.append(config.GLOBAL_CONFIG_DIR)
-    found = []
+    found = {}
     for path in dict.fromkeys(folder / ".env" for folder in folders):
         try:
-            if dotenv_values(path).get("OPENKB_API_TOKEN"):
-                found.append(path)
+            values = dotenv_values(path)
         except (OSError, UnicodeDecodeError):
             continue  # not a file that could have been loaded before
+        names = [
+            n for n, v in values.items() if v and (n.startswith("OPENKB_") or n in _MODEL_VARS)
+        ]
+        # A home folder can have ``.openkb/skills`` and is no knowledge base.
+        if path.parent == config.GLOBAL_CONFIG_DIR or config._is_kb_dir(path.parent):
+            names = [name for name in names if name not in _KB_VARS]
+        if names:
+            found[path] = names
     return found
+
+
+def unread_token_files() -> list[Path]:
+    """``.env`` files with an ``OPENKB_API_TOKEN`` that the server does not read."""
+    return [path for path, names in _unread_settings().items() if "OPENKB_API_TOKEN" in names]
+
+
+def warn_unread_settings() -> None:
+    """Name the settings, other than the token, that stand in a file nobody reads (#877)."""
+    for path, names in _unread_settings().items():
+        missing = [n for n in names if n != "OPENKB_API_TOKEN" and n not in os.environ]
+        if missing:
+            logger.warning(
+                "%s has %s, but this file is NOT read. Put what the server needs into "
+                "the environment or into %s.",
+                path,
+                ", ".join(missing),
+                Path.cwd() / ".env",
+            )
 
 
 def unread_token_hint() -> str:
@@ -310,9 +344,19 @@ async def _name_too_long(_request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": "A file or folder name is too long."}, status_code=400)
 
 
+async def _unreadable_settings(_request: Request, exc: Exception) -> JSONResponse:
+    """A broken settings file fails this request with its reason, not the server."""
+    if not isinstance(exc, ConfigError):
+        raise exc
+    logger.error("%s", exc.message)  # the full path stays in the server log
+    status = 409 if isinstance(exc, UnusableModelError) else 500
+    return JSONResponse({"detail": exc.public_message}, status_code=status)
+
+
 def add_request_guards(app: FastAPI, *, max_upload_bytes: int) -> None:
     """Install the request guards; the last one added is the outermost."""
     app.add_exception_handler(OSError, _name_too_long)
+    app.add_exception_handler(ConfigError, _unreadable_settings)
     # Cap form uploads before the body is spooled: on Content-Length, else while streaming (#247).
     app.add_middleware(UploadBodyLimitMiddleware, max_request_bytes=max_upload_bytes)
     # CSRF guard (#244): refuses foreign-Origin mutations early.

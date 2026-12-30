@@ -39,6 +39,7 @@ from openkb.agent.query import build_query_agent, build_run_config_from_bundle
 from openkb.agent.skills import _parse_frontmatter, scan_local_skills
 from openkb.agent.tools import read_kb_file, write_kb_file
 from openkb.config import LlmCredentialBundle, resolve_effective_config
+from openkb.llm_endpoint import request_model
 from openkb.skill import path_inside
 
 MAX_TURNS = 80
@@ -167,6 +168,7 @@ async def run_skill(
 
     wiki_root = str(kb_dir / "wiki")
     kb_root = str(kb_dir)
+    model = request_model(model, bundle)
     base = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
     @function_tool
@@ -216,12 +218,13 @@ async def run_skill(
 
     from agents.exceptions import MaxTurnsExceeded
 
+    from openkb.agent.picture_messages import with_picture_messages
+
     # Per-KB credential isolation: when a bundle is supplied (REST path) the
     # RunConfig carries a dedicated LitellmModel with this KB's api_key/base_url,
     # overriding the process-global provider for this run only. When bundle is
-    # None (CLI path) build_run_config_from_bundle returns None and the call is
-    # byte-identical to the pre-bundle behavior (no run_config kwarg passed).
-    run_config = build_run_config_from_bundle(model, bundle)
+    # None (CLI path) it only says how pictures are sent (#587).
+    run_config = with_picture_messages(build_run_config_from_bundle(model, bundle))
     try:
         if is_ollama_backend(model):
             await arun_with_retry(
