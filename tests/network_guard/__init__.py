@@ -26,8 +26,8 @@ _HOSTS_FILE = "/etc/hosts"
 # Methods that look a name up in C, before the audit hook; and the place of the address.
 _METHODS = {"bind": 0, "connect": 0, "connect_ex": 0, "sendto": -1, "sendmsg": 3}
 _log: str | None = None
-_owner = False  # this process made the file
-_open = open  # a test may replace it
+_owner: int | None = None  # the process that made the file; a forked one is another
+_open, _getpid = open, os.getpid  # a test may replace them
 _hooked = False
 
 # A name with one of these words holds a key or an address of a provider or a proxy.
@@ -168,15 +168,16 @@ def start() -> bool:
     variables are set all the same, because the test may have changed them.
     """
     global _log, _owner
-    first = not _owner
+    first = _owner != _getpid()
     if first:
         handle, _log = tempfile.mkstemp(prefix="network-guard-")
         os.close(handle)
-        _owner = True
+        _owner = _getpid()
     os.environ[_LOG] = _log
     child = str(Path(__file__).parent / "child")
     before = os.environ.get("PYTHONPATH")
-    os.environ["PYTHONPATH"] = os.pathsep.join([child, before] if before else [child])
+    if not before or before.split(os.pathsep)[0] != child:
+        os.environ["PYTHONPATH"] = os.pathsep.join([child, before] if before else [child])
     guard_this_process()
     return first
 
@@ -203,7 +204,7 @@ def refused_hosts() -> list[str]:
         return []
     with _open(_log, "r+", encoding="utf-8") as log:
         hosts = log.read().split("\n")
-        if _owner:
+        if _owner == _getpid():
             log.truncate(0)
     return sorted(filter(None, set(hosts)))
 
@@ -211,6 +212,6 @@ def refused_hosts() -> list[str]:
 def stop() -> None:
     """Remove the file. The hook itself stays until the process ends."""
     global _log, _owner
-    if _owner:
+    if _owner == _getpid():
         os.unlink(_log)
-        _log, _owner = None, False
+        _log = _owner = None

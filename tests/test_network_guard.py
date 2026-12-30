@@ -357,6 +357,48 @@ def test_outer(monkeypatch):
     assert "AssertionError" not in output, output
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="this system has no fork")
+@pytest.mark.parametrize("options", [["-m", "live"], []], ids=["live", "guarded"])
+@pytest.mark.parametrize("way", ["multiprocessing", "os.fork"])
+def test_a_run_in_a_forked_process_leaves_the_record_alone(tmp_path, options, way):
+    """A fork copies the variables of the guard, but it does not own the record."""
+    (tmp_path / "inner.py").write_text(
+        "import pytest\n@pytest.mark.live\ndef test_inner(): pass\n", encoding="utf-8"
+    )
+    arguments = ["-p", "conftest", "-p", "no:cacheprovider", *options, "inner.py"]
+    fork = {
+        "multiprocessing": f"""
+    process = multiprocessing.get_context("fork").Process(target=pytest.main, args=({arguments},))
+    process.start()
+    process.join()
+""",
+        "os.fork": f"""
+    process = os.fork()
+    if not process:
+        try:
+            pytest.main({arguments})
+        finally:
+            os._exit(0)
+    os.waitpid(process, 0)
+""",
+    }[way]
+    source = (
+        _HIDES
+        + f"""
+import multiprocessing, pytest
+
+def test_hides_the_error_before_the_fork():
+    test_hides_the_error()
+{fork}
+def test_reaches_nothing():
+    pass
+"""
+    )
+    output = _run_pytest(tmp_path, source, [TESTS])
+
+    assert "3 failed, 1 passed" in output, output
+
+
 def test_a_folder_with_a_similar_name_does_not_get_the_record(tmp_path):
     (tmp_path / "network-guard-gaps").mkdir()
     source = (
