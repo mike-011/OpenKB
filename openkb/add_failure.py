@@ -50,7 +50,7 @@ REASONS = {
     "model_rate_limit": "the model provider is over its request limit; try again later",
     "model_unreachable": "the model provider did not answer; try again later",
     "model_refused": "the model server, or the proxy in front of it, refuses connections; start "
-    "it or correct its address in the settings, then add the file again",
+    "it or correct its address in the settings, then try again",
     "not_tried": "not tried, because the model server refused the connection for an earlier "
     "file; add this one again when it runs",
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
@@ -143,11 +143,9 @@ def note_failure(cause: BaseException | str, *, reading: bool = False) -> None:
 
     ``reading`` says that the file was being converted when it happened.
     """
-    refused = None if isinstance(cause, str) else refused_by(cause)
-    classified = cause if isinstance(cause, str) else _classify(cause, reading)
-    _code.set("model_refused" if refused else classified)
+    _code.set(cause if isinstance(cause, str) else _classify(cause, reading))
     _too_long.set(None if isinstance(cause, str) else _too_long_of(cause))
-    _refused.set(refused)
+    _refused.set(None if isinstance(cause, str) else refused_by(cause))
 
 
 def failure_code() -> str:
@@ -234,7 +232,8 @@ def _proxy_of(url: httpx.URL) -> str | None:
     """The proxy of the environment that a request to ``url`` goes to (#1091)."""
     proxies = getproxies()
     proxy = proxies.get(url.scheme) or proxies.get("all")
-    if not proxy or proxy_bypass(url.netloc.decode()):
+    # Also without the port and the brackets of an IPv6 address: NO_PROXY=::1.
+    if not proxy or proxy_bypass(url.netloc.decode()) or proxy_bypass(url.host):
         return None
     try:
         return f"the proxy at {_origin(httpx.URL(proxy if '://' in proxy else f'http://{proxy}'))}"
@@ -252,6 +251,8 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
 
 
 def _classify(exc: BaseException, reading: bool) -> str:
+    if refused_by(exc):
+        return "model_refused"
     for error in _chain(exc):
         # By name, as in ``_model_code``: the converter is costly to import.
         if type(error).__name__ == "PdfPasswordError":

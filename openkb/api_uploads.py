@@ -135,6 +135,8 @@ def not_tried(
     earlier: Sequence[AddFileItem], saved_path: Path, name: str, kb_dir: Path
 ) -> AddFileItem | None:
     """The result of an upload after one that met no model server, else ``None`` (#1083)."""
+    if _is_unsupported(saved_path):
+        return None  # needs no model, and says why it cannot be added
     if not any(item.reason_code == "model_refused" for item in earlier):
         return None
     discard_upload(saved_path, kb_dir)

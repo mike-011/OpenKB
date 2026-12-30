@@ -10,10 +10,12 @@ import json
 import re
 from pathlib import Path
 
+import httpx
 import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
+from openkb.add_failure import note_failure, refused_server
 from openkb.api import create_app
 from openkb.cli import cli
 from openkb.connectors.backend import RemoteObject
@@ -66,6 +68,7 @@ def test_a_recompile_over_rest_stops(client, kb, stream):
     final = _frames(response.text, "final")[0] if stream else response.json()
     assert [doc["name"] for doc in final["docs"]] == ["a"]
     assert (final["total"], final["skipped"], final["not_tried"]) == (3, 1, 2)
+    assert "refuses connections; start it or correct its address" in final["docs"][0]["message"]
 
 
 def _frames(text: str, event: str) -> list[dict]:
@@ -75,7 +78,7 @@ def _frames(text: str, event: str) -> list[dict]:
 
 @pytest.mark.parametrize("stream", ["false", "true"])
 def test_an_upload_of_many_files_stops(client, kb, stream):
-    names = ["a.md", "b.md", "c.md"]
+    names = ["a.md", "b.md", "photo.zip", "c.md"]
     response = client.post(
         "/api/v1/add",
         headers=HEADERS,
@@ -87,6 +90,7 @@ def test_an_upload_of_many_files_stops(client, kb, stream):
     assert [(item["original_name"], item["status"], item["reason_code"]) for item in files] == [
         ("a.md", "failed", "model_refused"),
         ("b.md", "failed", "not_tried"),
+        ("photo.zip", "skipped", "unsupported"),
         ("c.md", "failed", "not_tried"),
     ]
     assert "127.0.0.1" not in response.text
@@ -178,3 +182,13 @@ def test_a_server_that_is_reached_without_the_proxy_is_named(kb, papers, monkeyp
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     _, output = _add(kb, papers)
     assert f"Stopped: the model server at http://127.0.0.1:{dead_port} refuses" in output
+
+
+@pytest.mark.parametrize("no_proxy", ["::1", "[::1]:9"])
+def test_an_ipv6_server_outside_of_the_proxy_is_named(monkeypatch, no_proxy):
+    monkeypatch.setenv("HTTP_PROXY", "http://192.168.0.7:9")
+    monkeypatch.setenv("NO_PROXY", no_proxy)
+    error = httpx.ConnectError("no", request=httpx.Request("POST", "http://[::1]:9/v1"))
+    error.__cause__ = ConnectionRefusedError()
+    note_failure(error)
+    assert refused_server() == "the model server at http://[::1]:9"
