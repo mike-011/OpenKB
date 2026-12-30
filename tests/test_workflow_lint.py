@@ -149,7 +149,7 @@ def pins_every_pip_install(workflow: Workflow) -> list[str]:
     """Write `name==X.Y.Z`; only the wheel that the job built itself has no version."""
     scripts = "\n".join(map(_script, workflow.jobs.values()))
     installs = re.findall(r"pip install\s+(.+)", scripts)
-    words = " ".join(re.sub(r'"[^"]* @ file://[^"]*"', "", line) for line in installs).split()
+    words = " ".join(re.sub(r'"\$\{WHL\}\[[\w,]+\]"', "", line) for line in installs).split()
     return [word for word in words if not word.startswith("-") and "==" not in word]
 
 
@@ -180,7 +180,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: ./.github/actions/local
       - run: npm ci
-      - run: pip install -q httpx==0.29.0 "openkb[web] @ file://dist/openkb.whl"
+      - run: pip install -q httpx==0.29.0 "${WHL}[web,api]"
 """
 # One way to break each rule: the rule, a part of the good example, its replacement.
 _BROKEN = [
@@ -193,6 +193,7 @@ _BROKEN = [
     (limits_the_time_of_every_job, "timeout-minutes: 30", "name: x"),
     (drops_the_checkout_credentials, "persist-credentials: false", "fetch-depth: 0"),
     (pins_every_pip_install, "httpx==0.29.0", "httpx"),
+    (pins_every_pip_install, "${WHL}[web,api]", "openkb[web,api]"),
     (installs_the_frontend_once, "run: npm ci", "run: npm ci && npm ci"),
     (builds_without_write_access, "contents: read", "contents: write"),
     (builds_without_write_access, "permissions: {contents: read}", "name: x"),
@@ -227,6 +228,15 @@ def test_versions_in_workflows_match_pyproject():
 
 
 # --- ci.yml -----------------------------------------------------------------
+
+
+def test_ci_installs_the_built_wheel_without_naming_the_package():
+    """After a rename of the package pip refuses a line with the old name (#995)."""
+    jobs = _WORKFLOWS["ci.yml"].jobs
+    for name in ("container-smoke", "web-e2e"):
+        script = _script(jobs[name])
+        assert "dist/*.whl)" in script and '"${WHL}[web,api' in script, name
+        assert not re.search(r"openkb(_ce)?-\*|openkb\S*\[|@ file:", script), name
 
 
 def test_ci_checks_every_merge_result():

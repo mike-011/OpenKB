@@ -31,6 +31,7 @@ from urllib.parse import quote, unquote, urlparse
 import click
 
 from openkb import __version__
+from openkb.error_logins import shown_error
 from openkb.url_guard import open_url
 
 _USER_AGENT = f"OpenKB-CE/{__version__} (+https://github.com/mike-011/OpenKB)"
@@ -261,7 +262,7 @@ def _read_page(response, head_bytes: bytes) -> bytes | None:
     try:
         page = head_bytes + response.read(_HTML_MAX_BYTES)
     except (OSError, http.client.HTTPException) as exc:
-        click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+        click.echo(f"  [ERROR] Download failed, nothing was saved: {shown_error(exc)}", err=True)
         return None
     announced = response.headers.get("Content-Length") or ""
     if len(page) > _HTML_MAX_BYTES:
@@ -361,7 +362,7 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
         click.echo(f"  [ERROR] Network error: {exc.reason}", err=True)
         return None
     except Exception as exc:
-        click.echo(f"  [ERROR] Fetch failed: {exc}", err=True)
+        click.echo(f"  [ERROR] Fetch failed: {shown_error(exc)}", err=True)
         return None
 
     with response:
@@ -369,7 +370,9 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
         try:
             head_bytes = response.read(_SNIFF_BYTES)
         except (OSError, http.client.HTTPException) as exc:
-            click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+            click.echo(
+                f"  [ERROR] Download failed, nothing was saved: {shown_error(exc)}", err=True
+            )
             return None
         actual = _sniff_content_type(head_bytes, declared)
 
@@ -389,7 +392,9 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
             try:
                 _download_pdf_chunked(response, head_bytes, target)
             except (EOFError, OSError, http.client.HTTPException) as exc:
-                click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+                click.echo(
+                    f"  [ERROR] Download failed, nothing was saved: {shown_error(exc)}", err=True
+                )
                 return None
             size_mb = target.stat().st_size / (1024 * 1024)
             click.echo(f"  Saved: raw/{target.name} ({size_mb:.1f} MB PDF)")

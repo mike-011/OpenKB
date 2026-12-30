@@ -11,6 +11,7 @@ import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from openkb.error_logins import without_address_logins
 from openkb.url_ingest import has_login
 
 if TYPE_CHECKING:
@@ -76,7 +77,8 @@ def without_logins(value: Any) -> Any:
 
 def traceback_without_logins(exc: BaseException) -> str:
     """The traceback of ``exc`` for a log. A model provider may repeat the question in it."""
-    return without_logins("".join(traceback.format_exception(exc)).rstrip())
+    full = "".join(traceback.format_exception(exc)).rstrip()
+    return without_logins(without_address_logins(full))
 
 
 def login_free_history(path: Path) -> FileHistory:

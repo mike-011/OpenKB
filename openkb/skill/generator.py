@@ -34,6 +34,7 @@ from openkb.config import LlmCredentialBundle
 from openkb.deck import deck_dir
 from openkb.deck.creator import DEFAULT_DECK_SKILL, run_deck_create
 from openkb.deck.validator import ValidationResult as DeckValidationResult
+from openkb.error_logins import shown_error
 from openkb.locks import kb_ingest_lock
 from openkb.login_links import traceback_without_logins
 from openkb.skill import skill_dir
@@ -140,7 +141,9 @@ class Generator:
                 await self._create(draft)
             except Exception as exc:
                 logger.debug("%s run failed\n%s", self.target_type, traceback_without_logins(exc))
-                text = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}"
+                text = shown_error(exc)
+                if not isinstance(exc, RuntimeError):
+                    text = f"{type(exc).__name__}: {text}"
                 raise RuntimeError(text.rstrip(".") + "." + self._unchanged()) from exc
             if (
                 self.target_type == "deck"
