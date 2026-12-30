@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ _OWN_ADDRESS = ("mantle", "agentcore", "claude_platform")
 # The address of this CLI process, which serves one knowledge base.
 _process_address: str | None = None
 _process_extra: dict[str, Any] = {}
+_openai_var_is_unused = False
 # LiteLLM moves models such as gpt-5.4-pro to its Responses API. With its proxy it looks up the
 # address again there, without the one of the request. The chat path keeps the address (#1089).
 KEEP_ADDRESS: dict[str, Any] = {"_skip_responses_api_bridge": True}
@@ -104,9 +106,13 @@ def use_block_address(config: dict[str, Any] | None) -> None:
     A running ``openkb watch`` comes here for each file, so the address can change or go
     away. ``None`` is for a gateway: it gets all requests.
     """
-    global _process_address, _process_extra
+    global _process_address, _process_extra, _openai_var_is_unused
     _process_address = block_address(config or {})
     _process_extra = {}
+    _openai_var_is_unused = False
+    if config is not None and not _process_address and not _proxied():
+        named = provider_of(str(config.get("model") or ""))
+        _openai_var_is_unused = bool(named) and named not in _READS_OPENAI_VAR
     if _process_address and config:
         if _proxied() or provider_of(str(config.get("model") or "")) == "litellm_proxy":
             _process_extra = KEEP_ADDRESS
@@ -129,6 +135,53 @@ def use_block_address(config: dict[str, Any] | None) -> None:
             "%s. To send them to your own address, use gateway_api_base.",
             provider,
             host,
+        )
+
+
+# LiteLLM reads ``OPENAI_API_BASE`` for these; measured with all of its 199 providers. For
+# Ollama models OpenKB CE passes it.
+_READS_OPENAI_VAR = {
+    "ollama",
+    "ollama_chat",
+    "ai21",
+    "custom_openai",
+    "litellm_proxy",
+    "lm_studio",
+    "openai",
+    "text-completion-openai",
+    "xinference",
+}
+
+
+def openai_var_is_unused() -> bool:
+    """Whether this CLI process must not use ``OPENAI_API_BASE`` for its model (#1122).
+
+    LiteLLM ignores it for most providers. PageIndex gets its address from OpenKB CE, so
+    it asks here: else the key of the provider and the pages would go to another host. The
+    API server uses the variable for every model.
+    """
+    return _openai_var_is_unused
+
+
+def warn_unused_variable(kb_dir: Path, model: str) -> None:
+    """Say that ``OPENAI_API_BASE`` in the ``.env`` of *kb_dir* does nothing for *model* (#1122).
+
+    An address from the shell or the global ``.env`` can be meant for another knowledge
+    base, so it is no reason for a warning.
+    """
+    from openkb.host_notice import is_own
+
+    provider, name = provider_of(model), "OPENAI_API_BASE"
+    if not (_openai_var_is_unused and os.environ.get(name) and is_own(kb_dir, name)):
+        return
+    if f"{provider} variable" not in _warned:
+        _warned.add(f"{provider} variable")
+        logger.warning(
+            "OPENAI_API_BASE in %s is not used for %s models on the command line: no request "
+            "goes to that address. To send all requests to your own address, set "
+            "gateway_api_base in config.yaml.",
+            kb_dir / ".env",
+            provider,
         )
 
 

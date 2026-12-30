@@ -233,7 +233,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
-    from openkb.block_address import process_address, use_block_address
+    from openkb.block_address import process_address, use_block_address, warn_unused_variable
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
         configured_gateway_api_base,
@@ -335,6 +335,8 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
     if kb_dir is not None:
         use_block_address(None if gateway else config)
+        if not gateway:
+            warn_unused_variable(kb_dir, str(model))
     if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
         warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
