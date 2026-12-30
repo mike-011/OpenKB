@@ -26,7 +26,7 @@ from openkb.agent.tools import (
 from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.context_length import context_guard
 from openkb.llm_endpoint import llm_route, request_model
-from openkb.schema import get_agents_md
+from openkb.schema import get_agents_md, is_inside
 
 MAX_TURNS = 50
 
@@ -158,7 +158,7 @@ def _read_wiki_section(wiki_root: str, filename: str) -> str:
     full file stays reachable via the ``read_file`` tool.
     """
     path = Path(wiki_root) / filename
-    if not path.exists():
+    if not is_inside(path, Path(wiki_root)):
         return f"({filename} not found)"
     text = path.read_text(encoding="utf-8")
     if len(text) <= MAX_CATALOG_CHARS:

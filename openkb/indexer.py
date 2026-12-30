@@ -282,6 +282,10 @@ def _has_summary(node: dict[str, Any]) -> bool:
     return not (len(text) > len(summary) and text.startswith(summary))
 
 
+class NoSummariesError(RuntimeError):
+    """The model answered, but gave no summary for half of the sections or more (#1092)."""
+
+
 def _check_summaries(structure: list) -> None:
     """Notice sections that PageIndex left without a summary (#589).
 
@@ -301,11 +305,15 @@ def _check_summaries(structure: list) -> None:
         return
     problem = f"the model gave no summary for {missing} of {len(sections)} sections"
     if missing * 2 >= len(sections):
-        raise RuntimeError(f"{problem}. Nothing was added; try again when the model answers.")
+        raise NoSummariesError(
+            f"{problem}. Nothing was added; choose another model and add the file again."
+        )
     click.echo(
         f"  [WARN] {problem[0].upper()}{problem[1:]}. To repeat it, remove the document "
         "and add it again."
     )
+    # For the web interface (#991).
+    note_warning("summaries_missing", missing=str(missing), sections=str(len(sections)))
 
 
 @library_lock.uses_pymupdf
@@ -387,7 +395,13 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
             _check_summaries(tree["structure"])
             return doc_id, tree
     causes = "; ".join(f"mode {mode!r}: {exc}" for mode, exc in errors)
-    raise RuntimeError(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
+    # PageIndex refuses by itself when no section has a summary. It names the cause of a
+    # failed call instead of this text.
+    # That "flash" cannot use a document says nothing about the other mode.
+    cause = next((e for _, e in errors if "no layout structure" not in str(e)), errors[0][1])
+    empty = "check the model and its context limits" in str(cause)
+    error = NoSummariesError if empty else RuntimeError
+    raise error(f"Failed to index {pdf_path.name}: {causes}") from cause
 
 
 # Ids PageIndex gives on this machine: since 0.8, and before (a plain UUID).
