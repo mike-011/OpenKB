@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 from pathlib import Path
 
 import pytest
@@ -44,10 +45,16 @@ def test_scripts_are_supported_documents():
         ("Ґанок і її під'їзд", "cp1251"),
         ("Ґанок і її під'їзд", "koi8_u"),
         ("Стан мережi", "koi8_u"),
+        ("Ґрунт", "cp1251"),  # needs the weight of "ґ"
+        ("Перевiрка мережi", "cp1251"),  # typed with a Latin "i"
     ],
 )
 def test_russian_and_ukrainian_survive_every_encoding(text, encoding):
     assert decode_script(text.encode(encoding)) == text
+
+
+def test_big_endian_utf16_is_read():
+    assert decode_script(codecs.BOM_UTF16_BE + UKRAINIAN.encode("utf-16-be")) == UKRAINIAN
 
 
 def test_western_text_is_not_turned_into_cyrillic():

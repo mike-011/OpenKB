@@ -583,6 +583,25 @@ class TestComparabilityGate:
         del after["seed"]
         assert cr.compare(before, after)["meta"]["seed"]["same"] is False
 
+    @pytest.mark.parametrize(
+        ("before", "after", "verdict"),
+        [
+            ("query-only", "not-applied", "not-comparable"),  # before and after #668
+            (None, "not-applied", "not-comparable"),
+            ("not-applied", "not-applied", "comparable"),
+        ],
+    )
+    def test_the_requests_that_get_the_settings_must_be_the_same(
+        self, before: str | None, after: str, verdict: str
+    ) -> None:
+        runs = [_repeat_run(), _repeat_run()]
+        for run, scope in zip(runs, (before, after), strict=True):
+            if scope:
+                run["groups"]["pipeline"]["sampling_applied"] = scope
+        diff = cr.compare(*runs)
+        assert diff["verdict"] == verdict
+        assert "| `pipeline.sampling_applied` |" in cr._render(diff)
+
     def test_unrecorded_setting_is_shown_as_such_in_the_report(self) -> None:
         report = cr._render(cr.compare(_published(), _repeat_run()))
         assert "| `seed` | not recorded | 0 | **no** |" in report

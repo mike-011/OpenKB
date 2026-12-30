@@ -26,7 +26,8 @@ import click
 import portalocker
 
 from openkb import fts
-from openkb.mutation import snapshot_paths
+from openkb.log import append_log
+from openkb.mutation import MutationSnapshot, snapshot_paths
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
@@ -143,6 +144,8 @@ class RemovalFailedError(Exception):
         reason = cause if isinstance(cause, str) else f"{type(cause).__name__}: {cause}"
         super().__init__(f"Could not remove {name}: {reason}. {state}")
         self.no_space = no_space  # undone, and it may work without a backup
+        # Our own reason and no exception: safe to show to a client of the API.
+        self.is_refusal = isinstance(cause, str)
 
 
 NOTHING_REMOVED = "Nothing was removed."
@@ -164,6 +167,44 @@ def refuse_linked_wiki(kb_dir: Path, name: str) -> None:
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 
 
+def _shown(path: Path, kb_dir: Path) -> str:
+    """*path* without the folder of the knowledge base, which an API client must not see."""
+    return path.relative_to(kb_dir).as_posix() if path.is_relative_to(kb_dir) else str(path)
+
+
+_FOLDERS = ("raw", "wiki/summaries", "wiki/sources")
+
+
+def refuse_other_places(
+    kb_dir: Path, name: str, paths: list[Path], folders: tuple[str, ...] = _FOLDERS
+) -> None:
+    """Stop when a file to delete is none of the document.
+
+    The paths come from the registry, and that can come from somebody else (#1093). A link
+    in ``raw/`` is fine: only the link is deleted. ``raw/`` itself can be a link too, but
+    not a folder in ``.openkb``: no user puts one there (#1111).
+    """
+    roots = [(kb_dir / folder).resolve() for folder in folders]
+    stored = kb_dir / ".openkb" / "files"
+    for path in paths:
+        parent = path.parent.resolve()
+        if path.is_relative_to(stored):
+            own = parent.parent == kb_dir.resolve() / ".openkb" / "files"
+        else:
+            own = any(parent.is_relative_to(root) for root in roots)
+        if path.name in ("", "..") or not own:
+            cause = f"{_shown(path, kb_dir)} is in none of the folders with files of documents"
+            # Name only what is a link: a folder behind it holds files of the user.
+            if link := next(
+                (p for p in (stored, stored / path.parent.name) if p.is_symlink()), None
+            ):
+                cause = (
+                    f"{_shown(link, kb_dir)} is a link to another place. Delete only this "
+                    "link, not the folder it leads to, and remove the document again"
+                )
+            raise RemovalFailedError(name, cause, NOTHING_REMOVED)
+
+
 def delete_path(path: Path) -> None:
     """Delete a file or folder; of a link only the link, not its target."""
     if path.is_dir() and not path.is_symlink():
@@ -172,13 +213,57 @@ def delete_path(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def delete_after_removal(paths: list[Path]) -> None:
-    """Delete what ``all_or_nothing`` cannot put back, once the removal is done."""
-    for path in paths:
+def finish_removal(kb_dir: Path, name: str, late: list[Path]) -> None:
+    """Do what comes after the commit: delete ``late`` and write the line in ``log.md``."""
+    for path in late:
         try:
             delete_path(path)
         except OSError as exc:
             click.echo(f"  [WARN] The document is removed, but {path} is still there: {exc}")
+    try:
+        append_log(kb_dir / "wiki", "remove", name)
+    except OSError as exc:
+        click.echo(f"  [WARN] The document is removed, but wiki/log.md has no entry: {exc}")
+
+
+def note_finish(snapshot: MutationSnapshot, kb_dir: Path, late: list[Path]) -> None:
+    """Say in the journal what ``finish_removal`` has to do, for the case of a crash (#913)."""
+    log = kb_dir / "wiki" / "log.md"
+    snapshot.details["finish"] = {
+        "late": {
+            path.relative_to(kb_dir).as_posix(): os.readlink(path) if path.is_symlink() else None
+            for path in late
+        },
+        "log_size": log.stat().st_size if log.exists() else 0,
+    }
+
+
+def finish_after_crash(snapshot: MutationSnapshot) -> list[str]:
+    """Finish a removal that was stopped after its commit; it never raises.
+
+    Only a link that is still the same is deleted. What lies in a linked folder
+    may be outside of the KB, and no journal may delete there (#613): it is named.
+    """
+    finish, name = snapshot.details.get("finish"), str(snapshot.details.get("name"))
+    if not finish:
+        return []
+    messages = []
+    try:
+        for rel, link in finish["late"].items():
+            path = snapshot.kb_dir / rel
+            inside = path.parent.resolve().is_relative_to(snapshot.kb_dir)
+            if inside and path.is_symlink() and os.readlink(path) == link:
+                path.unlink()
+            elif os.path.lexists(path):
+                messages.append(f"{name} is removed, but {rel} is still there: delete it.")
+        log = snapshot.kb_dir / "wiki" / "log.md"
+        written = log.read_bytes()[finish["log_size"] :] if log.exists() else b""
+        if b"] remove | " not in written:
+            append_log(log.parent, "remove", name)
+        messages.append(f"Finished the stopped removal of {name}.")
+    except Exception as exc:
+        messages.append(f"{name} is removed, but the last steps failed: {exc}")
+    return messages
 
 
 def without_backup(paths: list[Path], kb_dir: Path) -> list[Path]:
@@ -195,12 +280,16 @@ def _is_committed(journal: Path) -> bool:
 
 
 @contextmanager
-def all_or_nothing(kb_dir: Path, name: str, paths: list[Path]):
+def all_or_nothing(kb_dir: Path, name: str, paths: list[Path], late: list[Path]):
     """Undo the changes to these paths when a step of the removal of ``name`` fails (#894).
 
     After a crash the next command undoes them, as for an add. All writers of
     these paths replace or delete files, so hard links are a safe backup. They
     take almost no space; the user may be removing a document to free some.
+
+    After the commit it does ``finish_removal``, if the caller called
+    ``note_finish`` with the snapshot. The journal goes last, so the next command
+    can finish what a crash stops.
     """
     staging, journals = kb_dir / ".openkb" / "staging", kb_dir / ".openkb" / "journal"
     # remove_stale_staging deletes a folder of this name after a crash.
@@ -213,7 +302,7 @@ def all_or_nothing(kb_dir: Path, name: str, paths: list[Path]):
         snapshot = snapshot_paths(
             kb_dir, paths, operation="remove", details={"name": name}, hardlink_dirs=set(paths)
         )
-        yield
+        yield snapshot
         shutil.rmtree(spare, ignore_errors=True)
         snapshot.mark_committed()
     except BaseException as exc:
@@ -236,6 +325,8 @@ def all_or_nothing(kb_dir: Path, name: str, paths: list[Path]):
         if not isinstance(exc, Exception):
             raise
         logger.warning("The removal of %s is done, but its journal: %s", name, exc)
+    if "finish" in snapshot.details:
+        finish_removal(kb_dir, name, late)
     snapshot.discard_best_effort()
 
 
