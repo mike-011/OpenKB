@@ -14,7 +14,7 @@ anywhere once a KB is initialized.
 
 | Command | Purpose | Key flags |
 | --- | --- | --- |
-| `add <path\|dir\|URL>` | Ingest documents | `--from-pageindex-cloud` |
+| `add <path\|dir\|URL>` | Ingest documents | `--from-pageindex-cloud`, `--overwrite-raw` |
 | `query <question>` | One-off question | `--save` |
 | `remove <id>` | Delete a document | `--keep-raw`, `--keep-empty`, `--dry-run`, `--yes` |
 | `recompile [doc]` | Re-run the compile pipeline | `--all`, `--dry-run`, `--yes`, `--refresh-schema` |
@@ -68,6 +68,16 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
 - **Idempotent:** a document is registered by content hash only after it compiles
   successfully, so re-adding the same file is skipped and a failed add can be
   retried.
+- **Exact copies:** a file with the content of a known document becomes a further
+  name of it, like a hard link. Nothing is converted or compiled again, and
+  `raw/` gets a copy of its own. `openkb list` shows the further names under the
+  document. When you change one of the files and add it again, it becomes a
+  document of its own; the others keep the old content.
+- **Edited by hand:** `raw/` holds a copy of every document. When you add a
+  changed document again and its copy was edited since the last add, the update
+  stops, names the file and changes nothing. Move the file out of `raw/` to keep
+  your edit, or replace it with `openkb add --overwrite-raw <file>`. `watch`, the
+  chat, uploads and cloud sources stop in the same way.
 - **Too long for the model:** with `context_length` set, a document that does not
   fit is skipped before any model call. The message names its size and the limit;
   after a folder, all such files are listed under the summary. See
@@ -111,12 +121,18 @@ openkb remove attention --keep-empty            # keep concept & entity pages it
 openkb remove attention --keep-raw --yes        # leave raw/ file, no prompt
 ```
 
+A document can have several names (exact copies, see `add`). A file name removes
+only that name and its file in `raw/`; the document goes with its last name. The
+slug or the hash of the document removes it with all names.
+
 `remove` deletes the summary, sources, and extracted images; drops the doc from
 every concept/entity page's `sources:` (deleting pages whose **only** source was
 this doc, unless `--keep-empty`); prunes `index.md` and the hash registry; and
 runs a scoped `lint --fix` to clean any dangling `[[wikilinks]]`. For long local
 PDFs it also clears the PageIndex state, and deletes the document that `add`
-uploaded to PageIndex Cloud. Use `--dry-run` first when unsure.
+uploaded to PageIndex Cloud. A file in `raw/` that you edited since the last `add`
+stays, and the plan says so: delete it yourself, or `add` it as a new document
+(`openkb watch` does that at its next start). Use `--dry-run` first when unsure.
 
 A removal is all or nothing: when a step fails, the files are put back, and the
 message says why. If `remove` was killed, the next command puts them back. The

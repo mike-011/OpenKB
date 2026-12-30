@@ -12,6 +12,8 @@ from openkb.connectors.backend import (
     ProviderError,
     RemoteObject,
     TransientError,
+    check_next_page,
+    missing_library,
 )
 from openkb.connectors.endpoint_address import connect_to_checked_addresses
 from openkb.connectors.model import S3Binding, s3_object_identity
@@ -37,10 +39,7 @@ def _load_boto3():
     try:
         import boto3  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise ProviderError(
-            "S3 support is not installed. Install it with: "
-            'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
-        ) from exc
+        raise missing_library("S3", "s3") from exc
     return boto3
 
 
@@ -61,10 +60,7 @@ def client_kwargs(binding: S3Binding) -> dict[str, object]:
     try:
         from botocore.config import Config  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise ProviderError(
-            "S3 support is not installed. Install it with: "
-            'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
-        ) from exc
+        raise missing_library("S3", "s3") from exc
 
     if not binding.endpoint_url:
         kwargs["config"] = Config(ignore_configured_endpoint_urls=True, **_NETWORK_LIMITS)
@@ -93,7 +89,10 @@ def _raise_translated(exc: Exception) -> None:
         if not _CODE_RE.fullmatch(code):
             code = ""
         if status in _TRANSIENT_STATUS or code in _TRANSIENT_CODES:
-            raise TransientError(f"S3 transient error ({code or status})") from exc
+            headers = meta.get("HTTPHeaders") or {}
+            raise TransientError(
+                f"S3 transient error ({code or status})", wait=headers.get("retry-after")
+            ) from exc
         raise ProviderError(f"S3 error ({code or status})") from exc
     if isinstance(exc, BotoCoreError):
         # botocore wraps an error of our own connection class.
@@ -202,10 +201,13 @@ class S3Backend:
         if self._binding.prefix:
             kwargs["Prefix"] = self._binding.prefix
         found: list[RemoteObject] = []
+        seen: set[str] = set()
         try:
             paginator = client.get_paginator("list_objects_v2")
             for page in paginator.paginate(**kwargs):
                 _check_listing_page(page)
+                if token := page.get("NextContinuationToken"):
+                    check_next_page("S3", token, seen)
                 for item in page.get("Contents") or []:
                     key = item.get("Key")
                     if not isinstance(key, str) or not key or key.endswith("/"):

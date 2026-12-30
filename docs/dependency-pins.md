@@ -9,8 +9,11 @@ exception broke CI on 2026-12-04.
 
 Two CI jobs install the **built wheel** and deliberately ignore `uv.lock`:
 
-- `container-smoke` — `pip install "openkb[web,api,s3,gdrive,onedrive] @ file:///dist/openkb-*.whl"`
-- `web-e2e` — `pip install "openkb[web,api] @ file:///dist/openkb-*.whl"`
+- `container-smoke` — `pip install "${WHL}[web,api,s3,gdrive,onedrive]"`
+- `web-e2e` — `pip install "${WHL}[web,api]"`
+
+`WHL` is the path of the wheel. The name of the package is left out on purpose: after a
+rename of the package pip would refuse a line with the old name (#995).
 
 Both use the public index and resolve every unpinned entry afresh, so the
 "locked" `check` job kept passing while the boot jobs tested whatever PyPI
@@ -136,7 +139,8 @@ live uvicorn server.
 | first pinned set | 3.14 | `boot smoke ok: 404` | 200 |
 
 `GET /` returns 404 in the smoke because the SPA bundle is not built in that
-install; the smoke only asserts `< 500`, as before.
+install; the smoke only asserted `< 500` then. Since #930 it asks `GET /api/v1/kbs`
+and `GET /openapi.json` and expects 200 from both, and 400 for a foreign host name.
 
 For `fastapi` 0.168.4 (2026-12-27) the same check was run on a wheel with all
 extras, on Python 3.11 and 3.12: `boot_smoke.py` passes, and a live

@@ -11,11 +11,12 @@ humans steer, agents execute. Optimize changes for agent legibility.
 
 ## Branch & release flow
 - `main` is stable and moves only at a release; `dev` is the integration branch. Feature work branches off `dev` and returns to `dev`.
-- Both branches are protected: no direct pushes, a pull request is mandatory, the `check` and `web` checks must be green on the same revision, the branch must not be behind its target, and history stays linear.
-- The only merge method is **squash**. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
+- A release is a fast-forward push by the owner (`git push origin origin/dev:main`), never a squash of `dev` into `main`.
+- Both branches are protected: no direct pushes (except the release push), a pull request is mandatory, the `check`, `web`, `container-smoke` and `web-e2e` checks must be green on the same revision, the branch must not be behind its target, and history stays linear (only exception: the owner's merge commits that bring `main` into `dev`).
+- Pull requests are merged by **squash** only; the one exception is `main` merged into `dev` (the #999 alignment, a merge-back after a hotfix) with a merge commit. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
 - Who merges depends on the change class (`docs/golden-principles.md`, "Who merges"); when in doubt, only the owner. Auto-merge is disabled.
 - A review ends with a verdict line at the top of its body: `## Review: ready to merge` or `## Review: needs changes`. Only a verdict from a reviewer of record (`paskoaleks1986-prog`, `paleroyal33-cmd`) or an `APPROVED` review from the owner counts — [review verdict](docs/golden-principles.md#review-verdict).
-- **Integration** — the `devteam-integrator` role merges ready pull requests into `dev` (squash, one at a time, in queue order) and prepares releases: changelog draft, release notes, tag on `dev` — [integration](docs/golden-principles.md#integration).
+- **Integration** — the `devteam-integrator` role merges ready pull requests into `dev` (squash, one at a time, in queue order) and prepares releases: changelog draft, release notes, release candidate tag on `dev` — [integration](docs/golden-principles.md#integration).
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
 
@@ -32,13 +33,14 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **Config, env & runtime:** `config.py` — config loading/validation (LiteLLM passthrough, env); `config_files.py` — reading a settings file and the one-line error for one that cannot be read; `context_length.py` — the `context_length:` option and the refusal of documents that do not fit; `entity_types.py` — entity-type vocabulary and its config resolution; `llm_endpoint.py` — the one LLM `api_base` resolver; `host_notice.py` — names once the host, the proxy and the certificate check that a knowledge base brings for its model requests; `logger_notice.py` — the part of that line about loggers of LiteLLM that get copies of the texts; `logger_installs.py` — leaves out a logger that LiteLLM would install a package for; `envfile.py` — load one `.env` file, and `.env` merge for credential writers; `version.py` — release + build stamp (#81); `local_server.py` — auto-detect a local OpenAI-compatible or Ollama LLM server.
 - **Logging & state:** `log.py` — append-only wiki operation log (log.md); `log_redaction.py` — credential redaction for per-file debug logs; `state.py` — run/session state tracking.
 - **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `excel.py` — Excel sheets as tables without empty rows; `script_pages.py` — long scripts split at their functions; `script_text.py` — scripts → markdown, Cyrillic encodings; `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `login_links.py` — cut logins out of links before they are written to disk; `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs; `library_lock.py` — one thread at a time in the PDF libraries, take it last.
+- `model_lookup.py` — keeps LiteLLM from asking huggingface.co for the data or the chat template of a model.
 - `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.
-- **KB core:** `mutation.py` — crash-safe, serial KB mutations; `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers; `watch_folder.py` — notices that a watched folder was deleted.
+- **KB core:** `mutation.py` — crash-safe, serial KB mutations (`restore_names.py` — names of the folders a rollback builds); `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers; `watch_folder.py` — notices that a watched folder was deleted.
 - **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
 - `removed_text.py` — overwrites what `openkb remove` leaves in the SQLite files.
 - **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
 - **Sources:** `source_cmd.py` — `openkb source` bindings & sync (S3, Google Drive, OneDrive).
-- **Stored settings:** `stored_settings.py` — leaves out values of `config.yaml` and `global.yaml` that cannot be used.
+- **Stored settings:** `stored_settings.py` — leaves out values of `config.yaml` and `global.yaml` that are empty or cannot be used; the text check for writing them.
 - **Markdown reading:** `markdown_code.py` — where the indented code blocks are.
 - **connectors/ (remote backends):** `connectors/s3.py`, `connectors/gdrive.py`, `connectors/onedrive.py` — list & download; `connectors/backend.py` — shared backend interface; `connectors/oauth.py` — loopback OAuth sign-in; `connectors/credentials.py` — credential resolution.
 - **Links:** `url_guard.py` — refuse links to addresses that are not public; `error_logins.py` — keeps the login of a proxy or model address out of errors, logs and files.
@@ -58,7 +60,10 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **deck/, templates/, prompts/:** `deck/creator.py` — CLI/Generator wrapper around deck skills; `deck/validator.py` — deck structural validation; `templates/`, `prompts/` — template and prompt assets.
 - `deck/external_refs.py` — what a deck loads from the network.
 - `agent/page_names.py` — keeps two concepts or entities of one plan out of one page file.
+- `block_address.py` — `api_base` of the `litellm:` block, for every request.
 - `add_failure.py` — why an add failed, as a text that is safe to show to a web user; `api_errors.py` — no raw errors or full server paths in API answers.
+- `doc_names.py` — several names for one document (exact copies).
+- `raw_guard.py` — an update stops when the copy in `raw/` was edited by hand.
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
 ## Hard invariants

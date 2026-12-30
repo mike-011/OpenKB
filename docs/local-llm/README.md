@@ -81,9 +81,9 @@ Why the numbers changed:
 | qwen3.5-9b | disk-15, uk-service-friday-2300, pl-konserwacja-sat-0300 |
 | ornith-9b | uk-service-friday-2300 |
 
-The report of qwen3-14b says "add: ok", but its log says `Added: 7` and
-`Failed: 1`: one of the eight documents failed. This is not corrected in its
-scores.
+The report of qwen3-14b said "add: ok", but its log says `Added: 7` and
+`Failed: 1`: one of the eight documents failed. The report says so now (#873).
+Its scores are not changed.
 
 **Harness commits.** The rows above come from five harness versions, recorded
 as `harness_sha` in each `results.json`, so they are not strictly comparable.
@@ -117,3 +117,4 @@ also posted as a comment on that ticket.
 
 - [Indexing of long PDFs](indexing/README.md): cost and resulting tree per PageIndex version and mode (not part of the model suite).
 - [Pictures from tools](pictures/README.md): in which form a picture goes to the model, and the checks to run per host.
+- [Speed of the shared local-model instance](shared-instance/README.md): what is normal on the two-card home machine, and the rules for using it.

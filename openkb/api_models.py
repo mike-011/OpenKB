@@ -128,7 +128,8 @@ class AddFileItem(BaseModel):
     cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     # What to check in a file that was added, a key of ``add_failure.WARNINGS``.
     warning_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
-    # For ``cloud_pages_missing``: pages, such as "7, 20-25".
+    # For ``cloud_pages_missing``: pages, such as "7, 20-25"; for ``summaries_missing``:
+    # ``missing`` and ``sections``, two numbers.
     warning_details: dict[str, str] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
@@ -153,6 +154,7 @@ class LintRequest(BaseModel):
 class DocumentItem(BaseModel):
     hash: str
     name: str
+    names: list[str] = []  # all names of the document, ``name`` first (#874)
     type: str
     display_type: str
     pages: int | None = None
@@ -484,7 +486,15 @@ class _KbConfigWritable(BaseModel):
             raise ValueError(exc.message) from exc
         if cleaned is None or cleaned.splitlines() != [cleaned]:
             raise ValueError(f"{info.field_name} must be one line of text")
-        return check_text(cleaned)
+        return cleaned
+
+    @field_validator("pageindex_threshold", mode="before")
+    @classmethod
+    def _no_switch(cls, value: Any) -> Any:
+        """``true`` became 1: every PDF would go to PageIndex (#977)."""
+        if isinstance(value, bool):
+            raise ValueError("must be a number of pages")
+        return value
 
     @field_validator("entity_types")
     @classmethod

@@ -14,6 +14,9 @@ project), so install it from this repository:
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
+This gives **no web interface**. For it, install the release file, see
+[Install](../../README.md#install).
+
 If `openkb` isn't found *after* a successful install, the console-script directory
 isn't on your `PATH` (e.g. `pip --user` installs to `~/.local/bin`) — add it to
 `PATH`.
@@ -157,11 +160,15 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # auto_delete_added_files: true
 ```
 
+A key without a value (`language:`), with `null` or with an empty text (`""`) is not
+set: the global setting counts, or the default. Only `parallel_tool_calls` differs, see
+the table.
+
 | Key | Default | What it does |
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
-| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. `.inf` means never; the web interface shows it as 1000000000. A value that is no number counts as never too, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
+| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. To say "never", write `.inf`; the web interface shows it as 1000000000. An empty value, also `""`, is not set and does not mean never. Any other value that is no number counts as never, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
 | `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |
@@ -236,6 +243,10 @@ What the number does:
   of the model is usually not available, so 10% more is kept free. With 65536 a
   document may have about 55,000 tokens, with 32768 about 26,000, with 8192 only
   about 3,700, all with the instructions (`wiki/AGENTS.md` is a part of them).
+  For Llama 2 and Code Llama a document may have about a fifth less, because they
+  need more tokens for the same text.
+- **Counting makes no connection.** The tokens are counted on your machine with
+  files that come with LiteLLM. See "Files that LiteLLM fetches on its own" below.
 - **A long PDF** (`pageindex_threshold`) is not sent as a whole. PageIndex reads it
   in pieces: groups of pages of up to about 20,000 tokens, and chapters of up to 11
   pages. The PDF is refused when its largest piece does not fit, so long PDFs need
@@ -252,6 +263,36 @@ What the number does:
 To add a refused document, split it, or raise the length on the server and in
 `config.yaml`.
 
+### Files that LiteLLM fetches on its own
+
+OpenKB CE starts LiteLLM with `LITELLM_OFFLINE_MODE=true`. Requests to your model
+are not affected, with the exception in the last point. LiteLLM then does not download:
+
+- a tokenizer from huggingface.co to count tokens for Llama models and Replicate
+  (it uses an estimate);
+- its table of models with prices and context sizes, and its list of beta headers
+  for Claude models (it uses the copies in its package, which are as old as the
+  installed version);
+- the file `config.json` of a `huggingface/` model from huggingface.co, which it would
+  read for a token limit. OpenKB CE does not use that number; set `context_length` if
+  you want a limit;
+- the chat template of a model from huggingface.co, for providers that take one text
+  instead of a list of messages: `replicate/`, `sagemaker/`, `petals/`, `predibase/`,
+  `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss and some
+  `bedrock/invoke/` models. The texts of the messages are then joined with spaces, without marks for the
+  roles, unless LiteLLM has a template for the model in its package (Llama 3 has one).
+  Answers can be worse than with the template. Where the provider also has a chat
+  interface, use that one: `watsonx/` or `sagemaker_chat/` need no template.
+
+To allow these downloads, set `LITELLM_OFFLINE_MODE=false` in the environment of the
+process before you start `openkb` or the API server. It does not work in a `.env`
+file or in the `litellm:` block: both are read too late. The table of models needs a
+second variable: the command line and the API server keep the packed table unless you
+also set `LITELLM_LOCAL_MODEL_COST_MAP=false`. That variable alone fetches nothing.
+
+A Python program that imports `openkb` gets both variables too, for its own use of
+LiteLLM as well, unless it has set them before.
+
 ### The `litellm:` block
 
 OpenKB forwards this block to LiteLLM so you can tune anything LiteLLM supports —
@@ -260,7 +301,11 @@ you set it, LiteLLM uses it. Two keys are special:
 - `timeout` and `extra_headers` are applied **per request** (they're needed on
   every call).
 - Every other key (`drop_params`, `ssl_verify`, …) is set on the
-  `litellm` module as a process-wide global.
+  `litellm` module as a process-wide global. When you take a key out of the block
+  while `openkb watch` runs, the next batch of files uses LiteLLM's own value again.
+
+Over REST only `timeout`, `extra_headers` and `api_base` count, because the server works
+for many knowledge bases at once.
 
 `num_retries` is the exception to "you set it, LiteLLM uses it": OpenKB's
 compile calls retry under one fixed policy (3 provider calls per LLM call,
@@ -358,8 +403,8 @@ LLM_API_KEY=your-gateway-key
   `USE_LITELLM_PROXY` on in the environment of the server, such a name goes to
   `<gateway_api_base>/chat/completions` instead: LiteLLM would send it to its proxy.
 - For a name with `huggingface/` in front, LiteLLM also reads the public model card
-  from `huggingface.co`. It sends the model name there, no key and no text. Give the
-  model another name on the gateway if that is not wanted.
+  from `huggingface.co`, but only with `LITELLM_OFFLINE_MODE=false`. It sends the model
+  name there, no key and no text.
 - To move to a cloud backend, change only the name, for example
   `model: openai/cloud/claude-sonnet`.
 - `gateway_api_base` applies to this knowledge base only and wins over
@@ -377,8 +422,12 @@ LLM_API_KEY=your-gateway-key
   password in it; anything else is an error.
   The host is logged once per run, with a warning if a base from the
   environment or the saved settings is being ignored.
-- `api_base` inside the `litellm:` block is another setting: LiteLLM's own default
-  address. `gateway_api_base` wins over it. An `api_base` at the top level of
+- `api_base` inside the `litellm:` block is another setting: the address of the model's
+  own provider, in the protocol of that provider. It counts on the command line and over
+  REST, before the addresses in `.env` and in the environment. A few providers have a fixed
+  address (`replicate/`, `bytez/`, `sagemaker/`, `microsoft_365_copilot/`); the command line
+  warns then. For `bedrock/` the variable `AWS_BEDROCK_RUNTIME_ENDPOINT` comes first.
+  `gateway_api_base` wins over it. An `api_base` at the top level of
   `config.yaml` is not a setting; it is ignored with a warning that names
   `gateway_api_base`.
 - Your key is sent to whatever `gateway_api_base` names. This is by design: open only

@@ -164,6 +164,34 @@ def refuse_linked_wiki(kb_dir: Path, name: str) -> None:
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 
 
+def refuse_other_places(kb_dir: Path, name: str, paths: list[Path]) -> None:
+    """Stop when a file to delete is none of the document.
+
+    The paths come from the registry, and that can come from somebody else (#1093). A link
+    in ``raw/`` is fine: only the link is deleted. ``raw/`` itself can be a link too, but
+    not a folder in ``.openkb``: no user puts one there (#1111).
+    """
+    roots = [(kb_dir / folder).resolve() for folder in ["raw", "wiki/summaries", "wiki/sources"]]
+    stored = kb_dir / ".openkb" / "files"
+    for path in paths:
+        parent = path.parent.resolve()
+        if path.is_relative_to(stored):
+            own = parent.parent == kb_dir.resolve() / ".openkb" / "files"
+        else:
+            own = any(parent.is_relative_to(root) for root in roots)
+        if path.name in ("", "..") or not own:
+            cause = f"{path} is in none of the folders with files of documents"
+            # Name only what is a link: a folder behind it holds files of the user.
+            if link := next(
+                (p for p in (stored, stored / path.parent.name) if p.is_symlink()), None
+            ):
+                cause = (
+                    f"{link} is a link to another place. Delete only this link, not the folder "
+                    "it leads to, and remove the document again"
+                )
+            raise RemovalFailedError(name, cause, NOTHING_REMOVED)
+
+
 def delete_path(path: Path) -> None:
     """Delete a file or folder; of a link only the link, not its target."""
     if path.is_dir() and not path.is_symlink():

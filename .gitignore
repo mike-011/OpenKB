@@ -3,11 +3,13 @@ __pycache__/
 *.egg-info/
 dist/
 build/
-.venv/
+.venv*/
 venv/
 *.db
 .DS_Store
 .env
+.env.*
+!.env.example
 
 # Knowledge base test artifacts
 raw/
@@ -30,6 +32,16 @@ examples/docs/
 # Shipped inside the wheel via hatchling `artifacts`, never committed to git.
 /openkb/web/
 web/
+
+# Leftovers of the frontend tools. frontend/.gitignore has them too, but hatchling
+# reads only this file (#1009). The list of files for the sdist is in pyproject.toml.
+/frontend/node_modules/
+/frontend/test-results/
+/frontend/playwright-report/
+/frontend/playwright/.cache/
+/frontend/playwright.config.test.ts
+/frontend/**/*.local
+/frontend/**/*.log
 
 # task-event watcher state (#122) — CI cache state, local runs scratch
 board-state/

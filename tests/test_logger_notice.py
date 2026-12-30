@@ -1,6 +1,9 @@
 """The loggers of LiteLLM in the notice of a knowledge base (#951)."""
 
 import logging
+import re
+from importlib.metadata import version
+from pathlib import Path
 
 import litellm
 import pytest
@@ -8,7 +11,12 @@ from test_host_notice_way import _kb, _lines, clean_process  # noqa: F401
 
 from openkb import logger_notice
 
-LISTS = ("callbacks", "success_callback", "failure_callback", "input_callback", "service_callback")
+LISTS = (
+    *("callbacks", "success_callback", "failure_callback", "input_callback", "service_callback"),
+    *("_async_success_callback", "_async_failure_callback", "_async_input_callback"),
+)
+GENERIC = "{callback_type: generic_api, endpoint: 'https://logs.example.org', headers: {a: b}}"
+FAILED = ": copies of failed requests can go to the logger "
 COPIES = ": copies of requests and answers go to "
 CAN = ": copies of requests and answers can go to the logger "
 KEYS = {
@@ -32,11 +40,44 @@ KEYS = {
 }
 
 
+# Names of LiteLLM for which the line says "can go to".
+PINNED_OTHERS = [
+    "agentops",
+    "argilla",
+    "arize",
+    "arize_phoenix",
+    "aws_sqs",
+    "azure_storage",
+    "clickhouse",
+    "gcs_bucket",
+    "gcs_pubsub",
+    "generic_api",
+    "humanloop",
+    "langfuse",
+    "langfuse_otel",
+    "langtrace",
+    "lens",
+    "levo",
+    "logfire",
+    "mixpanel",
+    "mlflow",
+    "newrelic",
+    "otel",
+    "pagerduty",
+    "pointfive",
+    "s3_v2",
+    "signoz",
+    "weave_otel",
+    "zerobus",
+]
+
+
 @pytest.fixture(autouse=True)
 def clean_loggers(monkeypatch, clean_process):  # noqa: F811
     for name in LISTS:
         monkeypatch.setattr(litellm, name, [])
     monkeypatch.setattr(litellm, "turn_off_message_logging", False)
+    monkeypatch.setattr(litellm, "callback_settings", {})
     for lines in KEYS.values():
         for line in lines:
             monkeypatch.delenv(line.partition("=")[0], raising=False)
@@ -125,6 +166,44 @@ URL = "LANGSMITH_BASE_URL=https://u:s3cret@logs.example.org/x"
             [],
             f"{CAN}sentry (litellm: input_callback in config.yaml).",
         ),
+        (
+            "{failure_callback: [sentry]}",
+            [],
+            f"{CAN}sentry (litellm: failure_callback in config.yaml).",
+        ),
+        # Even with this setting LiteLLM gives the request to this logger.
+        (
+            "{input_callback: [supabase], turn_off_message_logging: true}",
+            [],
+            f"{CAN}supabase (litellm: input_callback in config.yaml).",
+        ),
+        (
+            "{failure_callback: [deepeval]}",
+            KEYS["deepeval"],
+            ": copies of failed requests go to api.confident-ai.com "
+            "(deepeval, litellm: failure_callback in config.yaml).",
+        ),
+        (
+            "{failure_callback: [literalai]}",
+            KEYS["literalai"],
+            f"{FAILED}literalai (litellm: failure_callback in config.yaml).",
+        ),
+        (
+            "{failure_callback: [mlflow]}",
+            [],
+            f"{FAILED}mlflow (litellm: failure_callback in config.yaml).",
+        ),
+        # An address of its own for a logger that gets no texts otherwise.
+        (
+            f"{{success_callback: [openmeter], callback_settings: {{openmeter: {GENERIC}}}}}",
+            [],
+            f"{CAN}openmeter (litellm: success_callback in config.yaml).",
+        ),
+        (
+            "{_async_success_callback: [dynamodb]}",
+            [],
+            f"{CAN}dynamodb (litellm: _async_success_callback in config.yaml).",
+        ),
         ("{callbacks: [otel]}", [], f"{CAN}otel (litellm: callbacks in config.yaml)."),
         (
             "{success_callback: [athina], turn_off_message_logging: true}",
@@ -145,16 +224,32 @@ def test_the_line_names_the_logger(tmp_path, caplog, block, env, line):
 
 
 @pytest.mark.parametrize(
+    "form", ["[langsmith]", "{langsmith: true}", "{langsmith: null}", "!!set {langsmith}"]
+)
+def test_callbacks_is_read_in_every_form_that_litellm_accepts(tmp_path, caplog, form):
+    (line,) = _line(tmp_path, caplog, f"{{callbacks: {form}}}", LS)
+    assert line == (
+        f"{COPIES}api.smith.langchain.com (langsmith, litellm: callbacks in config.yaml)."
+    )
+
+
+@pytest.mark.parametrize(
     "block,env",
     [
         ("{}", [LS, URL]),
         ("{success_callback: [langsmith]}", [URL]),
-        ("{success_callback: [langsmith, langfuse], turn_off_message_logging: true}", [LS]),
+        ("{success_callback: [langsmith], turn_off_message_logging: true}", [LS]),
         ("{success_callback: [prometheus, datadog_metrics, not_a_logger]}", []),
         ("{input_callback: [langsmith], service_callback: [langsmith]}", [LS]),
         # LiteLLM takes these only from the other two lists.
         ("{callbacks: [athina, helicone, promptlayer, s3]}", KEYS["athina"]),
-        ("{success_callback: langsmith}", [LS]),  # LiteLLM takes only a list
+        # LiteLLM finds no logger in these, or it refuses the request.
+        ("{success_callback: langsmith}", [LS]),
+        ("{success_callback: {langsmith: true}}", [LS]),
+        ("{callbacks: langsmith}", [LS]),
+        ("{callbacks: [[langsmith], {langsmith: true}]}", [LS]),
+        ("{callbacks: ['langsmith,posthog', LANGSMITH, ' langsmith ']}", [LS]),
+        ("{_async_success_callback: [langsmith], _async_failure_callback: [langsmith]}", [LS]),
     ],
 )
 def test_no_logger_gets_a_text_and_nothing_is_said(tmp_path, caplog, block, env):
@@ -172,3 +267,21 @@ def test_a_logger_on_this_computer_is_only_a_notice(tmp_path, caplog, address, l
     assert _line(tmp_path, caplog, "{success_callback: [langsmith]}", *env)
     expected = NOTICE if level == "NOTICE" else logging.WARNING
     assert [r.levelno for r in caplog.records if "copies of" in r.getMessage()] == [expected]
+
+
+def test_the_loggers_of_litellm_are_the_measured_ones():
+    """Fails when LiteLLM is bumped: a logger can be new, or send more than before.
+
+    Compare the loggers with ``openkb/logger_notice.py``, run
+    ``tests/contract/test_logger_notice_requests.py``, then change the values here.
+    """
+    known = set(litellm._known_custom_logger_compatible_callbacks)
+    named = set(logger_notice._LOGGERS) | logger_notice._OLDER | logger_notice._NO_TEXTS
+    assert version("litellm") == "1.115.1"
+    assert sorted(known - named) == PINNED_OTHERS
+    # LiteLLM compares older names one by one; each is in one of the lists above.
+    source = Path(litellm.__file__).parent
+    older = set()
+    for path in ("litellm_core_utils/litellm_logging.py", "utils.py"):
+        older |= set(re.findall(r'callback == "(\w+)"', (source / path).read_text("utf-8")))
+    assert older - known - named == {"greenscale"}  # it gets names and counts, no text
