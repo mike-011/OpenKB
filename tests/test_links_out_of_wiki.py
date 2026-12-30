@@ -247,7 +247,7 @@ def test_remove_deletes_nothing_behind_a_linked_pageindex_folder(kb: Path, tmp_p
 
     run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
 
-    assert run.exit_code != 0 and "is a link to another place" in run.output, run.output
+    assert run.exit_code != 0 and f"{link} is a link to another place" in run.output, run.output
     assert (documents / "thesis.md").exists()
 
 
