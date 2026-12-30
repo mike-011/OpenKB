@@ -92,7 +92,9 @@ too; only the place in the registry changes.
 Objects can exchange their texts, for example `a.md` and `b.md`, or more of them in a
 circle. The sync then downloads them a second time and compiles each one again, so every
 document gets the text that its object has now. When the sync is stopped or the model
-does not answer, the old documents stay, and the next sync goes on.
+does not answer, the old documents stay, and the next sync goes on. This does not work
+between two sources, nor when a further object has one of these texts: then both
+documents keep their old text until you remove one of them with `openkb remove`.
 
 ### Two buckets of the same name
 

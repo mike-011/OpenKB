@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 from s3_test_server import S3TestServer, make_kb, registry
 
 from openkb import cli
@@ -13,6 +14,8 @@ from openkb.agent.compiler import CompileOutcome
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import sync_bindings
+from openkb.doc_names import all_names
+from openkb.watcher import _already_added
 
 pytest.importorskip("boto3")
 
@@ -128,16 +131,74 @@ def test_an_exchange_that_fails_half_way_is_finished_later(kb, server, monkeypat
     assert _texts(kb) == {"a.md": "TWO", "b.md": "ONE"}
 
 
-def test_a_released_document_can_be_removed_with_its_copy(kb, server, monkeypatch):
+def test_with_a_third_copy_a_removal_helps(kb, server):
+    """The case that docs/connectors-sync.md names as not solved."""
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO", "c.md": b"ONE"}
+    _sync(kb)
+    server.objects |= {"a.md": b"TWO", "b.md": b"ONE"}
+    for _ in range(2):
+        _sync(kb)
+    assert sorted(_texts(kb).values()) == ["ONE", "TWO"]
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "s3://docs/b.md", "--yes"])
+    assert run.exit_code == 0, run.output
+    for _ in range(2):
+        _sync(kb)
+    texts = {
+        record["path"]: (kb / str(meta["source_path"])).read_text(encoding="utf-8").strip()
+        for meta in registry(kb).all_entries().values()
+        for record in all_names(meta)
+    }
+    assert texts == {f"s3://docs/{name}": v.decode() for name, v in server.objects.items()}
+
+
+def _stopped_exchange(kb, server, monkeypatch) -> None:
+    """a.md and b.md exchange their texts, and the sync is stopped at the first new add."""
     server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
     _sync(kb)
     server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
-    with monkeypatch.context() as broken:
-        broken.setattr(cli, "_run_compile_with_retry", lambda *a, **k: 1 / 0)
-        sync_bindings(kb, bundle=None)
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(cli, "_run_compile_with_retry", stop)
+        with pytest.raises(KeyboardInterrupt):
+            sync_bindings(kb, bundle=None)
+    assert any("original_hash" in meta for meta in registry(kb).all_entries().values())
+
+
+def test_a_released_document_can_be_removed_with_its_copy(kb, server, monkeypatch):
+    _stopped_exchange(kb, server, monkeypatch)
     server.objects = {}
     assert _sync(kb).removed == 2
     assert not registry(kb).all_entries() and not list((kb / "raw").iterdir())
+
+
+def test_an_add_of_raw_after_a_stop_changes_nothing(kb, server, monkeypatch):
+    """The copies in raw/ still belong to the objects, also for ``openkb watch``."""
+    _stopped_exchange(kb, server, monkeypatch)
+    before = registry(kb).all_entries()
+    copies = sorted((kb / "raw").iterdir())
+    assert _already_added([str(copy) for copy in copies], kb) == {str(copy) for copy in copies}
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(kb / "raw")])
+    assert run.exit_code == 0, run.output
+    assert registry(kb).all_entries() == before
+
+    _sync(kb)
+    _sync(kb)
+    assert _texts(kb) == {"a.md": "TWO", "b.md": "ONE"}
+    server.objects = {}
+    assert _sync(kb).removed == 2
+
+
+def test_nothing_is_left_when_the_model_fails_in_an_exchange(kb, server, monkeypatch):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    before = registry(kb).all_entries()
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+    monkeypatch.setattr(cli, "_run_compile_with_retry", lambda *a, **k: 1 / 0)
+    assert sync_bindings(kb, bundle=None).reports[0].failed == 1
+    assert registry(kb).all_entries() == before
 
 
 def test_an_edited_copy_in_raw_is_kept_in_an_exchange(kb, server):

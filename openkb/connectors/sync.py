@@ -44,7 +44,7 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
-from openkb.doc_names import all_names, move_name, release_exchanged
+from openkb.doc_names import all_names, move_name, release_exchanged, restore_released
 from openkb.locks import kb_ingest_lock
 from openkb.state import HashRegistry
 
@@ -373,6 +373,8 @@ def _sync_one(
         yield from objects
         if waiting:
             yield from _exchanged(kb_dir, waiting)
+            with kb_ingest_lock(kb_dir / ".openkb"):
+                restore_released(HashRegistry(kb_dir / ".openkb" / "hashes.json"))
 
     for obj in in_order():
         if not isinstance(obj, RemoteObject):

@@ -244,17 +244,26 @@ def release_exchanged(registry: HashRegistry, wanted: dict[str, str]) -> list[st
     return ready
 
 
+def _placeholder(file_hash: str) -> str:
+    return hashlib.sha256(f"released {file_hash}".encode()).hexdigest()
+
+
 def _release_text(registry: HashRegistry, file_hash: str) -> None:
     """Free the text ``file_hash`` for another name. Its document stays.
 
     The entry gets a checksum that no file has, until the document gets its own new text.
-    ``original_hash`` says what its copy in raw/ holds. Stopped in between, both entries
-    are there, and the next call does the same again.
+    ``original_hash`` says what its copy in raw/ holds.
     """
     meta = registry.get(file_hash) or {}
-    placeholder = hashlib.sha256(f"released {file_hash}".encode()).hexdigest()
-    registry.add(placeholder, {**meta, "original_hash": file_hash})
-    registry.remove_by_hash(file_hash)
+    registry.move(file_hash, _placeholder(file_hash), {**meta, "original_hash": file_hash})
+
+
+def restore_released(registry: HashRegistry) -> None:
+    """Undo :func:`release_exchanged` where the text was not taken after all."""
+    for key, meta in registry.all_entries().items():
+        text = meta.get("original_hash")
+        if text and key == _placeholder(text) and registry.get(text) is None:
+            registry.move(key, text, {k: v for k, v in meta.items() if k != "original_hash"})
 
 
 # --- remove -----------------------------------------------------------------
