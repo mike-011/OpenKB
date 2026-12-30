@@ -10,17 +10,20 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 
 from openkb.add_failure import (
     REASONS,
+    add_warning,
     error_text,
     forget_failure,
     reason_details,
     skip_code,
     skip_message,
 )
+from openkb.config import LlmCredentialBundle
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
 from openkb.connectors.model import S3Binding, colliding_binding, collision_message
@@ -59,6 +62,16 @@ class NotProcessed:
 
 
 @dataclass
+class FileWarning:
+    """One object that was added, but whose result should be checked (#964)."""
+
+    name: str
+    warning_code: str
+    message: str
+    warning_details: dict[str, str] | None = None
+
+
+@dataclass
 class BindingReport:
     name: str
     provider: str
@@ -70,6 +83,7 @@ class BindingReport:
     removed: int = 0
     error: str | None = None
     stale: bool = False
+    warnings: list[FileWarning] = field(default_factory=list)
     not_processed: list[NotProcessed] = field(default_factory=list)
 
 
@@ -104,13 +118,15 @@ def _extensions() -> set[str]:
     return SUPPORTED_EXTENSIONS
 
 
-def _add_file(path: Path, kb_dir: Path, identity: str) -> str:
+def _add_file(
+    path: Path, kb_dir: Path, identity: str, bundle: LlmCredentialBundle | None = None
+) -> str:
     from openkb.cli import add_single_file
     from openkb.locks import kb_ingest_lock_held
 
     if kb_ingest_lock_held(kb_dir / ".openkb"):
         raise RuntimeError("sync called add_single_file while holding the ingest lock")
-    return add_single_file(path, kb_dir, identity=identity)
+    return add_single_file(path, kb_dir, bundle=bundle, identity=identity)
 
 
 def _remove_file(kb_dir: Path, doc_id: str) -> str:
@@ -233,6 +249,7 @@ def _sync_one(
     previous_reasons = _previous_reasons(kb_dir, binding)
     reasons: dict[str, str] = {}
     not_processed: list[NotProcessed] = []
+    warnings: list[FileWarning] = []
     try:
         objects = _retry(backend.list_objects)
     except (TransientError, ProviderError) as exc:
@@ -314,6 +331,8 @@ def _sync_one(
             updated += 1
         else:
             added += 1
+        if status != "skipped" and (warning := add_warning()):
+            warnings.append(FileWarning(obj.name, warning.code, warning.text, warning.details))
         # Only full success pins the version: a failed or partial compile
         # must be downloaded and compiled again on the next sync.
         # So must a document over ``context_length``: the limit can be raised.
@@ -369,6 +388,7 @@ def _sync_one(
         failed=failed,
         removed=removed,
         error=error,
+        warnings=warnings,
         not_processed=not_processed,
     )
 
@@ -422,7 +442,7 @@ def _sync_s3_group(
     kb_dir: Path,
     bindings: list[S3Binding],
     *,
-    add: AddFn | None,
+    add: AddFn,
     remove: RemoveFn | None,
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None,
     saved: Sequence[Binding],
@@ -436,7 +456,6 @@ def _sync_s3_group(
             "OPENKB_S3_SECRET_ACCESS_KEY in the environment or <kb>/.env.",
         )
     access, secret = creds
-    add_fn = add or _add_file
     remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
@@ -455,7 +474,7 @@ def _sync_s3_group(
                 return backend_for(binding, access, secret)
             return S3Backend(binding, access, secret)
 
-        reports.append(_sync_binding(kb_dir, binding, make_backend, add_fn, remove_fn))
+        reports.append(_sync_binding(kb_dir, binding, make_backend, add, remove_fn))
     return reports
 
 
@@ -467,7 +486,7 @@ def _sync_sign_in_group(
     non_interactive: bool,
     sign_in: SignInFn | None,
     announce: Callable[[str], None] | None,
-    add: AddFn | None,
+    add: AddFn,
     remove: RemoveFn | None,
     backend_for: Callable[[Binding, str], ObjectBackend] | None,
 ) -> list[BindingReport]:
@@ -495,9 +514,7 @@ def _sync_sign_in_group(
                 return backend_for(binding, token)
             return getattr(module, backend_name)(binding, token, token_fn=renew)
 
-        reports.append(
-            _sync_binding(kb_dir, binding, make_backend, add or _add_file, remove or _remove_file)
-        )
+        reports.append(_sync_binding(kb_dir, binding, make_backend, add, remove or _remove_file))
     return reports
 
 
@@ -524,6 +541,7 @@ def sync_bindings(
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None = None,
     gdrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
     onedrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
+    bundle: LlmCredentialBundle | None = None,
 ) -> SyncOutcome:
     """Sync every binding, or the one named ``name``.
 
@@ -537,7 +555,12 @@ def sync_bindings(
     that provider and no browser opens. ``add``, ``remove`` and the backend
     hooks exist so tests skip the network, the compiler and the remove
     pipeline. S3 never calls ``sign_in``.
+
+    The API server must pass ``bundle``, the model settings of this knowledge
+    base. Without it they are set for the whole process, which only the command
+    line may do: other knowledge bases of a server would use them too (#909).
     """
+    add = add or partial(_add_file, bundle=bundle)
     if non_interactive:
         sign_in = None
         announce = None
@@ -627,6 +650,7 @@ def binding_views(kb_dir: Path) -> list[dict[str, object]]:
             "description": item.reason,
             "stale": True,
             "error": item.reason,
+            "entry_id": item.entry_id,
         }
         for item in unusable_bindings(kb_dir)
     )

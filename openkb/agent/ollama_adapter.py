@@ -42,6 +42,8 @@ from agents import Runner
 from agents.exceptions import ModelBehaviorError
 from agents.items import ToolCallItem
 
+from openkb.login_links import without_logins
+
 logger = logging.getLogger(__name__)
 
 # Maximum retry attempts for tool-call hallucination errors.
@@ -116,8 +118,9 @@ def is_ollama_backend(model: str) -> bool:
     """
     if not model:
         return False
-    lower = model.lower()
-    return "ollama/" in lower or "ollama_chat/" in lower
+    # The provider is the leading segment: ``openai/ollama/x`` is a routing
+    # name on an OpenAI-compatible gateway, not an Ollama server (#423).
+    return model.lower().removeprefix("litellm/").startswith(("ollama/", "ollama_chat/"))
 
 
 def rewrite_ollama_model(model: str) -> str:
@@ -312,7 +315,7 @@ def _sanitize_ungrounded_output(result: Any, tool_names: Iterable[str] = ()) -> 
     if not text or _looks_like_tool_call_json(text, tool_names):
         logger.warning(
             "Ollama no-tools-called: sanitizing ungrounded output (raw=%r, len=%d)",
-            text[:80],
+            without_logins(text)[:80],  # a link of the question may be in it (#888)
             len(text),
         )
         # Try to set final_output — RunResult may be frozen, so we
@@ -465,7 +468,7 @@ async def arun_with_retry(
                 "Ollama tool-call retry %d/%d: model called '%s', available: %s",
                 attempt,
                 max_retries,
-                bad_name,
+                without_logins(bad_name),
                 available_tools,
             )
             correction = _build_correction_message(bad_name, available_tools, attempt)
@@ -524,33 +527,28 @@ def run_streamed_with_retry(
     _ensure_ollama_settings(agent, timeout)
     available_tools = _extract_tool_names(agent)
     current_input: str | list[dict[str, Any]] = input_data
-    last_error: ModelBehaviorError | None = None
 
-    for attempt in range(1, max_retries + 2):
-        if run_config:
-            result = Runner.run_streamed(
-                agent,
-                current_input,
-                max_turns=max_turns,
-                run_config=run_config,
-            )
-        else:
-            result = Runner.run_streamed(agent, current_input, max_turns=max_turns)
-
-        return _RetryableStreamResult(
-            result,
-            agent=agent,
-            available_tools=available_tools,
-            current_input=current_input,
+    if run_config:
+        result = Runner.run_streamed(
+            agent,
+            current_input,
             max_turns=max_turns,
             run_config=run_config,
-            max_retries=max_retries,
-            attempt=attempt,
         )
+    else:
+        result = Runner.run_streamed(agent, current_input, max_turns=max_turns)
 
-    if last_error:
-        raise last_error
-    return result  # type: ignore[possibly-undefined]
+    # The retries happen while the events are read, in the wrapper.
+    return _RetryableStreamResult(
+        result,
+        agent=agent,
+        available_tools=available_tools,
+        current_input=current_input,
+        max_turns=max_turns,
+        run_config=run_config,
+        max_retries=max_retries,
+        attempt=1,
+    )
 
 
 @dataclass(frozen=True)
@@ -628,7 +626,7 @@ class _RetryableStreamResult:
                     "Ollama streamed retry %d/%d: model called '%s'",
                     attempt,
                     self._max_retries,
-                    bad_name,
+                    without_logins(bad_name),
                 )
                 correction = _build_correction_message(
                     bad_name,

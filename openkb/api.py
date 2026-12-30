@@ -7,11 +7,11 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 
 import litellm
 from agents import set_tracing_disabled
-from dotenv import load_dotenv
 from fastapi import (
     Depends,
     FastAPI,
@@ -24,6 +24,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
@@ -43,7 +44,7 @@ from openkb.api_errors import init_refusal, relative_path, server_error
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
-    _configure_cors,
+    _configure_http,
     _init_kb_for_api,
     _iter_deck,
     _iter_skill,
@@ -102,8 +103,11 @@ from openkb.api_models import (
 )
 from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
-from openkb.api_security import add_request_guards, ensure_safe_bind
+from openkb.api_security import add_request_guards, ensure_safe_bind, unread_token_hint
 from openkb.api_stream import event_stream
+from openkb.api_telemetry import telemetry_config
+from openkb.api_unwritable import EXCEPTION_HANDLERS
+from openkb.api_values import init_dir, invalid_setting, shown
 from openkb.cli import (
     get_kb_list,
     get_kb_status,
@@ -115,9 +119,10 @@ from openkb.config import (
     DEFAULT_CONFIG,
     resolve_credential_bundle,
     resolve_effective_config,
-    resolve_init_kb_dir,
     validate_kb_name,
 )
+from openkb.envfile import load_env_file
+from openkb.host_notice import announce_start_folder
 from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
@@ -131,9 +136,11 @@ def create_app() -> FastAPI:
     # Keep process-wide setup inside create_app() so importing the module
     # does not mutate global state for tests or library consumers.
     set_tracing_disabled(True)
-    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+    from openkb.error_logins import install_log_filter
+
+    install_log_filter()  # no login of an address in a log record (#950)
     litellm.suppress_debug_info = True
-    load_dotenv(".env")  # of the folder the server runs in
+    load_env_file(Path(".env"))  # of the folder the server runs in
 
     registry = WatchRegistry()
 
@@ -150,6 +157,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        announce_start_folder()
         # Auth is opt-in (see require_bearer_token). Warn once at server startup
         # when no token is configured, so an exposed deployment is never
         # silently world-open. Fires for every launch path (uvicorn/gunicorn/
@@ -159,16 +167,22 @@ def create_app() -> FastAPI:
             logger.warning(
                 "OPENKB_API_TOKEN is not set — the REST API is unauthenticated. "
                 "This is fine for local use; set OPENKB_API_TOKEN to require a "
-                "bearer token before exposing the server on a reachable interface."
+                "bearer token before exposing the server on a reachable interface.%s",
+                unread_token_hint(),
             )
         try:
             yield
         finally:
             registry.stop_all()
 
-    app = FastAPI(title="OpenKB API", lifespan=lifespan)
+    app = FastAPI(
+        title="OpenKB API",
+        lifespan=lifespan,
+        telemetry=telemetry_config(),
+        exception_handlers=EXCEPTION_HANDLERS,
+    )
 
-    _configure_cors(app)
+    _configure_http(app)
     add_request_guards(app, max_upload_bytes=MAX_UPLOAD_REQUEST_BYTES)
     app.include_router(graph_router)
     app.include_router(output_router)
@@ -226,7 +240,7 @@ def create_app() -> FastAPI:
     ) -> InitResponse:
         try:
             kb_name = validate_kb_name(request.kb)
-            kb_dir = resolve_init_kb_dir(kb_name, request.path)
+            kb_dir = init_dir(kb_name, request.path)
             # Run lock-holding work in a threadpool so each request gets its
             # own threading.local (kb_ingest_lock reentrancy is per-thread)
             # and the event loop is not blocked by file I/O / flock.
@@ -235,13 +249,15 @@ def create_app() -> FastAPI:
                 kb_dir,
                 kb_name,
                 model=request.model,
-                api_key=request.api_key,
+                api_key=request.api_key.get_secret_value() if request.api_key else None,
                 openai_api_base=request.openai_api_base,
             )
+        except ValidationError as exc:  # a setting; the text of the error holds its value
+            raise HTTPException(status_code=400, detail=invalid_setting(exc)) from exc
         except (ValueError, FileExistsError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=init_refusal(exc, request.kb),
+                detail=init_refusal(exc, shown(request.kb.strip())),
             ) from exc
         except Exception as exc:
             raise server_error("Init", exc) from exc
@@ -372,7 +388,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {request.session_id}",
+                detail=f"Chat session not found: {shown(request.session_id)}",
             ) from exc
         except Exception as exc:
             raise server_error("Load session", exc) from exc
@@ -398,7 +414,7 @@ def create_app() -> FastAPI:
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {request.session_id}",
+                detail=f"Chat session not found: {shown(request.session_id)}",
             )
         return ChatSessionDeleteResponse(deleted=True)
 
@@ -546,7 +562,7 @@ def create_app() -> FastAPI:
         if not registry.stop(request.kb):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No active watcher for KB: {request.kb}",
+                detail=f"No active watcher for KB: {shown(request.kb)}",
             )
         # active=False in both cases: the watcher is gone, or its worker still
         # finishes a document but new files are no longer noticed.
@@ -635,7 +651,7 @@ def create_app() -> FastAPI:
         if not index.startswith(f"{root}{os.sep}"):
             raise HTTPException(status_code=400, detail="Invalid deck name.")
         if not os.path.isfile(index):
-            raise HTTPException(status_code=404, detail=f"Deck not found: {name}")
+            raise HTTPException(status_code=404, detail=f"Deck not found: {shown(name)}")
         return await artifact_file(index, request)
 
     @app.post("/api/v1/skill", response_model=SkillResponse)
@@ -704,7 +720,7 @@ def create_app() -> FastAPI:
         if not target.is_relative_to(root):
             raise HTTPException(status_code=400, detail="Invalid skill name.")
         if not target.is_dir():
-            raise HTTPException(status_code=404, detail=f"Skill not found: {name}")
+            raise HTTPException(status_code=404, detail=f"Skill not found: {shown(name)}")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for f in target.rglob("*"):
@@ -737,8 +753,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7566)
     parser.add_argument("--reload", action="store_true")
     args = parser.parse_args()
+    load_env_file(Path(".env"))  # the bind check reads OPENKB_API_TOKEN
     ensure_safe_bind(args.host)
-
     import uvicorn
 
     # Factory form: reload gets a fresh app, and importing has no side effects.

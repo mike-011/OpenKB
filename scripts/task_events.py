@@ -77,8 +77,9 @@ Sends are retried on transient failures (HTTP 429 honours Telegram's
 ``retry_after``); a permanent failure still exits non-zero with the
 already-delivered messages recorded.
 
-Dry runs (``--dry-run`` / ``DRY_RUN=1``) print the messages and NEVER touch
-Telegram or the state file.
+Dry runs (``--dry-run`` / ``DRY_RUN=1``) NEVER touch Telegram or the state
+file. They print item numbers and counts; a local run prints the full messages
+too. In GitHub Actions the log is public, so the texts are left out (#250).
 
 Secrets (never printed, never committed, never logged):
 - ``TELEGRAM_BOT_TOKEN`` -- Bot API auth (same bot as the CI alerts).
@@ -649,7 +650,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("mode", choices=["new-issue", "watch"])
     parser.add_argument(
-        "--dry-run", action="store_true", help="print messages instead of sending; state untouched"
+        "--dry-run",
+        action="store_true",
+        help="print messages instead of sending; state untouched "
+        "(in GitHub Actions: item numbers and counts only)",
     )
     args = parser.parse_args(argv)
 
@@ -684,6 +688,8 @@ def main(argv: list[str] | None = None) -> int:
                 # with SystemExit, which is not an Exception (#775).
                 print(f"board status lookup skipped: {type(exc).__name__}")
         text = format_new_issue(int(number), title, url, status=status, status_color=status_color)
+        if dry_run:
+            print(f"dry-run: new issue: #{number}; messages: 1")
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
         _report(body, chat_id, thread_id)
         return 0
@@ -708,6 +714,12 @@ def main(argv: list[str] | None = None) -> int:
         f"board items: {len(new_items)} (previous: {prev}); "
         f"idle days: {idle_days}; messages: {len(steps)}"
     )
+    if dry_run:
+        moved = [f"#{new_items[s['key']]['number']}" for s in steps if s["key"] in new_items]
+        print(
+            f"dry-run: moved items: {', '.join(moved) or 'none'}; "
+            f"idle warnings: {len(steps) - len(moved)}"
+        )
 
     def send_one(text: str) -> None:
         body = send_message(token, build_payload(chat_id, thread_id, text), dry_run)
