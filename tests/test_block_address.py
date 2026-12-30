@@ -1,0 +1,127 @@
+"""``api_base`` of the ``litellm:`` block counts for every provider that takes one (#1075)."""
+
+from __future__ import annotations
+
+import logging
+
+import litellm
+import pytest
+import yaml
+
+from openkb import block_address
+from openkb.block_address import process_address, use_block_address
+from openkb.cli import _setup_llm_key
+from openkb.config import resolve_credential_bundle, resolve_model_settings
+from openkb.indexer import _index_backend
+from openkb.llm_endpoint import llm_route
+
+URL = "http://models.example.com/v1"
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    monkeypatch.setattr(block_address, "_process_address", None)
+    monkeypatch.setattr(block_address, "_warned", set())
+    monkeypatch.setattr(litellm, "api_base", None)
+    monkeypatch.delenv("AWS_BEDROCK_RUNTIME_ENDPOINT", raising=False)
+    for name in ("OLLAMA_API_BASE", "OPENAI_API_BASE", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _config(model: str, url: str | None = URL) -> dict:
+    return {"model": model, "litellm": {"api_base": url} if url else {}}
+
+
+def _addresses(model: str) -> set[str | None]:
+    """Where compiling, the agents and PageIndex send their requests."""
+    agents = resolve_model_settings()["extra_args"] or {}
+    index = _index_backend(None) or {}
+    return {llm_route(model).api_base, agents.get("api_base"), index.get("api_base")}
+
+
+@pytest.mark.parametrize(
+    "model", ["mistral/x", "bedrock/x", "huggingface/x", "groq/x", "openai/x", "ollama_chat/x", "x"]
+)
+def test_each_request_carries_the_address(model, monkeypatch):
+    monkeypatch.setenv("GROQ_API_BASE", "http://other.example.com/v1")
+    monkeypatch.setenv("OLLAMA_API_BASE", "http://127.0.0.1:11434")
+    use_block_address(_config(model))
+    assert _addresses(model) == {URL}
+
+
+def test_a_running_watch_follows_the_config(tmp_path):
+    folder = tmp_path / ".openkb"
+    folder.mkdir()
+    (tmp_path / ".env").write_text("LLM_API_KEY=fake-key\n", encoding="utf-8")
+
+    def after(text: str) -> set[str | None]:
+        (folder / "config.yaml").write_text(text, encoding="utf-8")
+        _setup_llm_key(tmp_path)
+        return _addresses(yaml.safe_load(text)["model"])
+
+    assert after(f"model: mistral/x\nlitellm: {{api_base: {URL}}}\n") == {URL}
+    other = "http://other.example.com/v1"
+    assert after(f"model: ollama/x\nlitellm: {{api_base: {other}}}\n") == {other}
+    assert after("model: ollama/x\n") == {None}
+    assert litellm.api_base is None
+
+
+def test_a_gateway_gets_all_requests():
+    use_block_address(_config("mistral/x"))
+    use_block_address(None)
+    assert process_address() is None
+
+
+@pytest.mark.parametrize("provider", block_address._FIXED_HOSTS)
+def test_a_provider_with_a_fixed_host_is_named(provider, caplog):
+    use_block_address(_config(f"{provider}/x"))
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert f"not used for {provider} models. The requests go to " in record.getMessage()
+    assert process_address() is None
+
+
+@pytest.mark.parametrize("model", ["github_copilot/x", "chatgpt/x"])
+def test_a_provider_with_a_sign_in_keeps_its_own_address(tmp_path, model):
+    (tmp_path / ".openkb").mkdir()
+    config = f"model: {model}\nlitellm: {{api_base: {URL}}}\n"
+    (tmp_path / ".openkb" / "config.yaml").write_text(config, encoding="utf-8")
+    (tmp_path / ".env").write_text("LLM_API_KEY=fake-key\n", encoding="utf-8")
+    assert resolve_credential_bundle(tmp_path).base_url is None
+
+
+@pytest.mark.parametrize("block", ["[]", "{api_base: }", "{api_base: 5}", "{api_base: ' '}"])
+def test_an_empty_or_damaged_block_names_no_address(block):
+    config = {"model": "openai/x", "litellm": yaml.safe_load(block)}
+    assert block_address.block_address(config) is None
+
+
+@pytest.mark.parametrize("model", ["bedrock/x", "bedrock/converse/x", "anthropic.claude-v2"])
+def test_the_variable_of_bedrock_comes_first(model, monkeypatch):
+    assert block_address.block_address(_config(model)) == URL
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
+    assert block_address.block_address(_config(model)) is None
+
+
+@pytest.mark.parametrize("model", ["bedrock_mantle/x", "bedrock/mantle/x"])
+def test_bedrock_mantle_does_not_read_that_variable(model, monkeypatch):
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
+    assert block_address.block_address(_config(model)) == URL
+
+
+def test_a_model_name_with_mantle_is_not_bedrock_mantle(monkeypatch):
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
+    model = "bedrock/converse/anthropic.mantle-v1:0"
+    assert block_address.block_address(_config(model)) is None
+
+
+@pytest.mark.parametrize("model", ["replicate/a/b", "github_copilot/x", "sagemaker/x"])
+def test_with_the_proxy_switch_the_block_counts_for_every_model(model, monkeypatch, caplog):
+    """The address of a LiteLLM proxy can stand in the block."""
+    use_block_address(_config(model))
+    assert litellm.api_base is None
+    caplog.clear()
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    use_block_address(_config(model))
+    assert (block_address.process_address(), litellm.api_base) == (URL, URL)
+    assert caplog.text == ""

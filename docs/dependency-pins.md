@@ -139,7 +139,8 @@ live uvicorn server.
 | first pinned set | 3.14 | `boot smoke ok: 404` | 200 |
 
 `GET /` returns 404 in the smoke because the SPA bundle is not built in that
-install; the smoke only asserts `< 500`, as before.
+install; the smoke only asserted `< 500` then. Since #930 it asks `GET /api/v1/kbs`
+and `GET /openapi.json` and expects 200 from both, and 400 for a foreign host name.
 
 For `fastapi` 0.168.4 (2026-12-27) the same check was run on a wheel with all
 extras, on Python 3.11 and 3.12: `boot_smoke.py` passes, and a live

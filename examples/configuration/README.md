@@ -305,6 +305,9 @@ you set it, LiteLLM uses it. Two keys are special:
 - Every other key (`drop_params`, `ssl_verify`, …) is set on the
   `litellm` module as a process-wide global.
 
+Over REST only `timeout`, `extra_headers` and `api_base` count, because the server works
+for many knowledge bases at once.
+
 `num_retries` is the exception to "you set it, LiteLLM uses it": OpenKB's
 compile calls retry under one fixed policy (3 provider calls per LLM call,
 see `docs/llm-retry-policy.md`) and clear `litellm.num_retries` before
@@ -420,8 +423,12 @@ LLM_API_KEY=your-gateway-key
   password in it; anything else is an error.
   The host is logged once per run, with a warning if a base from the
   environment or the saved settings is being ignored.
-- `api_base` inside the `litellm:` block is another setting: LiteLLM's own default
-  address. `gateway_api_base` wins over it. An `api_base` at the top level of
+- `api_base` inside the `litellm:` block is another setting: the address of the model's
+  own provider, in the protocol of that provider. It counts on the command line and over
+  REST, before the addresses in `.env` and in the environment. A few providers have a fixed
+  address (`replicate/`, `bytez/`, `sagemaker/`, `microsoft_365_copilot/`); the command line
+  warns then. For `bedrock/` the variable `AWS_BEDROCK_RUNTIME_ENDPOINT` comes first.
+  `gateway_api_base` wins over it. An `api_base` at the top level of
   `config.yaml` is not a setting; it is ignored with a warning that names
   `gateway_api_base`.
 - Your key is sent to whatever `gateway_api_base` names. This is by design: open only
