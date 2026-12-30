@@ -31,9 +31,11 @@ export default function App() {
   const isMobile = useIsMobile()
   // Any navigation closes the side bar, also Back to the entry it was opened on.
   const [menuOpen, setMenuOpen] = useState(false)
-  const [shownKey, setShownKey] = useState(location.key)
-  if (shownKey !== location.key) {
-    setShownKey(location.key)
+  // The key alone is not enough: all addresses typed by hand have the same one.
+  const place = `${location.key} ${location.pathname}${location.search}`
+  const [shownPlace, setShownPlace] = useState(place)
+  if (shownPlace !== place) {
+    setShownPlace(place)
     setMenuOpen(false)
   }
 

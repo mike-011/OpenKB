@@ -27,7 +27,7 @@ from prompt_toolkit.shortcuts import CompleteStyle, print_formatted_text
 from prompt_toolkit.styles import Style
 
 from openkb import frontmatter
-from openkb.agent.chat_session import ChatSession
+from openkb.agent.chat_session import ChatSession, keep_unfinished_turn
 from openkb.agent.query import (
     MAX_TURNS,
     STREAM_RETRY_NOTICE,
@@ -38,6 +38,7 @@ from openkb.config import LlmCredentialBundle
 from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_text
 from openkb.log import append_log
+from openkb.safe_names import JOINERS, blank_unsafe
 
 _STYLE_DICT: dict[str, str] = {
     "prompt": "bold #5fa0e0",
@@ -394,13 +395,17 @@ async def _run_turn(
     """Run one agent turn with streaming output and persist the new history.
 
     Takes the same way to the model as the web chat, which knows how to deal
-    with Ollama (#558).
+    with Ollama (#558), and like it keeps a turn that is stopped or fails (#865).
     """
     print()
     last_was_text = False
     need_blank_before_text = False
+
+    def turn() -> AsyncIterator[dict[str, Any]]:
+        return iter_chat_turn_events(agent, session, user_input, config=config)
+
     try:
-        async for event in iter_chat_turn_events(agent, session, user_input, config=config):
+        async for event in keep_unfinished_turn(turn, session, user_input):
             kind, data = event["event"], event["data"]
             if kind == "delta":
                 text = data["text"]
@@ -439,7 +444,8 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     explore_dir.mkdir(parents=True, exist_ok=True)
 
     base = name or session.title or (session.user_turns[0] if session.user_turns else session.id)
-    slug = re.sub(r"[\W_]+", "-", base.lower()).strip("-")[:60] or session.id
+    words = blank_unsafe(base.lower(), european_as_before=True)
+    slug = re.sub(r"[ _-]+", "-", words).strip("-")[:60].rstrip(JOINERS) or session.id
     date = session.created_at[:10].replace("-", "")
     path = explore_dir / f"{slug}-{date}.md"
     # Saving again updates this chat's own file; any other file stays (#562).
@@ -809,7 +815,6 @@ async def _handle_slash(
         arg = arg[1:]
 
     if head in ("/exit", "/quit"):
-        _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
         return "exit"
 
     if head == "/help":
@@ -894,11 +899,14 @@ async def _handle_slash(
 
 
 def _deck_of(path: Path, kb_dir: Path) -> str | None:
-    """The name of the deck whose ``index.html`` is ``path``; not of a saved version."""
+    """The name of the deck whose ``index.html`` is ``path``; not of a saved version.
+
+    Give the path as the user typed it: a deck folder that is a link belongs to
+    the deck too, and its target is somewhere else (#877).
+    """
     from openkb.deck import decks_root
 
-    root = decks_root(kb_dir).resolve()
-    if path.name != "index.html" or path.parent.parent != root:
+    if path.name != "index.html" or path.parent.parent.resolve() != decks_root(kb_dir).resolve():
         return None
     return None if path.parent.name.endswith("-workspace") else path.parent.name
 
@@ -921,7 +929,8 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
         )
         return
 
-    target = (kb_dir / path).resolve() if not Path(path).is_absolute() else Path(path)
+    typed = kb_dir / path  # an absolute path stays as it is
+    target = typed.resolve() if not Path(path).is_absolute() else typed
     if not target.is_file():
         _fmt(style, ("class:error", f"[ERROR] File not found: {path}\n"))
         return
@@ -951,7 +960,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     _fmt(style, ("class:slash.ok", f"Critiquing {rel_str}...\n"))
 
     try:
-        if deck_name := _deck_of(target, kb_dir):
+        if deck_name := _deck_of(target, kb_dir) or _deck_of(typed, kb_dir):
             saved = await critique_deck(kb_dir=kb_dir, deck_name=deck_name, model=model)
             if saved is None:
                 _fmt(style, ("class:slash.ok", "The critic found nothing to change.\n"))
@@ -1145,7 +1154,9 @@ async def run_chat(
     try:
         await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
     finally:
-        _log_rest(kb_dir, pending_log, use_color=_use_color(force_off=no_color))
+        use_color = _use_color(force_off=no_color)
+        _log_rest(kb_dir, pending_log, use_color=use_color)
+    _fmt(_build_style(use_color), ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
 
 
 async def _chat_loop(
@@ -1179,13 +1190,11 @@ async def _chat_loop(
         except KeyboardInterrupt:
             now = time.monotonic()
             if last_sigint and (now - last_sigint) < _SIGINT_EXIT_WINDOW:
-                _fmt(style, ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
                 return
             last_sigint = now
             _fmt(style, ("class:header", "\n(Press Ctrl-C again to exit)\n"))
             continue
         except EOFError:
-            _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
             return
 
         user_input = (user_input or "").strip()

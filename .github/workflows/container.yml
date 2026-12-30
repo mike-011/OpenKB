@@ -1,0 +1,49 @@
+name: Container
+
+# Builds the image and checks it as a user would run it (#1005). Not one of the
+# required checks, so it can have a filter: it starts only when a file changes
+# that decides whether the image builds and starts. ci.yml tests the rest.
+on:
+  push:
+    branches: ["dev", "main"]
+    paths: &paths
+      - "Dockerfile"
+      - ".dockerignore"
+      - "compose.yaml"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "frontend/package*.json"
+      - "frontend/vite.config.ts"
+      - "frontend/index.html"
+      - "openkb/api.py"
+      - "openkb/api_security.py"
+      - "openkb/config.py"
+      - "openkb/version.py"
+      - "scripts/stamp_build.py"
+      - ".github/scripts/container_check.sh"
+      - ".github/workflows/container.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A group of its own for each push: a third one would cancel the waiting run.
+  group: container-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # The version of the package comes from the tags.
+          fetch-depth: 0
+
+      - name: Build, start and check the image
+        run: .github/scripts/container_check.sh

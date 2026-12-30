@@ -147,6 +147,37 @@ def test_over_rest_the_switch_counts_only_without_a_gateway(tmp_path, proxy_key)
     assert wrong == {}
 
 
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_over_rest_the_key_of_the_proxy_stays_away_from_an_address_of_a_knowledge_base(
+    tmp_path, switch
+):
+    """The ``litellm:`` block or the ``.env`` names the address, with and without a key (#1089)."""
+
+    def with_block(name, model, *env):
+        config = f"{{model: {model}, litellm: {{api_base: '{{{name}}}/v1'}}}}"
+        return {"config": config, "env": list(env)}
+
+    kbs = {
+        "a": with_block("a", "litellm_proxy/gpt-5.4-pro", f"LLM_API_KEY={KEY}"),
+        "b": with_block("b", "litellm_proxy/gpt-5.4-pro"),
+        "d": {"config": "{model: litellm_proxy/model-d}", "env": ["OPENAI_API_BASE={d}/v1"]},
+    }
+    shell = {
+        "USE_LITELLM_PROXY": switch,
+        "LITELLM_PROXY_API_BASE": "http://proxy.example.com",
+        "LITELLM_PROXY_API_KEY": "fake-proxy-key",
+    }
+    keys = {"a": KEY, "b": "no-key", "d": "no-key"}
+    steps = [[action, kb] for action in ("add", "query", "add_long") for kb in "abd"]
+    wrong = {}
+    for report in run_server(tmp_path, kbs, steps, shell):
+        kb = report["step"][1]
+        sent = {(r["stub"], r["key"]) for r in report["requests"]}
+        if report["error"] or report["changed"] or sent != {(kb, keys[kb])}:
+            wrong[str(report["step"])] = (report["error"], report["changed"], sent)
+    assert wrong == {}
+
+
 def _responses_names() -> list[str]:
     """Every name that LiteLLM moves to its Responses API by its installed list.
 
