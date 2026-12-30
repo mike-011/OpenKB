@@ -60,6 +60,7 @@ from openkb.llm_endpoint import LlmRoute, llm_route
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
 from openkb.schema import INDEX_SEED, get_agents_md
+from openkb.summary_pictures import without_pictures
 
 logger = logging.getLogger(__name__)
 
@@ -3153,7 +3154,7 @@ async def compile_long_doc(
             _LONG_DOC_SUMMARY_USER.format(
                 doc_name=doc_name,
                 doc_id=doc_id,
-                content=summary_content,
+                content=without_pictures(summary_content),
             )
         ),
     }

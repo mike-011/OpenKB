@@ -27,6 +27,7 @@ from openkb.config import resolve_concurrency, resolve_credential_bundle, resolv
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
 from openkb.model_lookup import stop_model_lookups
+from openkb.summary_pictures import pictures_by_chapter
 from openkb.tree_renderer import render_summary_md
 
 stop_model_lookups()
@@ -179,9 +180,10 @@ def _write_long_doc_artifacts(
     summaries_dir = kb_dir / "wiki" / "summaries"
     summaries_dir.mkdir(parents=True, exist_ok=True)
     summary_path = summaries_dir / f"{doc_name}.md"
+    pictures = pictures_by_chapter(tree.get("structure", []), pages, kb_dir / "wiki")
     atomic_write_text(
         summary_path,
-        render_summary_md(tree, doc_name, doc_id, description=description),
+        render_summary_md(tree, doc_name, doc_id, description, pictures),
     )
     return summary_path
 

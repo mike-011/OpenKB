@@ -260,11 +260,13 @@ What the cloud connectors read, where tokens and copies are kept, what is sent t
 |               | Short documents            | Long documents (PDF ≥ 20 pages)    |
 | ------------- | -------------------------- | ---------------------------------- |
 | **Convert**   | markitdown → Markdown      | PageIndex → tree index + summaries |
-| **Images**    | Extracted inline (pymupdf) | Extracted by PageIndex             |
+| **Images**    | Extracted inline (pymupdf) | Extracted by PageIndex; some on the summary page |
 | **LLM reads** | Full text                  | Document trees                     |
 | **Result**    | summary + concepts         | summary + concepts                 |
 
 Short documents are read in full by the LLM. Long PDFs are processed by [PageIndex](https://github.com/VectifyAI/PageIndex) into a hierarchical tree index. The LLM reads the tree instead of the full text, enabling accurate and scalable retrieval for long documents.
+
+The summary page of a long PDF shows pictures of the document under the heading of their chapter: at most three for a chapter and 40 in all. Icons and pictures that repeat, such as a logo, are left out. They are not sent to the model with the summary.
 
 **Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. A function written inside a comment, a string or a here-document is not counted as one. A `#` line inside a string or a here-document is not listed as a comment. If the quotes of a shell script cannot be read for certain, nothing in it is left out. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
 
