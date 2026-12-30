@@ -19,7 +19,7 @@ from urllib.parse import unquote
 
 from openkb import frontmatter
 from openkb.locks import atomic_write_text
-from openkb.schema import PAGE_CONTENT_DIRS
+from openkb.schema import PAGE_CONTENT_DIRS, is_inside
 
 # Matches [[wikilink]], [[subdir/link]] and the embed form ![[...]]
 _WIKILINK_RE = re.compile(r"(!?)\[\[([^\]]+)\]\]")
@@ -335,6 +335,7 @@ def repair_links(
             for md in wiki.rglob("*.md")
             if md.name not in _EXCLUDED_FILES
             and md.relative_to(wiki).parts[:1] not in (("reports",), ("sources",))
+            and is_inside(md, wiki)
         ]
     else:
         wiki_resolved = wiki.resolve()

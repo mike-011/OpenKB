@@ -89,7 +89,8 @@ from one in a folder above, from the one of a checkout when you start the server
 another folder, from `~/.config/openkb/.env`, or from the `.env` of a knowledge base.
 If it starts without a token and finds one in a folder above, near the installed
 package or in `~/.config/openkb/.env`, the start message names that file and says
-where to put the token.
+where to put the token. In the same way it names the other `OPENKB_*` settings and
+`LLM_API_KEY` in such a file, when the environment does not have them.
 
 Start the server in a folder of its own, not in the folder of a knowledge base. The whole
 `.env` of the start folder becomes the environment of the server. The key and the model
@@ -162,6 +163,7 @@ Common status codes across all endpoints:
   [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`;
+  a removal that stops because of a link to another place, with the reason in `detail`;
   for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
   run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
   current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
@@ -331,6 +333,9 @@ Request (`InitRequest`):
 | `api_key`         | string | no       | `null`  | written to KB-local `.env`    |
 | `openai_api_base` | string | no       | `null`  | OpenAI-compatible gateway URL |
 
+A name that already leads to a knowledge base in another folder of the same name, for
+example one made with `openkb init`, is refused with `400`.
+
 `api_key` and `openai_api_base` are written to the KB-local `.env` when the KB
 is created; secret values are not echoed back in the response. The KB gets a
 `.gitignore` keeping `.env` out of version control.
@@ -401,9 +406,12 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`link_outside` (a page of the wiki or the folder `raw/` is a link to a place outside),
 `xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
-`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial`,
+`document_too_long`, `answer_cut_off`, `no_summaries` (the model gave no summary for
+half of the sections of a long PDF or more; choose another model), `model_error`,
+`storage`, `partial`,
 `raw_edited` or `internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
@@ -420,7 +428,9 @@ A file that was added can have a `warning_code`, with the text in `message`:
 `xls_other_reader` means that the usual reader for `.xls` files could not be used and
 another one read the file, so the result should be checked. `cloud_pages_missing` means
 that PageIndex Cloud gave no text for some pages; `warning_details` names them in `pages`,
-for example `"7, 20-25"`. `POST /api/v1/connectors/sync` returns such files in the
+for example `"7, 20-25"`. `summaries_missing` means that the model gave no summary
+for some sections of a long PDF, so their summary is the start of their text;
+`warning_details` has `missing` and `sections`, the two numbers. `POST /api/v1/connectors/sync` returns such files in the
 `warnings` of each source.
 
 A file of a type that cannot be added is `skipped` with the reason `unsupported`;

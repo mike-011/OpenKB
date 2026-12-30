@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -24,6 +24,7 @@ from pageindex.utils import fallback_summary
 from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
+from openkb.block_address import openai_var_is_unused, process_address, process_extra
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
@@ -188,7 +189,7 @@ def _write_long_doc_artifacts(
     return summary_path
 
 
-def _index_backend(bundle) -> dict[str, Any] | None:
+def _index_backend(bundle, model: str = "") -> dict[str, Any] | None:
     """The connection settings of the knowledge base, for PageIndex's own calls.
 
     Without them PageIndex falls back to LiteLLM's lookup in the environment,
@@ -197,7 +198,8 @@ def _index_backend(bundle) -> dict[str, Any] | None:
     (#201, #219). The keys are LiteLLM's names.
     """
     if bundle is None:
-        return None
+        address = process_address()
+        return {"api_base": address, **process_extra()} if address else None
     backend = {
         key: value
         for key, value in {
@@ -208,7 +210,7 @@ def _index_backend(bundle) -> dict[str, Any] | None:
         }.items()
         if value or (key == "timeout" and value is not None)
     }
-    return backend | pinned_args(bundle) or None
+    return backend | pinned_args(bundle, model) or None
 
 
 def _local_client(
@@ -219,7 +221,7 @@ def _local_client(
         "model": sent_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
-    backend = _index_backend(bundle)
+    backend = _index_backend(bundle, config.get("model", ""))
     if backend:
         kwargs["index_backend"] = backend
     concurrency = resolve_concurrency(config)
@@ -280,6 +282,10 @@ def _has_summary(node: dict[str, Any]) -> bool:
     return not (len(text) > len(summary) and text.startswith(summary))
 
 
+class NoSummariesError(RuntimeError):
+    """The model answered, but gave no summary for half of the sections or more (#1092)."""
+
+
 def _check_summaries(structure: list) -> None:
     """Notice sections that PageIndex left without a summary (#589).
 
@@ -299,11 +305,15 @@ def _check_summaries(structure: list) -> None:
         return
     problem = f"the model gave no summary for {missing} of {len(sections)} sections"
     if missing * 2 >= len(sections):
-        raise RuntimeError(f"{problem}. Nothing was added; try again when the model answers.")
+        raise NoSummariesError(
+            f"{problem}. Nothing was added; choose another model and add the file again."
+        )
     click.echo(
         f"  [WARN] {problem[0].upper()}{problem[1:]}. To repeat it, remove the document "
         "and add it again."
     )
+    # For the web interface (#991).
+    note_warning("summaries_missing", missing=str(missing), sections=str(len(sections)))
 
 
 @library_lock.uses_pymupdf
@@ -362,7 +372,10 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
-    _check_model(sent_model(config.get("model", "gpt-5.4"), bundle), _index_backend(bundle) or {})
+    if openai_var_is_unused():  # as for every other request of the command line (#1122)
+        bundle = replace(bundle, base_url=None)
+    model = config.get("model", "gpt-5.4")
+    _check_model(sent_model(model, bundle), _index_backend(bundle, model) or {})
     staging = kb_dir / ".openkb" / "staging"
     staging.mkdir(parents=True, exist_ok=True)
     errors: list[tuple[str, Exception]] = []
@@ -382,7 +395,13 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
             _check_summaries(tree["structure"])
             return doc_id, tree
     causes = "; ".join(f"mode {mode!r}: {exc}" for mode, exc in errors)
-    raise RuntimeError(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
+    # PageIndex refuses by itself when no section has a summary. It names the cause of a
+    # failed call instead of this text.
+    # That "flash" cannot use a document says nothing about the other mode.
+    cause = next((e for _, e in errors if "no layout structure" not in str(e)), errors[0][1])
+    empty = "check the model and its context limits" in str(cause)
+    error = NoSummariesError if empty else RuntimeError
+    raise error(f"Failed to index {pdf_path.name}: {causes}") from cause
 
 
 # Ids PageIndex gives on this machine: since 0.8, and before (a plain UUID).
