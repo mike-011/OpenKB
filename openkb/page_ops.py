@@ -56,9 +56,9 @@ def validate_page_ref(
         raise ValueError("page ref must be '<section>/<name>' (e.g. concepts/attention)")
     section, stem = parts
     if section not in allowed:
-        raise ValueError(f"section must be one of {allowed}, got {section!r}")
+        raise ValueError(f"section must be one of {allowed}")
     if not stem or stem in (".", "..") or stem.startswith(".") or "\\" in stem:
-        raise ValueError(f"invalid page name: {stem!r}")
+        raise ValueError("invalid page name")
     return section, stem
 
 
@@ -158,7 +158,9 @@ def delete_wiki_page(kb_dir: Path, path: str, *, dry_run: bool = False) -> dict:
         # the page's own entry line was already removed above). Surgical restrict
         # leaves pre-existing dangling links elsewhere untouched (like remove).
         restrict = [wiki / f"{ref}.md" for ref in backlinks] + [wiki / "index.md"]
-        files_changed, ghosts_stripped = fix_broken_links(wiki, restrict_to=restrict)
+        files_changed, ghosts_stripped = fix_broken_links(
+            wiki, restrict_to=restrict, deleted=[f"{section}/{real_stem}"]
+        )
         sync_search_index(kb_dir)
 
     return {

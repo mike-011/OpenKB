@@ -1076,6 +1076,7 @@ def _no_network(*args, **kwargs):
 
 
 def test_main_new_issue_dry_run_reports_the_board_status(monkeypatch, capsys):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)  # the text is local only (#250)
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
     monkeypatch.setenv("OPENKB_COMMON_PAT", "FAKE_PAT_0000")
     monkeypatch.setenv("ISSUE_NUMBER", "7")
@@ -1185,6 +1186,7 @@ def test_main_watch_state_round_trip_and_move_message(monkeypatch, tmp_path):
 
 
 def test_send_message_dry_run_prints_payload_and_sends_nothing(monkeypatch, capsys):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)  # the text is local only (#250)
     monkeypatch.setattr(urllib.request, "urlopen", _no_network)
     result = te.send_message(BOT_TOKEN, te.build_payload(CHAT_ID, "111", "hi"), dry_run=True)
     assert result is None

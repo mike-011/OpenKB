@@ -35,6 +35,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
@@ -619,7 +620,7 @@ async def _handle_slash_skill(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -757,7 +758,7 @@ async def _handle_slash_deck(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -887,11 +888,14 @@ async def _handle_slash(
 
 
 def _deck_of(path: Path, kb_dir: Path) -> str | None:
-    """The name of the deck whose ``index.html`` is ``path``; not of a saved version."""
+    """The name of the deck whose ``index.html`` is ``path``; not of a saved version.
+
+    Give the path as the user typed it: a deck folder that is a link belongs to
+    the deck too, and its target is somewhere else (#877).
+    """
     from openkb.deck import decks_root
 
-    root = decks_root(kb_dir).resolve()
-    if path.name != "index.html" or path.parent.parent != root:
+    if path.name != "index.html" or path.parent.parent.resolve() != decks_root(kb_dir).resolve():
         return None
     return None if path.parent.name.endswith("-workspace") else path.parent.name
 
@@ -914,7 +918,8 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
         )
         return
 
-    target = (kb_dir / path).resolve() if not Path(path).is_absolute() else Path(path)
+    typed = kb_dir / path  # an absolute path stays as it is
+    target = typed.resolve() if not Path(path).is_absolute() else typed
     if not target.is_file():
         _fmt(style, ("class:error", f"[ERROR] File not found: {path}\n"))
         return
@@ -944,7 +949,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     _fmt(style, ("class:slash.ok", f"Critiquing {rel_str}...\n"))
 
     try:
-        if deck_name := _deck_of(target, kb_dir):
+        if deck_name := _deck_of(target, kb_dir) or _deck_of(typed, kb_dir):
             saved = await critique_deck(kb_dir=kb_dir, deck_name=deck_name, model=model)
             if saved is None:
                 _fmt(style, ("class:slash.ok", "The critic found nothing to change.\n"))
@@ -960,10 +965,10 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
             output_file=target,
         )
     except SkillNotFoundError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     _fmt(style, ("class:slash.ok", f"Critique pass complete: {rel_str}\n"))
@@ -1211,4 +1216,4 @@ async def _chat_loop(
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:
-            _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+            _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
