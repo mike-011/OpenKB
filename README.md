@@ -57,13 +57,15 @@ pip install "openkb[web] @ https://github.com/mike-011/OpenKB/releases/download/
 openkb-web                       # http://127.0.0.1:7566/
 ```
 
-**2. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
+**2. In a container — with the web interface.** No Python and no Node.js needed, only Docker: see [Run OpenKB CE in a container](docs/container.md).
+
+**3. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
 
 ```bash
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
-**3. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
+**4. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
 
 <details>
 <summary><b><i>Other install options:</i></b></summary>

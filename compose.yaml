@@ -1,0 +1,21 @@
+# OpenKB CE with the web interface on http://127.0.0.1:7566/. See docs/container.md.
+#   1. In .env next to this file: OPENKB_API_TOKEN and the key of the model, LLM_API_KEY
+#   2. docker compose up --build -d
+name: openkb-ce
+services:
+  openkb:
+    build: .
+    image: openkb-ce
+    # Only this computer reaches it. For other computers put a proxy with HTTPS in front.
+    ports: ["127.0.0.1:${OPENKB_PORT:-7566}:7566"]
+    env_file: [.env]
+    environment:
+      OPENKB_API_TOKEN: ${OPENKB_API_TOKEN:?write OPENKB_API_TOKEN=<a long random text> into the file .env}
+    volumes: ["data:/data"]
+    # A model server on this computer: http://host.docker.internal:11434
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+volumes:
+  data:
