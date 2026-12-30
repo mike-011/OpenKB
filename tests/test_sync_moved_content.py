@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from openkb.agent.compiler import CompileOutcome
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import sync_bindings
+from openkb.locks import kb_ingest_lock
 
 pytest.importorskip("boto3")
 
@@ -148,6 +151,31 @@ def test_the_document_stays_with_a_copy_in_another_folder(kb, server):
     assert _only_entry(kb)["path"] == "s3://docs/y/a.md"
 
 
+def test_a_stopped_sync_at_the_wrong_server_leaves_no_text(kb, server, monkeypatch):
+    """The address is put right by hand; the bucket and the file have the same name (#1107)."""
+    server.objects = {"a.md": b"RIGHT", "b.md": b"SAME"}
+    _sync(kb)
+    wrong = S3TestServer()
+    wrong.objects = {"a.md": b"WRONG", "b.md": b"SAME"}
+    config = kb / ".openkb" / "config.yaml"
+    right = config.read_text(encoding="utf-8")
+    config.write_text(right.replace(server.url, wrong.url), encoding="utf-8")
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stop:
+        stop.setattr("openkb.connectors.sync._record", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            sync_bindings(kb, bundle=None)
+    wrong.close()
+    assert _texts(kb)["a.md"] == "WRONG"
+
+    config.write_text(right, encoding="utf-8")
+    _sync(kb)
+    assert _texts(kb) == {"a.md": "RIGHT", "b.md": "SAME"}
+
+
 def test_each_of_several_names_moves_to_its_own_file(kb, server):
     server.objects = {"x/a.md": b"ONE", "x/b.md": b"ONE"}
     _sync(kb)
@@ -164,3 +192,23 @@ def test_each_of_several_names_moves_to_its_own_file(kb, server):
     entry = _only_entry(kb)
     names = {record["name"]: record["path"] for record in [entry, *entry["names"]]}
     assert names == {"b.md": "s3://docs/z/b.md", "c.md": "s3://docs/z/c.md"}
+
+
+def test_a_changed_file_waits_for_another_add(kb, server, monkeypatch):
+    """An add holds the lock during its requests to the model, often for minutes."""
+    server.objects = {"a.md": b"ONE"}
+    _sync(kb)
+    server.objects = {"a.md": b"TWO"}
+    monkeypatch.setattr("openkb.connectors.state.LOCK_TIMEOUT_SECONDS", 0.1)
+    locked = threading.Event()
+
+    def other_add():
+        with kb_ingest_lock(kb / ".openkb"):
+            locked.set()
+            time.sleep(1)
+
+    worker = threading.Thread(target=other_add)
+    worker.start()
+    locked.wait()
+    assert _sync(kb).updated == 1
+    worker.join()
