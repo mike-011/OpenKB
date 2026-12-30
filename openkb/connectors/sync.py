@@ -10,7 +10,7 @@ import hashlib
 import logging
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
@@ -44,7 +44,7 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
-from openkb.doc_names import all_names, move_name
+from openkb.doc_names import all_names, move_name, release_exchanged
 from openkb.locks import kb_ingest_lock
 from openkb.state import HashRegistry
 
@@ -259,6 +259,14 @@ def _take_over(kb_dir: Path, identity: str, path: Path, gone: set[str]) -> bool:
         return move_name(registry, HashRegistry.hash_file(path), gone, identity)
 
 
+def _exchanged(kb_dir: Path, waiting: dict[str, tuple[RemoteObject, str]]) -> list[RemoteObject]:
+    """The objects of ``waiting`` that can be added now: they have exchanged their texts (#1108)."""
+    with kb_ingest_lock(kb_dir / ".openkb"):
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+        wanted = {identity: text for identity, (_, text) in waiting.items()}
+        return [waiting[identity][0] for identity in release_exchanged(registry, wanted)]
+
+
 def _record(
     kb_dir: Path,
     binding: Binding,
@@ -359,9 +367,18 @@ def _sync_one(
     remote_ids = {obj.identity for obj in objects if isinstance(obj, RemoteObject)}
     gone = previous.keys() - remote_ids
     versions: dict[str, str] = {}
-    for obj in objects:
+    waiting: dict[str, tuple[RemoteObject, str]] = {}
+
+    def in_order() -> Iterator[object]:
+        yield from objects
+        if waiting:
+            yield from _exchanged(kb_dir, waiting)
+
+    for obj in in_order():
         if not isinstance(obj, RemoteObject):
             continue
+        if waiting.pop(obj.identity, None):
+            skipped -= 1  # it is counted again
         suffix = Path(obj.name).suffix.lower()
         if obj.online_only:
             text = skip_message(obj.name, "online_only")
@@ -400,6 +417,8 @@ def _sync_one(
                 elsewhere = _is_elsewhere(kb_dir, obj.identity, dest)
                 if elsewhere and prior is None:
                     elsewhere = not _take_over(kb_dir, obj.identity, dest, gone)
+                elif elsewhere and status == "skipped" and skip_code() is None:
+                    waiting[obj.identity] = (obj, HashRegistry.hash_file(dest))
         except TransientError as exc:
             failed += 1
             error = str(exc)

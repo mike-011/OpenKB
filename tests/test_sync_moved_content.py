@@ -76,6 +76,82 @@ def test_files_that_are_rotated(kb, server):
     assert not [line for line in server.requests if ".md" in line]  # nothing is loaded again
 
 
+def _numbers(report) -> tuple[int, int, int]:
+    return report.updated, report.skipped, report.failed
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_files_that_exchange_their_texts(kb, server, count):
+    """Each text was known under another name, so all kept their old one (#1108)."""
+    names = [f"{letter}.md" for letter in "abcd"[:count]]
+    texts = [f"text {number}".encode() for number in range(count)]
+    server.objects = {**dict(zip(names, texts, strict=True)), "same.md": b"SAME"}
+    _sync(kb)
+    server.objects |= dict(zip(names, texts[1:] + texts[:1], strict=True))
+    assert _numbers(_sync(kb)) == (count, 1, 0)
+
+    assert _texts(kb) == {name: text.decode() for name, text in server.objects.items()}
+    assert not any("original_hash" in meta for meta in registry(kb).all_entries().values())
+    for name in names:  # also the copies in raw/, none of them twice
+        assert (kb / "raw" / name).read_bytes() == server.objects[name]
+    assert len(list((kb / "raw").iterdir())) == count + 1
+    server.requests.clear()
+    assert _numbers(_sync(kb)) == (0, count + 1, 0)
+    assert not [line for line in server.requests if ".md" in line]
+
+
+def test_two_pairs_and_a_file_that_waits_for_none_of_them(kb, server):
+    server.objects = {f"{name}.md": name.encode() for name in "abcdef"}
+    _sync(kb)
+    # e.md is a copy of f.md now, which has not changed.
+    changed = {"a.md": b"b", "b.md": b"a", "c.md": b"d", "d.md": b"c", "e.md": b"f"}
+    server.objects |= changed
+    assert _numbers(_sync(kb)) == (4, 2, 0)
+    assert _texts(kb) == {**{k: v.decode() for k, v in changed.items()}, "e.md": "e", "f.md": "f"}
+
+
+def test_an_exchange_that_fails_half_way_is_finished_later(kb, server, monkeypatch):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+
+    def no_model(*args, **kwargs):
+        raise RuntimeError("the model does not answer")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(cli, "_run_compile_with_retry", no_model)
+        for _ in range(2):
+            assert not sync_bindings(kb, bundle=None).reports[0].ok
+            assert _texts(kb) == {"a.md": "ONE", "b.md": "TWO"}  # no document is lost
+    _sync(kb)
+    _sync(kb)
+    assert _texts(kb) == {"a.md": "TWO", "b.md": "ONE"}
+
+
+def test_a_released_document_can_be_removed_with_its_copy(kb, server, monkeypatch):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+    with monkeypatch.context() as broken:
+        broken.setattr(cli, "_run_compile_with_retry", lambda *a, **k: 1 / 0)
+        sync_bindings(kb, bundle=None)
+    server.objects = {}
+    assert _sync(kb).removed == 2
+    assert not registry(kb).all_entries() and not list((kb / "raw").iterdir())
+
+
+def test_an_edited_copy_in_raw_is_kept_in_an_exchange(kb, server):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    for name in ("a.md", "b.md"):
+        (kb / "raw" / name).write_text("my notes", encoding="utf-8")
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+    assert not sync_bindings(kb, bundle=None).reports[0].ok
+    assert {(kb / "raw" / name).read_text(encoding="utf-8") for name in ("a.md", "b.md")} == {
+        "my notes"
+    }
+
+
 def test_the_other_document_was_not_finished(kb, server, monkeypatch):
     server.objects = {"a.md": b"ONE", "z.md": b"TWO"}
     _sync(kb)

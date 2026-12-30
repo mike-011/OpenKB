@@ -156,7 +156,10 @@ def _own_raw_file(
         # Entries of older releases have no raw_path: the file has its own name.
         own_file = kb_dir / (meta.get("raw_path") or f"raw/{meta.get('name')}")
         if own_file.suffix == suffix and own_file.parent.resolve() == raw_dir.resolve():
-            found.setdefault(own_file.name, []).append(file_hash)
+            hashes = found.setdefault(own_file.name, [])
+            hashes.append(file_hash)
+            if meta.get("original_hash") and not registry.original_in_raw(meta):
+                hashes.append(meta["original_hash"])  # see doc_names.release_exchanged
     for name, hashes in found.items():
         return name, tuple(hashes)
     return None, ()

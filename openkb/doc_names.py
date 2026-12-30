@@ -9,6 +9,7 @@ its own in ``raw/``, a real copy, so that an edit of one never changes another.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import unicodedata
@@ -219,6 +220,41 @@ def move_name(registry: HashRegistry, file_hash: str, gone: set[str], key: str) 
     moved["path"] = key
     registry.add(file_hash, _with_names(meta, records))
     return True
+
+
+def release_exchanged(registry: HashRegistry, wanted: dict[str, str]) -> list[str]:
+    """Make an add possible for files that have exchanged their texts (#1108).
+
+    ``wanted`` has the checksum of the new text of each file by its path. Each text is
+    known under the name of another one, in a circle, so no add takes it. Returns the
+    paths of these files in the order in which they can be added: with one text free, the
+    first add works, that one frees the text for the next, and so on.
+    """
+    ready: list[str] = []
+    for start in wanted:
+        circle: list[str] = []
+        path: str | None = start
+        while path in wanted and path not in circle:
+            circle.append(path)
+            meta = registry.get(wanted[path]) or {}
+            path = None if meta.get("names") else meta.get("path")
+        if path == start and start not in ready:
+            _release_text(registry, wanted[start])
+            ready += [start, *reversed(circle[1:])]
+    return ready
+
+
+def _release_text(registry: HashRegistry, file_hash: str) -> None:
+    """Free the text ``file_hash`` for another name. Its document stays.
+
+    The entry gets a checksum that no file has, until the document gets its own new text.
+    ``original_hash`` says what its copy in raw/ holds. Stopped in between, both entries
+    are there, and the next call does the same again.
+    """
+    meta = registry.get(file_hash) or {}
+    placeholder = hashlib.sha256(f"released {file_hash}".encode()).hexdigest()
+    registry.add(placeholder, {**meta, "original_hash": file_hash})
+    registry.remove_by_hash(file_hash)
 
 
 # --- remove -----------------------------------------------------------------
