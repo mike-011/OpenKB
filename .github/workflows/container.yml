@@ -30,7 +30,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: container-${{ github.event_name }}-${{ github.ref }}
+  # A group of its own for each push: a third one would cancel the waiting run.
+  group: container-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
