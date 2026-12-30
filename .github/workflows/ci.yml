@@ -297,7 +297,7 @@ jobs:
           (cd frontend && npm ci && npm run build)
           uv build --wheel
           WHL=$(ls "$PWD"/dist/*.whl)
-          python3 -m pip install -q uvicorn==0.58.0 httpx==0.29.0 "${WHL}[web,api]"
+          python3 -m pip install -q httpx==0.29.0 "${WHL}[web,api]"
 
       - name: Install Playwright chromium
         working-directory: frontend

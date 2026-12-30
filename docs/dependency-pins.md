@@ -46,21 +46,22 @@ free to take the incompatible release.
 ## What is pinned now, and why
 
 All values are the versions `uv.lock` resolves for the `api` extra, so the
-pip-based boot jobs test the same runtime as the locked `check` job. State of
-2026-12-27:
+pip-based boot jobs test the same runtime as the locked `check` job. The versions
+stand only in `pyproject.toml`, so that an update changes one place. The reasons,
+as of 2026-12-27:
 
-- `fastapi==0.168.4` — it has the `_native_telemetry` hook, which `fastapi` got
+- `fastapi` — it has the `_native_telemetry` hook, which `fastapi` got
   in 0.142.0. The hook sends nothing by default, see
   [Telemetry in `fastapi`](#telemetry-in-fastapi). The crash above cannot come
   back with this pair: `fastapi` 0.165.2 fixed its side, and
   `opentelemetry-api` 1.46.2 accepts the old call too.
-- `starlette==1.11.2` — `fastapi` 0.168.4 asks only for `starlette>=1.6.0`, so
+- `starlette` — `fastapi` 0.168.4 asks only for `starlette>=1.6.0`, so
   without a pin every install could get another version. Since 1.10.0 its
   `TestClient` prefers `httpx2`; with `httpx`, which the container boot smoke
   installs, it still works and prints a `StarletteDeprecationWarning`.
-- `uvicorn==0.58.0`, `python-multipart==0.0.37` — the lock versions; pinned
+- `uvicorn`, `python-multipart` — the lock versions; pinned
   because the boot jobs resolve independently of the lock.
-- `opentelemetry-api==1.46.2` — `fastapi` imports it and asks only for
+- `opentelemetry-api` — `fastapi` imports it and asks only for
   `opentelemetry-api>=1.44.0`; `google-api-core` needs it too. The first pin was
   1.45.2, because `get_logger()` of 1.46.0 refused the positional call of
   `fastapi` 0.165.1. That reason is gone. It stays pinned so that `fastapi` does

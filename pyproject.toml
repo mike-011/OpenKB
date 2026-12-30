@@ -99,18 +99,18 @@ mutation = ["mutmut==3.10.0"]
 # `opentelemetry._logs.get_logger()` positionally on every ASGI request;
 # opentelemetry-api 1.46.0 made those parameters keyword-only, so every request
 # raised TypeError inside site-packages). Vetting: docs/dependency-pins.md.
-#   fastapi==0.168.4        — has a native-telemetry hook (since 0.142.0). It is
-#                             idle and sends nothing unless the operator sets it
-#                             up; the crash above is fixed since 0.165.2.
-#   starlette==1.11.2       — fastapi 0.168.4 asks only for >=1.6.0. TestClient
-#                             prefers `httpx2`; with `httpx`, which the container
-#                             boot smoke installs, it works and prints a warning.
-#   uvicorn==0.58.0,        — lock versions; pinned so the boot jobs test what
-#   python-multipart==0.0.37  `check` tests.
-#   opentelemetry-api==1.46.2 — fastapi imports it and asks only for >=1.44.0
-#                             (google-api-core needs it too). Pinned so that
-#                             fastapi does not meet an unchecked release such as
-#                             1.46.0.
+# The versions stand only in the list: an update changes one place (#1072).
+#   fastapi           — has a native-telemetry hook (since 0.142.0). It is idle and
+#                       sends nothing unless the operator sets it up; the crash
+#                       above is fixed since 0.165.2.
+#   starlette         — fastapi asks only for a lowest version. TestClient prefers
+#                       `httpx2`; with `httpx`, which the container boot smoke
+#                       installs, it works and prints a warning.
+#   uvicorn,          — lock versions; pinned so the boot jobs test what `check`
+#   python-multipart    tests.
+#   opentelemetry-api — fastapi imports it and asks only for a lowest version
+#                       (google-api-core needs it too). Pinned so that fastapi does
+#                       not meet an unchecked release such as 1.46.0.
 web = [
     "fastapi==0.168.4",
     "starlette==1.11.2",
