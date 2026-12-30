@@ -101,3 +101,18 @@ def test_the_variable_of_bedrock_comes_first(model, monkeypatch):
     assert block_address.block_address(_config(model)) == URL
     monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
     assert block_address.block_address(_config(model)) is None
+
+
+@pytest.mark.parametrize("model", ["bedrock_mantle/x", "bedrock/mantle/x"])
+def test_bedrock_mantle_does_not_read_that_variable(model, monkeypatch):
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
+    assert block_address.block_address(_config(model)) == URL
+
+
+@pytest.mark.parametrize("model", ["replicate/a/b", "github_copilot/x"])
+def test_a_block_that_does_not_count_is_not_left_to_litellm(model, monkeypatch, caplog):
+    """With its proxy switch LiteLLM would send the texts there, and nothing said so."""
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    monkeypatch.setattr(litellm, "api_base", URL)
+    use_block_address(_config(model))
+    assert litellm.api_base is None and caplog.text == ""

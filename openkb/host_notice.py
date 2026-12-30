@@ -261,7 +261,7 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
             _, provider, _, picked = litellm.get_llm_provider(model)
         except Exception:  # an unknown model name: the request itself reports it
             return _Target("")
-        names = _provider_vars(provider)
+        names = _provider_vars(provider, model)
         default = "https://api.openai.com/v1" if provider == "openai" else ""
 
     if picked:
@@ -350,14 +350,14 @@ def is_own(kb_dir: Path, name: str) -> bool:
     return value is not None and _from_kb_env.get((kb_dir, name)) == value
 
 
-def _provider_vars(provider: str) -> list[str]:
+def _provider_vars(provider: str, model: str = "") -> list[str]:
     """The variables LiteLLM reads the address of *provider* from, the first one wins."""
-    from openkb.block_address import BEDROCK_VAR
+    from openkb.block_address import BEDROCK_VAR, reads_bedrock_var
 
     name = provider.upper()
     if provider == "openai":
         return ["OPENAI_BASE_URL", "OPENAI_API_BASE"]
-    if provider.startswith("bedrock"):
+    if reads_bedrock_var(provider, model):
         return [BEDROCK_VAR]
     return [f"{name}_API_BASE", f"{name.replace('_', '')}_API_BASE", f"{name}_BASE_URL"]
 
