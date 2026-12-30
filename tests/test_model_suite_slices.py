@@ -438,11 +438,11 @@ def test_a_damaged_state_gives_a_message(suite, backend, tmp_path, damage):
 
 def test_the_stored_state_holds_no_address(suite, backend, tmp_path):
     question = ms.PIPELINE_QUESTIONS[0]["q"]
-    address = "http://192.168.0.203:11434"
+    address = "http://192.168.0.58:11434"
     backend.faults[question] = [f"[ERROR] {address} Bad Gateway"] * 3
     suite("--groups", "pipeline", base=address)
     text = (tmp_path / "work" / "state.json").read_text(encoding="utf-8")
-    assert "Bad Gateway" in text and "192.168.0.203" not in text
+    assert "Bad Gateway" in text and "192.168.0.58" not in text
 
 
 def test_a_failed_write_keeps_the_last_state(suite, backend, tmp_path, monkeypatch):
