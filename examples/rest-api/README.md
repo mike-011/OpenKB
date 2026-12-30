@@ -420,7 +420,9 @@ A file that was added can have a `warning_code`, with the text in `message`:
 `xls_other_reader` means that the usual reader for `.xls` files could not be used and
 another one read the file, so the result should be checked. `cloud_pages_missing` means
 that PageIndex Cloud gave no text for some pages; `warning_details` names them in `pages`,
-for example `"7, 20-25"`. `POST /api/v1/connectors/sync` returns such files in the
+for example `"7, 20-25"`. `summaries_missing` means that the model gave no summary
+for some sections of a long PDF, so their summary is the start of their text;
+`warning_details` has `missing` and `sections`, the two numbers. `POST /api/v1/connectors/sync` returns such files in the
 `warnings` of each source.
 
 A file of a type that cannot be added is `skipped` with the reason `unsupported`;

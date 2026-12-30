@@ -142,3 +142,24 @@ def test_subsection_titles_instead_of_a_summary_count_as_missing(capsys):
         [{"text": "t", "summary": "One; Two", "nodes": children}, {"text": "t", "summary": "c"}]
     )
     assert "gave no summary for 1 of 4 sections" in capsys.readouterr().out
+
+
+def test_a_rest_add_with_a_single_gap_returns_the_warning(index, kb_dir, tmp_path, monkeypatch):
+    """The web interface learns about the missing summary, not only the server output (#991)."""
+    from openkb.agent.compiler import CompileOutcome
+    from openkb.cli import _add_for_api
+
+    async def compiled(*args, **kwargs):
+        return CompileOutcome(True, [], [])
+
+    monkeypatch.setattr("openkb.cli.compile_long_doc", compiled, raising=False)
+    monkeypatch.setattr("openkb.agent.compiler.compile_long_doc", compiled)
+    monkeypatch.setattr("openkb.cli._setup_llm_key", lambda *args, **kwargs: None)
+    index(lambda prompt: False, empty=lambda prompt: _is_summary(prompt) and "Chapter 3" in prompt)
+    upload = tmp_path / "long.pdf"
+    upload.write_bytes((kb_dir / "raw" / "long.pdf").read_bytes())
+    (kb_dir / "raw" / "long.pdf").unlink()
+    result = _add_for_api(upload, kb_dir)
+    assert (result.status, result.warning_code) == ("added", "summaries_missing")
+    assert result.warning_details == {"missing": "1", "sections": "3"}
+    assert "no summary for 1 of 3 sections" in result.message
