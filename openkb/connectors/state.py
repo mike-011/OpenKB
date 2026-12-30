@@ -121,23 +121,40 @@ def update_state(
     _mutate(kb_dir, mutate, timeout=timeout)
 
 
-def forget_version(kb_dir: Path, name: str, identity: str) -> None:
-    """Call this before the document of ``identity`` changes.
+def note_started(
+    kb_dir: Path,
+    name: str,
+    place: tuple[str, dict[str, str]],
+    identity: str,
+    still_valid: Callable[[], bool],
+) -> None:
+    """Call this before the document of ``identity`` is added or changes.
 
     A sync that is stopped after that leaves no version of an older text behind, also
-    not one of another place that this source had (#1107).
+    not one of another place that this source had (#1107). And the next sync knows the
+    object, so it removes the document when the object is gone by then (#1123).
+    ``place`` is the provider and the location of the source.
     """
 
-    def version(data: dict[str, Any]) -> dict[str, Any]:
+    def is_noted(data: dict[str, Any]) -> bool:
         entry = data.get(name)
-        versions = entry.get("versions") if isinstance(entry, dict) else None
-        return versions if isinstance(versions, dict) and versions.get(identity) else {}
+        if not isinstance(entry, dict):
+            return False
+        versions = entry.get("versions")
+        known = versions.get(identity) if isinstance(versions, dict) else None
+        # The row of another place gets no object of this one.
+        return known == "" or (known is None and not describes(entry, *place))
 
     def mutate(data: dict[str, Any]) -> None:
-        if versions := version(data):
-            versions[identity] = ""
+        if is_noted(data) or not still_valid():
+            return
+        if not isinstance(data.get(name), dict):
+            data[name] = fresh_entry(*place)
+        if not isinstance(data[name].get("versions"), dict):
+            data[name]["versions"] = {}
+        data[name]["versions"][identity] = ""
 
-    if version(read_state(kb_dir)):
+    if not is_noted(read_state(kb_dir)):
         # Without a limit, as the add that follows: another one can hold the lock for long.
         with kb_lock(kb_dir / ".openkb", exclusive=True):
             _mutate(kb_dir, mutate, timeout=None)
