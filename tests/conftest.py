@@ -1,6 +1,65 @@
 import json
+import os
+import urllib.request
 
+import network_guard
 import pytest
+
+
+def pytest_configure(config):
+    """Before any test module is imported: no keys and no way out (#957)."""
+    if config.option.markexpr.strip() == "live":
+        return  # the live tests need both
+    network_guard.remove_private_names(os.environ)
+    # LiteLLM would load its price list when it is imported, in compiled code.
+    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    network_guard.use_packaged_token_files()
+    network_guard.start()
+
+
+def pytest_unconfigure():
+    network_guard.stop()
+
+
+def _fail_if_refused():
+    """Around one phase of a test: fail it if it tried to reach another machine."""
+    error = None
+    try:
+        result = yield
+    except Exception as exc:
+        error = exc
+    hosts = network_guard.refused_hosts()
+    if hosts:
+        raise pytest.fail.Exception(
+            f"The test tried to reach {', '.join(hosts)}. Tests must stay on this machine: "
+            "use a stand-in or a server on 127.0.0.1.",
+            pytrace=error is not None,
+        ) from error
+    if error:
+        raise error
+    return result
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup():
+    return (yield from _fail_if_refused())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call():
+    return (yield from _fail_if_refused())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown():
+    return (yield from _fail_if_refused())
+
+
+@pytest.fixture(autouse=True)
+def _no_keys_of_another_test(request):
+    """The code under test puts keys into the environment and leaves them there."""
+    if "live" not in request.keywords:
+        network_guard.remove_private_names(os.environ)
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +128,16 @@ chunk_overlap: 64
     (openkb_dir / "hashes.json").write_text(json.dumps({}))
 
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _url_guard(monkeypatch):
+    """Tests replace ``urllib.request.urlopen`` or serve from this computer;
+    ``tests/test_url_private_address.py`` overrides this to test the check."""
+    monkeypatch.setattr(
+        "openkb.url_ingest.open_url",
+        lambda request, *, timeout: urllib.request.urlopen(request, timeout=timeout),
+    )
 
 
 @pytest.fixture

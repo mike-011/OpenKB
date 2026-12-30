@@ -146,6 +146,26 @@ def test_an_entry_of_an_older_release_is_checked_too(kb_dir, tmp_path_factory):
     assert copy.read_text(encoding="utf-8") == "EDIT OF THE USER"
 
 
+def test_an_older_release_left_an_entry_for_each_version(kb_dir, tmp_path_factory):
+    source = tmp_path_factory.mktemp("docs") / "notes.md"
+    copy = kb_dir / "raw" / "notes.md"
+    entries = {}
+    for text in ("first", "second"):
+        copy.write_text(text, encoding="utf-8")
+        entries[HashRegistry.hash_file(copy)] = {"name": "notes.md", "type": "md"}
+    (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    for text in ("third", "fourth"):
+        source.write_text(text, encoding="utf-8")
+        assert add_single_file(source, kb_dir) == "added"
+        assert copy.read_text(encoding="utf-8") == text
+
+    source.write_text("fifth", encoding="utf-8")
+    copy.write_text("EDIT OF THE USER", encoding="utf-8")
+    assert add_single_file(source, kb_dir) == "failed"
+    assert copy.read_text(encoding="utf-8") == "EDIT OF THE USER"
+
+
 @pytest.mark.parametrize(
     ("module", "step"),
     [(openkb.cli, "convert_document"), (openkb.add_coordinator, "snapshot_paths")],

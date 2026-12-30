@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 
+from openkb.api_values import check_text
+
 
 class QueryRequest(BaseModel):
     kb: str = Field(..., min_length=1)
@@ -91,7 +93,7 @@ class ChatSessionDeleteResponse(BaseModel):
 class InitRequest(BaseModel):
     kb: str = Field(..., min_length=1)
     model: str | None = None
-    api_key: str | None = None
+    api_key: SecretStr | None = None
     openai_api_base: str | None = None
     # Optional custom location for the KB: an ABSOLUTE directory (a relative
     # path is a 400). Absent → created under kb_root_dir() / kb. Either way the
@@ -108,6 +110,7 @@ class InitResponse(BaseModel):
     kb: str
     created: bool
     env_written: EnvWritten
+    kept: list[str] = []  # wiki files that were already in the folder
     message: str
 
 
@@ -123,6 +126,10 @@ class AddFileItem(BaseModel):
     reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
     # Ids of PageIndex Cloud documents that are no longer used but were not deleted.
     cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+    # What to check in a file that was added, a key of ``add_failure.WARNINGS``.
+    warning_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
+    # For ``cloud_pages_missing``: pages, such as "7, 20-25".
+    warning_details: dict[str, str] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
 class AddResponse(BaseModel):
@@ -479,6 +486,22 @@ class _KbConfigWritable(BaseModel):
         if cleaned is None or cleaned.splitlines() != [cleaned]:
             raise ValueError(f"{info.field_name} must be one line of text")
         return cleaned
+
+    @field_validator("pageindex_threshold", mode="before")
+    @classmethod
+    def _no_switch(cls, value: Any) -> Any:
+        """``true`` became 1: every PDF would go to PageIndex (#977)."""
+        if isinstance(value, bool):
+            raise ValueError("must be a number of pages")
+        return value
+
+    @field_validator("entity_types")
+    @classmethod
+    def _writable_types(cls, value: list[str] | None) -> list[str] | None:
+        """One that no answer can hold made the settings unreadable (#964)."""
+        for item in value or []:
+            check_text(item)
+        return value
 
 
 # Single source of truth for the writable config keys (derived from the model

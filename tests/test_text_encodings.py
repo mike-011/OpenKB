@@ -11,9 +11,11 @@ from openkb.script_text import decode_if_cyrillic
 
 RUSSIAN = "Останавливаем службу перед обновлением.\nПосле проверки запускаем её снова.\n"
 UKRAINIAN = "Зупиняємо службу перед оновленням, щоб не втратити її дані.\nПотім вмикаємо.\n"
+# Russian in koi8_r is the same bytes as in koi8_u.
 CYRILLIC = [
-    *((RUSSIAN, e) for e in ("utf-8", "cp1251", "cp866", "koi8_r", "koi8_u")),
-    *((UKRAINIAN, e) for e in ("utf-8", "cp1251", "cp1125", "koi8_u")),
+    (RUSSIAN, "utf-8"),
+    *((RUSSIAN, e) for e in ("cp1251", "cp866", "koi8_u")),
+    *((UKRAINIAN, e) for e in ("cp1251", "cp1125", "koi8_u")),
 ]
 OTHER = {
     "cp1250": "Zażółć gęślą jaźń. Płatność w ciągu trzydziestu dni od daty wystawienia.",
@@ -27,11 +29,14 @@ OTHER = {
 
 
 def _page(path: Path, kb_dir: Path) -> str:
-    return Path(convert_document(path, kb_dir).source_path).read_text(encoding="utf-8")
+    return Path(convert_document(path, kb_dir).source_path).read_bytes().decode("utf-8")
 
 
-@pytest.mark.parametrize("suffix", [".txt", ".md"])
-@pytest.mark.parametrize(("text", "encoding"), CYRILLIC)
+# Both kinds of file use the same decoder; .md needs only one old encoding and UTF-8.
+@pytest.mark.parametrize(
+    ("text", "encoding", "suffix"),
+    [*((*c, ".txt") for c in CYRILLIC), *((*c, ".md") for c in CYRILLIC[:2])],
+)
 def test_russian_and_ukrainian_files_are_readable(tmp_path, kb_dir, text, encoding, suffix):
     path = tmp_path / f"notes{suffix}"
     path.write_bytes(text.replace("\n", "\r\n").encode(encoding))

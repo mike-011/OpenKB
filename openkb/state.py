@@ -83,6 +83,18 @@ class HashRegistry:
             for metadata in self._data.values()
         )
 
+    def is_leftover(self, file_hash: str) -> bool:
+        """True for an older version of a document, which is on no page any more.
+
+        Releases up to 0.3.0 left its entry behind at each update.
+        """
+        old = self._data.get(file_hash) or {}
+        if not old or old.get("path") or old.get("names"):
+            return False
+        later = list(self._data)[list(self._data).index(file_hash) + 1 :]
+        same = (self._data[other] for other in later)
+        return any(m.get("name") == old.get("name") and not m.get("path") for m in same)
+
     def find_legacy_by_stem(self, stem: str) -> tuple[str, dict] | None:
         """Find a pre-path-index entry matching ``stem``.
 
@@ -98,8 +110,8 @@ class HashRegistry:
         filenames match their NFC registry entries.
         """
         for file_hash, metadata in self._data.items():
-            if metadata.get("path"):
-                continue
+            if metadata.get("path") or metadata.get("names"):
+                continue  # one with further names is left to doc_names.shared_name (#874)
             entry_name = metadata.get("doc_name") or Path(metadata.get("name", "")).stem
             if unicodedata.normalize("NFKC", entry_name) == unicodedata.normalize("NFKC", stem):
                 return file_hash, metadata
@@ -115,9 +127,12 @@ class HashRegistry:
         self._persist()
 
     def remove_by_doc_name(self, doc_name: str) -> bool:
-        """Remove the entry whose metadata['doc_name'] matches. Returns True if removed."""
+        """Remove the entry whose metadata['doc_name'] matches. Returns True if removed.
+
+        One with further names stays: the other names would be lost (#874).
+        """
         for file_hash, meta in list(self._data.items()):
-            if meta.get("doc_name") == doc_name:
+            if meta.get("doc_name") == doc_name and not meta.get("names"):
                 del self._data[file_hash]
                 self._persist()
                 return True
