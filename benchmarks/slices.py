@@ -52,6 +52,15 @@ TRANSIENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Errors of a server that is down for a while. A timeout is not one of them: the
+# model can be too slow for a document, and that is a result.
+OUTAGE_RE = re.compile(
+    rf"{_UNREACHABLE}|connection (?:reset|aborted)|econnreset|server disconnected"
+    r"|remote end closed|bad ?gateway|service ?unavailable"
+    r"|(?:error|code|status)\D{0,8}50[23]\b",
+    re.IGNORECASE,
+)
+
 # A step returns its result and, when it failed, the text of the error.
 Do = Callable[[], tuple[dict[str, Any], "str | None"]]
 
@@ -72,6 +81,16 @@ def code_fingerprint(root: Path) -> str:
     for path in sorted(files):
         if path.exists():
             digest.update(f"{path.relative_to(root).as_posix()}\0".encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:16]
+
+
+def tree_fingerprint(folder: Path, *, without: str) -> str:
+    """Changes with every file below *folder*, except those named *without*."""
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob("*")):
+        if path.is_file() and path.name != without:
+            digest.update(f"{path.relative_to(folder).as_posix()}\0".encode())
             digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()[:16]
 
@@ -128,6 +147,29 @@ class Steps:
         self.state["dropped"] = sorted({*self.state["dropped"], *tests})
         self._save()
 
+    def redo_errors(self) -> list[str]:
+        """Open the steps again that ended with an error of the connection (#1044).
+
+        With an ``add`` all steps of its pass that build on it are opened too.
+        The stored errors stay, and the count of attempts begins anew.
+        """
+        names = {
+            name
+            for name, entry in self.state["retries"].items()
+            if self.done(name) and self.keeps(name) and not entry["answered"]
+        }
+        passes = {name.split("/")[1] for name in names if name.endswith("/add")}
+        for name in self.state["rows"]:
+            group, number, step = name.split("/")
+            if number in passes and group != "tools" and step != "init":
+                names.add(name)
+        for name in names:
+            del self.state["rows"][name]
+            if entry := self.state["retries"].get(name):
+                entry["before"] = len(entry["errors"])
+        self._save()
+        return sorted(names)
+
     def wants(self, names: Iterable[str]) -> bool:
         """Whether this start still has to do one of *names*."""
         return self.stopped is None and any(
@@ -153,12 +195,20 @@ class Steps:
         return True
 
     def run(
-        self, name: str, do: Do, *, needed: bool = False, asks: bool = True
+        self,
+        name: str,
+        do: Do,
+        *,
+        needed: bool = False,
+        asks: bool = True,
+        others_build_on_it: bool = False,
     ) -> dict[str, Any] | None:
         """The result of a step: the stored one, or a new one; ``None`` if left open.
 
         *needed* is for a step that a selected step builds on, ``asks=False`` for
-        one that does not use the model server and so says nothing about it.
+        one that does not use the model server and so says nothing about it. When
+        *others_build_on_it*, a server that is down stops the run: the steps after
+        it would be judged on half of the documents (#1044).
         """
         if self.done(name):
             return self.state["rows"][name]
@@ -167,7 +217,7 @@ class Steps:
             return None
         self.state["running"] = name
         self._save()
-        row, error = self._attempts(name, do) if asks else do()
+        row, error = self._attempts(name, do, others_build_on_it) if asks else do()
         self.state["running"] = None
         if row is None:
             self._save()
@@ -181,7 +231,9 @@ class Steps:
         self.say(f"[{minutes:.0f} min] {name}: {'error' if error else 'done'}")
         return self.state["rows"][name]
 
-    def _attempts(self, name: str, do: Do) -> tuple[dict[str, Any] | None, str | None]:
+    def _attempts(
+        self, name: str, do: Do, others_build_on_it: bool
+    ) -> tuple[dict[str, Any] | None, str | None]:
         """Do a step, again after a transient error. Every such error is kept.
 
         The limit counts the attempts of all starts together, so a step that fails
@@ -202,13 +254,16 @@ class Steps:
             self._save()
             # Nobody was asked: no error of the model, so the step waits for the next start.
             wait = self.stop_when_unreachable and UNREACHABLE_RE.search(error) is not None
-            used_up = len(kept["errors"]) >= attempts * (2 if wait else 1)
+            used_up = len(kept["errors"]) - kept.get("before", 0) >= attempts * (2 if wait else 1)
+            if others_build_on_it and OUTAGE_RE.search(error):
+                wait, used_up = True, False
             # A server that is down costs the pauses once, not at every step.
             if used_up or (self._server_down and not wait):
                 self._server_down = True
                 return row, error
             if pause is None:
-                self.halt(f"the model server cannot be reached ({kept['errors'][-1]})")
+                fault = "cannot be reached" if UNREACHABLE_RE.search(error) else "does not work"
+                self.halt(f"the model server {fault} ({name}: {kept['errors'][-1]})")
             if pause is None or self._time_up():
                 return None, error
             self.say(f"{name}: {kept['errors'][-1]} - next attempt in {pause:g} s")
@@ -237,9 +292,10 @@ class Steps:
             and self.keeps(name)
             and (entry["answered"] or len(entry["errors"]) > 1)
         }
-        # An interrupted question is asked again from the start. An interrupted
-        # ``add`` goes on, so its time covers only the last part.
-        adds = [name for name in self.state["interrupted"] if name.endswith("/add")]
+        # An interrupted question is asked again from the start. An interrupted or
+        # repeated ``add`` goes on, so its time covers only the last part.
+        stopped = {*self.state["interrupted"], *self.state["retries"]}
+        adds = sorted(name for name in stopped if name.endswith("/add") and self.done(name))
         found = {
             "retries": retries,
             "interrupted_adds": adds,
@@ -263,6 +319,7 @@ def new_state(settings: dict[str, Any]) -> dict[str, Any]:
         "interrupted": [],
         "retries": {},
         "dropped": [],
+        "bases": {},  # number of the pass -> what its wiki was after ``add``
         "rows": {},
     }
 
@@ -276,6 +333,11 @@ def _load(folder: Path, settings: dict[str, Any]) -> dict[str, Any]:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
         version, stored = state["version"], state["settings"]
+        if version == VERSION:
+            for key, empty in new_state({}).items():
+                if isinstance(empty, (dict, list)) and not isinstance(state[key], type(empty)):
+                    raise TypeError(key)
+                state[key]  # a KeyError when it is missing
     except (ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"{path} cannot be read ({exc!r}): use another --work folder") from exc
     if version != VERSION:
@@ -364,7 +426,7 @@ def history_lines(results: dict[str, Any]) -> list[str]:
         )
     if adds := results.get("interrupted_adds"):
         lines.append(
-            f"- **Interrupted and continued**: {', '.join(adds)}; "
+            f"- **Interrupted or repeated, and continued**: {', '.join(adds)}; "
             "the time of `add` covers only the last part"
         )
     if dropped := results.get("dropped"):

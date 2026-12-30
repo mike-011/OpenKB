@@ -252,6 +252,9 @@ The slices add up to the `results.json` and `report.md` of one uninterrupted run
 - **`--drop LIST`** leaves a test out of the run from now on, in every pass:
   `pipeline/en-disk-15`, `tools/t06-list`. All other results stay, and the report
   names what was left out.
+- **`--redo-errors`** does the steps again that ended with an error of the connection or
+  a timeout. With an `add` it also repeats the questions of that pass. Every earlier
+  error stays in the report. It needs `--work`.
 
 The groups `pipeline`, `context-recall` and `canary` share the knowledge base of a
 pass. Its steps are `pipeline/N/init`, `pipeline/N/add` and `context-recall/N/facts`.
@@ -265,7 +268,8 @@ published only when all its passes are finished.
 pinned dependencies must be the same in every slice. If one differs, the start is
 refused and the difference is named. So do not update the checkout during a run, and
 use `--drop` instead of editing the list of questions. A second start in a folder that
-is in use is refused too.
+is in use is refused too. The run also stops when the wiki of a pass was
+changed after its `add`.
 
 **After an interruption** (Ctrl-C, `kill`, a crash) the same command does the
 interrupted step again and no finished one. An interrupted `add` goes on in the same
@@ -280,6 +284,13 @@ tried only once until one gets an answer. If the server cannot be reached at all
 `--work` is given, the run stops with exit code 1 and the step stays open; a step that
 meets no server in two starts gets the error as its result. Other errors and wrong
 answers are never tried again, nor is a command that ran into the limit of an hour.
+
+**An `add` that meets a server which is down stays open.** The run stops with exit code
+1, no question of the pass is asked, and the next start goes on with the `add`, however
+often this happens. A timeout or HTTP 504 is different: the model can be too slow for a
+document. After three attempts it is the result, and the questions follow. If it was the
+server after all, use `--redo-errors`.
+
 `add` is repeated as a whole: next to a document that met such an error, one that failed
 for another reason gets a second chance too.
 
