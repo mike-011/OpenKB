@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import logging
 import os
 import re
@@ -272,7 +273,8 @@ def resolve_doc_name_from_key(stem: str, path_key: str, registry: HashRegistry) 
     with no real path, e.g. cloud imports). A source already registered
     under ``path_key`` keeps its stored ``doc_name``; otherwise the
     sanitized ``stem`` is used, with a deterministic
-    ``-{sha256(path_key)[:8]}`` suffix when another document owns it.
+    ``-{sha256(path_key)[:8]}`` suffix when another document owns it, and a
+    number when that one is taken too.
     """
     known = registry.get_by_path(path_key)
     if known is not None:
@@ -280,11 +282,20 @@ def resolve_doc_name_from_key(stem: str, path_key: str, registry: HashRegistry) 
         if stored:
             return stored
 
+    return free_doc_name(stem, path_key, registry)
+
+
+def free_doc_name(stem: str, path_key: str, registry: HashRegistry) -> str:
+    """The first name for the source ``path_key`` that no document has.
+
+    Also the name with the digest can be taken: a document keeps it when the file it
+    was made for has got another one (#874).
+    """
     candidate = _sanitize_stem(stem)
-    if _name_taken(candidate, registry):
-        digest = hashlib.sha256(path_key.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
-        return f"{candidate}-{digest}"
-    return candidate
+    digest = hashlib.sha256(path_key.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
+    numbered = (f"{candidate}-{digest}-{n}" for n in itertools.count(2))
+    names = itertools.chain([candidate, f"{candidate}-{digest}"], numbered)
+    return next(name for name in names if not _name_taken(name, registry))
 
 
 class PdfPasswordError(ValueError):
@@ -401,7 +412,13 @@ def convert_document(
         # ------------------------------------------------------------------
         file_hash = HashRegistry.hash_file(src)
         src_key = source_key(src, kb_dir, registry)
-        if registry.is_known(file_hash) or (
+        from openkb import doc_names
+
+        # The content of an older version is new again under another name (#874).
+        new_again = registry.is_leftover(file_hash) and not doc_names.is_settled(
+            registry, file_hash, identity or src_key
+        )
+        if (registry.is_known(file_hash) and not new_again) or (
             identity is None and registry.is_old_original(src_key, file_hash)
         ):
             logger.info("Skipping already-known file: %s", src.name)
@@ -411,13 +428,18 @@ def convert_document(
                 file_hash=file_hash,
                 doc_name=stored.get("doc_name") or Path(stored.get("name", src.name)).stem,
             )
-        doc_name = resolve_doc_name(
-            src,
-            kb_dir,
-            registry,
-            persist_legacy=staging_dir is None,
-            path_key=identity,
-        )
+        shared = doc_names.shared_name(registry, identity or src_key, local=identity is None)
+        if shared is not None:
+            # The other names keep the document, this one gets its own (#874).
+            doc_name = free_doc_name(src.stem, identity or src_key, registry)
+        else:
+            doc_name = resolve_doc_name(
+                src,
+                kb_dir,
+                registry,
+                persist_legacy=staging_dir is None,
+                path_key=identity,
+            )
 
         # ------------------------------------------------------------------
         # 2. Copy to raw/
@@ -431,7 +453,10 @@ def convert_document(
             raw_dest = src
         else:
             suffix = src.suffix.lower()
-            own_name, old_hashes = _own_raw_file(doc_name, suffix, kb_dir, registry)
+            if shared is not None:
+                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix)
+            else:
+                own_name, old_hashes = _own_raw_file(doc_name, suffix, kb_dir, registry)
             if own_name is not None:
                 refuse_if_edited(kb_dir / "raw" / own_name, kb_dir, *old_hashes, file_hash)
                 replaces_raw = os.path.lexists(kb_dir / "raw" / own_name)

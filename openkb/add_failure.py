@@ -118,7 +118,7 @@ def note_kept(text: str) -> None:
     _kept.set(text)
 
 
-def _with_kept(message: str) -> str:
+def with_kept(message: str) -> str:
     return f"{message}. {kept}" if (kept := _kept.get()) else message
 
 
@@ -139,8 +139,8 @@ def failure_message(name: str) -> str:
     """The ``message`` of a failed file in an API answer."""
     code = failure_code()
     if code == "internal":
-        return _with_kept(f"Failed to add: {name} ({REASONS[code]})")
-    return _with_kept(f"Failed to add: {name}: {_reason(code)}")
+        return with_kept(f"Failed to add: {name} ({REASONS[code]})")
+    return with_kept(f"Failed to add: {name}: {_reason(code)}")
 
 
 def skip_code() -> str | None:
@@ -154,7 +154,7 @@ def skip_code() -> str | None:
 
 def skip_message(name: str, code: str) -> str:
     """The text for a file that will not be processed."""
-    return _with_kept(f"Not processed: {name}: {_reason(code)}")
+    return with_kept(f"Not processed: {name}: {_reason(code)}")
 
 
 def too_long_text() -> str | None:
