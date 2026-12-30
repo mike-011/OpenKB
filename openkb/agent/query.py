@@ -25,6 +25,7 @@ from openkb.agent.tools import (
 )
 from openkb.config import LlmCredentialBundle, resolve_model_settings
 from openkb.context_length import context_guard
+from openkb.llm_endpoint import llm_route, request_model
 from openkb.schema import get_agents_md
 
 MAX_TURNS = 50
@@ -287,9 +288,20 @@ def build_query_agent(
         hooks=context_guard(model, bundle),
         instructions=instructions,
         tools=[search, read_file, read_files, list_directory, get_page_content, get_image],
-        model=f"litellm/{rewrite_ollama_model(model)}",
+        model=f"litellm/{rewrite_ollama_model(request_model(model, bundle))}",
         model_settings=ModelSettings(**model_settings),
     )
+
+
+def _apart(before: list[str], text: str) -> str:
+    """*text*, with an empty line in front if it would run into *before*.
+
+    For the first text after a tool call: the model starts a new message there
+    and writes no space of its own.
+    """
+    if before and not before[-1][-1].isspace() and not text[0].isspace():
+        return "\n\n" + text
+    return text
 
 
 def _resolve_tool_call_id(raw_item: Any) -> str | None:
@@ -346,6 +358,7 @@ async def iter_agent_response_events(
         result = Runner.run_streamed(agent, input_data, max_turns=max_turns, run_config=run_config)
     collected: list[str] = []
     pending_calls: dict[str, tuple[str, str]] = {}
+    after_tool = False
 
     async for event in result.stream_events():
         if isinstance(event, AttemptResetEvent):
@@ -356,11 +369,14 @@ async def iter_agent_response_events(
             if isinstance(event.data, ResponseTextDeltaEvent):
                 text = event.data.delta
                 if text:
+                    if after_tool:
+                        text, after_tool = _apart(collected, text), False
                     collected.append(text)
                     yield {"event": "delta", "data": {"text": text}}
         elif isinstance(event, RunItemStreamEvent):
             item = event.item
             if item.type == "tool_call_item":
+                after_tool = True
                 raw_item = item.raw_item
                 name = getattr(raw_item, "name", "?")
                 arguments = getattr(raw_item, "arguments", "") or ""
@@ -565,6 +581,7 @@ async def run_query(
 
     wiki_root = str(kb_dir / "wiki")
 
+    model = request_model(model, bundle)
     agent = build_query_agent(wiki_root, model, language=language, bundle=bundle)
 
     run_config = with_picture_messages(run_config)
@@ -620,10 +637,12 @@ async def run_query(
                 if isinstance(event.data, ResponseTextDeltaEvent):
                     text = event.data.delta
                     if text:
+                        collected.append(
+                            _apart(collected, text) if need_blank_before_text else text
+                        )
                         if need_blank_before_text:
                             sys.stdout.write("\n")
                             need_blank_before_text = False
-                        collected.append(text)
                         last_was_text = True
                         sys.stdout.write(text)
                         sys.stdout.flush()
@@ -663,12 +682,15 @@ def build_run_config_from_bundle(model: str, bundle: "LlmCredentialBundle | None
     """
     if bundle is None:
         return None
-    from agents import RunConfig
+    from agents import ModelSettings, RunConfig
     from agents.extensions.models.litellm_model import LitellmModel
 
+    route = llm_route(model, bundle)
     litellm_model = LitellmModel(
-        model=rewrite_ollama_model(model),
-        base_url=bundle.base_url,
-        api_key=bundle.api_key,
+        model=rewrite_ollama_model(route.model),
+        base_url=route.api_base,
+        api_key=route.api_key,
     )
-    return RunConfig(model=litellm_model)
+    # The settings of the agent stay; the runner adds these arguments to them.
+    settings = ModelSettings(extra_args=route.extra) if route.extra else None
+    return RunConfig(model=litellm_model, model_settings=settings)

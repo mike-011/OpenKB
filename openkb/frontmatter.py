@@ -89,6 +89,11 @@ def parse_list_value(line: str) -> list[str] | None:
 _KEY_LINE_RE = re.compile(r"""(?:"[^"]+"|'[^']+'|\w[\w .-]*):(?:\s|$)""")
 
 
+def is_key_line(line: str, key: str) -> bool:
+    """True when ``line`` starts the value of ``key``; the key may be quoted (#848)."""
+    return re.match(rf"""\s*(["']?){re.escape(key)}\1\s*:""", line) is not None
+
+
 def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | None:
     """Find the list ``key`` in frontmatter lines: ``(start, end, items)``.
 
@@ -109,7 +114,7 @@ def find_list(fm_lines: list[str], key: str) -> tuple[int, int, list[str]] | Non
     part would make a caller drop the rest.
     """
     for start, line in enumerate(fm_lines):
-        if not line.lstrip().startswith(f"{key}:"):
+        if not is_key_line(line, key):
             continue
         value = line.partition(":")[2].strip()
         if value and not value.startswith("#"):
@@ -142,6 +147,37 @@ def _scalar(text: str) -> str:
     except Exception:  # an impossible date is a ValueError, not a YAMLError
         return text.strip()
     return text.strip() if isinstance(value, (list, dict)) or value is None else str(value)
+
+
+def recover_list(text: str, key: str) -> list[str]:
+    """The items of the list ``key`` in a page whose frontmatter has no closing ``---``.
+
+    The body may follow the list at once, so the list ends at the first line that
+    cannot belong to it. After a blank line only an indented item can: a bullet
+    or a heading at the start of a line and an indented block are body text.
+    Returns ``[]`` when there is no such list or :func:`find_list` does not
+    understand it.
+    """
+    lines = text.split("\n")
+    start = next((i for i, line in enumerate(lines) if is_key_line(line, key)), len(lines))
+    end = start + 1
+    after_blank = False  # since the last item
+    for i in range(start + 1, len(lines)):
+        entry = lines[i].strip()
+        if not entry:
+            after_blank = True
+            continue
+        if after_blank and not lines[i][0].isspace():
+            break
+        if entry == "-" or entry.startswith("- "):
+            after_blank = False
+        elif entry.startswith("#"):
+            continue
+        elif after_blank or not lines[i][0].isspace():
+            break  # the body, also when it starts with an indented block
+        end = i + 1
+    found = find_list(lines[start:end], key)
+    return found[2] if found else []
 
 
 def split(text: str) -> tuple[str, str] | None:

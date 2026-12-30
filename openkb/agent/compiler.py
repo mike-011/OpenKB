@@ -33,7 +33,7 @@ import litellm
 from openkb import frontmatter
 from openkb.agent import retry_policy
 from openkb.agent.answer_form import read_answer
-from openkb.agent.llm_clients import close_clients_of_this_loop
+from openkb.agent.llm_clients import close_clients_of_this_loop, closed_after_use
 from openkb.agent.ollama_adapter import is_ollama_backend
 from openkb.agent.page_names import (
     MAX_NAME_BYTES,
@@ -54,7 +54,9 @@ from openkb.context_length import (
     resolve_context_length,
 )
 from openkb.entity_types import clean_entity_type, entity_type_title
+from openkb.error_logins import shown_error
 from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
+from openkb.llm_endpoint import LlmRoute, llm_route
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
 from openkb.schema import INDEX_SEED, get_agents_md
@@ -553,6 +555,11 @@ def _consume_stream(stream, step_name: str, t0: float) -> list:
     idle-timeout firing) propagates after being logged, so callers still see
     a complete failure — no partial buffer is ever returned.
     """
+    with closed_after_use(stream):
+        return _read_stream(stream, step_name, t0)
+
+
+def _read_stream(stream, step_name: str, t0: float) -> list:
     if not logger.isEnabledFor(logging.DEBUG):
         return list(stream)
 
@@ -597,6 +604,28 @@ async def _consume_stream_async(stream, step_name: str, t0: float) -> list:
     return chunks
 
 
+def _set_connection(kwargs: dict, route: LlmRoute, bundle) -> None:
+    """Put the address and the key of ``route`` into the arguments of a call.
+
+    An explicit ``api_base=`` of the caller wins (#243).
+    """
+    if bundle is not None:
+        kwargs.setdefault("api_key", route.api_key)
+        kwargs.setdefault("base_url", route.api_base)
+        kwargs.update(route.extra or {})
+    elif "api_base" not in kwargs:
+        if route.api_base:
+            kwargs["api_base"] = route.api_base
+        elif is_ollama_backend(route.model):
+            logger.debug("No address is set for %s: LiteLLM asks localhost:11434", route.model)
+
+
+def _shown_connection(route: LlmRoute) -> dict[str, str]:
+    """The address of ``route`` for the debug log, and that there is a key, without its value."""
+    shown = {"base_url": route.api_base} if route.api_base else {}
+    return shown | {"api_key": "set"} if route.api_key else shown
+
+
 def _llm_call(
     model: str,
     messages: list[dict],
@@ -623,6 +652,8 @@ def _llm_call(
     (4xx, truncation, validation) are
     raised immediately.
     """
+    route = llm_route(model, bundle)
+    model = route.model
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
     if extra_headers:
@@ -631,21 +662,6 @@ def _llm_call(
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
     ensure_fits(model, messages, bundle)
-    if bundle is not None:
-        kwargs.setdefault("api_key", bundle.api_key)
-        kwargs.setdefault("base_url", bundle.base_url)
-    elif "api_base" not in kwargs and is_ollama_backend(model):
-        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE, so
-        # the endpoint from the one pure resolver (#222) is passed explicitly
-        # -- only for Ollama models: forcing it on another provider would
-        # misroute its requests (#243). An explicit ``api_base=`` still wins.
-        # No bundle = a CLI process: its order, over the environment that
-        # ``cli._setup_llm_key`` already merged the KB ``.env`` into (#389).
-        from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
-
-        _api_base = resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST)
-        if _api_base:
-            kwargs.setdefault("api_base", _api_base)
 
     # LiteLLM's internal retry tier is switched off under the one retry
     # policy (openkb/agent/retry_policy.py): the attempt loop below is the
@@ -663,8 +679,10 @@ def _llm_call(
         litellm.num_retries = None
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
-    if kwargs and logger.isEnabledFor(logging.DEBUG):
-        logger.debug("LLM kwargs [%s]: %s", step_name, redact_mapping(kwargs))
+    if logger.isEnabledFor(logging.DEBUG):
+        shown = redact_mapping(_shown_connection(route) | kwargs)
+        logger.debug("LLM kwargs [%s]: %s", step_name, shown)
+    _set_connection(kwargs, route, bundle)  # after the log line: this adds the key
 
     spinner = _Spinner(step_name)
     spinner.start()
@@ -777,6 +795,8 @@ async def _llm_call_async(
     Transient errors are retried under the same one retry policy; permanent
     errors are raised immediately — exactly as in ``_llm_call`` (#195).
     """
+    route = llm_route(model, bundle)
+    model = route.model
     messages = _prepare_messages(model, messages)
     extra_headers = bundle.extra_headers if bundle is not None else get_extra_headers()
     if extra_headers:
@@ -785,21 +805,6 @@ async def _llm_call_async(
     if timeout is not None:
         kwargs.setdefault("timeout", timeout)
     ensure_fits(model, messages, bundle)
-    if bundle is not None:
-        kwargs.setdefault("api_key", bundle.api_key)
-        kwargs.setdefault("base_url", bundle.base_url)
-    elif "api_base" not in kwargs and is_ollama_backend(model):
-        # The ollama_chat LiteLLM provider does not read OPENAI_API_BASE, so
-        # the endpoint from the one pure resolver (#222) is passed explicitly
-        # -- only for Ollama models: forcing it on another provider would
-        # misroute its requests (#243). An explicit ``api_base=`` still wins.
-        # No bundle = a CLI process: its order, over the environment that
-        # ``cli._setup_llm_key`` already merged the KB ``.env`` into (#389).
-        from openkb.llm_endpoint import PROCESS_FIRST, resolve_llm_endpoint
-
-        _api_base = resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST)
-        if _api_base:
-            kwargs.setdefault("api_base", _api_base)
 
     # LiteLLM's internal retry tier is switched off under the one retry
     # policy (openkb/agent/retry_policy.py): the attempt loop below is the
@@ -811,8 +816,10 @@ async def _llm_call_async(
     kwargs.setdefault("num_retries", 0)
     kwargs.setdefault("stream_options", {"include_usage": True})
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
-    if kwargs and logger.isEnabledFor(logging.DEBUG):
-        logger.debug("LLM kwargs [%s]: %s", step_name, redact_mapping(kwargs))
+    if logger.isEnabledFor(logging.DEBUG):
+        shown = redact_mapping(_shown_connection(route) | kwargs)
+        logger.debug("LLM kwargs [%s]: %s", step_name, shown)
+    _set_connection(kwargs, route, bundle)  # after the log line: this adds the key
 
     t0 = time.time()
 
@@ -1495,7 +1502,6 @@ def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
 
 _yaml_kv_line = frontmatter.kv_line
 _yaml_list_line = frontmatter.list_line
-_parse_yaml_list_value = frontmatter.parse_list_value
 
 
 def _write_concept(
@@ -1512,8 +1518,7 @@ def _write_concept(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         # Strip frontmatter from LLM content to avoid duplicate blocks
         clean = frontmatter.strip_generated(content)
         # Replace body with LLM rewrite (prompt asks for full rewrite, not delta)
@@ -1526,13 +1531,7 @@ def _write_concept(
             # delimiter, or no frontmatter at all): rebuild valid frontmatter
             # rather than writing a bare body. Recover any sources already
             # listed in the broken block first.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             fm_lines = [
                 _yaml_kv_line("type", "Concept"),
@@ -1605,8 +1604,7 @@ def _write_entity(
 
     if is_update and path.exists():
         existing = path.read_text(encoding="utf-8")
-        if source_file not in existing:
-            existing = _prepend_source_to_frontmatter(existing, source_file)
+        existing = _prepend_source_to_frontmatter(existing, source_file)
         ex_parts = frontmatter.split(existing)
         if ex_parts is not None:
             fm_block, _ = ex_parts
@@ -1624,13 +1622,7 @@ def _write_entity(
             # rather than writing a body-only page. Recover any sources already
             # listed in the broken block first — otherwise a multi-source
             # entity would be truncated to just this document.
-            recovered: list[str] = []
-            for ln in existing.split("\n"):
-                if ln.lstrip().startswith("sources:"):
-                    parsed = _parse_yaml_list_value(ln)
-                    if parsed:
-                        recovered = parsed
-                    break
+            recovered = frontmatter.recover_list(existing, "sources")
             merged = [source_file] + [s for s in recovered if s != source_file]
             existing = _build_entity_frontmatter(merged) + clean
         atomic_write_text(path, existing)
@@ -1672,7 +1664,7 @@ def _prepend_source_to_frontmatter(text: str, source_file: str) -> str:
     fm_block, body = parts
     fm_lines, closing = _frontmatter_lines(fm_block)
 
-    if any(line.lstrip().startswith("sources:") for line in fm_lines):
+    if any(frontmatter.is_key_line(line, "sources") for line in fm_lines):
         found = frontmatter.find_list(fm_lines, "sources")
         if found is None:
             return text
@@ -1741,14 +1733,12 @@ def _add_related_link(
 
     text = path.read_text(encoding="utf-8")
     link = f"[[summaries/{doc_name}]]"
-    if link in text:
-        return True
-
-    if source_file not in text:
-        text = _prepend_source_to_frontmatter(text, source_file)
-
-    text += f"\n\nSee also: {link}"
-    atomic_write_text(path, text)
+    # Only the sources list says that a page has the source, not its body (#853).
+    updated = _prepend_source_to_frontmatter(text, source_file)
+    if link not in updated:
+        updated += f"\n\nSee also: {link}"
+    if updated != text:
+        atomic_write_text(path, updated)
     return True
 
 
@@ -3073,7 +3063,7 @@ async def compile_short_doc(
         # litellm's token_counter estimate came in under the real one) — this
         # is the safety net for when it still slips through.
         logger.warning("Skipping LLM ingestion for %s: %s", doc_name, exc)
-        _write_unprocessable_stub(wiki_dir, doc_name, str(exc))
+        _write_unprocessable_stub(wiki_dir, doc_name, shown_error(exc))
         # Same terminal skip as the preflight above: kept as a plain reference,
         # nothing left a retry could improve — complete, not a partial.
         return CompileOutcome(True, [], [])

@@ -13,6 +13,8 @@ from urllib.parse import unquote
 
 import pymupdf
 
+from openkb.markdown_code import indented_code
+
 logger = logging.getLogger(__name__)
 
 # Rules for the patterns in this file (#892):
@@ -44,9 +46,27 @@ _CODE = (
 # The alt text of ![alt]. It stops at the next "![", so that many links that are
 # not closed cannot make the search slow.
 _ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*){0,200}"
-# Matches code, ![alt](data:...) and the definition ``[label]: <data:...>``.
+# An HTML attribute. A quoted value stops at the next "<img", for the same reason. The
+# "(?!...)" allow only a whole name and a whole value: "a=b/c/d" has many other readings.
+_ATTR = (
+    r"(?P<name>[^\s/\"'<>=]+)(?![^\s/\"'<>=])(?:\s*=\s*(?:"
+    r"\"(?P<double>[^\"<]*(?:<(?!img)[^\"<]*){0,1000})\""
+    r"|'(?P<single>[^'<]*(?:<(?!img)[^'<]*){0,1000})'"
+    r"|(?P<plain>[^\s\"'<>`]+)(?![^\s\"'<>`])))?"
+)
+_ATTR_RE = re.compile(_ATTR, re.IGNORECASE)
+# A whole <img ...> tag with up to 100 attributes. It may be split over lines.
+_IMG_TAG = (
+    r"""<img(?=[\s/])(?:(?:[\s/]+|(?<=["']))"""
+    + re.sub(r"\?P<\w+>", "?:", _ATTR)
+    + r"){0,100}[\s/]*>"
+)
+# The ``src`` of a tag that holds an embedded picture.
+_DATA_URI_RE = re.compile(_DATA_HEAD.format("type") + "(?P<data>.*)", re.IGNORECASE | re.DOTALL)
+# Matches code, ![alt](data:...), <img src="data:..."> and ``[label]: <data:...>``.
 _BASE64_RE = re.compile(
     _CODE
+    + rf"|(?P<img>{_IMG_TAG})"
     + rf"|!\[(?P<alt>{_ALT})\]\(\s*(?P<open><)?"
     + _DATA_HEAD.format("type")
     + f"(?P<data>{_DATA_WRAPPED})"
@@ -62,15 +82,6 @@ _REFERENCE_USE_RE = re.compile(
     _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
-# File suffixes of picture types that are not named like their suffix.
-_TYPE_SUFFIXES = {
-    "svg+xml": "svg",
-    "x-icon": "ico",
-    "vnd.microsoft.icon": "ico",
-    "x-emf": "emf",
-    "x-wmf": "wmf",
-}
-
 # Matches: ![alt](path), ![alt](<path>), both with an optional title. A bare path
 # may hold spaces and one pair of nested parentheses. A run of spaces is taken
 # whole, so that a broken link cannot make the search slow. Embedded pictures are
@@ -83,10 +94,24 @@ _RELATIVE_RE = re.compile(
     r"\s*\)"
 )
 
-# In HTML only files with these suffixes are copied.
-_PICTURE_SUFFIXES = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".ico"}
-)
+# The kinds of pictures. Only linked files with these suffixes are copied, and
+# only embedded pictures of these types are saved.
+_PICTURE_KINDS = "png apng jpg jpeg jfif gif svg webp bmp tif tiff avif heic heif jp2 ico emf wmf"
+_PICTURE_SUFFIXES = frozenset("." + kind for kind in _PICTURE_KINDS.split())
+# The file suffix for the type of an embedded picture. The type comes from the
+# document, so it is never used as a suffix by itself.
+_TYPE_SUFFIXES = {
+    **{suffix[1:]: suffix[1:] for suffix in _PICTURE_SUFFIXES},
+    "svg+xml": "svg",
+    "pjpeg": "jpg",
+    "x-png": "png",
+    "x-ms-bmp": "bmp",
+    "x-tiff": "tiff",
+    "x-icon": "ico",
+    "vnd.microsoft.icon": "ico",
+    "x-emf": "emf",
+    "x-wmf": "wmf",
+}
 
 
 # Minimum pixel dimension — skip icons, bullets, and tiny artifacts
@@ -115,6 +140,8 @@ def _read_pdf(pdf_path: Path, images_dir: Path) -> Iterator[Iterator[tuple[str, 
 
     The parts come in reading order. Pictures are saved to *images_dir* as PNG;
     icons and pictures that cannot be read are left out.
+
+    The caller of the two functions below holds the lock of PyMuPDF (library_lock.py).
     """
     images_dir.mkdir(parents=True, exist_ok=True)
     saved = itertools.count(1)
@@ -196,33 +223,60 @@ def _label_key(label: str) -> str:
     return " ".join(label.split()).casefold()
 
 
+def _tag_link_parts(tag: str) -> tuple[str, str, str]:
+    """The ``src`` of an ``img`` tag, and its alt and title as a link writes them."""
+    from html import unescape
+
+    values: dict[str, str] = {}
+    for match in _ATTR_RE.finditer(tag, len("<img")):
+        value = match["double"] or match["single"] or match["plain"] or ""
+        values.setdefault(match["name"].lower(), unescape(value))
+    alt, title = (" ".join(values.get(name, "").split()) for name in ("alt", "title"))
+    alt = alt.replace("\\", "\\\\").replace("[", "(").replace("]", ")")
+    title = title.replace("\\", "\\\\").replace('"', '\\"')
+    return values.get("src", "").strip(), alt, f' "{title}"' if title else ""
+
+
 def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str:
     """Decode base64-embedded images, save to disk, and rewrite markdown links.
 
-    Handles ``![alt](data:image/...;base64,DATA)`` and the reference definition
-    ``[label]: <data:image/...;base64,DATA>``. Code is left as it is.
+    Handles ``![alt](data:image/...;base64,DATA)``, the reference definition
+    ``[label]: <data:image/...;base64,DATA>`` and ``<img src="data:...">``,
+    which becomes a ``![alt](...)`` link. Code is left as it is, indented or not.
 
     - Decode base64 bytes → save to ``images_dir/img_NNN.ext``
     - Point the link or definition to ``images/{doc_name}/img_NNN.ext``
-    - On decode failure: log a warning and remove the picture from the text.
+    - On decode failure, or a type not in ``_TYPE_SUFFIXES``: log a warning and
+      remove the picture from the text.
     """
     counter = 0
     removed: set[str] = set()
+    in_code = indented_code(markdown)
 
     def rewrite(match: re.Match[str]) -> str:
         nonlocal counter
-        if match["code"] is not None:
+        if match["code"] is not None or in_code(match.start()):
             return match[0]
         label = match["label"]
-        mime = (match["type"] or match["atype"] or match["btype"]).lower()
-        data = match["data"] or match["adata"] or match["bdata"] or ""
-        if _BAD_WRAP_RE.search(data):
-            return match[0]
-        image_bytes = _decode_picture(data)
+        if match["img"] is None:
+            alt, title = match["alt"], match["title"] or ""
+            mime = (match["type"] or match["atype"] or match["btype"]).lower()
+            data = match["data"] or match["adata"] or match["bdata"] or ""
+            if _BAD_WRAP_RE.search(data):
+                return match[0]
+        else:
+            src, alt, title = _tag_link_parts(match["img"])
+            uri = _DATA_URI_RE.fullmatch(src)
+            if uri is None:
+                return match[0]
+            mime, data = uri["type"].lower(), uri["data"]
+        suffix = _TYPE_SUFFIXES.get(mime)
+        image_bytes = None if suffix is None else _decode_picture(data)
         if image_bytes is None:
             logger.warning(
-                "Failed to decode base64 image (%r, type %r); removed from the text.",
-                match["alt"] if label is None else label,
+                "%s (%r, type %r); removed from the text.",
+                "Unknown picture type" if suffix is None else "Failed to decode base64 image",
+                alt if label is None else label,
                 mime,
             )
             if label is not None:
@@ -230,13 +284,12 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
             return ""
 
         counter += 1
-        filename = f"img_{counter:03d}.{_TYPE_SUFFIXES.get(mime, mime)}"
+        filename = f"img_{counter:03d}.{suffix}"
         images_dir.mkdir(parents=True, exist_ok=True)
         (images_dir / filename).write_bytes(image_bytes)
 
         if label is None:
-            title = match["title"] or ""
-            return md_image_ref(match["alt"], doc_name, filename)[:-1] + f"{title})"
+            return md_image_ref(alt, doc_name, filename)[:-1] + f"{title})"
         link = f"images/{doc_name}/{filename}"
         return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
@@ -244,8 +297,12 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
     if not removed:
         return result
 
+    in_result_code = indented_code(result)
+
     def drop_use(match: re.Match[str]) -> str:
-        if match["code"] is None and _label_key(match["label"] or match["alt"]) in removed:
+        if match["code"] is not None or in_result_code(match.start()):
+            return match[0]
+        if _label_key(match["label"] or match["alt"]) in removed:
             return ""
         return match[0]
 
@@ -278,8 +335,6 @@ def copy_relative_images(
     source_dir: Path,
     doc_name: str,
     images_dir: Path,
-    *,
-    pictures_only: bool = False,
 ) -> str:
     """Copy locally-referenced images into the KB images directory and rewrite links.
 
@@ -289,8 +344,7 @@ def copy_relative_images(
     - Replace link with ``![alt](images/{doc_name}/{filename})``, keeping the title
     - Unusable link (missing, a folder, outside ``source_dir``): log a warning
       and leave the original text unchanged.
-
-    With ``pictures_only``, files without a picture suffix are left as well.
+    - Files without a picture suffix are not copied, and their links are left.
     """
     # Track the destination chosen for each already-copied source so the same
     # image referenced twice isn't duplicated, plus the set of taken names so
@@ -299,8 +353,11 @@ def copy_relative_images(
     # single image.
     assigned: dict[Path, str] = {}
     taken: set[str] = set()
+    in_code = indented_code(markdown)
 
     def rewrite(match: re.Match[str]) -> str:
+        if in_code(match.start()):
+            return match[0]
         angle = match["angle"]
         target = (match["bare"] if angle is None else angle).strip()
         if target[:8].lower().startswith(("http://", "https://", "data:")):
@@ -309,7 +366,7 @@ def copy_relative_images(
             logger.warning("Image path is too long: %s...; leaving original link.", target[:80])
             return match[0]
         src = _find_linked_file(target, source_dir)
-        if src is None or (pictures_only and src.suffix.lower() not in _PICTURE_SUFFIXES):
+        if src is None or src.suffix.lower() not in _PICTURE_SUFFIXES:
             return match[0]
 
         filename = assigned.get(src)

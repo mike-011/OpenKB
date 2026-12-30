@@ -17,6 +17,7 @@ from openkb.connectors.backend import (
     RemoteObject,
     TransientError,
     call_renewing_once,
+    missing_library,
 )
 from openkb.connectors.credentials import GDRIVE_REFRESH_TOKEN, gdrive_client
 from openkb.connectors.model import GDriveBinding, gdrive_object_identity, parse_gdrive_binding
@@ -54,10 +55,7 @@ def _load_google():
         from googleapiclient.discovery import build  # type: ignore[import-not-found]
         from googleapiclient.http import MediaIoBaseDownload  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise ProviderError(
-            "Google Drive support is not installed. Install it with: "
-            'pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"'
-        ) from exc
+        raise missing_library("Google Drive", "gdrive") from exc
     return Credentials, build, MediaIoBaseDownload
 
 
