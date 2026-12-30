@@ -481,13 +481,17 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     return path
 
 
-async def _add_in_thread(path: Path, kb_dir: Path, style: Style) -> tuple[Any, str | None]:
-    """Add one file; return the outcome, and why the file was too long if it was."""
-    from openkb.add_failure import too_long_text
+async def _add_in_thread(
+    path: Path, kb_dir: Path, style: Style
+) -> tuple[Any, str | None, str | None]:
+    """Add one file; return the outcome, ``too_long_text()`` and ``refused_address()``."""
+    from openkb.add_failure import refused_address, too_long_text
     from openkb.cli import add_single_file
 
     try:
-        return await asyncio.to_thread(lambda: (add_single_file(path, kb_dir), too_long_text()))
+        return await asyncio.to_thread(
+            lambda: (add_single_file(path, kb_dir), too_long_text(), refused_address())
+        )
     except asyncio.CancelledError:
         # A thread cannot be stopped: the document is finished behind the prompt.
         _fmt(
@@ -538,8 +542,10 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         folder_add = _FolderAdd(kb_dir, config)
         for i, f in enumerate(files, 1):
             _fmt(style, ("class:slash.help", f"\n[{i}/{total}] "))
-            outcome, too_long = await _add_in_thread(f, kb_dir, style)
+            outcome, too_long, refused = await _add_in_thread(f, kb_dir, style)
             await asyncio.to_thread(folder_add.record, f, outcome, too_long)
+            if folder_add.stops(refused, total - i):
+                break
         summary = await asyncio.to_thread(folder_add.finish)
         _fmt(style, ("class:slash.help", f"\n\n{summary}\n"))
         return True
@@ -547,7 +553,7 @@ async def _run_add(arg: str, kb_dir: Path, style: Style) -> bool:
         if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
             _fmt(style, ("class:error", f"Unsupported file type: {target.suffix}\n"))
             return False
-        outcome, _ = await _add_in_thread(target, kb_dir, style)
+        outcome, *_ = await _add_in_thread(target, kb_dir, style)
         await asyncio.to_thread(_delete_if_auto_cleanup_enabled, target, outcome, config, kb_dir)
         return True
 

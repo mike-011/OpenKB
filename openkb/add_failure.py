@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+import httpx
 import openai
 
 from openkb.login_links import traceback_without_logins
@@ -77,6 +79,7 @@ _warning: ContextVar[AddWarning | None] = ContextVar("openkb_add_warning", defau
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 _too_long: ContextVar[TooLong | None] = ContextVar("openkb_add_too_long", default=None)
 _kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
+_refused: ContextVar[str | None] = ContextVar("openkb_add_refused", default=None)
 
 
 def error_text(action: str, exc: BaseException) -> str:
@@ -95,6 +98,7 @@ def forget_failure() -> None:
     _code.set(None)
     _too_long.set(None)
     _kept.set(None)
+    _refused.set(None)
     _warning.set(None)
 
 
@@ -123,6 +127,7 @@ def note_failure(cause: BaseException | str, *, reading: bool = False) -> None:
     """
     _code.set(cause if isinstance(cause, str) else _classify(cause, reading))
     _too_long.set(None if isinstance(cause, str) else _too_long_of(cause))
+    _refused.set(None if isinstance(cause, str) else _refused_by(cause))
 
 
 def failure_code() -> str:
@@ -157,6 +162,14 @@ def too_long_text() -> str | None:
     return too_long.text if too_long else None
 
 
+def refused_address() -> str | None:
+    """The model server that refused the connection of the last add, or ``None`` (#1045).
+
+    Nothing listens there, so the next document would fail the same way.
+    """
+    return _refused.get()
+
+
 def reason_details() -> dict[str, int] | None:
     """The numbers that belong to the reason of the last add, if it has any."""
     too_long = _too_long.get()
@@ -169,6 +182,18 @@ def _reason(code: str) -> str:
 
 def _too_long_of(exc: BaseException) -> TooLong | None:
     return next((e.too_long for e in _chain(exc) if hasattr(e, "too_long")), None)
+
+
+def _refused_by(exc: BaseException) -> str | None:
+    """Scheme, host and port only: the address in the settings can hold a login."""
+    url = None
+    for error in _chain(exc):
+        if isinstance(error, httpx.ConnectError):
+            with suppress(RuntimeError):  # httpx: made without a request
+                url = error.request.url
+        elif url is not None and isinstance(error, ConnectionRefusedError):
+            return str(url.copy_with(userinfo=b"", raw_path=b"/")).rstrip("/")
+    return None
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
