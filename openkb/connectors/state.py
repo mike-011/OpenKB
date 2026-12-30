@@ -16,6 +16,7 @@ identity of an object that is empty or has no text to that reason (#680).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,10 @@ BUSY_MESSAGE = (
 )
 
 _COUNT_KEYS = ("added", "skipped", "updated", "failed", "removed")
+
+
+# What holds the names and addresses that also stand in config.yaml or in the bucket.
+_NAMES = ("provider", "location", "versions", "not_processed", "last_sync_at")
 
 
 class SecretInStateError(ValueError):
@@ -60,10 +65,22 @@ def is_stale(provider: str, location: dict[str, str], entry: dict[str, Any] | No
     """True when the saved result describes a different binding than ``location``."""
     if not entry or not entry.get("last_sync_at"):
         return True
-    return entry.get("provider") != provider or entry.get("location") != location
+    return not describes(entry, provider, location)
+
+
+def describes(entry: dict[str, Any], provider: str, location: dict[str, str]) -> bool:
+    """Whether ``entry`` was saved for this place, and not for one the source had before."""
+    return entry.get("provider") == provider and entry.get("location") == location
 
 
 def _reject_secrets(document: dict[str, Any], secrets: list[str]) -> None:
+    # Only the error is free text. A short key such as "minio" can also be a part of
+    # the names of the bucket and the objects, and those are no secret (#1099).
+    document = {
+        name: {key: value for key, value in row.items() if key not in _NAMES}
+        for name, row in document.items()
+        if isinstance(row, dict)
+    }
     # json.dumps escapes quotes and non-ASCII characters, so scan both the
     # default (ascii) serialization and the readable one, and look for each
     # secret in raw AND JSON-escaped form (#246).
@@ -87,13 +104,17 @@ def update_state(
     *,
     secrets: list[str] | None = None,
     timeout: float | None = None,
+    still_valid: Callable[[], bool] = lambda: True,
 ) -> None:
     """Insert, replace, or delete one binding's status under the ingest lock.
 
-    ``entry is None`` deletes the key. ``timeout`` defaults to 30 seconds.
+    ``entry is None`` deletes the key. ``timeout`` defaults to 30 seconds. Nothing is
+    changed when ``still_valid``, asked under the lock, says no.
     """
 
     def mutate(data: dict[str, Any]) -> None:
+        if not still_valid():
+            return
         if entry is None:
             data.pop(name, None)
         else:
