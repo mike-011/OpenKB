@@ -48,6 +48,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from openkb import config
 from openkb.config_files import ConfigError, UnusableModelError
+from openkb.connectors.credentials import CONNECTOR_ENV_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,8 @@ def is_loopback_bind(host: str) -> bool:
 
 # See ``llm_endpoint.resolve_env_value``.
 _MODEL_VARS = ("LLM_API_KEY", "OPENKB_LOCAL_AUTODETECT")
+# Read from the global file and from the one of a knowledge base.
+_KB_VARS = (*_MODEL_VARS, *CONNECTOR_ENV_KEYS)
 
 
 def _unread_settings() -> dict[Path, list[str]]:
@@ -117,9 +120,9 @@ def _unread_settings() -> dict[Path, list[str]]:
         names = [
             n for n, v in values.items() if v and (n.startswith("OPENKB_") or n in _MODEL_VARS)
         ]
-        # Read for the models from the global file and from the one of a knowledge base.
-        if path.parent == config.GLOBAL_CONFIG_DIR or (path.parent / ".openkb").is_dir():
-            names = [name for name in names if name not in _MODEL_VARS]
+        # A home folder can have ``.openkb/skills`` and is no knowledge base.
+        if path.parent == config.GLOBAL_CONFIG_DIR or config._is_kb_dir(path.parent):
+            names = [name for name in names if name not in _KB_VARS]
         if names:
             found[path] = names
     return found
