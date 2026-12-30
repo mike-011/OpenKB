@@ -67,6 +67,30 @@ def test_a_link_in_code_is_an_example_and_stays(folder, tmp_path, example):
     assert _copy(text, folder, tmp_path) == f"![a](images/doc/pic.png)\n\n{code}"
 
 
+@pytest.mark.parametrize(
+    "example",
+    [
+        "> ```\n> {}\n> ```\n",
+        ">> ~~~ md\n>> {}\n>> ```\n>> ~~~\n",
+        "> ```\n> {}\n",
+        "a \\\\`{}` b\n",
+    ],
+)
+def test_code_in_a_quote_and_after_a_backslash(folder, tmp_path, example):
+    """The example stays, and the picture after it is found (#1129)."""
+    link = "![a](pic.png)"
+    text = example.format(link)
+    done = _copy(text + "\n" + link, folder, tmp_path)
+    assert done.startswith(text)
+    assert link not in done.removeprefix(text)
+
+
+@pytest.mark.parametrize("text", ["a \\` {} \\` b", "> ```\n> x\n> ```\n> {}", "> {}"])
+def test_a_picture_next_to_backticks_is_copied(folder, tmp_path, text):
+    link = "![a](pic.png)"
+    assert link not in _copy(text.format(link), folder, tmp_path)
+
+
 @pytest.mark.parametrize("name", ["photo.jfif", "photo.JPE"])
 def test_other_suffixes_of_a_jpeg_are_pictures(folder, tmp_path, name):
     (folder / name).write_bytes(PNG)
