@@ -9,6 +9,12 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
+### Changed
+
+- The About tab of the web interface names OpenKB CE by sysadmins. The line "Built by Vectify AI"
+  and the links to the company and its documentation are gone; the credit and the link to the
+  upstream project stay (#993).
+
 ### Fixed
 
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
