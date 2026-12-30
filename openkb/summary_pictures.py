@@ -31,19 +31,27 @@ def _short_side(png: bytes) -> int:
 def _worth_showing(pages: list[dict[str, Any]], wiki: Path) -> list[tuple[int, str]]:
     """``(page, path below wiki/)`` of the pictures that are no decoration.
 
-    A picture that comes back, such as a logo on every page, is left out.
+    One that comes back, such as a logo on every page, is left out. When it stands on two
+    pages, for example in the text and in the appendix, the first place counts.
     """
+    folder = (wiki / "sources" / "images").resolve()
     found: list[tuple[int, str, str]] = []
     for page in pages:
         for image in page.get("images") or []:
             try:
-                data = (wiki / image["path"]).read_bytes()
-            except OSError:
+                file = (wiki / image["path"]).resolve()
+                if not file.is_relative_to(folder):
+                    continue  # the list can come from PageIndex Cloud
+                data = file.read_bytes()
+            except (OSError, ValueError):
                 continue
             if _short_side(data) >= _SMALLEST:
                 found.append((page["page"], image["path"], hashlib.sha256(data).hexdigest()))
     times = Counter(digest for _, _, digest in found)
-    return [(number, path) for number, path, digest in found if times[digest] == 1]
+    first: dict[str, tuple[int, str]] = {}
+    for number, path, digest in found:
+        first.setdefault(digest, (number, path))
+    return [place for digest, place in first.items() if times[digest] < 3]
 
 
 def _chapters(nodes: list[dict]) -> list[dict]:

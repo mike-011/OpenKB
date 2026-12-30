@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+
 import pymupdf
 import pytest
 
 from openkb import summary_pictures
+from openkb.agent import compiler
+from openkb.agent.tools import read_wiki_image
 from openkb.indexer import _convert_pdf_to_pages, _write_long_doc_artifacts
 from openkb.lint import find_missing_pictures
 from openkb.summary_pictures import without_pictures
@@ -94,3 +99,49 @@ def test_a_page_stays_a_summary(write, monkeypatch):
 def test_the_model_gets_the_page_as_before(write):
     plain, shown = write([], [], [], []), write([_picture(10)], [], [], [_picture(20)])
     assert shown != plain and without_pictures(shown) == plain
+
+
+def test_a_picture_that_comes_twice_is_shown_once(write):
+    text = write([_picture(10)], [], [_picture(10)], [])
+    assert _under(text) == {"Book": [], "Start": ["Page 1"], "End": []}
+
+
+def test_a_path_out_of_the_pictures_is_left_out(tmp_path):
+    outside = tmp_path / "photo.png"
+    outside.write_bytes(_picture(10))
+    paths = ["../photo.png", str(outside), "sources/images/\0.png", "sources/images/none.png"]
+    pages = [{"page": 1, "images": [{"path": path} for path in paths]}]
+    assert summary_pictures._worth_showing(pages, tmp_path / "wiki") == []
+
+
+def test_the_model_can_open_a_picture_by_the_path_on_the_page(write, kb_dir):
+    text = write([_picture(10)], [], [], [])
+    path = text.split("](")[1].split(")")[0]
+    assert path.startswith("../sources/images/")
+    wiki = str(kb_dir / "wiki")
+    assert read_wiki_image(path, wiki)["type"] == "image"
+    (kb_dir / "secret.png").write_bytes(_picture(20))
+    for other in ("../../secret.png", "../../../secret.png", str(kb_dir / "secret.png")):
+        assert "Access denied" in read_wiki_image(other, wiki)["text"]
+
+
+def test_adding_a_document_costs_the_same_with_pictures(write, kb_dir, monkeypatch):
+    """The links are in no request, and they do not count for ``context_length``."""
+    write([_picture(10)], [], [], [_picture(20)])
+    page = kb_dir / "wiki" / "summaries" / "book.md"
+    sent: list[str] = []
+
+    def first_request(model, messages, *args, **kwargs):
+        sent.append(json.dumps(messages))
+        raise InterruptedError
+
+    counted: list[str] = []
+    monkeypatch.setattr(compiler, "_llm_call_whole", first_request)
+    monkeypatch.setattr(
+        compiler.litellm, "token_counter", lambda model, text="", **kw: counted.append(text) or 1
+    )
+    (kb_dir / ".openkb" / "config.yaml").write_text("context_length: 9000\n", encoding="utf-8")
+    with pytest.raises(InterruptedError):
+        asyncio.run(compiler.compile_long_doc("book", page, "id", kb_dir, "openai/x"))
+    assert "One." in sent[0] and "images/book" not in sent[0]
+    assert counted and not any("images/book" in text for text in counted)

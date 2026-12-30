@@ -2963,7 +2963,7 @@ def refuse_too_long(
     if context_length is None:
         return
     prompt = _SYSTEM_TEMPLATE + get_agents_md(kb_dir / "wiki") + _SUMMARY_USER
-    text = prompt + page.read_text(encoding="utf-8")
+    text = prompt + without_pictures(page.read_text(encoding="utf-8"))
     refuse_long_document(doc_name, text, context_length, model)
 
 
