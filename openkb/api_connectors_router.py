@@ -7,11 +7,15 @@ must not take the lock on the event loop.
 
 from __future__ import annotations
 
+from functools import partial
+
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
+from openkb.api_values import WritableText, shown
+from openkb.config import resolve_credential_bundle
 from openkb.connectors.backend import ProviderError
 from openkb.connectors.credentials import s3_credentials
 from openkb.connectors.gdrive import prepare_gdrive_binding
@@ -38,6 +42,8 @@ class ConnectorView(BaseModel):
     failed: int = 0
     removed: int = 0
     error: str | None = None
+    # Only for an entry that cannot be used: how to remove it, whatever its name.
+    entry_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConnectorListResponse(BaseModel):
@@ -58,12 +64,19 @@ class ConnectorAddRequest(BaseModel):
 
 class ConnectorRemoveRequest(BaseModel):
     kb: str = Field(..., min_length=1)
-    name: str
+    name: str | None = None
+    entry_id: str | None = None
+
+    @model_validator(mode="after")
+    def _one_of_both(self) -> ConnectorRemoveRequest:
+        if (self.name is None) == (self.entry_id is None):
+            raise ValueError("give either name or entry_id")
+        return self
 
 
 class ConnectorSyncRequest(BaseModel):
     kb: str = Field(..., min_length=1)
-    name: str | None = None
+    name: WritableText | None = None  # the answer repeats it
 
 
 class NotProcessedView(BaseModel):
@@ -71,6 +84,13 @@ class NotProcessedView(BaseModel):
     reason_code: str
     message: str
     reason_details: dict[str, int] | None = Field(default=None, exclude_if=lambda d: d is None)
+
+
+class FileWarningView(BaseModel):
+    name: str
+    warning_code: str
+    message: str
+    warning_details: dict[str, str] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
 class BindingSyncView(BaseModel):
@@ -83,6 +103,7 @@ class BindingSyncView(BaseModel):
     failed: int
     removed: int
     error: str | None = None
+    warnings: list[FileWarningView] = Field(default_factory=list)
     not_processed: list[NotProcessedView] = Field(default_factory=list)
     # Ids of PageIndex Cloud documents that are no longer used but were not deleted.
     cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
@@ -167,10 +188,15 @@ async def remove_connector_endpoint(
 
     try:
         message = await run_for_kb_within(
-            LOCK_TIMEOUT_SECONDS, remove_binding, kb_dir, request.name
+            LOCK_TIMEOUT_SECONDS,
+            partial(remove_binding, name=request.name, entry_id=request.entry_id),
+            kb_dir,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=f"No binding named {request.name!r}.") from exc
+        detail = "This entry is not in the settings any more. Load the list again."
+        if request.name is not None:
+            detail = f"No binding named {shown(request.name)!r}."
+        raise HTTPException(status_code=404, detail=detail) from exc
     except KbBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except QueueTimeoutError as exc:
@@ -190,12 +216,17 @@ async def sync_connectors_endpoint(
             kb_dir,
             name=request.name,
             non_interactive=True,
+            bundle=resolve_credential_bundle(kb_dir),
         )
 
     try:
         outcome = await run_sync_for_kb(_sync, kb_dir)
     except KbBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    for item in outcome.reports:
+        if request.name and not item.provider:  # there is no source of this name
+            item.name = shown(request.name)
+            item.error = f"No binding named {item.name!r}."
     return ConnectorSyncResponse(
         exit_code=outcome.exit_code,
         results=[
@@ -209,6 +240,7 @@ async def sync_connectors_endpoint(
                 failed=item.failed,
                 removed=item.removed,
                 error=item.error,
+                warnings=[FileWarningView(**vars(entry)) for entry in item.warnings],
                 not_processed=[NotProcessedView(**vars(entry)) for entry in item.not_processed],
                 cloud_failed=item.cloud_failed,
             )

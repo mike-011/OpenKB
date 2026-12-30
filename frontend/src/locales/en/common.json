@@ -30,10 +30,12 @@
   },
   "errors": {
     "requestFailed": "Request failed",
+    "streamBroken": "The connection ended before the result was complete.",
     "notApi": "The answer did not come from the API of OpenKB CE. Check the connection in the settings.",
     "uploadFailed": "Upload failed: {{detail}}"
   },
   "nav": {
+    "menu": "Menu",
     "home": "Home",
     "kbs": "Knowledge bases",
     "settings": "Settings"
@@ -80,7 +82,6 @@
     "connector": {
     "tooltip": "Cloud sync is in development · vote for it on GitHub",
     "vote": "Want it? Vote",
-    "connect": "Connect",
     "addAnother": "Add another",
     "sync": "Sync",
     "remove": "Remove",
@@ -92,6 +93,7 @@
     "prefixHint": "Empty prefix is the whole bucket",
     "endpointUrl": "Endpoint URL",
     "endpointUrlHint": "Empty for Amazon S3. Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com",
+    "unusable": "Entries of config.yaml that cannot be used",
     "notSynced": "Not synced since this change",
     "synced": "Synced",
     "save": "Save binding",
@@ -106,7 +108,6 @@
     "path": "Path",
     "pathHint": "Path from your drive root, such as Documents/Papers",
     "onedriveTokenHint": "Sign in once with openkb source add onedrive if this knowledge base has no refresh token yet.",
-    "missingExtra": "Install the s3 extra on the server: pip install \"openkb[s3] @ git+https://github.com/mike-011/OpenKB.git\"",
     "formError": "Could not save the binding: {{error}}"
   }
 }

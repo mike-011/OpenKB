@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from openkb import config
+from openkb.error_logins import shown_error
 from openkb.locks import kb_ingest_lock
 
 
@@ -92,7 +93,7 @@ def cloud_uploads(kb_dir: Path) -> tuple[set[str], str | None]:
     try:
         return uploaded_documents(kb_dir), None
     except Exception as exc:
-        return set(), str(exc)
+        return set(), shown_error(exc)
 
 
 def _delete_local_kb(kb_dir: Path, before_removal: Callable[[], None]) -> list[str]:
