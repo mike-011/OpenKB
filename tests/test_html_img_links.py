@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 import pytest
@@ -103,26 +104,59 @@ _UNCLOSED = [
     '<img src="{}" alt="схема"\n\nТиск не більше 5 бар.\n' + _AFTER,
     '<img src="{}" alt="схема"\nТиск не більше 5 бар.' + _AFTER,
     '<img src="{}" alt="plan"\nKeep the pressure low.' + _AFTER,
-    '<img src="{}" alt="plan>\nKeep the "red" pressure low.' + _AFTER,
     '<img src="{}" alt="plan>\n\nKeep the pressure low.\n\nSay "' + _AFTER,
     '<img src="{}"' + _AFTER,
 ]
 
 
-@pytest.mark.parametrize("text", _UNCLOSED)
-def test_a_tag_that_is_not_closed_takes_no_text(folder, text):
-    text = text.format("a.png")
-    assert _copy(folder, text) == text.replace("my%20pic.png", "images/doc/my_pic.png")
-    assert [p.name for p in (folder.parent / "out").iterdir()] == ["my_pic.png"]
+# Closed tags that look like the ones above.
+_ODD = [
+    '<img src="{}" alt="x" v-else> text',
+    "<img src='{}' aria-hidden> text",
+    "<img src={} alt=Plan A> text",
+    '<img src="{}", loading> text',
+    '<img src="{}" alt="A screenshot\n\nDescription automatically generated"> text',
+    '<img схема="x" SRC = "{}"> text',
+    "<img {{...props}} src='{}' /> text",
+]
+_SRC_RE = re.compile(r"""src\s*=\s*(["']?)\{\}\1""", re.IGNORECASE)
 
 
-@pytest.mark.parametrize("text", _UNCLOSED)
-def test_an_embedded_picture_that_is_not_closed_takes_no_text(folder, text):
+@pytest.mark.parametrize("text", _UNCLOSED + _ODD)
+def test_a_doubtful_tag_keeps_its_text_and_gets_the_new_address(folder, caplog, text):
+    """It may be a tag without its ">", and then the text after it must stay."""
+    expected = _SRC_RE.sub('src="images/doc/a.png"', text).replace("{{", "{").replace("}}", "}")
+    result = _copy(folder, text.format("a.png"))
+    assert result == expected.replace("my%20pic.png", "images/doc/my_pic.png")
+    copied = {"a.png", "my_pic.png"} if "my%20pic" in text else {"a.png"}
+    assert {p.name for p in (folder.parent / "out").iterdir()} == copied
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("text", _UNCLOSED + _ODD)
+def test_a_doubtful_tag_leaves_no_embedded_picture_in_the_text(folder, text):
     uri = "data:image/png;base64,iVBORw0KGgo="
-    text = text.format(uri).replace("my%20pic.png", uri)
-    first, second = text.split("![b](")
-    result = extract_base64_images(text, "doc", folder.parent / "out")
-    assert result == f"{first}![b]({second.replace(uri, 'images/doc/img_001.png')}"
+    result = extract_base64_images(
+        text.format(uri).replace("my%20pic.png", uri), "doc", folder.parent / "out"
+    )
+    expected = _SRC_RE.sub('src="images/doc/img_001.png"', text)
+    expected = expected.replace("{{", "{").replace("}}", "}")
+    assert result == expected.replace("my%20pic.png", "images/doc/img_002.png")
+
+
+def test_a_doubtful_tag_with_a_broken_picture_or_in_code(folder, caplog):
+    broken = '<img src="data:image/png;base64,!" v-else>'
+    assert extract_base64_images(broken, "doc", folder.parent / "out") == '<img src="" v-else>'
+    assert "Failed to decode" in caplog.text
+    code = 'text\n\n    <img src="a.png" v-else>\n\n`<img src="a.png" v-else>`'
+    assert _copy(folder, code) == code
+    away = '<img src="https://example.org/a.png" v-else> ![b](a.png)'
+    assert _copy(folder, away) == away.replace("(a.png)", "(images/doc/a.png)")
+
+
+def test_with_an_odd_quote_it_is_no_tag_and_the_rest_is_still_read(folder):
+    text = '<img src="a.png" alt="plan>\nKeep the "red" pressure low.' + _AFTER
+    assert _copy(folder, text) == text.replace("my%20pic.png", "images/doc/my_pic.png")
 
 
 def test_many_links_after_a_tag_that_is_not_closed(folder):

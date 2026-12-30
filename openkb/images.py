@@ -243,7 +243,7 @@ def _tag_link_parts(tag: str) -> tuple[str, str, str]:
     alt, title = (" ".join(values.get(name, "").split()) for name in ("alt", "title"))
     alt = alt.replace("\\|", "|").replace("\\", "\\\\").replace("[", "(").replace("]", ")")
     alt = alt.replace("|", "\\|")  # it would end the cell of a table
-    title = title.replace("\\", "\\\\").replace('"', '\\"')
+    title = title.replace("\\|", "|").replace("\\", "\\\\").replace('"', '\\"').replace("|", "\\|")
     return values.get("src", "").strip(), alt, f' "{title}"' if title else ""
 
 
@@ -261,17 +261,40 @@ def _is_whole_tag(tag: str) -> bool:
     return True
 
 
-def _replace(pattern: re.Pattern[str], rewrite: Callable[[re.Match[str]], str], text: str) -> str:
-    """``pattern.sub``, but the search goes on inside of a tag that is not closed."""
+def _replace(
+    pattern: re.Pattern[str],
+    rewrite: Callable[[re.Match[str]], str],
+    new_src: Callable[[str], str | None],
+    text: str,
+) -> str:
+    """``pattern.sub`` with ``rewrite``, which leaves code as it is.
+
+    A tag that may hold text after it stays. Only its ``src`` is replaced by what
+    ``new_src`` gives for it, and the search goes on inside of the tag. So no text
+    is lost, and the picture is not lost either when the tag was a right one.
+    """
+    from html import escape, unescape
+
     parts: list[str] = []
     done = pos = 0
+    in_code = indented_code(text)
     while match := pattern.search(text, pos):
         pos = match.end()
-        if match["img"] is not None and not _is_whole_tag(match["img"]):
-            pos = match.start() + len("<img")
+        if match["code"] is not None or in_code(match.start()):
             continue
-        parts += (text[done : match.start()], rewrite(match))
-        done = pos
+        if match["img"] is None or _is_whole_tag(match["img"]):
+            parts += (text[done : match.start()], rewrite(match))
+            done = pos
+            continue
+        pos = match.start() + len("<img")
+        attributes = _ATTR_RE.finditer(text, pos, match.end())
+        src = next((a for a in attributes if a["name"].lower() == "src"), None)
+        if src is None:
+            continue
+        link = new_src(unescape(src["double"] or src["single"] or src["plain"] or "").strip())
+        if link is not None:
+            parts += (text[done : src.start()], f'src="{escape(link)}"')
+            done = pos = src.end()
     return "".join((*parts, text[done:]))
 
 
@@ -289,16 +312,35 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
     """
     counter = 0
     removed: set[str] = set()
-    in_code = indented_code(markdown)
+
+    def save(mime: str, data: str, shown: str) -> str | None:
+        """Save a picture and return the link to it, or ``None`` with a warning."""
+        nonlocal counter
+        suffix = _TYPE_SUFFIXES.get(mime.lower())
+        image_bytes = None if suffix is None else _decode_picture(data)
+        if image_bytes is None:
+            logger.warning(
+                "%s (%r, type %r); removed from the text.",
+                "Unknown picture type" if suffix is None else "Failed to decode base64 image",
+                shown,
+                mime.lower(),
+            )
+            return None
+        counter += 1
+        filename = f"img_{counter:03d}.{suffix}"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        (images_dir / filename).write_bytes(image_bytes)
+        return f"images/{doc_name}/{filename}"
+
+    def new_src(src: str) -> str | None:
+        uri = _DATA_URI_RE.fullmatch(src)
+        return None if uri is None else save(uri["type"], uri["data"], "") or ""
 
     def rewrite(match: re.Match[str]) -> str:
-        nonlocal counter
-        if match["code"] is not None or in_code(match.start()):
-            return match[0]
         label = match["label"]
         if match["img"] is None:
             alt, title = match["alt"], match["title"] or ""
-            mime = (match["type"] or match["atype"] or match["btype"]).lower()
+            mime = match["type"] or match["atype"] or match["btype"]
             data = match["data"] or match["adata"] or match["bdata"] or ""
             if _BAD_WRAP_RE.search(data):
                 return match[0]
@@ -307,31 +349,18 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
             uri = _DATA_URI_RE.fullmatch(src)
             if uri is None:
                 return match[0]
-            mime, data = uri["type"].lower(), uri["data"]
-        suffix = _TYPE_SUFFIXES.get(mime)
-        image_bytes = None if suffix is None else _decode_picture(data)
-        if image_bytes is None:
-            logger.warning(
-                "%s (%r, type %r); removed from the text.",
-                "Unknown picture type" if suffix is None else "Failed to decode base64 image",
-                alt if label is None else label,
-                mime,
-            )
+            mime, data = uri["type"], uri["data"]
+        link = save(mime, data, alt if label is None else label)
+        if link is None:
             if label is not None:
                 removed.add(_label_key(label))
             return ""
 
-        counter += 1
-        filename = f"img_{counter:03d}.{suffix}"
-        images_dir.mkdir(parents=True, exist_ok=True)
-        (images_dir / filename).write_bytes(image_bytes)
-
         if label is None:
-            return md_image_ref(alt, doc_name, filename)[:-1] + f"{title})"
-        link = f"images/{doc_name}/{filename}"
+            return f"![{alt}]({link}{title})"
         return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
-    result = _replace(_BASE64_RE, rewrite, markdown)
+    result = _replace(_BASE64_RE, rewrite, new_src, markdown)
     if not removed:
         return result
 
@@ -393,24 +422,17 @@ def copy_relative_images(
     # single image.
     assigned: dict[Path, str] = {}
     taken: set[str] = set()
-    in_code = indented_code(markdown)
 
-    def rewrite(match: re.Match[str]) -> str:
-        if match["code"] is not None or in_code(match.start()):
-            return match[0]
-        if match["img"] is None:
-            alt, title = match["alt"], match["title"] or ""
-            target = (match["bare"] if match["angle"] is None else match["angle"]).strip()
-        else:
-            target, alt, title = _tag_link_parts(match["img"])
+    def copy(target: str) -> str | None:
+        """Copy a picture and return the link to it, or ``None`` if the text stays."""
         if not target or target[:8].lower().startswith(("http://", "https://", "data:", "//")):
-            return match[0]
+            return None
         if len(target) > _MAX_TARGET:
             logger.warning("Image path is too long: %s...; leaving original link.", target[:80])
-            return match[0]
+            return None
         src = _find_linked_file(target, source_dir)
         if src is None or src.suffix.lower() not in _PICTURE_SUFFIXES:
-            return match[0]
+            return None
 
         filename = assigned.get(src)
         if filename is None:
@@ -428,10 +450,19 @@ def copy_relative_images(
                 shutil.copy2(src, images_dir / filename)
             except OSError as exc:
                 logger.warning("Failed to copy image %s: %s", target, exc)
-                return match[0]
+                return None
             assigned[src] = filename
             taken.add(filename)
 
-        return md_image_ref(alt, doc_name, filename)[:-1] + f"{title})"
+        return f"images/{doc_name}/{filename}"
 
-    return _replace(_RELATIVE_RE, rewrite, markdown)
+    def rewrite(match: re.Match[str]) -> str:
+        if match["img"] is None:
+            alt, title = match["alt"], match["title"] or ""
+            target = (match["bare"] if match["angle"] is None else match["angle"]).strip()
+        else:
+            target, alt, title = _tag_link_parts(match["img"])
+        link = copy(target)
+        return match[0] if link is None else f"![{alt}]({link}{title})"
+
+    return _replace(_RELATIVE_RE, rewrite, copy, markdown)
