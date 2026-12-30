@@ -68,7 +68,8 @@ def keep_pages_without_marks(
     Those names had no vowel signs. Without this a second page would be made for the
     same concept. A page under the new name comes first. Several names can have one old
     file name: the page stays with the name in its heading, or else with the first one,
-    and the others get pages of their own.
+    and the others get pages of their own. Names that also share the new file name must
+    find the same pages again with the next document.
     """
 
     def exists(stem: str) -> bool:
@@ -77,13 +78,28 @@ def keep_pages_without_marks(
         except OSError:  # the name is too long for a file
             return False
 
-    names = [*(item["name"] for item in items), *related]
+    all_names = [*(item["name"] for item in items), *related]
+    names = list({fold(name): name for name in reversed(all_names)}.values())[::-1]
     taken = {new_name(name) for name in names}
+
+    def about(stem: str, group: list[str]) -> list[str]:
+        page = _read(pages_dir / f"{stem}.md") or ""
+        return [name for name in group if _is_about(page, name)]
+
+    def has_new_page(name: str) -> bool:
+        new = new_name(name)
+        if not exists(new):
+            return False
+        rivals = [other for other in names if new_name(other) == new]
+        if len(rivals) > 1:
+            return about(new, rivals) == [name] or exists(with_digest(new, fold(name)))
+        return bool(about(new, [name])) or not about(old_name(name), [name])
+
     found: dict[str, str] = {}  # by ``fold``: other spaces or hyphens are the same concept
     shared: dict[str, list[str]] = {}
     for name in names:
         old, new = old_name(name), new_name(name)
-        if old == new or exists(new):
+        if old == new or has_new_page(name):
             continue
         own = with_digest(old, fold(name))  # the second page of a shared name
         if own not in taken and exists(own):
@@ -91,9 +107,7 @@ def keep_pages_without_marks(
         elif old not in taken and exists(old):
             shared.setdefault(old, []).append(name)
     for old, candidates in shared.items():
-        page = _read(pages_dir / f"{old}.md") or ""
-        chosen = next((name for name in candidates if _is_about(page, name)), candidates[0])
-        found[fold(chosen)] = old
+        found[fold((about(old, candidates) or candidates)[0])] = old
 
     for item in items:
         if old_page := found.get(fold(item["name"])):

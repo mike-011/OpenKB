@@ -219,6 +219,34 @@ def test_two_names_with_one_new_file_name_get_two_pages(tmp_path, monkeypatch):
     assert _pages(tmp_path, "concepts") == sorted([old.stem, text])
 
 
+@pytest.mark.parametrize("headings", [False, True])
+@pytest.mark.parametrize("names", [("बाल/विकास", "बाल विकास"), ("बाल?", "बाल"), ("बाल", "बाल?")])
+def test_the_next_documents_find_the_same_two_pages(tmp_path, monkeypatch, names, headings):
+    old = _old_page(tmp_path, "concepts", compiler._name_without_marks(names[0]))
+    new = compiler._sanitize_concept_name(names[1])
+    _compile(tmp_path, monkeypatch, _two(*names))
+    pages = {name: tmp_path / f"wiki/concepts/{s}.md" for name, s in zip(names, (old.stem, new))}
+    for name, page in pages.items():
+        page.write_text(f"# {name}" if headings else "Text", encoding="utf-8")
+
+    orders = [names, names[::-1]] if headings else [names, names]
+    for order in orders:
+        _compile(tmp_path, monkeypatch, _two(*order))
+        assert _pages(tmp_path, "concepts") == sorted([old.stem, new])
+
+
+def test_one_name_finds_its_old_page_next_to_the_new_page_of_another(tmp_path, monkeypatch):
+    old = _old_page(tmp_path, "concepts", "ब-ल-व-क-स")
+    old.write_text("# बाल/विकास", encoding="utf-8")
+    other = _old_page(tmp_path, "concepts", "बाल-विकास")
+    other.write_text("# बाल विकास", encoding="utf-8")
+    plan = _two("बाल/विकास", "x")
+    plan["concepts"]["create"].pop()
+    _compile(tmp_path, monkeypatch, plan)
+    assert "New text" in old.read_text(encoding="utf-8")
+    assert other.read_text(encoding="utf-8") == "# बाल विकास"
+
+
 def test_a_longer_word_in_the_heading_is_another_word():
     assert not page_names._is_about("# भारती", "भारत")
     assert page_names._is_about("# भारत और", "भारत")
