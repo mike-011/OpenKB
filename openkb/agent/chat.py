@@ -803,7 +803,6 @@ async def _handle_slash(
         arg = arg[1:]
 
     if head in ("/exit", "/quit"):
-        _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
         return "exit"
 
     if head == "/help":
@@ -888,11 +887,14 @@ async def _handle_slash(
 
 
 def _deck_of(path: Path, kb_dir: Path) -> str | None:
-    """The name of the deck whose ``index.html`` is ``path``; not of a saved version."""
+    """The name of the deck whose ``index.html`` is ``path``; not of a saved version.
+
+    Give the path as the user typed it: a deck folder that is a link belongs to
+    the deck too, and its target is somewhere else (#877).
+    """
     from openkb.deck import decks_root
 
-    root = decks_root(kb_dir).resolve()
-    if path.name != "index.html" or path.parent.parent != root:
+    if path.name != "index.html" or path.parent.parent.resolve() != decks_root(kb_dir).resolve():
         return None
     return None if path.parent.name.endswith("-workspace") else path.parent.name
 
@@ -915,7 +917,8 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
         )
         return
 
-    target = (kb_dir / path).resolve() if not Path(path).is_absolute() else Path(path)
+    typed = kb_dir / path  # an absolute path stays as it is
+    target = typed.resolve() if not Path(path).is_absolute() else typed
     if not target.is_file():
         _fmt(style, ("class:error", f"[ERROR] File not found: {path}\n"))
         return
@@ -945,7 +948,7 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
     _fmt(style, ("class:slash.ok", f"Critiquing {rel_str}...\n"))
 
     try:
-        if deck_name := _deck_of(target, kb_dir):
+        if deck_name := _deck_of(target, kb_dir) or _deck_of(typed, kb_dir):
             saved = await critique_deck(kb_dir=kb_dir, deck_name=deck_name, model=model)
             if saved is None:
                 _fmt(style, ("class:slash.ok", "The critic found nothing to change.\n"))
@@ -1139,7 +1142,9 @@ async def run_chat(
     try:
         await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
     finally:
-        _log_rest(kb_dir, pending_log, use_color=_use_color(force_off=no_color))
+        use_color = _use_color(force_off=no_color)
+        _log_rest(kb_dir, pending_log, use_color=use_color)
+    _fmt(_build_style(use_color), ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
 
 
 async def _chat_loop(
@@ -1173,13 +1178,11 @@ async def _chat_loop(
         except KeyboardInterrupt:
             now = time.monotonic()
             if last_sigint and (now - last_sigint) < _SIGINT_EXIT_WINDOW:
-                _fmt(style, ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
                 return
             last_sigint = now
             _fmt(style, ("class:header", "\n(Press Ctrl-C again to exit)\n"))
             continue
         except EOFError:
-            _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
             return
 
         user_input = (user_input or "").strip()

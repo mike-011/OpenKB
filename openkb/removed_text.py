@@ -143,6 +143,8 @@ class RemovalFailedError(Exception):
         reason = cause if isinstance(cause, str) else f"{type(cause).__name__}: {cause}"
         super().__init__(f"Could not remove {name}: {reason}. {state}")
         self.no_space = no_space  # undone, and it may work without a backup
+        # Our own reason and no exception: safe to show to a client of the API.
+        self.is_refusal = isinstance(cause, str)
 
 
 NOTHING_REMOVED = "Nothing was removed."
@@ -161,6 +163,44 @@ def refuse_linked_wiki(kb_dir: Path, name: str) -> None:
     for part in [".openkb", *(f"wiki{path}" for path in wiki)]:
         if not (kb_dir / part).resolve().is_relative_to(kb_dir.resolve()):
             cause = f"{part} is a link to a place outside of the knowledge base"
+            raise RemovalFailedError(name, cause, NOTHING_REMOVED)
+
+
+def _shown(path: Path, kb_dir: Path) -> str:
+    """*path* without the folder of the knowledge base, which an API client must not see."""
+    return path.relative_to(kb_dir).as_posix() if path.is_relative_to(kb_dir) else str(path)
+
+
+_FOLDERS = ("raw", "wiki/summaries", "wiki/sources")
+
+
+def refuse_other_places(
+    kb_dir: Path, name: str, paths: list[Path], folders: tuple[str, ...] = _FOLDERS
+) -> None:
+    """Stop when a file to delete is none of the document.
+
+    The paths come from the registry, and that can come from somebody else (#1093). A link
+    in ``raw/`` is fine: only the link is deleted. ``raw/`` itself can be a link too, but
+    not a folder in ``.openkb``: no user puts one there (#1111).
+    """
+    roots = [(kb_dir / folder).resolve() for folder in folders]
+    stored = kb_dir / ".openkb" / "files"
+    for path in paths:
+        parent = path.parent.resolve()
+        if path.is_relative_to(stored):
+            own = parent.parent == kb_dir.resolve() / ".openkb" / "files"
+        else:
+            own = any(parent.is_relative_to(root) for root in roots)
+        if path.name in ("", "..") or not own:
+            cause = f"{_shown(path, kb_dir)} is in none of the folders with files of documents"
+            # Name only what is a link: a folder behind it holds files of the user.
+            if link := next(
+                (p for p in (stored, stored / path.parent.name) if p.is_symlink()), None
+            ):
+                cause = (
+                    f"{_shown(link, kb_dir)} is a link to another place. Delete only this "
+                    "link, not the folder it leads to, and remove the document again"
+                )
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 
 
