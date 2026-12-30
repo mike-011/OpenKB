@@ -189,7 +189,7 @@ for case in cases:
 
         kb = Path(os.environ["HOME"]) / "kb"
         (kb / ".openkb").mkdir(parents=True, exist_ok=True)
-        settings = {"litellm": {"api_base": "https://" + gateway + "/v1"}}
+        settings = {"model": case["model"], "litellm": {"api_base": "https://" + gateway + "/v1"}}
         if case.get("gateway"):
             settings["gateway_api_base"] = "https://" + gateway + "/v1"
         (kb / ".openkb" / "config.yaml").write_text(json.dumps(settings))
@@ -198,6 +198,21 @@ for case in cases:
         if key:
             os.environ["LLM_API_KEY"] = key
         bundle = config.resolve_credential_bundle(kb)
+    if case.get("env"):
+        from openkb import config
+        from openkb.cli import _setup_llm_key
+
+        kb = Path(os.environ["HOME"]) / ("env-" + case["name"])
+        (kb / ".openkb").mkdir(parents=True, exist_ok=True)
+        (kb / ".openkb" / "config.yaml").write_text(json.dumps({"model": case["model"]}))
+        (kb / ".env").write_text(
+            "OPENAI_API_BASE=https://" + gateway + "/v1\nLLM_API_KEY=" + key + "\n"
+        )
+        if case["env"] == "cli":
+            _setup_llm_key(kb)
+            bundle = None
+        else:
+            bundle = config.resolve_credential_bundle(kb)
     try:
         messages = [{"role": "user", "content": marker}]
         if case["model"].startswith("bytez/"):
@@ -263,6 +278,20 @@ def recorded(tmp_path_factory):
                     "block": True,
                 }
             )
+
+    for surface, model in (
+        ("cli", "openai/test-model"),
+        ("cli", "gigachat/GigaChat"),
+        ("api", "gigachat/GigaChat"),
+    ):
+        cases.append(
+            {
+                "name": f"env-{surface}-" + model.split("/")[0],
+                "model": model,
+                "credentials": "key",
+                "env": surface,
+            }
+        )
 
     keep = (
         "PATH",
@@ -353,6 +382,19 @@ def test_api_base_of_the_litellm_block(recorded, name, model, credentials, host)
     ],
 )
 def test_where_chatgpt_and_gateway_requests_send_the_text(recorded, name, host):
+    events = recorded[name]["events"]
+    assert [h for h, text in events if text] == [host], recorded[name]
+
+
+@pytest.mark.parametrize(
+    ("name", "host"),
+    [
+        ("env-cli-openai", GATEWAY),
+        ("env-cli-gigachat", "gigachat.devices.sberbank.ru"),
+        ("env-api-gigachat", GATEWAY),
+    ],
+)
+def test_openai_api_base_differs_between_command_line_and_api_server(recorded, name, host):
     events = recorded[name]["events"]
     assert [h for h, text in events if text] == [host], recorded[name]
 
