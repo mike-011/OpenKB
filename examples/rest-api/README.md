@@ -533,8 +533,9 @@ Authorization: Bearer test-token
 Request (`KbRequest`): `kb`.
 
 Response (`ListResponse`, `200`): `documents`
-(`[{hash, name, type, display_type, pages, status, missing_concepts,
-missing_entities}]` — `status` is `complete` or `partial`, the registered
+(`[{hash, name, names, type, display_type, pages, status, missing_concepts,
+missing_entities}]` — `names` are all file names of the document, more than one
+for exact copies; `status` is `complete` or `partial`, the registered
 compile state of the document; a `partial` document carries the slugs of the
 concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
@@ -614,7 +615,7 @@ Request (`RemoveRequest`):
 | Field        | Type   | Required | Default | Notes                                   |
 | ------------ | ------ | -------- | ------- | --------------------------------------- |
 | `kb`         | string | yes      | —       |                                         |
-| `identifier` | string | yes      | —       | filename, `doc_name` slug, or substring |
+| `identifier` | string | yes      | —       | filename (only this name goes while the document has another one), `doc_name` slug or hash (the document with all names), or substring |
 | `keep_raw`   | bool   | no       | `false` | keep the source file                    |
 | `keep_empty` | bool   | no       | `false` | keep now-empty concept/entity pages     |
 | `dry_run`    | bool   | no       | `false` | preview only                            |
