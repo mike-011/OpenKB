@@ -474,9 +474,9 @@ def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
     pages = {
         f"{GRAPH_ROOT}Documents/Papers:/children?$select=id,name,folder,file,eTag": {
             "value": [{"name": "sub", "folder": {}}, {"name": "a.txt", "file": {}}],
-            "@odata.nextLink": "https://example.invalid/next-page",
+            "@odata.nextLink": "https://graph.microsoft.com/next-page",
         },
-        "https://example.invalid/next-page": {"value": [{"name": "c.bin", "file": {}}]},
+        "https://graph.microsoft.com/next-page": {"value": [{"name": "c.bin", "file": {}}]},
         f"{GRAPH_ROOT}Documents/Papers/sub:/children?$select=id,name,folder,file,eTag": {
             "value": [{"name": "b.pdf", "file": {}}]
         },
@@ -526,7 +526,7 @@ def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
     ]
     assert seen[0][0].endswith("Documents/Papers:/children?$select=id,name,folder,file,eTag")
     assert seen[0][1] == "Bearer access-token"
-    assert seen[1][0] == "https://example.invalid/next-page"
+    assert seen[1][0] == "https://graph.microsoft.com/next-page"
     assert seen[2][0].endswith("Documents/Papers/sub:/children?$select=id,name,folder,file,eTag")
 
     out = tmp_path / "a.txt"
@@ -568,7 +568,7 @@ def test_graph_stub_sdk_translates_errors(tmp_path, monkeypatch):
         (urllib.error.HTTPError("u", 429, "rate", None, None), TransientError, "HTTP 429"),
         (urllib.error.HTTPError("u", 503, "busy", None, None), TransientError, "HTTP 503"),
         (urllib.error.URLError("down"), TransientError, "could not be reached"),
-        (urllib.error.HTTPError("u", 404, "gone", None, None), ProviderError, "OneDrive error"),
+        (urllib.error.HTTPError("u", 404, "gone", None, None), ProviderError, "no such folder"),
     ]
     for exc, expected, match in list_cases:
         boom[:] = [exc]
@@ -597,6 +597,8 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     _isolate(monkeypatch, tmp_path)
     kb = _kb(tmp_path)
     _client_env(kb)
+    settings = kb / ".openkb" / "config.yaml"
+    settings.touch()
     monkeypatch.chdir(kb)
     result = CliRunner().invoke(
         cli,
@@ -613,7 +615,7 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     )
     assert result.exit_code != 0
     assert "Sign-in is required" in result.output
-    assert not (kb / ".openkb" / "config.yaml").exists()
+    assert settings.read_text(encoding="utf-8") == ""
 
     monkeypatch.setattr("openkb.api_helpers.resolve_kb_alias", lambda name: kb)
     monkeypatch.setenv("OPENKB_API_TOKEN", "secret")
@@ -629,7 +631,7 @@ def test_cli_and_api_do_not_open_a_browser(tmp_path, monkeypatch):
     )
     assert response.status_code == 400
     assert "Sign-in is required" in response.text
-    assert not (kb / ".openkb" / "config.yaml").exists()
+    assert settings.read_text(encoding="utf-8") == ""
 
 
 # ---------------------------------------------------------------------------

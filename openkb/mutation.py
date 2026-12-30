@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import glob
 import json
 import logging
 import os
@@ -15,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from openkb.locks import _fsync_directory, _target_mode, atomic_write_json
+from openkb.restore_names import restore_path, restore_paths
+from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -49,24 +50,33 @@ def _fsync_file(path: Path) -> None:
 def _hardlink_or_copy(src: str, dst: str) -> None:
     """``copytree`` copy_function that hardlinks (O(1), shares the inode).
 
-    Used for directory backups the caller has marked hardlink-safe — trees
-    whose writers all go through atomic temp+replace (so the live file moves
-    to a new inode) or that are append-only across documents. The hardlink
-    backup then keeps pointing at the old inode while the live tree is
-    mutated, so rollback restores the pre-mutation bytes without copying them
-    up front. Falls back to a real copy on EXDEV/EPERM/EACCES — cross-device,
-    a filesystem that forbids hardlinks, or (Windows) an ACL / cloud-sync
-    folder (OneDrive/Dropbox) that blocks CREATE_HARD_LINK. If the copy also
-    fails it surfaces the real error.
+    Only for what the caller of :func:`snapshot_paths` has marked as safe: the
+    backup keeps the old inode while the live tree gets new ones. Falls back to
+    a real copy on any error: which one a file system without hard links gives
+    differs (#913). If the copy also fails it surfaces the real error. A symlink
+    stays a symlink with the same text.
     """
-    src_path = Path(src)
-    dst_path = Path(dst)
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), dst)
+        return
     try:
-        os.link(src_path, dst_path)
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _rename_or_copy(src: Path, dest: Path) -> None:
+    """Put ``src`` in the place of ``dest``, also when ``dest`` is in another mount."""
+    try:
+        os.replace(src, dest)
     except OSError as exc:
-        if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES):
+        if exc.errno != errno.EXDEV:
             raise
-        shutil.copy2(src_path, dst_path)
+        if src.is_symlink():
+            dest.unlink(missing_ok=True)
+            os.symlink(os.readlink(src), dest)
+        else:
+            _copy_file_atomic(src, dest)
 
 
 def _copy_file_atomic(src: Path, dest: Path) -> None:
@@ -127,6 +137,35 @@ def _publish_staged_file(src: Path, dest: Path) -> None:
     _fsync_directory(dest.parent)
 
 
+def publish_new_file(src: Path, dest: Path) -> None:
+    """Publish a staged file under a name that is still free (#712).
+
+    Raises ``FileExistsError`` and leaves both files alone when something is at
+    ``dest``. The check and the write are one step: users put files into
+    ``raw/`` without any lock.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _apply_mode(src, _target_mode(dest))
+        os.link(src, dest)
+    except FileExistsError:
+        raise
+    except OSError:
+        # No hard links here (exFAT, some network drives, another device):
+        # take the name with an empty file, then replace that one.
+        dest.open("xb").close()
+        try:
+            _publish_staged_file(src, dest)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        src.unlink(missing_ok=True)  # still there after a copy to another device
+        return
+    src.unlink()
+    _fsync_file(dest)
+    _fsync_directory(dest.parent)
+
+
 @dataclass
 class MutationSnapshot:
     """Snapshot of final KB paths touched by a mutation attempt."""
@@ -138,10 +177,12 @@ class MutationSnapshot:
     details: dict = field(default_factory=dict)
     entries: dict[Path, Path | None] = field(default_factory=dict)
     attempts: int = 0
-    # Dirs whose backup was hardlinked (in-process only; not persisted, so a
+    # Dirs (and files) whose backup was hardlinked (in-process only; not persisted, so a
     # crash-rebuilt snapshot leaves this empty and rollback falls back to the
     # safe full-copy path). Drives O(touched) rollback via inode-diff restore.
     hardlinked_dirs: set[Path] = field(default_factory=set)
+    # Files of the user that the last rollback left alone, see note_written().
+    kept: list[Path] = field(default_factory=list)
 
     def _journal_data(self, status: str) -> dict:
         # Paths are stored relative to the KB folder (#613): a journal must
@@ -204,7 +245,43 @@ class MutationSnapshot:
         if changed:
             self.write_journal("active")
 
+    def note_written(self, path: Path, file_hash: str) -> None:
+        """Say which content the mutation gives a file that the user may replace (#741).
+
+        A rollback then deletes or restores the file only while it has this
+        content. The checksum is part of the journal's ``details``, so this
+        holds for the recovery after a crash too.
+        """
+        target = path.resolve()
+        self.entries.setdefault(target, None)
+        key = target.relative_to(self.kb_dir).as_posix()
+        self.details.setdefault("written", {})[key] = file_hash
+        self.write_journal("active")
+
+    def _keep_foreign_file(self, target: Path, backup: Path | None) -> bool:
+        """True when ``target`` is not the file that the mutation wrote."""
+        written = {self.kb_dir / k: v for k, v in self.details.get("written", {}).items()}
+        if target not in written or not os.path.lexists(target):
+            return False
+        content = None
+        if target.is_file() and not target.is_symlink():
+            content = HashRegistry.hash_file(target)
+        if content == written[target]:
+            return False
+        # The old version itself is there when the mutation stopped before the write.
+        if backup is None or content != HashRegistry.hash_file(backup):
+            self.kept.append(target)
+        return True
+
+    def kept_note(self) -> str | None:
+        """Name the files that the rollback left alone, without the path of the KB."""
+        if not self.kept:
+            return None
+        names = ", ".join(path.relative_to(self.kb_dir).as_posix() for path in self.kept)
+        return f"Changed by someone else during the {self.operation}, so it stays: {names}"
+
     def rollback(self) -> None:
+        self.kept.clear()
         # Restore children before parents so directory deletes cannot remove
         # paths that still need to be restored from a more specific backup.
         for target, backup in sorted(
@@ -212,6 +289,8 @@ class MutationSnapshot:
             key=lambda item: len(item[0].parts),
             reverse=True,
         ):
+            if self._keep_foreign_file(target, backup):
+                continue
             # A hardlinked dir backup supports an O(touched) inode-diff restore
             # (leave untouched shared-inode files, only touch changed ones) —
             # do NOT rmtree it first, which would discard those shared inodes.
@@ -226,17 +305,25 @@ class MutationSnapshot:
                 else:
                     shutil.rmtree(target, ignore_errors=True)  # new dir, no backup
                 continue
-            # Non-hardlinked (file, or copied dir): unconditional remove + restore.
-            if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
-            else:
-                target.unlink(missing_ok=True)
+            # Non-hardlinked (file, or copied dir). The live path is replaced
+            # only once the restored copy is complete (#605): a copy that
+            # fails must not leave an empty place where the content was.
             if backup is None:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    target.unlink(missing_ok=True)
                 continue
+            if target.is_file() and backup.is_file() and os.path.samefile(target, backup):
+                continue  # a hard link: the file was not replaced
             target.parent.mkdir(parents=True, exist_ok=True)
             if backup.is_dir():
-                shutil.copytree(backup, target)
+                _restore_dir_by_swap(backup, target, link=target in self.hardlinked_dirs)
+            elif target in self.hardlinked_dirs and not target.is_dir():
+                _restore_linked_file(backup, target)
             else:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
                 _copy_file_atomic(backup, target)
         self.write_journal("rolled_back")
 
@@ -266,6 +353,87 @@ class MutationSnapshot:
         return None
 
 
+def _finish_stopped_swap(target: Path) -> None:
+    """Repair what a killed :func:`_restore_dir_by_swap` left behind.
+
+    ``restore-new-<tag>`` is a copy of the backup and can be made again.
+    ``restore-old-<tag>`` was the live folder. Its swap is finished when the
+    "new" folder of the same tag is gone (renamed to ``target``): then "old" is
+    a leftover. When both are there and ``target`` is missing, "old" is the
+    only copy of the live folder and goes back. In any doubt both stay, and
+    only the next finished swap deletes them.
+    """
+
+    def new_of(old: Path) -> Path:
+        return old.with_name(old.name.replace(".restore-old-", ".restore-new-"))
+
+    olds = restore_paths(target, "old")
+    stopped = [old for old in olds if new_of(old).exists()]
+    if olds and not os.path.lexists(target):
+        os.replace((stopped or olds)[0], target)
+        _fsync_directory(target.parent)
+        if not stopped:
+            return
+        del stopped[0]
+    keep = {new_of(old) for old in stopped}
+    for stale in [*restore_paths(target, "old"), *restore_paths(target, "new")]:
+        if stale not in stopped and stale not in keep:
+            shutil.rmtree(stale, ignore_errors=True)
+
+
+def _restore_linked_file(backup: Path, target: Path) -> None:
+    """Put ``target`` back as a hard link: that works on a full disk too (#894)."""
+    fresh = restore_path(target, "new", uuid.uuid4().hex[:8])
+    try:
+        _hardlink_or_copy(str(backup), str(fresh))
+        os.replace(fresh, target)
+        _fsync_directory(target.parent)
+    finally:
+        fresh.unlink(missing_ok=True)
+
+
+def _restore_dir_by_swap(backup: Path, target: Path, *, link: bool = False) -> None:
+    """Replace ``target`` with a copy of ``backup``, complete or not at all.
+
+    With ``link`` the files are hard links where that works, as in the backup.
+
+    The copy is built next to ``target`` and renamed into place. If the copy
+    fails (a full disk), ``target`` is left as it was. A process killed at any
+    step leaves the live content in ``target`` or in ``restore-old-<tag>``;
+    :func:`_finish_stopped_swap` repairs that before the next try. A folder that
+    is a mount of its own cannot be renamed: its files are restored one by one.
+    """
+    tag = uuid.uuid4().hex[:8]
+    fresh = restore_path(target, "new", tag)
+    try:
+        copy = _hardlink_or_copy if link else shutil.copy2
+        shutil.copytree(backup, fresh, symlinks=True, copy_function=copy)
+    except BaseException:
+        shutil.rmtree(fresh, ignore_errors=True)
+        raise
+    if target.is_dir() and not target.is_symlink():
+        old = restore_path(target, "old", tag)
+        try:
+            os.replace(target, old)
+        except OSError as exc:
+            if exc.errno != errno.EBUSY:
+                raise
+            shutil.rmtree(fresh, ignore_errors=True)
+            _restore_hardlinked_dir(backup, target)
+            return
+        try:
+            os.replace(fresh, target)
+        except BaseException:
+            os.replace(old, target)
+            raise
+    else:
+        target.unlink(missing_ok=True)
+        os.replace(fresh, target)
+    _fsync_directory(target.parent)  # both renames are on disk before "old" goes
+    for stale in [*restore_paths(target, "old"), *restore_paths(target, "new")]:
+        shutil.rmtree(stale, ignore_errors=True)
+
+
 def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
     """O(touched) restore for a hardlinked directory backup.
 
@@ -275,11 +443,8 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
     modified files (atomic temp+replace → new inode) and deleted files are
     restored from the backup's pre-mutation bytes. This avoids recopying the
     whole tree on rollback — the cost that bit ``.openkb/files`` (the blob
-    store) and large concept/entity trees on every failed add.
-
-    Degrades gracefully to a full copy if the backup isn't actually hardlinked
-    (e.g. the EXDEV/EACCES fallback fired at snapshot time): every file then has
-    a different inode, so every file is treated as modified and recopied.
+    store) and large concept/entity trees on every failed add. If the backup
+    holds copies, every file counts as modified and is copied again.
 
     The old files are put into a folder next to ``target`` first. If that
     fails, ``target`` is left as it was (#840). They are hard links to the
@@ -288,44 +453,50 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
     :func:`snapshot_paths`: every writer into these folders replaces the file.
     """
 
-    def _file_key(path: Path) -> tuple[int, int]:
-        st = path.stat()  # follows symlinks; these trees hold regular files only
+    def _file_key(path: Path) -> object:
+        if path.is_symlink():
+            return os.readlink(path)
+        st = path.stat()
         return (st.st_dev, st.st_ino)
 
-    backup_files = {p.relative_to(backup): p for p in backup.rglob("*") if p.is_file()}
+    def _files(folder: Path) -> list[Path]:
+        """All files and links; what a link points to is not part of the folder."""
+        return [p for p in folder.rglob("*") if p.is_symlink() or p.is_file()]
 
-    fresh = target.with_name(f".{target.name}.restore-new-{uuid.uuid4().hex[:8]}")
+    backup_files = {p.relative_to(backup): p for p in _files(backup)}
+
+    fresh = restore_path(target, "new", uuid.uuid4().hex[:8])
     try:
         # Pass 1: link the modified + deleted files; ``target`` is not touched.
         changed: list[Path] = []
         for rel, src in backup_files.items():
             dest = target / rel
-            if not dest.exists() or _file_key(dest) != _file_key(src):
+            if not os.path.lexists(dest) or _file_key(dest) != _file_key(src):
                 old_version = fresh / rel
                 old_version.parent.mkdir(parents=True, exist_ok=True)
                 _hardlink_or_copy(str(src), str(old_version))
-                _fsync_file(old_version)
+                if not old_version.is_symlink():
+                    _fsync_file(old_version)
                 changed.append(rel)
 
         # Pass 2: every old version is there. Remove the new files, then rename the
         # old ones into place; files with a shared inode stay as they are.
-        for live in list(target.rglob("*")):
-            if live.is_file() and live.relative_to(target) not in backup_files:
+        for live in _files(target):
+            if live.relative_to(target) not in backup_files:
                 live.unlink()
         for rel in changed:
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.is_dir() and not dest.is_symlink():
                 shutil.rmtree(dest)  # a folder in the place of a page; its files are gone
-            os.replace(fresh / rel, dest)
+            _rename_or_copy(fresh / rel, dest)
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
 
     # Pass 3: prune directories the mutation created that are now empty.
     if target.exists():
-        for d in sorted(
-            (p for p in target.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True
-        ):
+        folders = [p for p in target.rglob("*") if p.is_dir() and not p.is_symlink()]
+        for d in sorted(folders, key=lambda p: len(p.parts), reverse=True):
             if not (backup / d.relative_to(target)).exists() and not any(d.iterdir()):
                 d.rmdir()
 
@@ -339,8 +510,8 @@ def _restore_file_over_dir(backup: Path, target: Path) -> None:
     also written in place, and that would change the backup.
     """
     tag = uuid.uuid4().hex[:8]
-    fresh = target.with_name(f".{target.name}.restore-new-{tag}")
-    old = target.with_name(f".{target.name}.restore-old-{tag}")
+    fresh = restore_path(target, "new", tag)
+    old = restore_path(target, "old", tag)
     try:
         _copy_file_atomic(backup, fresh)
         os.replace(target, old)
@@ -364,9 +535,8 @@ def _remove_restore_leftovers(snapshot: MutationSnapshot) -> None:
     for target, backup in snapshot.entries.items():
         if backup is None:
             continue
-        name = glob.escape(target.name)
         for kind in ("new", "old"):
-            for stale in list(target.parent.glob(f".{name}.restore-{kind}-*")):
+            for stale in restore_paths(target, kind):
                 if stale.is_dir() and not stale.is_symlink():
                     shutil.rmtree(stale, ignore_errors=True)
                 else:
@@ -384,7 +554,7 @@ def snapshot_paths(
 ) -> MutationSnapshot:
     """Snapshot final KB paths before a mutation starts.
 
-    ``hardlink_dirs`` marks directories whose backup may be hardlinks instead
+    ``hardlink_dirs`` marks directories (or files) whose backup may be hardlinks instead
     of copies (O(1), no per-file byte copy). A directory is only safe to list
     here if every writer into it is either atomic temp+replace (new inode, so
     the hardlink backup keeps the old bytes) or append-only. This is the
@@ -416,11 +586,14 @@ def snapshot_paths(
             backup = backup_dir / rel
             backup.parent.mkdir(parents=True, exist_ok=True)
             if target.is_dir():
-                if target in hardlink_resolved:
-                    shutil.copytree(target, backup, copy_function=_hardlink_or_copy)
+                linked = target in hardlink_resolved
+                copy = _hardlink_or_copy if linked else shutil.copy2
+                shutil.copytree(target, backup, symlinks=True, copy_function=copy)
+                if linked:
                     snapshot.hardlinked_dirs.add(target)
-                else:
-                    shutil.copytree(target, backup)
+            elif target in hardlink_resolved:
+                _hardlink_or_copy(str(target), str(backup))
+                snapshot.hardlinked_dirs.add(target)
             else:
                 _copy_file_atomic(target, backup)
             snapshot.entries[target] = backup
@@ -428,11 +601,16 @@ def snapshot_paths(
         # process can restore every recorded target even if the current one exits.
         snapshot.write_journal("active")
     except Exception:
-        # Partial snapshot: backup_dir exists on disk but no journal was
-        # written. recover_pending_journals only scans journals, so remove the
-        # orphan backup here — otherwise it leaks forever with nothing able to
-        # reach or clean it.
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        # Nothing is changed yet, so both can go. The journal may be there: its
+        # file is in place when the last step of the write fails. It goes first,
+        # because an active journal without its backup makes the next command
+        # delete what it cannot restore (#904). If a step fails, the backup stays;
+        # remove_stale_staging deletes it once no journal names it.
+        with contextlib.suppress(OSError):
+            if snapshot.journal_path.exists():
+                snapshot.journal_path.unlink()
+                _fsync_directory(snapshot.journal_path.parent)
+            shutil.rmtree(backup_dir, ignore_errors=True)
         raise
     return snapshot
 
@@ -490,6 +668,8 @@ def _snapshot_from_journal(path: Path, data: dict, kb_dir: Path) -> MutationSnap
 
 def recover_pending_journals(kb_dir: Path) -> list[str]:
     """Rollback active journals left by an interrupted process."""
+    from openkb.removed_text import finish_after_crash  # it imports this module
+
     journal_dir = kb_dir / ".openkb" / "journal"
     if not journal_dir.is_dir():
         return []
@@ -501,10 +681,20 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
             snapshot = _snapshot_from_journal(journal_path, data, kb_dir)
             status = data.get("status", "active")
             if status in {"committed", "rolled_back"}:
-                snapshot.discard()
-                messages.append(f"Cleaned terminal mutation journal {journal_path.name}.")
+                if status == "committed":
+                    messages.extend(finish_after_crash(snapshot))
+                # Never an exception from here: below, it makes the journal active again.
+                left = snapshot.discard_best_effort()
+                done = f"Could not delete ({left})" if left else "Cleaned"
+                messages.append(f"{done} terminal mutation journal {journal_path.name}.")
                 continue
+            # Before the rollback: a page restored first would create an empty
+            # folder in the place of one that a stopped swap has moved away.
+            for target, backup in snapshot.entries.items():
+                if backup is not None and backup.is_dir():
+                    _finish_stopped_swap(target)
             snapshot.rollback()
+            messages.extend(filter(None, [snapshot.kept_note()]))
             snapshot.discard()
             messages.append(
                 f"Rolled back interrupted {snapshot.operation} journal {journal_path.name}."
@@ -538,15 +728,21 @@ def recover_pending_journals(kb_dir: Path) -> list[str]:
                 continue
             # Rollback failed. Retry a bounded number of times across recovery
             # runs (a later attempt may succeed once the cause clears, e.g. disk
-            # space freed), then give up: discard the journal + backup and log
-            # loudly so it can't leak forever re-doing the same failing rollback.
+            # space freed), then stop trying and say so: the same failing work
+            # must not be done again on every command.
             snapshot.attempts += 1
             if snapshot.attempts >= MAX_ROLLBACK_ATTEMPTS:
-                snapshot.discard()
+                # Stop trying, but never delete the backup (#605): it may be
+                # the only copy of what the rollback could not restore. The
+                # journal is renamed so that no later command picks it up.
+                kept = journal_path.with_suffix(".gave-up")
+                os.replace(journal_path, kept)
                 messages.append(
                     f"GAVE UP on {snapshot.operation} journal {journal_path.name} after "
                     f"{snapshot.attempts} failed rollback(s): {type(exc).__name__}: {exc}. "
-                    f"The KB may be in a partially-rolled-back state — manual review needed."
+                    f"The KB may be in a partially-rolled-back state — manual review needed. "
+                    f"The backup is kept in {snapshot.backup_dir}, the journal as {kept}; "
+                    f"nothing removes them later, delete both when the KB is in order."
                 )
             else:
                 snapshot.write_journal("active")  # persist incremented attempts

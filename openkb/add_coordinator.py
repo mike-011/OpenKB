@@ -8,7 +8,8 @@ from pathlib import Path
 
 import click
 
-from openkb.add_failure import note_failure
+from openkb.add_failure import note_failure, note_kept
+from openkb.error_logins import shown_error
 from openkb.locks import kb_ingest_lock_held
 from openkb.mutation import MutationSnapshot, snapshot_paths
 from openkb.removed_text import sync_search_index
@@ -73,6 +74,9 @@ def _rollback_snapshot(plan: AddMutationPlan, snapshot) -> Path | None:
         _cleanup_staging_dirs(plan.staging_dirs)
         return None
     rollback_error = snapshot.rollback_best_effort()
+    if kept := snapshot.kept_note():
+        note_kept(kept)
+        click.echo(f"  [NOTE] {kept}")
     if rollback_error is None:
         snapshot.discard_best_effort()
     else:
@@ -101,6 +105,8 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
     if not kb_ingest_lock_held(kb_dir / ".openkb"):
         raise RuntimeError("run_add_mutation requires the caller to hold kb_ingest_lock")
     snapshot = None
+    journals = kb_dir / ".openkb" / "journal"
+    old_journals = set(journals.glob("*.json"))
     try:
         snapshot = snapshot_paths(
             kb_dir,
@@ -113,13 +119,21 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
         snapshot.mark_committed()
     except Exception as exc:
         dirty_journal = _rollback_snapshot(plan, snapshot)
+        if snapshot is None:
+            # The snapshot failed and its active journal could not be deleted: the
+            # next command rolls it back, also over documents added until then (#913).
+            dirty_journal = next(iter(set(journals.glob("*.json")) - old_journals), None)
+            if dirty_journal is not None:
+                click.echo(f"  [ERROR] {plan.operation}{_failure_target(plan.details)}: {exc}")
         if dirty_journal is not None:
             # Rollback failed and left an active journal. Stop the batch rather
             # than committing more docs on top of dirty state that the next
             # recovery would roll back over.
             raise DirtyRollbackError(plan.operation, dirty_journal)
         note_failure(exc)
-        click.echo(f"  [ERROR] {plan.operation} failed{_failure_target(plan.details)}: {exc}")
+        click.echo(
+            f"  [ERROR] {plan.operation} failed{_failure_target(plan.details)}: {shown_error(exc)}"
+        )
         logger.debug("%s mutation failed:", plan.operation, exc_info=True)
         return False
     except BaseException:

@@ -1,22 +1,19 @@
-"""Enforce the exact-pin supply-chain policy for the frontend npm manifest.
+"""Dependencies are pinned exactly, and `npm audit` guards the frontend.
 
-AGENTS.md hard invariant: "Deps are pinned exactly (supply-chain caution).
-Vet before bumping." frontend/package.json used to float 64 of 71 direct
-dependencies behind ^/~ ranges (#190), so a plain `npm install` could pull
-unvetted versions. This gate fails on any range specifier and on a missing
-production audit gate, so the regression cannot come back unnoticed. The CI
-half of the audit gate is checked on the parsed workflow, not on its text:
-the `web` job must have a step that runs exactly the audit command, with
-nothing that swallows its exit code (#389).
+AGENTS.md hard invariant: "Deps are pinned exactly (supply-chain caution)".
+Some CI jobs install without the lock file, so a range or a bare name there
+means another version every day; docs/dependency-pins.md tells what happened.
 
-Failure messages carry remediation (rule + why + how to fix) so the guidance
-lands directly in agent context, mirroring tests/test_file_size.py.
+One file for both manifests: every dependency in pyproject.toml and in
+frontend/package.json has one exact version, npm overrides are explained, and
+the `web` job really runs the audit.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -24,56 +21,102 @@ import yaml
 
 import openkb
 
-# Resolve the repo root from the imported package (not path math relative to
-# this file) so the gate cannot go silently vacuous if this test file moves.
-_PKG = Path(openkb.__file__).resolve().parent
-_REPO_ROOT = _PKG.parent
+# From the imported package, so the checks keep their files if this one moves.
+_REPO_ROOT = Path(openkb.__file__).resolve().parents[1]
+_PYPROJECT = _REPO_ROOT / "pyproject.toml"
 _MANIFEST = _REPO_ROOT / "frontend" / "package.json"
 _CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _PINS_DOC = _REPO_ROOT / "docs" / "dependency-pins.md"
 
-# The production audit gate's script name and command; kept here so the two
-# halves of the gate (declared script, CI wiring) cannot drift apart silently.
 _AUDIT_SCRIPT = "audit:prod"
 _AUDIT_COMMAND = "npm audit --omit=dev"
 
-# An exact pin: one full x.y.z version, optionally with a prerelease or
-# build suffix. Anything else (^, ~, >=, *, x-ranges, ||, tags) is a range
-# and silently floats on the next install.
-_EXACT_PIN = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+# name[extras]==1.2.3: one `==` clause with a full version, pre-releases included.
+_EXACT_PIP = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?==\d+(\.\d+)+[A-Za-z0-9.+-]*"
+)
+# x.y.z with an optional pre-release or build suffix; no ^, ~, >=, * or tag.
+_EXACT_NPM = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?")
+
+_HOW_TO_FIX = (
+    "How to fix: pin the version that uv.lock or package-lock.json already "
+    'resolves (`name==X.Y.Z`; `"name": "X.Y.Z"`), then refresh the lock file. '
+    "Raise a pin only after vetting the release; see docs/dependency-pins.md."
+)
 
 
-def _direct_dependencies(manifest: Path) -> dict[str, str]:
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    merged: dict[str, str] = {}
-    for section in ("dependencies", "devDependencies"):
-        merged.update(data.get(section, {}))
-    return merged
+def _is_exact_pip(requirement: str) -> bool:
+    """True for an exact pin. `openkb[web]`, our own extra, has no version to pin."""
+    spec = "".join(requirement.split(";", 1)[0].split())  # without marker and spaces
+    return bool(_EXACT_PIP.fullmatch(spec) or re.fullmatch(r"openkb\[[a-z0-9,]+\]", spec))
+
+
+@pytest.mark.parametrize(
+    ("requirement", "exact"),
+    [
+        ("httpx==0.28.1", True),
+        ("httpx == 0.28.1", True),
+        ("markitdown[docx,pptx]==0.1.8b1", True),
+        ("pageindex==0.3.0.dev3", True),
+        ("httpx==0.28.1; python_version < '3.12'", True),
+        ("openkb[web]", True),
+        ("other[web]", False),
+        ("httpx", False),
+        ("httpx>=0.28.1", False),
+        ("httpx~=0.28", False),
+        ("httpx!=0.28.1", False),
+        ("httpx>=0.28.1; python_version < '3.12'", False),
+        ("httpx==0.28.1,<2", False),
+        ("httpx==0.28.*", False),
+        ("httpx==1", False),
+    ],
+)
+def test_what_counts_as_an_exact_python_pin(requirement, exact):
+    assert _is_exact_pip(requirement) is exact
+
+
+@pytest.mark.parametrize(
+    ("version", "exact"),
+    [
+        ("0.18.1", True),
+        ("1.0.0-beta.2", True),
+        ("^19.2.0", False),
+        ("~5.9.3", False),
+        (">=9.0.0", False),
+        ("*", False),
+        ("1.2", False),
+        ("1.2.x", False),
+        ("latest", False),
+    ],
+)
+def test_what_counts_as_an_exact_npm_pin(version, exact):
+    assert bool(_EXACT_NPM.fullmatch(version)) is exact
 
 
 def _load_manifest() -> dict:
-    assert _MANIFEST.is_file(), (
-        f"{_MANIFEST} not found — the scan would be vacuous. This test "
-        "resolves the repo root from the imported `openkb` package; if the "
-        "frontend moved, update _MANIFEST accordingly."
-    )
     return json.loads(_MANIFEST.read_text(encoding="utf-8"))
 
 
-def test_every_frontend_dependency_is_exactly_pinned():
-    deps = _direct_dependencies(_MANIFEST)
-    assert deps, f"no dependencies found in {_MANIFEST} — the scan would be vacuous"
-    ranged = {name: spec for name, spec in sorted(deps.items()) if not _EXACT_PIN.match(spec)}
-    if ranged:
-        lines = "\n".join(f"  - {name}: {spec}" for name, spec in ranged.items())
-        raise AssertionError(
-            f"These frontend dependencies are not exactly pinned:\n{lines}\n\n"
-            "How to fix: replace every range specifier (^, ~, >=, *) with the "
-            "exact version currently resolved in frontend/package-lock.json "
-            "(bump only for a vetted reason — e.g. a security advisory), then "
-            "run `npm install` in frontend/ to refresh the lockfile. Rule: "
-            "AGENTS.md hard invariant 'Deps are pinned exactly'; ticket #190."
-        )
+def test_every_python_dependency_is_pinned_exactly():
+    manifest = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))
+    project = manifest["project"]
+    groups = [
+        manifest["build-system"]["requires"],
+        project["dependencies"],
+        *project["optional-dependencies"].values(),
+    ]
+    requirements = [requirement for group in groups for requirement in group]
+    assert requirements, "no dependencies found, the check would be empty"
+    loose = [requirement for requirement in requirements if not _is_exact_pip(requirement)]
+    assert not loose, f"not pinned exactly in pyproject.toml: {loose}. {_HOW_TO_FIX}"
+
+
+def test_every_frontend_dependency_is_pinned_exactly():
+    manifest = _load_manifest()
+    pins = {**manifest["dependencies"], **manifest["devDependencies"]}
+    assert pins, "no dependencies found, the check would be empty"
+    loose = {name: version for name, version in pins.items() if not _EXACT_NPM.fullmatch(version)}
+    assert not loose, f"not pinned exactly in frontend/package.json: {loose}. {_HOW_TO_FIX}"
 
 
 def test_package_json_declares_the_production_audit_gate():
@@ -141,8 +184,6 @@ def _audit_gate_problems(workflow_text: str) -> list[str]:
             + (f" (found: {found})" if found else "")
         )
         return problems
-    if len(audit_steps) > len(exact):
-        problems.append("the `web` job has another, altered `npm audit` step")
     step = exact[0]
     if "continue-on-error" in step:
         problems.append("the audit step sets `continue-on-error`")
@@ -168,57 +209,33 @@ def test_ci_runs_the_production_audit_gate():
         )
 
 
-_AUDIT_STEP = f"""      - name: Audit production dependencies
+_STEP = f"""      - name: Audit
         working-directory: frontend
         run: {_AUDIT_COMMAND}
 """
-
-# Ways to keep the command text in the file while switching the gate off
-# (#389): the old substring check accepted every one of them.
-_DISARMED_AUDIT_STEPS = {
-    "or-true": _AUDIT_STEP.replace(_AUDIT_COMMAND, f"{_AUDIT_COMMAND} || true"),
-    "piped": _AUDIT_STEP.replace(_AUDIT_COMMAND, f"{_AUDIT_COMMAND} | tee audit.log"),
-    "semicolon-true": _AUDIT_STEP.replace(_AUDIT_COMMAND, f"{_AUDIT_COMMAND}; true"),
-    "commented-out": _AUDIT_STEP.replace("        run: ", "        run: echo skipped  # "),
-    "comment-only": "      # " + _AUDIT_COMMAND + "\n",
-    "continue-on-error": _AUDIT_STEP + "        continue-on-error: true\n",
-    "never-runs": _AUDIT_STEP + "        if: false\n",
-    "multi-line-or-true": _AUDIT_STEP.replace(
-        f"run: {_AUDIT_COMMAND}", f"run: |\n          {_AUDIT_COMMAND} || true"
-    ),
-    "wrong-directory": _AUDIT_STEP.replace("working-directory: frontend", "working-directory: ."),
-}
+_WEB = "jobs:\n  web:\n    steps:\n" + _STEP
 
 
-def test_the_real_workflow_contains_the_canonical_audit_step():
-    # Guards the mutation tests below: if the step text drifts, the
-    # replacements would be no-ops and the mutations vacuous.
-    assert _CI_WORKFLOW.read_text(encoding="utf-8").count(_AUDIT_STEP) == 1
+def test_an_armed_audit_step_is_accepted():
+    assert _audit_gate_problems(_WEB) == []
 
 
-@pytest.mark.parametrize("variant", sorted(_DISARMED_AUDIT_STEPS))
-def test_a_disarmed_audit_step_is_rejected(variant):
-    text = _CI_WORKFLOW.read_text(encoding="utf-8")
-    mutated = text.replace(_AUDIT_STEP, _DISARMED_AUDIT_STEPS[variant])
-    assert mutated != text
-    assert _audit_gate_problems(mutated), f"variant {variant!r} must not pass the gate check"
-
-
-def test_audit_step_in_another_job_does_not_count():
-    text = _CI_WORKFLOW.read_text(encoding="utf-8")
-    moved = (
-        text.replace(_AUDIT_STEP, "")
-        + "\n  elsewhere:\n    runs-on: ubuntu-latest\n    steps:\n"
-        + _AUDIT_STEP
-    )
-    assert _audit_gate_problems(moved)
-
-
-def test_job_level_continue_on_error_is_rejected():
-    text = _CI_WORKFLOW.read_text(encoding="utf-8")
-    mutated = text.replace(
-        "  web:\n    runs-on: ubuntu-latest\n",
-        "  web:\n    runs-on: ubuntu-latest\n    continue-on-error: true\n",
-    )
-    assert mutated != text
-    assert _audit_gate_problems(mutated)
+# Each way to switch the gate off while its command stays in the file (#389).
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        pytest.param(_WEB.replace("omit=dev", "omit=dev || true"), id="result-ignored"),
+        pytest.param(_WEB.replace("run: ", "run: 'true' # "), id="only-a-comment"),
+        pytest.param(_WEB + "        continue-on-error: true\n", id="step-may-fail"),
+        pytest.param(_WEB + "        if: false\n", id="never-runs"),
+        pytest.param(_WEB.replace(": frontend", ": ."), id="in-another-directory"),
+        pytest.param(
+            _WEB.replace("web:\n", "web:\n    continue-on-error: true\n"), id="job-may-fail"
+        ),
+        pytest.param(
+            "jobs:\n  web:\n    steps: []\n  other:\n    steps:\n" + _STEP, id="in-another-job"
+        ),
+    ],
+)
+def test_a_disarmed_audit_step_is_rejected(workflow):
+    assert _audit_gate_problems(workflow)

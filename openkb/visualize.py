@@ -7,8 +7,8 @@ from importlib import resources
 from pathlib import Path
 
 from openkb import frontmatter
-from openkb.lint import _extract_wikilinks, _normalize_target
-from openkb.schema import PAGE_CONTENT_DIRS
+from openkb.lint import WikiLinks, _extract_wikilinks
+from openkb.schema import PAGE_CONTENT_DIRS, pages_inside
 
 # Singular display type per content dir; falls back to a derived name for any
 # dir not listed (so a new PAGE_CONTENT_DIRS entry never KeyErrors here).
@@ -27,7 +27,7 @@ def build_graph(wiki_dir: Path) -> dict:
         d = wiki_dir / sub
         if not d.exists():
             continue
-        for p in sorted(d.glob("*.md")):
+        for p in pages_inside(d, wiki_dir):
             nid = f"{sub}/{p.stem}"
             text = p.read_text(encoding="utf-8")
             texts[nid] = text
@@ -53,13 +53,13 @@ def build_graph(wiki_dir: Path) -> dict:
                 "in": 0,
             }
 
-    norm = {_normalize_target(nid): nid for nid in nodes}
+    links = WikiLinks(wiki_dir)
     edges: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for src, text in texts.items():
         for raw in _extract_wikilinks(text):
-            tgt = norm.get(_normalize_target(raw))
-            if not tgt or tgt == src or (src, tgt) in seen:
+            tgt = links.resolve(raw)
+            if tgt not in nodes or tgt == src or (src, tgt) in seen:
                 continue
             seen.add((src, tgt))
             edges.append({"source": src, "target": tgt})
@@ -75,5 +75,6 @@ def render_html(graph: dict) -> str:
     template = (
         resources.files("openkb").joinpath("templates/graph.html").read_text(encoding="utf-8")
     )
-    data = json.dumps(graph, ensure_ascii=False).replace("</", "<\\/")  # avoid </script> breakout
+    # No "<" at all: "</script>" ends the element, and "<!--<script>" hides its end.
+    data = json.dumps(graph, ensure_ascii=False).replace("<", "\\u003c")
     return template.replace("__GRAPH_DATA__", data)

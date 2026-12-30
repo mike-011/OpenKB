@@ -7,6 +7,7 @@ backend.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -17,11 +18,14 @@ from typing import Any, NoReturn, Protocol, cast
 
 from openkb.connectors.backend import (
     MAX_DOWNLOAD_BYTES,
+    NO_LISTING,
     AuthExpired,
     ProviderError,
     RemoteObject,
     TransientError,
     call_renewing_once,
+    check_next_page,
+    missing_library,
 )
 from openkb.connectors.credentials import (
     ONEDRIVE_REFRESH_TOKEN,
@@ -69,23 +73,31 @@ def _load_msal() -> Any:
     try:
         import msal  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise ProviderError(
-            "OneDrive support is not installed. Install it with: "
-            'pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"'
-        ) from exc
+        raise missing_library("OneDrive", "onedrive") from exc
     return msal
 
 
 def _translate(exc: Exception) -> NoReturn:
     status = getattr(exc, "code", None)
+    wait = getattr(getattr(exc, "headers", None), "get", lambda _: None)("Retry-After")
     if status == 401:
         raise AuthExpired("OneDrive access token expired (HTTP 401)") from exc
     if status in _TRANSIENT_STATUS:
-        raise TransientError(f"OneDrive transient error (HTTP {status})") from exc
+        raise TransientError(f"OneDrive transient error (HTTP {status})", wait=wait) from exc
+    if status == 404:
+        raise ProviderError("OneDrive has no such folder or file. Check the path.") from exc
+    if status == 403:
+        raise ProviderError("OneDrive refused access: the account may not read this.") from exc
     name = type(exc).__name__
     if "Timeout" in name or "URLError" in name or "Connection" in name:
         raise TransientError(f"OneDrive transient error ({name})") from exc
-    raise ProviderError(f"OneDrive error ({name})") from exc
+    detail = f"HTTP {status}" if isinstance(status, int) else name
+    raise ProviderError(f"OneDrive error ({detail})") from exc
+
+
+# A connection that breaks while the answer is read; urllib does not put it into a URLError.
+_BROKEN_OFF = (http.client.HTTPException, ConnectionError, TimeoutError)
+_NOT_COMPLETE = "The connection to OneDrive broke before everything arrived"
 
 
 class _StripAuthOnCrossHost(urllib.request.HTTPRedirectHandler):
@@ -123,7 +135,8 @@ def _content_url(file_path: str) -> str:
 
 
 def _request_json(url: str, token: str) -> dict[str, Any]:
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    request = urllib.request.Request(url)
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             body = json.loads(response.read().decode("utf-8"))
@@ -131,6 +144,10 @@ def _request_json(url: str, token: str) -> dict[str, Any]:
         _translate(exc)
     except urllib.error.URLError as exc:
         raise TransientError("OneDrive could not be reached") from exc
+    except _BROKEN_OFF as exc:
+        raise TransientError(_NOT_COMPLETE) from exc
+    except ValueError as exc:
+        raise ProviderError("OneDrive returned an answer that is not JSON.") from exc
     if not isinstance(body, dict):
         raise ProviderError("OneDrive returned a response that is not an object.")
     return body
@@ -142,6 +159,8 @@ def _stream_capped(response: Any, dest: Path) -> None:
     The cap is enforced twice: an honest ``Content-Length`` is rejected before
     anything is read, and the running total is checked per chunk for bodies
     that omit or lie about their length. A rejected download leaves no file.
+    A body that is shorter than declared was cut off on the way: ``read`` gives no
+    error for it, and the part would stay as the complete document (#1094).
     """
     cap = MAX_DOWNLOAD_BYTES
     oversize = f"OneDrive file exceeds the {cap}-byte download cap."
@@ -159,6 +178,8 @@ def _stream_capped(response: Any, dest: Path) -> None:
                 if written > cap:
                     raise ProviderError(oversize)
                 handle.write(chunk)
+        if isinstance(declared, str) and declared.isdigit() and written < int(declared):
+            raise TransientError(_NOT_COMPLETE)
     except BaseException:
         dest.unlink(missing_ok=True)
         raise
@@ -176,6 +197,8 @@ def download_graph_file(url: str, token: str, dest: Path) -> None:
         _translate(exc)
     except urllib.error.URLError as exc:
         raise TransientError("OneDrive could not be reached") from exc
+    except _BROKEN_OFF as exc:
+        raise TransientError(_NOT_COMPLETE) from exc
 
 
 class _GraphClient:
@@ -185,15 +208,20 @@ class _GraphClient:
 
     def list_children(self, folder_path: str) -> list[dict[str, object]]:
         found: list[dict[str, object]] = []
-        url: str | None = _children_url(folder_path) + "?$select=id,name,folder,file,eTag"
+        first = _children_url(folder_path) + "?$select=id,name,folder,file,eTag"
+        host = first.split("/")[:3]
+        seen = {first}
+        url: str | None = first
         while url:
             payload = _request_json(url, self._token)
-            for item in payload.get("value") or []:
-                if not isinstance(item, dict):
-                    continue
-                name = item.get("name")
-                if not isinstance(name, str):
-                    continue
+            # Sync removes what the listing does not show, so half an answer must fail (#1098).
+            items = payload.get("value")
+            if not isinstance(items, list):
+                raise ProviderError(f"OneDrive {NO_LISTING}")
+            for item in items:
+                name = item.get("name") if isinstance(item, dict) else None
+                if not isinstance(name, str) or not name:
+                    raise ProviderError(f"OneDrive {NO_LISTING}")
                 etag = item.get("eTag")
                 found.append(
                     {
@@ -203,7 +231,12 @@ class _GraphClient:
                     }
                 )
             next_link = payload.get("@odata.nextLink")
-            url = next_link if isinstance(next_link, str) and next_link else None
+            if next_link is not None:
+                # The token goes with each page, so only to the host of the first one.
+                if not isinstance(next_link, str) or next_link.split("/")[:3] != host:
+                    raise ProviderError(f"OneDrive {NO_LISTING}")
+                check_next_page("OneDrive", next_link, seen)
+            url = next_link
         return found
 
     def download(self, file_path: str, dest: Path) -> None:

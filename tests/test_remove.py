@@ -11,11 +11,13 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from openkb.agent.compiler import (
@@ -328,6 +330,11 @@ def test_resolve_identifier_empty(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _key(content: bytes) -> str:
+    """The registry key of a file: ``remove`` deletes only an unchanged copy (#877)."""
+    return hashlib.sha256(content).hexdigest()
+
+
 def _seed_two_doc_kb(kb_dir: Path) -> None:
     """Build a KB with two summaries and three concepts spanning them.
 
@@ -342,7 +349,7 @@ def _seed_two_doc_kb(kb_dir: Path) -> None:
     (kb_dir / ".openkb" / "hashes.json").write_text(
         json.dumps(
             {
-                "h_a": {
+                _key(b"%PDF-attention"): {
                     "name": "attention.pdf",
                     "doc_name": "attention-h_a",
                     "type": "short",
@@ -424,7 +431,7 @@ def test_cli_remove_dry_run_does_nothing(kb_dir):
     assert (kb_dir / "wiki" / "concepts" / "transformer.md").exists()
     assert (kb_dir / "raw" / "attention.pdf").exists()
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
-    assert "h_a" in hashes
+    assert _key(b"%PDF-attention") in hashes
 
 
 def test_cli_remove_preview_lists_entity_actions(kb_dir):
@@ -503,7 +510,7 @@ def test_cli_remove_yes_executes_full_plan(kb_dir):
 
     # Hash registry pruned
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
-    assert "h_a" not in hashes and "h_l" in hashes
+    assert _key(b"%PDF-attention") not in hashes and "h_l" in hashes
 
     # Index updated
     index = (kb_dir / "wiki" / "index.md").read_text()
@@ -514,6 +521,53 @@ def test_cli_remove_yes_executes_full_plan(kb_dir):
 
     # Log appended
     assert "remove" in (kb_dir / "wiki" / "log.md").read_text()
+
+
+def test_cli_remove_with_an_impossible_date_in_a_page(kb_dir):
+    """The document goes, the page with the unreadable frontmatter stays (#849)."""
+    _seed_two_doc_kb(kb_dir)
+    page = kb_dir / "wiki" / "concepts" / "attention.md"
+    text = page.read_text(encoding="utf-8").replace("brief: A", "brief: Увага\ndate: 2026-02-30")
+    page.write_text(text, encoding="utf-8")
+
+    result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
+    left = page.read_text(encoding="utf-8")
+    assert left.startswith('---\nsources: ["summaries/llm-h_l.md"]\nbrief: Увага\n')
+    assert "date: 2026-02-30\n---\n" in left
+
+
+@pytest.mark.parametrize("page_dir", ["concepts", "entities"])
+@pytest.mark.parametrize("bad", ["date: 2026-02-30", "note: a: b"])
+@pytest.mark.parametrize(
+    ("sources", "action"),
+    [
+        ("sources: [summaries/attention-h_a.md]", "DELETE"),
+        ("sources: [summaries/attention-h_a.md, summaries/llm-h_l.md]", "MODIFY"),
+        ("sources:\n  - summaries/attention-h_a.md\n  - 2026-02-30", "MODIFY"),
+    ],
+    ids=["only", "shared", "date in the list"],
+)
+def test_preview_and_removal_agree_on_an_unreadable_page(kb_dir, page_dir, bad, sources, action):
+    """The preview names what happens to a page that YAML cannot read (#849)."""
+    _seed_two_doc_kb(kb_dir)
+    page = kb_dir / "wiki" / page_dir / "увага.md"
+    page.parent.mkdir(exist_ok=True)
+    page.write_text(f"---\n{sources}\n{bad}\n---\n# Увага\n", encoding="utf-8")
+
+    preview = _invoke(kb_dir, ["remove", "attention.pdf", "--dry-run"])
+    assert preview.exit_code == 0, preview.output
+    (listed,) = [line for line in preview.output.splitlines() if "увага.md" in line]
+    assert action in listed
+
+    result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert page.exists() == (action == "MODIFY")
+    if action == "MODIFY":
+        left = page.read_text(encoding="utf-8")
+        assert "attention-h_a" not in left and f"\n{bad}\n---\n# Увага\n" in left
 
 
 def test_cli_remove_keep_raw_preserves_file(kb_dir):
@@ -575,7 +629,7 @@ def test_cli_remove_unknown_identifier(kb_dir):
     _seed_two_doc_kb(kb_dir)
     result = _invoke(kb_dir, ["remove", "no-such-doc", "--yes"])
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "No document matching" in result.output
     # Nothing modified
     assert (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
@@ -586,7 +640,7 @@ def test_cli_remove_ambiguous_identifier(kb_dir):
     # "h_" substring matches both doc_names; should refuse to act.
     result = _invoke(kb_dir, ["remove", "h_", "--yes"])
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "matches multiple" in result.output
     assert (kb_dir / "wiki" / "summaries" / "attention-h_a.md").exists()
     assert (kb_dir / "wiki" / "summaries" / "llm-h_l.md").exists()
@@ -613,7 +667,7 @@ def _seed_legacy_kb(kb_dir: Path) -> None:
     (kb_dir / ".openkb" / "hashes.json").write_text(
         json.dumps(
             {
-                "h_legacy": {"name": "ollama.md", "type": "md"},
+                _key(b"# Ollama\n"): {"name": "ollama.md", "type": "md"},
                 "h_keep": {"name": "other.md", "type": "md"},  # untouched bystander
             }
         )
@@ -659,7 +713,7 @@ def test_cli_remove_prunes_legacy_registry_entry_without_doc_name(kb_dir):
     assert result.exit_code == 0, result.output
 
     remaining = json.loads(hashes_path.read_text())
-    assert "h_legacy" not in remaining, (
+    assert _key(b"# Ollama\n") not in remaining, (
         "legacy registry entry survived remove — see issue #58 Bug 1"
     )
     # Sibling legacy entry is untouched.
@@ -1148,9 +1202,9 @@ def test_cli_remove_pageindex_failure_preserves_registry_for_retry(kb_dir):
     with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("files are busy")):
         result = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
 
-    # Command exits cleanly with a WARN — not an error code — because the
-    # user has a clear path forward (re-run).
-    assert result.exit_code == 0, result.output
+    # A WARN with a clear path forward (re-run), and an error code, because
+    # the document is still registered (#571).
+    assert result.exit_code == 1, result.output
     assert "[WARN]" in result.output
     assert "re-run" in result.output
 
@@ -1176,7 +1230,7 @@ def test_cli_remove_retry_after_pageindex_failure_completes(kb_dir):
     # First attempt: the cleanup raises.
     with patch("openkb.cli._cleanup_pageindex", side_effect=OSError("transient")):
         first = _invoke(kb_dir, ["remove", "paper.pdf", "--keep-raw", "--yes"])
-    assert first.exit_code == 0
+    assert first.exit_code == 1
     assert "[WARN]" in first.output
     # Registry entry survived for retry.
     assert "h_paper" in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
@@ -1206,7 +1260,7 @@ def test_cli_remove_deletes_renamed_raw_copy(kb_dir):
     raw_file.write_text("# R", encoding="utf-8")
     (kb_dir / "wiki" / "sources" / "report-aabbccdd.md").write_text("# R", encoding="utf-8")
     HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
-        "h-collide",
+        _key(b"# R"),
         {
             "name": "report.md",
             "doc_name": "report-aabbccdd",
@@ -1297,7 +1351,7 @@ def _seed_one_doc_kb(kb_dir: Path) -> None:
     (kb_dir / ".openkb" / "hashes.json").write_text(
         json.dumps(
             {
-                "h_a": {
+                _key(b"%PDF-paper"): {
                     "name": "paper.pdf",
                     "doc_name": "paper",
                     "type": "short",
@@ -1330,7 +1384,7 @@ def test_run_remove_for_api_dry_run_has_no_side_effects(kb_dir):
     assert any(a["tag"] == "DELETE" for a in result["actions"])
     # Nothing modified.
     assert (kb_dir / "wiki" / "summaries" / "paper.md").exists()
-    assert "h_a" in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
+    assert _key(b"%PDF-paper") in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
 
 
 def test_run_remove_for_api_removes_doc(kb_dir):
@@ -1405,8 +1459,8 @@ def test_run_remove_for_api_removes_registered_partial_doc(kb_dir):
     remove."""
     _seed_one_doc_kb(kb_dir)
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
-    hashes["h_a"]["status"] = "partial"
-    hashes["h_a"]["missing_concepts"] = ["alpha"]
+    hashes[_key(b"%PDF-paper")]["status"] = "partial"
+    hashes[_key(b"%PDF-paper")]["missing_concepts"] = ["alpha"]
     (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(hashes))
 
     from openkb.cli import run_remove_for_api

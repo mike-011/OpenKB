@@ -6,21 +6,30 @@ deletions. ``docs/connectors-sync.md`` documents the full semantics.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from importlib import import_module
 from pathlib import Path
+from types import EllipsisType
 
 from openkb.add_failure import (
     REASONS,
+    add_warning,
     error_text,
+    failure_code,
+    failure_message,
     forget_failure,
     reason_details,
     skip_code,
     skip_message,
 )
+from openkb.config import LlmCredentialBundle
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
 from openkb.connectors.model import S3Binding, colliding_binding, collision_message
@@ -28,15 +37,23 @@ from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import (
     KbBusyError,
     SecretInStateError,
+    describes,
     fresh_entry,
     is_stale,
+    note_started,
     read_state,
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
+from openkb.doc_names import all_names, move_name
+from openkb.locks import kb_ingest_lock
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
+MAX_WAIT_SECONDS = 60
+MAX_WAIT_PER_SOURCE = 300
+_MAX_NAME_BYTES = 200  # the copy in raw/ gets a suffix
+logger = logging.getLogger(__name__)
 # Provider → module and class. Loaded on use, so one provider never pulls in the other.
 _SIGN_IN_BACKENDS = {
     "gdrive": ("openkb.connectors.gdrive", "GDriveBackend"),
@@ -59,6 +76,16 @@ class NotProcessed:
 
 
 @dataclass
+class FileWarning:
+    """One object that was added, but whose result should be checked (#964)."""
+
+    name: str
+    warning_code: str
+    message: str
+    warning_details: dict[str, str] | None = None
+
+
+@dataclass
 class BindingReport:
     name: str
     provider: str
@@ -70,7 +97,10 @@ class BindingReport:
     removed: int = 0
     error: str | None = None
     stale: bool = False
+    warnings: list[FileWarning] = field(default_factory=list)
     not_processed: list[NotProcessed] = field(default_factory=list)
+    # Ids of cloud documents that are no longer used but could not be deleted.
+    cloud_failed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -104,13 +134,15 @@ def _extensions() -> set[str]:
     return SUPPORTED_EXTENSIONS
 
 
-def _add_file(path: Path, kb_dir: Path, identity: str) -> str:
+def _add_file(
+    path: Path, kb_dir: Path, identity: str, bundle: LlmCredentialBundle | None = None
+) -> str:
     from openkb.cli import add_single_file
     from openkb.locks import kb_ingest_lock_held
 
     if kb_ingest_lock_held(kb_dir / ".openkb"):
         raise RuntimeError("sync called add_single_file while holding the ingest lock")
-    return add_single_file(path, kb_dir, identity=identity)
+    return add_single_file(path, kb_dir, bundle=bundle, identity=identity)
 
 
 def _remove_file(kb_dir: Path, doc_id: str) -> str:
@@ -135,21 +167,61 @@ def _safe_error(action: str, exc: BaseException) -> str:
     return error_text(action, exc)
 
 
-def _retry(action: Callable[[], object]) -> object:
+class _Patience:
+    """How long one sync of a source may still wait, all files together."""
+
+    def __init__(self) -> None:
+        self.left = MAX_WAIT_PER_SOURCE
+
+
+def _retry(action: Callable[[], object], patience: _Patience) -> object:
     last: TransientError | None = None
-    for _attempt in range(RETRY_ATTEMPTS):
+    for attempt in range(RETRY_ATTEMPTS):
         try:
             return action()
         except TransientError as exc:
             last = exc
+            if attempt + 1 < RETRY_ATTEMPTS and exc.wait:
+                if exc.wait > min(MAX_WAIT_SECONDS, patience.left):
+                    raise TransientError(f"{exc}; try again in {exc.wait} seconds") from exc
+                logger.warning("%s; waiting %d seconds as the server asks", exc, exc.wait)
+                patience.left -= exc.wait
+                time.sleep(exc.wait)
     assert last is not None
     raise last
 
 
-def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
-    """The identity → version map the last completed sync recorded."""
+def _local_name(name: str) -> str:
+    """The name for the download; most file systems take 255 bytes, an object more."""
+    plain = Path(name).name or "object"
+    if len(plain.encode("utf-8", "replace")) <= _MAX_NAME_BYTES:
+        return plain
+    mark = hashlib.sha256(plain.encode("utf-8", "replace")).hexdigest()[:8]
+    suffix = Path(plain).suffix
+    stem = plain.encode("utf-8", "replace")[: _MAX_NAME_BYTES - 40].decode("utf-8", "ignore")
+    return f"{stem}-{mark}{suffix}"
+
+
+def _previous_entry(kb_dir: Path, binding: Binding) -> dict[str, object]:
+    """The saved row, or nothing when the source had another place then.
+
+    Sync removes what the last one had and the listing does not show. With the row of
+    another prefix that would be every document of the old place (#1096).
+    """
     entry = read_state(kb_dir).get(binding.name)
-    versions = entry.get("versions") if isinstance(entry, dict) else None
+    if isinstance(entry, dict) and describes(entry, binding.provider, binding.location()):
+        return entry
+    return {}
+
+
+def _still_bound(kb_dir: Path, binding: Binding) -> bool:
+    """Whether the source is as it was at the start of the sync."""
+    return binding in load_bindings(kb_dir)
+
+
+def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
+    """The identity → version map the last completed sync recorded for this place."""
+    versions = _previous_entry(kb_dir, binding).get("versions")
     if not isinstance(versions, dict):
         return {}
     return {str(key): str(value) for key, value in versions.items()}
@@ -157,21 +229,37 @@ def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
 
 def _previous_reasons(kb_dir: Path, binding: Binding) -> dict[str, str]:
     """The identity → reason map of objects the last sync did not process (#680)."""
-    entry = read_state(kb_dir).get(binding.name)
-    reasons = entry.get("not_processed") if isinstance(entry, dict) else None
+    reasons = _previous_entry(kb_dir, binding).get("not_processed")
     if not isinstance(reasons, dict):
         return {}
     return {str(key): str(value) for key, value in reasons.items() if value in REASONS}
 
 
-def _doc_id_for(registry: HashRegistry, identity: str) -> str | None:
-    """The remove identifier (doc_name, else filename) compiled from ``identity``."""
-    for meta in registry.all_entries().values():
-        if meta.get("path") != identity:
-            continue
-        name = meta.get("doc_name") or meta.get("name")
-        return str(name) if isinstance(name, str) and name else None
-    return None
+def _is_added(registry: HashRegistry, identity: str) -> bool:
+    """Whether a document came from the object ``identity``."""
+    entries = registry.all_entries().values()
+    return any(identity == record.get("path") for meta in entries for record in all_names(meta))
+
+
+def _is_elsewhere(kb_dir: Path, identity: str, path: Path) -> bool:
+    """Whether the content of ``path`` is the one of another object or file."""
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    meta = registry.get(HashRegistry.hash_file(path))
+    if meta is None:
+        return False
+    return all(record.get("path") != identity for record in (meta, *meta.get("names", ())))
+
+
+def _take_over(kb_dir: Path, identity: str, path: Path, gone: set[str]) -> bool:
+    """Give the document of an object that is gone to ``identity``, which has its content.
+
+    That is a file that moved to another folder and kept its name (#1086).
+    """
+    if not gone:
+        return False
+    with kb_ingest_lock(kb_dir / ".openkb"):
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+        return move_name(registry, HashRegistry.hash_file(path), gone, identity)
 
 
 def _record(
@@ -193,8 +281,13 @@ def _record(
     Returns a note when the row could not be written, so the caller can
     keep the work's report and say why it was not saved. ``versions is
     None`` preserves the previously recorded versions — a run without a
-    full listing must not erase them.
+    full listing must not erase them, also not those of the place that the source
+    had before: a mistyped address can be corrected again. Nothing is written for
+    a source that was changed or removed during the sync.
     """
+    if versions is None and read_state(kb_dir).get(binding.name):
+        if not _previous_entry(kb_dir, binding):
+            return None  # the row stays, and `source list` shows it as stale
     entry = fresh_entry(binding.provider, binding.location())
     entry["added"] = added
     entry["skipped"] = skipped
@@ -208,13 +301,20 @@ def _record(
     reasons = not_processed if versions is not None else _previous_reasons(kb_dir, binding)
     if reasons:
         entry["not_processed"] = reasons
-    secrets = resolved_secrets(kb_dir)
+    save = partial(
+        update_state,
+        kb_dir,
+        binding.name,
+        entry,
+        secrets=resolved_secrets(kb_dir),
+        still_valid=partial(_still_bound, kb_dir, binding),
+    )
     try:
         try:
-            update_state(kb_dir, binding.name, entry, secrets=secrets)
+            save()
         except SecretInStateError:
             entry["error"] = "sync failed"
-            update_state(kb_dir, binding.name, entry, secrets=secrets)
+            save()
     except KbBusyError as exc:
         return str(exc)
     return None
@@ -229,12 +329,16 @@ def _sync_one(
 ) -> BindingReport:
     added = skipped = updated = failed = removed = 0
     error: str | None = None
+    patience = _Patience()
+    place = (binding.provider, binding.location())
+    still_bound = partial(_still_bound, kb_dir, binding)
     previous = _previous_versions(kb_dir, binding)
     previous_reasons = _previous_reasons(kb_dir, binding)
     reasons: dict[str, str] = {}
     not_processed: list[NotProcessed] = []
+    warnings: list[FileWarning] = []
     try:
-        objects = _retry(backend.list_objects)
+        objects = _retry(backend.list_objects, patience)
     except (TransientError, ProviderError) as exc:
         _record(
             kb_dir,
@@ -257,14 +361,17 @@ def _sync_one(
     assert isinstance(objects, list)
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
     allowed = _extensions()
-    remote_ids: set[str] = set()
+    remote_ids = {obj.identity for obj in objects if isinstance(obj, RemoteObject)}
+    gone = previous.keys() - remote_ids
     versions: dict[str, str] = {}
     for obj in objects:
         if not isinstance(obj, RemoteObject):
             continue
-        remote_ids.add(obj.identity)
         suffix = Path(obj.name).suffix.lower()
-        if suffix not in allowed:
+        if obj.online_only:
+            text = skip_message(obj.name, "online_only")
+            not_processed.append(NotProcessed(obj.name, "online_only", text))
+        if obj.online_only or suffix not in allowed:
             skipped += 1
             continue
         reason = previous_reasons.get(obj.identity)
@@ -284,14 +391,21 @@ def _sync_one(
         versions[obj.identity] = ""
         try:
             with tempfile.TemporaryDirectory(prefix="openkb-src-") as tmp:
-                dest = Path(tmp) / (Path(obj.name).name or "object")
+                dest = Path(tmp) / _local_name(obj.name)
 
                 def download(obj: RemoteObject = obj, dest: Path = dest) -> None:
                     backend.download(obj, dest)
 
-                _retry(download)
+                _retry(download, patience)
+                note_started(kb_dir, binding.name, place, obj.identity, still_bound)
                 forget_failure()
                 status = add(dest, kb_dir, identity=obj.identity)
+                # The add leaves out content that another document has at the moment, also when
+                # it finishes that one ("added"). The other can lose it later, so the object
+                # is tried again (#1095).
+                elsewhere = _is_elsewhere(kb_dir, obj.identity, dest)
+                if elsewhere and prior is None:
+                    elsewhere = not _take_over(kb_dir, obj.identity, dest, gone)
         except TransientError as exc:
             failed += 1
             error = str(exc)
@@ -309,17 +423,22 @@ def _sync_one(
         elif status == "failed":
             failed += 1
             error = f"Failed to compile {obj.name}."
+            if failure_code() == "raw_edited":
+                error = failure_message(obj.name)
             continue
         elif prior is not None:
             updated += 1
         else:
             added += 1
+        if status != "skipped" and (warning := add_warning()):
+            warnings.append(FileWarning(obj.name, warning.code, warning.text, warning.details))
         # Only full success pins the version: a failed or partial compile
         # must be downloaded and compiled again on the next sync.
         # So must a document over ``context_length``: the limit can be raised.
         if status in ("added", "skipped"):
             too_long = status == "skipped" and skip_code() == "document_too_long"
-            versions[obj.identity] = "" if too_long else obj.version
+            again = too_long or (elsewhere and skip_code() is None)
+            versions[obj.identity] = "" if again else obj.version
     # Remote deletions propagate: anything the last completed sync compiled
     # and the listing no longer shows is removed from the wiki. Only a full
     # listing reaches this point, and a failed removal stays in the map and
@@ -327,11 +446,14 @@ def _sync_one(
     for identity in previous:
         if identity in remote_ids:
             continue
-        doc_id = _doc_id_for(registry, identity)
-        if doc_id is None:
+        # Read again: a renamed object has just given its document a further name.
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+        if not _is_added(registry, identity):
             continue
         try:
-            outcome = remove(kb_dir, doc_id)
+            # By the object and not by the document: a file of the user with the same
+            # content keeps the document (#874).
+            outcome = remove(kb_dir, identity)
         except Exception as exc:
             failed += 1
             error = _safe_error(f"Removal of {identity}", exc)
@@ -369,6 +491,7 @@ def _sync_one(
         failed=failed,
         removed=removed,
         error=error,
+        warnings=warnings,
         not_processed=not_processed,
     )
 
@@ -380,7 +503,25 @@ def _sync_binding(
     add: AddFn,
     remove: RemoveFn,
 ) -> BindingReport:
-    """Sync one binding; any failure stays in this binding's report row."""
+    """Sync one binding; any failure stays in this binding's report row.
+
+    The row also names the cloud documents that could not be deleted (#867).
+    """
+    from openkb.indexer import failed_cloud_deletes
+
+    with failed_cloud_deletes() as cloud_failed:
+        report = _sync_or_fail(kb_dir, binding, backend_factory, add, remove)
+    report.cloud_failed = cloud_failed
+    return report
+
+
+def _sync_or_fail(
+    kb_dir: Path,
+    binding: Binding,
+    backend_factory: Callable[[], ObjectBackend],
+    add: AddFn,
+    remove: RemoveFn,
+) -> BindingReport:
     try:
         return _sync_one(kb_dir, binding, backend_factory(), add, remove)
     except Exception as exc:
@@ -422,7 +563,7 @@ def _sync_s3_group(
     kb_dir: Path,
     bindings: list[S3Binding],
     *,
-    add: AddFn | None,
+    add: AddFn,
     remove: RemoveFn | None,
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None,
     saved: Sequence[Binding],
@@ -436,7 +577,6 @@ def _sync_s3_group(
             "OPENKB_S3_SECRET_ACCESS_KEY in the environment or <kb>/.env.",
         )
     access, secret = creds
-    add_fn = add or _add_file
     remove_fn = remove or _remove_file
     reports: list[BindingReport] = []
     for binding in bindings:
@@ -455,7 +595,7 @@ def _sync_s3_group(
                 return backend_for(binding, access, secret)
             return S3Backend(binding, access, secret)
 
-        reports.append(_sync_binding(kb_dir, binding, make_backend, add_fn, remove_fn))
+        reports.append(_sync_binding(kb_dir, binding, make_backend, add, remove_fn))
     return reports
 
 
@@ -467,7 +607,7 @@ def _sync_sign_in_group(
     non_interactive: bool,
     sign_in: SignInFn | None,
     announce: Callable[[str], None] | None,
-    add: AddFn | None,
+    add: AddFn,
     remove: RemoveFn | None,
     backend_for: Callable[[Binding, str], ObjectBackend] | None,
 ) -> list[BindingReport]:
@@ -495,9 +635,7 @@ def _sync_sign_in_group(
                 return backend_for(binding, token)
             return getattr(module, backend_name)(binding, token, token_fn=renew)
 
-        reports.append(
-            _sync_binding(kb_dir, binding, make_backend, add or _add_file, remove or _remove_file)
-        )
+        reports.append(_sync_binding(kb_dir, binding, make_backend, add, remove or _remove_file))
     return reports
 
 
@@ -524,6 +662,7 @@ def sync_bindings(
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None = None,
     gdrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
     onedrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
+    bundle: LlmCredentialBundle | None | EllipsisType = ...,
 ) -> SyncOutcome:
     """Sync every binding, or the one named ``name``.
 
@@ -537,7 +676,16 @@ def sync_bindings(
     that provider and no browser opens. ``add``, ``remove`` and the backend
     hooks exist so tests skip the network, the compiler and the remove
     pipeline. S3 never calls ``sign_in``.
+
+    ``bundle`` has the model settings of this knowledge base, and every caller
+    that passes no ``add`` must name it. ``None`` sets them for the whole process.
+    Only the command line may do that: other knowledge bases of a server would
+    use them too (#909).
     """
+    if add is None:
+        if bundle is ...:
+            raise TypeError("sync_bindings needs bundle: the model settings, or None in a command")
+        add = partial(_add_file, bundle=bundle)
     if non_interactive:
         sign_in = None
         announce = None
@@ -627,6 +775,7 @@ def binding_views(kb_dir: Path) -> list[dict[str, object]]:
             "description": item.reason,
             "stale": True,
             "error": item.reason,
+            "entry_id": item.entry_id,
         }
         for item in unusable_bindings(kb_dir)
     )

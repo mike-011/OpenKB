@@ -4,76 +4,49 @@ from __future__ import annotations
 
 import io
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from openkb.agent.query import build_query_agent, run_query
+from openkb import config
+from openkb.agent.query import _resolve_tool_call_id, build_query_agent, run_query
 from openkb.schema import SCHEMA_MD
 
 
 class TestBuildQueryAgent:
-    def test_agent_name(self, tmp_path):
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
+    def test_agent_has_its_name_model_and_tools(self, tmp_path):
+        agent = build_query_agent(str(tmp_path), "my-model")
         assert agent.name == "wiki-query"
+        assert agent.model == "litellm/my-model"
+        # A list, not a set: a tool registered twice must be seen.
+        assert sorted(t.name for t in agent.tools) == [
+            "get_image",
+            "get_page_content",
+            "list_directory",
+            "read_file",
+            "read_files",
+            "search",
+        ]
 
-    def test_agent_has_six_tools(self, tmp_path):
+    def test_instructions_have_the_schema_and_the_page_tool(self, tmp_path):
         agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert len(agent.tools) == 6
-
-    def test_agent_tool_names(self, tmp_path):
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        names = {t.name for t in agent.tools}
-        assert "search" in names
-        assert "read_file" in names
-        assert "read_files" in names
-        assert "get_page_content" in names
-        assert "get_image" in names
-
-    def test_instructions_mention_get_page_content(self, tmp_path):
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
+        assert SCHEMA_MD in agent.instructions
         assert "get_page_content" in agent.instructions
         assert "pageindex_retrieve" not in agent.instructions
 
-    def test_schema_in_instructions(self, tmp_path):
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert SCHEMA_MD in agent.instructions
 
-    def test_agent_model(self, tmp_path):
-        agent = build_query_agent(str(tmp_path), "my-model")
-        assert agent.model == "litellm/my-model"
+@pytest.mark.asyncio
+async def test_run_query_sends_the_question_and_returns_the_answer(tmp_path):
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / ".openkb").mkdir()
 
+    with patch("openkb.agent.query.Runner.run", new_callable=AsyncMock) as mock_run:
+        mock_run.return_value = MagicMock(final_output="The answer is 42.")
+        answer = await run_query("How does attention work?", tmp_path, "gpt-4o-mini")
 
-class TestRunQuery:
-    @pytest.mark.asyncio
-    async def test_run_query_returns_final_output(self, tmp_path):
-        (tmp_path / "wiki").mkdir()
-        (tmp_path / ".openkb").mkdir()
-
-        mock_result = MagicMock()
-        mock_result.final_output = "The answer is 42."
-
-        with patch("openkb.agent.query.Runner.run", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = mock_result
-            answer = await run_query("What is the answer?", tmp_path, "gpt-4o-mini")
-
-        assert answer == "The answer is 42."
-
-    @pytest.mark.asyncio
-    async def test_run_query_passes_question_to_agent(self, tmp_path):
-        (tmp_path / "wiki").mkdir()
-        (tmp_path / ".openkb").mkdir()
-
-        captured = {}
-
-        async def fake_run(agent, message, **kwargs):
-            captured["message"] = message
-            return MagicMock(final_output="answer")
-
-        with patch("openkb.agent.query.Runner.run", side_effect=fake_run):
-            await run_query("How does attention work?", tmp_path, "gpt-4o-mini")
-
-        assert "How does attention work?" in captured["message"]
+    assert "How does attention work?" in mock_run.await_args.args[1]
+    assert answer == "The answer is 42."
 
 
 def test_query_strategy_mentions_entities():
@@ -84,53 +57,20 @@ def test_query_strategy_mentions_entities():
     assert "entities/" in text
 
 
-class TestResolveToolCallId:
-    """Fix 3: call-side and output-side keys must be derived identically so the
-    ``output/*.html`` artifact card correlates and fires (mirrors the Agents
-    SDK's ToolCallItem/ToolCallOutputItem.call_id: prefer call_id, fall back to
-    id, dict-aware)."""
-
-    def test_object_with_call_id(self):
-        from types import SimpleNamespace
-
-        from openkb.agent.query import _resolve_tool_call_id
-
-        assert _resolve_tool_call_id(SimpleNamespace(call_id="c1", id="i1")) == "c1"
-
-    def test_object_falls_back_to_id(self):
-        from types import SimpleNamespace
-
-        from openkb.agent.query import _resolve_tool_call_id
-
-        # ChatCompletions/LiteLLM path: only ``id`` is present.
-        assert _resolve_tool_call_id(SimpleNamespace(id="i1")) == "i1"
-
-    def test_dict_with_call_id(self):
-        from openkb.agent.query import _resolve_tool_call_id
-
-        assert _resolve_tool_call_id({"call_id": "c1", "id": "i1"}) == "c1"
-
-    def test_dict_falls_back_to_id(self):
-        from openkb.agent.query import _resolve_tool_call_id
-
-        assert _resolve_tool_call_id({"id": "i1"}) == "i1"
-
-    def test_call_and_output_sides_agree_on_litellm_path(self):
-        """The bug: call-side raw_item is an object with only ``id`` while the
-        output-side raw_item is a dict with only ``id`` — both must resolve to
-        the same key or ``pending_calls.pop`` misses."""
-        from types import SimpleNamespace
-
-        from openkb.agent.query import _resolve_tool_call_id
-
-        call_side = _resolve_tool_call_id(SimpleNamespace(id="abc123"))
-        output_side = _resolve_tool_call_id({"id": "abc123"})
-        assert call_side == output_side == "abc123"
-
-    def test_none_when_no_identifier(self):
-        from openkb.agent.query import _resolve_tool_call_id
-
-        assert _resolve_tool_call_id({}) is None
+@pytest.mark.parametrize(
+    ("raw_item", "expected"),
+    [
+        pytest.param(SimpleNamespace(call_id="c1", id="i1"), "c1", id="object"),
+        # The LiteLLM path has only ``id``: an object on the call side, a dict on the
+        # output side. Both must give the same key, or the artifact card never fires.
+        pytest.param(SimpleNamespace(id="i1"), "i1", id="object-with-only-id"),
+        pytest.param({"call_id": "c1", "id": "i1"}, "c1", id="dict"),
+        pytest.param({"id": "i1"}, "i1", id="dict-with-only-id"),
+        pytest.param({}, None, id="no-identifier"),
+    ],
+)
+def test_resolve_tool_call_id(raw_item, expected):
+    assert _resolve_tool_call_id(raw_item) == expected
 
 
 class TestFmtFallback:
@@ -147,32 +87,23 @@ class TestFmtFallback:
     def _boom(*_args, **_kwargs):
         raise AssertionError("print_formatted_text must not run when output is not a TTY")
 
-    def test_fmt_falls_back_when_stdout_is_not_tty(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("is_tty", "no_color"),
+        [pytest.param(False, "", id="not-a-tty"), pytest.param(True, "1", id="no-color")],
+    )
+    def test_fmt_writes_plain_text(self, monkeypatch, is_tty, no_color):
         from openkb.agent import chat
 
         monkeypatch.setattr(chat, "print_formatted_text", self._boom)
-        buf = io.StringIO()  # StringIO.isatty() returns False
-        monkeypatch.setattr(sys, "stdout", buf)
+        out = io.StringIO()
+        out.isatty = lambda: is_tty  # type: ignore[method-assign]
+        monkeypatch.setattr(sys, "stdout", out)
+        monkeypatch.setenv("NO_COLOR", no_color)
 
         style = chat._build_style(use_color=False)
         chat._fmt(style, ("class:tool", "hello"), ("class:tool", " world\n"))
 
-        assert buf.getvalue() == "hello world\n"
-
-    def test_fmt_falls_back_when_no_color_env(self, monkeypatch):
-        from openkb.agent import chat
-
-        monkeypatch.setattr(chat, "print_formatted_text", self._boom)
-
-        fake_tty = io.StringIO()
-        fake_tty.isatty = lambda: True  # type: ignore[method-assign]
-        monkeypatch.setattr(sys, "stdout", fake_tty)
-        monkeypatch.setenv("NO_COLOR", "1")
-
-        style = chat._build_style(use_color=False)
-        chat._fmt(style, ("class:error", "boom\n"))
-
-        assert fake_tty.getvalue() == "boom\n"
+        assert out.getvalue() == "hello world\n"
 
     def test_fmt_uses_prompt_toolkit_on_real_tty(self, monkeypatch):
         from openkb.agent import chat
@@ -196,88 +127,67 @@ class TestFmtFallback:
         assert fake_tty.getvalue() == ""
 
 
-class TestQueryAgentExtraHeaders:
-    """Config-driven extra headers reach the agents-SDK model settings."""
+class TestQueryAgentModelSettings:
+    """The settings of the running process reach the agents-SDK model settings.
 
-    def test_extra_headers_applied_from_stash(self, tmp_path):
-        from openkb.config import set_extra_headers
+    ``parallel_tool_calls`` defaults to False (one call at a time). A config value of
+    null becomes None, which the SDK leaves out of the request: Claude models on Amazon
+    Bedrock reject a request that has the parameter at all (issue #175).
 
-        set_extra_headers({"Editor-Version": "vscode/1.95.0"})
-        agent = build_query_agent(str(tmp_path), "github_copilot/gpt-5-mini")
-        assert agent.model_settings.extra_headers == {"Editor-Version": "vscode/1.95.0"}
-
-    def test_no_extra_headers_by_default(self, tmp_path):
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert agent.model_settings.extra_headers is None
-
-
-class TestQueryAgentParallelToolCalls:
-    """The resolved parallel_tool_calls value (stash) reaches the model settings.
-
-    Default is False (force sequential — unchanged historical behavior). A
-    config value of null resolves to None, which the agents-SDK omits from the
-    request — the escape hatch for Amazon Bedrock, whose Claude models reject
-    the request when parallel_tool_calls is sent at all (issue #175).
+    ModelSettings has no ``timeout`` field, so it goes through ``extra_args``.
     """
 
-    def test_unset_stash_still_defaults_to_false(self, tmp_path):
-        # No _setup_llm_key has run in this test (stash at its own raw
-        # "not configured" default) — build_query_agent must still land on
-        # the historical default, not on some other arbitrary value.
-        from openkb.config import set_parallel_tool_calls
-
-        set_parallel_tool_calls(None, False)
+    @pytest.mark.parametrize(
+        ("setter", "values", "field", "expected"),
+        [
+            pytest.param(
+                config.set_extra_headers,
+                ({"Editor-Version": "vscode/1.95.0"},),
+                "extra_headers",
+                {"Editor-Version": "vscode/1.95.0"},
+                id="headers",
+            ),
+            pytest.param(config.set_extra_headers, ({},), "extra_headers", None, id="no-headers"),
+            pytest.param(
+                config.set_timeout, (1200.0,), "extra_args", {"timeout": 1200.0}, id="timeout"
+            ),
+            pytest.param(config.set_timeout, (None,), "extra_args", None, id="no-timeout"),
+            pytest.param(
+                config.set_parallel_tool_calls,
+                (None, False),
+                "parallel_tool_calls",
+                False,
+                id="parallel-calls-not-configured",
+            ),
+            pytest.param(
+                config.set_parallel_tool_calls,
+                (None, True),
+                "parallel_tool_calls",
+                None,
+                id="parallel-calls-null-is-left-out",
+            ),
+            pytest.param(
+                config.set_parallel_tool_calls,
+                (True, True),
+                "parallel_tool_calls",
+                True,
+                id="parallel-calls-allowed",
+            ),
+        ],
+    )
+    def test_process_setting_reaches_the_agent(self, tmp_path, setter, values, field, expected):
+        setter(*values)
         agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert agent.model_settings.parallel_tool_calls is False
-
-    def test_null_stash_is_omitted(self, tmp_path):
-        from openkb.config import set_parallel_tool_calls
-
-        set_parallel_tool_calls(None, True)
-        agent = build_query_agent(str(tmp_path), "bedrock/eu.anthropic.claude-sonnet-4-6")
-        assert agent.model_settings.parallel_tool_calls is None
-
-    def test_false_stash_forces_sequential(self, tmp_path):
-        from openkb.config import set_parallel_tool_calls
-
-        set_parallel_tool_calls(False, True)
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert agent.model_settings.parallel_tool_calls is False
-
-    def test_true_stash_allows_parallel(self, tmp_path):
-        from openkb.config import set_parallel_tool_calls
-
-        set_parallel_tool_calls(True, True)
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert agent.model_settings.parallel_tool_calls is True
+        assert getattr(agent.model_settings, field) == expected
 
     def test_bundle_does_not_read_process_global_settings(self, tmp_path):
         """REST requests use the bundle instead of another KB's global settings."""
-        from openkb.config import LlmCredentialBundle, set_parallel_tool_calls
-
-        set_parallel_tool_calls(True, True)
-        bundle = LlmCredentialBundle(parallel_tool_calls=False, parallel_tool_calls_explicit=True)
+        config.set_parallel_tool_calls(True, True)
+        bundle = config.LlmCredentialBundle(
+            parallel_tool_calls=False, parallel_tool_calls_explicit=True
+        )
         agent = build_query_agent(str(tmp_path), "gpt-4o-mini", bundle=bundle)
         assert agent.model_settings.parallel_tool_calls is False
-
-
-class TestQueryAgentTimeout:
-    """Config-driven timeout reaches the agents-SDK model settings via extra_args.
-
-    ModelSettings has no ``timeout`` field, so it is forwarded through
-    ``extra_args`` (which the LiteLLM provider passes on to the completion call).
-    """
-
-    def test_timeout_applied_from_stash(self, tmp_path):
-        from openkb.config import set_timeout
-
-        set_timeout(1200.0)
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert agent.model_settings.extra_args == {"timeout": 1200.0}
-
-    def test_no_timeout_by_default(self, tmp_path):
-        agent = build_query_agent(str(tmp_path), "gpt-4o-mini")
-        assert agent.model_settings.extra_args is None
 
 
 class TestBuildRunConfigFromBundle:

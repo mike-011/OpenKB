@@ -90,6 +90,8 @@ RUNS_FIELD = "runs"
 # stored, so it says nothing), the label, and the harness SHA, which decides
 # what a flip may be attributed to instead (see _harness).
 _STRICT_META = ("model", "ctx", "provider", "temperature", "seed", "repeat")
+# Kept per group and gated in the same way, see compare().
+SAMPLING_FIELD = "sampling_applied"
 
 HARNESS_RULE = {
     "identical": "harness identical: no flip can be attributed to the judge",
@@ -290,6 +292,18 @@ def compare(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, An
     scores: dict[str, Any] = {}
     has_canary = bool(bg.get(CANARY) or cg.get(CANARY))
     group_names = (*GROUP_KEYS, CANARY) if has_canary else GROUP_KEYS
+    # Which requests of a group got the pins (#389). The pins alone do not tell:
+    # the pipeline queries lost theirs with #668 while the header stayed the same.
+    for name in group_names:
+        base_group, cand_group = bg.get(name) or {}, cg.get(name) or {}
+        was, now = (group.get(SAMPLING_FIELD) for group in (base_group, cand_group))
+        if base_group and cand_group and (was or now):
+            meta[f"{name}.{SAMPLING_FIELD}"] = {
+                "baseline": was,
+                "candidate": now,
+                "same": was == now,
+                "gate": True,
+            }
     for name in group_names:
         base, cand = _score_row(bg, name), _score_row(cg, name)
         scores[name] = {
@@ -627,8 +641,9 @@ def _render(diff: dict[str, Any]) -> str:
     else:
         lines.append(
             "Not comparable: model, context window, provider or sampling settings "
-            "(temperature, seed, repeat) differ, or a group of the baseline has no "
-            "results in the candidate; this is a different series."
+            "(temperature, seed, repeat, or the requests they are sent with) differ, or "
+            "a group of the baseline has no results in the candidate; this is a "
+            "different series."
         )
     return "\n".join(lines) + "\n"
 
