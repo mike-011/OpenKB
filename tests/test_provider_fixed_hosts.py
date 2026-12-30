@@ -59,6 +59,25 @@ CONTROL = [
     ("bedrock-mantle-key", "bedrock_mantle/openai.gpt-oss-20b", "key"),
 ]
 
+# The litellm: block of the configuration: name, model, credentials, host that gets the text.
+BLOCK = [
+    ("openai", "openai/test-model", "key", GATEWAY),
+    ("groq", "groq/x", "key", "api.groq.com"),
+    ("deepseek", "deepseek/deepseek-chat", "key", "api.deepseek.com"),
+    ("gigachat", "gigachat/GigaChat", "key", "gigachat.devices.sberbank.ru"),
+    ("github-copilot", "github_copilot/gpt-4o", "copilot", "api.githubcopilot.com"),
+    ("chatgpt", "chatgpt/gpt-4o", "chatgpt-saved", "chatgpt.com"),
+    ("chatgpt-key", "chatgpt/gpt-4o", "key", "chatgpt.com"),
+    (
+        "bedrock",
+        "bedrock/anthropic.claude-3-haiku-20240307-v1:0",
+        "key",
+        "bedrock-runtime.us-east-1.amazonaws.com",
+    ),
+    ("watsonx", "watsonx/ibm/granite-3-8b-instruct", "key", None),
+    ("replicate", "replicate/some/model", "key", "api.replicate.com"),
+]
+
 CHILD = r"""
 import json, os, sys
 from pathlib import Path
@@ -151,6 +170,34 @@ for case in cases:
     bundle = LlmCredentialBundle(
         api_key=key, base_url="https://" + gateway + "/v1", gateway=case.get("gateway", False)
     )
+    saved = Path(os.environ["HOME"]) / ".config" / "litellm" / "chatgpt" / "auth.json"
+    saved.unlink(missing_ok=True)
+    if kind == "chatgpt-saved":
+        key = None
+        folder = Path(os.environ["HOME"]) / ".config" / "litellm" / "chatgpt"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "auth.json").write_text(json.dumps({
+            "access_token": "made-up-token",
+            "expires_at": 4102444800,
+            "account_id": "made-up-account",
+        }))
+        bundle = LlmCredentialBundle(base_url=bundle.base_url, gateway=bundle.gateway)
+    litellm.api_base = None
+    if case.get("block"):
+        from openkb import config
+        from openkb.cli import _apply_litellm_settings
+
+        kb = Path(os.environ["HOME"]) / "kb"
+        (kb / ".openkb").mkdir(parents=True, exist_ok=True)
+        settings = {"litellm": {"api_base": "https://" + gateway + "/v1"}}
+        if case.get("gateway"):
+            settings["gateway_api_base"] = "https://" + gateway + "/v1"
+        (kb / ".openkb" / "config.yaml").write_text(json.dumps(settings))
+        loaded = config.load_config(kb / ".openkb" / "config.yaml")
+        _apply_litellm_settings(config.resolve_litellm_settings(loaded))
+        if key:
+            os.environ["LLM_API_KEY"] = key
+        bundle = config.resolve_credential_bundle(kb)
     try:
         messages = [{"role": "user", "content": marker}]
         if case["model"].startswith("bytez/"):
@@ -188,6 +235,34 @@ def recorded(tmp_path_factory):
         add(name, model, credentials)
     add("gigachat-own-auth", "gigachat/GigaChat", "gigachat-own-auth")
     add("unified-gateway", "replicate/some/model", gateway=True)
+    for name, model, credentials, _ in BLOCK:
+        cases.append(
+            {
+                "name": "block-" + name,
+                "model": model,
+                "credentials": credentials,
+                "block": True,
+            }
+        )
+    for name in ("chatgpt-saved", "chatgpt-key"):
+        cases.append(
+            {
+                "name": name,
+                "model": "chatgpt/gpt-4o",
+                "credentials": "chatgpt-saved" if name == "chatgpt-saved" else "key",
+            }
+        )
+    for name, model, credentials, _ in BLOCK:
+        if name in ("groq", "gigachat", "bedrock"):
+            cases.append(
+                {
+                    "name": "gateway-" + name,
+                    "model": model,
+                    "credentials": credentials,
+                    "gateway": True,
+                    "block": True,
+                }
+            )
 
     keep = (
         "PATH",
@@ -259,10 +334,39 @@ def test_other_routes_send_everything_to_the_configured_address(recorded, name):
     assert any(text for _, text in events) or name == "watsonx-text-token"
 
 
+@pytest.mark.parametrize(
+    ("name", "model", "credentials", "host"), BLOCK, ids=[row[0] for row in BLOCK]
+)
+def test_api_base_of_the_litellm_block(recorded, name, model, credentials, host):
+    events = recorded["block-" + name]["events"]
+    assert [h for h, text in events if text] == ([host] if host else []), recorded["block-" + name]
+
+
+@pytest.mark.parametrize(
+    ("name", "host"),
+    [
+        ("chatgpt-saved", "chatgpt.com"),
+        ("chatgpt-key", GATEWAY),
+        ("gateway-groq", GATEWAY),
+        ("gateway-gigachat", GATEWAY),
+        ("gateway-bedrock", GATEWAY),
+    ],
+)
+def test_where_chatgpt_and_gateway_requests_send_the_text(recorded, name, host):
+    events = recorded[name]["events"]
+    assert [h for h, text in events if text] == [host], recorded[name]
+
+
 def test_privacy_names_the_providers_with_a_fixed_host():
-    models = [model for model, _ in FIXED_TEXT] + [row[1] for row in SIGN_IN]
+    models = (
+        [model for model, _ in FIXED_TEXT]
+        + [row[1] for row in SIGN_IN]
+        + [model for _, model, _, host in BLOCK if host != GATEWAY]
+    )
     prefixes = {model.split("/")[0] + "/" for model in models}
-    for file in ("PRIVACY.md", "examples/configuration/README.md"):
+    guide = (ROOT / "examples/configuration/README.md").read_text(encoding="utf-8")
+    assert "../../PRIVACY.md#providers-that-do-not-use-only-api_base" in guide
+    for file in ("PRIVACY.md",):
         text = (ROOT / file).read_text(encoding="utf-8")
         lines = text.splitlines()
         starts = [

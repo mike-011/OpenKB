@@ -59,16 +59,22 @@ OpenKB CE's use and transfer of information received from Google APIs adheres to
 
 ### Providers that do not use only api_base
 
-Setting `api_base` in the `litellm:` block does not move every request of the providers below. OpenKB CE hands the address to LiteLLM, and LiteLLM still uses its fixed hosts for them, without a warning. The choice of the provider is yours: if nothing may go to the provider's public service, use another provider.
+There are two ways to name another address for a model, and providers treat them differently:
 
-These providers send the text itself to their own host:
+- **`api_base` in the `litellm:` block** of the configuration sets `litellm.api_base`. LiteLLM does not use this address for many providers, among them `groq/`, `deepseek/`, `gigachat/`, `github_copilot/`, `chatgpt/` and `bedrock/`, and sends their text to the provider's own service without a warning. `watsonx/` and `watsonx_text/` send no text unless their own address is set. This section is a warning, not a complete list.
+- **An address in `OPENAI_API_BASE`**, or one that the caller passes with the request, reaches LiteLLM together with each call. The fixed hosts in the tables below receive requests also with this address. With such an address, `gigachat/`, `github_copilot/` and `watsonx/` send the text there after a successful sign-in.
+
+The choice of the provider is yours: if nothing may go to the provider's public service, use another provider or set `gateway_api_base` (below).
+
+These providers send the text itself to their own host, whichever of the two ways names another address:
 
 | Provider | Where the text goes |
 |---|---|
 | `replicate/` | `api.replicate.com` |
 | `bytez/` | `api.bytez.com` |
-| `sagemaker/`, `sagemaker_chat/`, `sagemaker_nova/` | `runtime.sagemaker.<region>.amazonaws.com`, the AWS endpoint in your region |
+| `sagemaker/`, `sagemaker_chat/`, `sagemaker_nova/` | `runtime.sagemaker.<region>.amazonaws.com`; `sagemaker/` takes the AWS endpoint in the region of `AWS_REGION_NAME` or `AWS_REGION`, and `us-west-2` when neither is set |
 | `microsoft_365_copilot/` | `graph.microsoft.com` |
+| `chatgpt/` | `chatgpt.com`, with a saved sign-in and no API key; also with an API key when only the `litellm:` block sets `api_base` |
 
 These providers sign in at another host, also with your `api_base`. The sign-in itself carries no document text; it may carry the key or token of the provider.
 
@@ -80,7 +86,7 @@ These providers sign in at another host, also with your `api_base`. The sign-in 
 | `watsonx/`, `watsonx_text/` | `iam.cloud.ibm.com`, unless `WATSONX_TOKEN` holds a token already |
 | `bedrock/`, `bedrock_mantle/`, `sagemaker/`, `sagemaker_chat/`, `sagemaker_nova/` | `169.254.169.254`, the metadata service of a cloud machine, when no AWS credentials are set elsewhere |
 
-When the sign-in succeeds, GigaChat, ChatGPT and watsonx send the text to the address you configured. To send every model call to one OpenAI-compatible gateway, set `gateway_api_base`: OpenKB CE then speaks the OpenAI protocol to that gateway, whatever prefix the model name has.
+To send every model call to one OpenAI-compatible gateway, set `gateway_api_base`: OpenKB CE then speaks the OpenAI protocol to that gateway, whatever prefix the model name has.
 
 ## Revoking access and deleting data
 
