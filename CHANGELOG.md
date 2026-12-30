@@ -11,6 +11,7 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and
   after every answer, also when the model ran at another address; only the name of the model
