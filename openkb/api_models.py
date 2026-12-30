@@ -128,7 +128,8 @@ class AddFileItem(BaseModel):
     cloud_failed: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     # What to check in a file that was added, a key of ``add_failure.WARNINGS``.
     warning_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
-    # For ``cloud_pages_missing``: pages, such as "7, 20-25".
+    # For ``cloud_pages_missing``: pages, such as "7, 20-25"; for ``summaries_missing``:
+    # ``missing`` and ``sections``, two numbers.
     warning_details: dict[str, str] | None = Field(default=None, exclude_if=lambda d: d is None)
 
 
