@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from openkb.lint import (
     _EXCLUDED_FILES,
     _load_wiki_pages,
@@ -752,6 +754,23 @@ class TestLoadWikiPages:
         assert "paper.md" in paths
         assert "idea.md" in paths
         assert "person.md" in paths
+
+    @pytest.mark.parametrize(
+        ("value", "reason"),
+        [("2026-02-30", "day is out of range for month"), ("!!bool x", "KeyError('x')")],
+    )
+    def test_page_with_an_unreadable_value_is_a_finding(self, tmp_path, value, reason):
+        """PyYAML raises no YAMLError for these; lint names the page and goes on (#849)."""
+        wiki = _make_wiki(tmp_path)
+        page = "---\ntype: Concept\ndescription: опис\ndate: {}\n---\n\nТекст\n"
+        (wiki / "concepts" / "дата.md").write_text(page.format(value), encoding="utf-8")
+        (wiki / "concepts" / "later.md").write_text(page.format("[open"), encoding="utf-8")
+
+        report = run_structural_lint(tmp_path)
+
+        assert "### Invalid Frontmatter (2)" in report
+        assert f"- concepts/дата.md: {reason}\n" in report
+        assert "- concepts/later.md: " in report
 
     def test_shared_pages_yields_identical_results_find_invalid_frontmatter(self, tmp_path):
         """Calling ``find_invalid_frontmatter`` with a pre-loaded ``pages``

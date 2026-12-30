@@ -9,6 +9,7 @@ document that does not fit is refused when it is added (#708).
 from __future__ import annotations
 
 import logging
+import re
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterator, NoReturn
@@ -19,6 +20,10 @@ from agents import AgentHooks
 from litellm.integrations.custom_logger import CustomLogger
 
 from openkb.add_failure import TooLong
+from openkb.library_lock import uses_pymupdf
+from openkb.model_lookup import stop_model_lookups
+
+stop_model_lookups()
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +31,11 @@ MIN_CONTEXT_LENGTH = 8192
 
 # Tokens are estimated: the model's own tokenizer is usually not available here.
 _ESTIMATE_MARGIN = 1.1
+# Llama 2 and Code Llama share a small vocabulary and need more tokens than the estimate.
+# The factor rests on published numbers for English: about 3.2 characters a token, where
+# Llama 3 has about 4. It is not measured for code or for other languages.
+_LLAMA_2 = re.compile(r"llama-?v?2(?!\d)|code-?llama", re.IGNORECASE)
+_LLAMA_2_MARGIN = _ESTIMATE_MARGIN * 1.25
 # The context holds the prompt and the answer, so every request leaves room for one.
 _ANSWER_TOKENS = 2048
 # The requests after the first one repeat the document and add its summary and
@@ -76,16 +86,17 @@ def limit_text(length: int) -> str:
     return f"context_length {length} in config.yaml"
 
 
-def _room(length: int, reserve: int) -> int:
+def _room(length: int, reserve: int, model: str) -> int:
     """How many estimated tokens fit next to *reserve*, with the margin."""
-    return int((length - reserve) / _ESTIMATE_MARGIN)
+    margin = _LLAMA_2_MARGIN if _LLAMA_2.search(model) else _ESTIMATE_MARGIN
+    return int((length - reserve) / margin)
 
 
 def _too_long(
     tokens: int, length: int, reserve: int, model: str, advice: str, name: str = ""
 ) -> litellm.ContextWindowExceededError:
     """The error for a request over the limit, with a text that is safe to show."""
-    room = _room(length, reserve)
+    room = _room(length, reserve, model)
     text = (
         f"it needs about {tokens} tokens in one request (a rough estimate), but at most "
         f"{room} fit into {limit_text(length)} next to the answer and a margin; {advice}"
@@ -101,7 +112,7 @@ def _too_long(
 def _refuse_if_longer(
     tokens: int, length: int, model: str, advice: str = "raise context_length"
 ) -> None:
-    if tokens > _room(length, _ANSWER_TOKENS):
+    if tokens > _room(length, _ANSWER_TOKENS, model):
         raise _too_long(tokens, length, _ANSWER_TOKENS, model, advice)
 
 
@@ -158,8 +169,14 @@ def refuse_long_document(name: str, text: str, length: int | None, model: str) -
     if length is None:
         return
     tokens = litellm.token_counter(model=model, text=text)
-    if tokens > _room(length, _DOCUMENT_RESERVE):
+    if tokens > _room(length, _DOCUMENT_RESERVE, model):
         _refuse(name, tokens, length, model)
+
+
+@uses_pymupdf
+def _page_texts(pdf: Path) -> list[str]:
+    with pymupdf.open(str(pdf)) as doc:
+        return [page.get_text() for page in doc]
 
 
 def refuse_long_pdf(name: str, pdf: Path, length: int | None, model: str) -> None:
@@ -169,14 +186,13 @@ def refuse_long_pdf(name: str, pdf: Path, length: int | None, model: str) -> Non
     """
     if length is None:
         return
-    with pymupdf.open(str(pdf)) as doc:
-        pages = [litellm.token_counter(model=model, text=page.get_text()) for page in doc]
+    pages = [litellm.token_counter(model=model, text=text) for text in _page_texts(pdf)]
     section = max(
         (sum(pages[start : start + _PAGEINDEX_SECTION_PAGES]) for start in range(len(pages))),
         default=0,
     )
     piece = max(section, min(sum(pages), _PAGEINDEX_GROUP_TOKENS))
-    if piece > _room(length, _DOCUMENT_RESERVE):
+    if piece > _room(length, _DOCUMENT_RESERVE, model):
         _refuse(name, piece, length, model)
 
 
@@ -195,10 +211,16 @@ class _RequestSizes(CustomLogger):
 _size_logger = _RequestSizes()
 
 
+def add_own_logger(logger: CustomLogger) -> None:
+    """Add a logger of OpenKB to those of the user, whose setting can also be a mapping or a set."""
+    if logger not in (litellm.callbacks or ()):
+        litellm.callbacks = [*(litellm.callbacks or ()), logger]
+
+
 def watch_requests(length: int | None) -> None:
     """Note the size of every request from now on, for ``refuse_cut_requests``."""
-    if length is not None and _size_logger not in litellm.callbacks:
-        litellm.callbacks.append(_size_logger)
+    if length is not None:
+        add_own_logger(_size_logger)
     _request_sizes.set(None if length is None else [])
 
 
@@ -210,5 +232,5 @@ def refuse_cut_requests(name: str, length: int | None, model: str) -> None:
     """
     largest = max(_request_sizes.get() or [0])
     _request_sizes.set(None)
-    if length is not None and largest > _room(length, _ANSWER_TOKENS):
+    if length is not None and largest > _room(length, _ANSWER_TOKENS, model):
         _refuse(name, largest, length, model)

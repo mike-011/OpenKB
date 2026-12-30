@@ -160,6 +160,7 @@ def sync_cmd(ctx, name, non_interactive) -> None:
             name=name,
             non_interactive=non_interactive,
             announce=None if non_interactive else _announce,
+            bundle=None,  # one knowledge base in this process
         )
     except KbBusyError as exc:
         raise click.ClickException(str(exc)) from exc

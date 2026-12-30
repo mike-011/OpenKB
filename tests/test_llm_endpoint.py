@@ -16,11 +16,14 @@ calls in ``agent.compiler``.
 
 from __future__ import annotations
 
+import logging
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from openkb.agent.ollama_adapter import is_ollama_backend
+from openkb.llm_endpoint import GatewayConfigError, resolve_llm_endpoint
 from openkb.local_server import CLOUD_CREDENTIAL_VARS
 
 
@@ -330,3 +333,85 @@ class TestLlmCallUsesResolver:
             mock_litellm.completion = MagicMock(return_value=[_fake_response()])
             _llm_call("ollama_chat/gemma4:12b", MESSAGES, "summary")
         assert mock_litellm.completion.call_args.kwargs["api_base"] == "http://127.0.0.1:11434"
+
+
+def _kb_with_config(tmp_path, text: str):
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("model", ["openai/x", "ollama/x", "anthropic/x"])
+def test_config_gateway_api_base_wins_over_every_env_var(tmp_path, monkeypatch, model):
+    """#423: the KB names one upstream; the prefix rule does not reroute."""
+    kb = _kb_with_config(
+        tmp_path, f"model: {model}\ngateway_api_base: http://gateway.example.com/v1\n"
+    )
+    monkeypatch.setenv("OPENAI_API_BASE", "http://env.example.com/v1")
+    monkeypatch.setenv("OLLAMA_API_BASE", "http://ollama.example.com")
+    for precedence in ("kb", "process"):
+        assert resolve_llm_endpoint(kb, precedence=precedence) == "http://gateway.example.com/v1"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_unusable_config_gateway_api_base_is_ignored(tmp_path, monkeypatch, value):
+    kb = _kb_with_config(tmp_path, f"model: openai/x\ngateway_api_base: {value}\n")
+    monkeypatch.setenv("OPENAI_API_BASE", "http://env.example.com/v1")
+    assert resolve_llm_endpoint(kb) == "http://env.example.com/v1"
+
+
+def test_a_routing_name_is_not_an_ollama_backend():
+    assert not is_ollama_backend("openai/ollama/llama3")
+    assert not is_ollama_backend("litellm/openai/ollama/llama3")
+    assert is_ollama_backend("litellm/ollama_chat/llama3")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "foo",
+        "gateway.example.com/v1",
+        "ftp://x/v1",
+        "42",
+        "[a]",
+        # urllib raises ValueError on these instead of returning no hostname.
+        "http://[::1/v1",
+        "http://h:abc/v1",
+        "http://h:99999/v1",
+    ],
+)
+def test_a_config_gateway_api_base_that_is_not_an_http_url_is_an_error(tmp_path, value):
+    """Falling back would send the gateway key to the default provider."""
+    kb = _kb_with_config(tmp_path, f"model: openai/x\ngateway_api_base: {value}\n")
+    with pytest.raises(GatewayConfigError, match="http"):
+        resolve_llm_endpoint(kb)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://user:s3cret-pass@g.example.com/v1",
+        "https://s3cret-pass@g.example.com/v1",
+        "https://user:s3cret/pass@g.example.com/v1",
+        " HTTP://user:s3cret-pass@g.example.com/v1 ",
+    ],
+)
+def test_a_login_in_the_config_gateway_api_base_is_refused_and_not_shown(tmp_path, caplog, value):
+    kb = _kb_with_config(tmp_path, f'model: openai/x\ngateway_api_base: "{value}"\n')
+    with pytest.raises(GatewayConfigError, match="LLM_API_KEY") as error:
+        resolve_llm_endpoint(kb)
+    assert "s3cret" not in error.value.message + caplog.text
+
+
+def test_the_upstream_is_logged_once_and_only_its_host(tmp_path, monkeypatch, caplog):
+    kb = _kb_with_config(
+        tmp_path, "model: openai/x\ngateway_api_base: http://once.example.com/v1?token=s3cret\n"
+    )
+    monkeypatch.setenv("OPENAI_API_BASE", "http://saved.example.com/v1")
+    with caplog.at_level(logging.WARNING, logger="openkb"):
+        resolve_llm_endpoint(kb)
+        resolve_llm_endpoint(kb)
+    text = caplog.text
+    assert text.count("once.example.com") == 1
+    assert "OPENAI_API_BASE is ignored" in text
+    assert "s3cret" not in text and "saved.example.com" not in text

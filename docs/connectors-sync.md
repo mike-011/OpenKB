@@ -67,6 +67,12 @@ object whose token is empty/unknown is always downloaded and compiled.
 | Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
 | OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
 
+### Objects with the same content
+
+Two objects with the same content are one document with two names; the second is
+not compiled. When one of them is deleted, only its name goes. So a rename in an
+S3 bucket costs no model call: the new key becomes a name, then the old one goes.
+
 ### Two buckets of the same name
 
 Two S3 bindings of one knowledge base collide when they have the same bucket
@@ -96,7 +102,9 @@ failure instead of opening a browser.
 An entry under `connectors` in `.openkb/config.yaml` that cannot be used (an
 invalid endpoint, an unknown provider) gets a failed row with the reason, so
 the exit code is 1, and `openkb source list` shows it. Correct it by hand, add
-it again under the same name, or remove it.
+it again under the same name, or remove it. The Workbench can remove every such entry, also
+one whose name is damaged or missing: `GET /api/v1/connectors` gives it an `entry_id`, and
+`POST /api/v1/connectors/remove` takes that instead of `name`.
 
 A provider error keeps its own fixed text in the report. Any other error
 (a failed compile, a file the server could not read) is logged in full, and
@@ -124,6 +132,14 @@ its other changes: a download holds up neither them nor other requests. Adding
 and removing a source wait in line with the other changes of the knowledge
 base and answer 409 when it stays busy.
 
+## Model settings
+
+Over the REST API, a sync uses the key, address, headers, timeout and
+`context_length` of its own knowledge base for this sync only, as an upload
+does. Other knowledge bases of the server are not affected. The `litellm:`
+settings that LiteLLM keeps for the whole process are not applied there. The
+command `openkb source sync` serves one knowledge base and applies all of them.
+
 ## Counters
 
 | Counter | Meaning |
@@ -139,5 +155,8 @@ and `POST /api/v1/connectors/sync`. The files that were not processed are
 printed by `openkb source sync` and returned by `POST /api/v1/connectors/sync`
 as `not_processed`: `{name, reason_code, message}`, where `reason_code` is
 `empty`, `no_text` or `document_too_long` (then with the numbers in
-`reason_details`). Covered by `tests/test_connectors.py`,
-`tests/test_gdrive.py`, `tests/test_onedrive.py` and `tests/test_empty_files.py`.
+`reason_details`). Files that were added but should be checked are returned as
+`warnings`: `{name, warning_code, message}`, with the codes of `POST /api/v1/add`
+and, for `cloud_pages_missing`, the pages in `warning_details`. Covered by `tests/test_connectors.py`,
+`tests/test_gdrive.py`, `tests/test_onedrive.py`, `tests/test_empty_files.py` and
+`tests/test_add_warnings.py`.

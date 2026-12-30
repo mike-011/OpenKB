@@ -121,8 +121,6 @@ echo 1
     ],
 )
 def test_comments_name_the_function_they_belong_to(suffix, code, expected):
-    if suffix == ".py":  # a comment inside a string is text, but found by line
-        expected = sorted([*expected, (5, "not a comment", "")])
     if suffix == ".bat":  # right above a label a comment explains that label
         expected = [(2, "Main", "copy"), *expected[1:]]
     assert [tuple(c) for c in scan(code, suffix)[1]] == expected
