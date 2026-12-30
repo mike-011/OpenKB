@@ -33,9 +33,17 @@ _AT = "[@\uff20\ufe6b]"
 _SHORTEST = 4
 # Addresses of REST requests, which no variable of the server holds.
 _seen: set[str] = set()
-_KEY_NAMES = ("_API_KEY", "_API_TOKEN", "_AUTH_TOKEN", "_ACCESS_KEY", "_SECRET", "_SECRET_KEY")
+_KEY_NAMES = (
+    "_API_KEY",
+    "_API_TOKEN",
+    "_AUTH_TOKEN",
+    "_ACCESS_KEY",
+    "_SECRET",
+    "_SECRET_KEY",
+    "_BEDROCK",
+)
 # "ollama" or "not-needed" for a local server is an everyday word, no key.
-_KEY = re.compile(r"(?=.*\d)(?=.*[^\W\d_])\S{12,}")
+_KEY = re.compile(r"(?=.*\d)(?=.*[^\W\d_])\S{12,}|\S{20,}")
 # API keys of REST requests, which no variable of the server holds.
 _seen_keys: set[str] = set()
 
@@ -53,7 +61,8 @@ def remember_key(key: str | None) -> None:
 
 
 def _keys() -> set[str]:
-    values = [v.strip() for n, v in list(os.environ.items()) if n.upper().endswith(_KEY_NAMES)]
+    names = [n for n in os.environ if n.upper().endswith(_KEY_NAMES)]
+    values = [(os.environ.get(n) or "").strip() for n in names]  # another thread may unset one
     return {value for value in values if _KEY.fullmatch(value)} | set(tuple(_seen_keys))
 
 

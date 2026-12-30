@@ -207,6 +207,13 @@ def test_an_api_key_in_an_error_text_is_not_shown(monkeypatch, caplog, name):
     assert "refused: ***" in caplog.text and KEY not in caplog.text
 
 
+def test_a_key_of_words_and_the_token_of_bedrock_are_not_shown(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "correct-horse-battery-staple")
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", KEY)
+    shown = shown_error(ValueError(f"refused: correct-horse-battery-staple, {KEY}"))
+    assert shown == "refused: ***, ***"
+
+
 @pytest.mark.parametrize("word", ["ollama", "not-needed", "placeholder-key", "123456789012"])
 def test_a_word_in_place_of_a_key_stays_in_the_text(monkeypatch, word):
     monkeypatch.setenv("LLM_API_KEY", word)
