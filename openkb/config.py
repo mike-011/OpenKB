@@ -318,9 +318,9 @@ def get_request_extra_args() -> dict[str, Any] | None:
     """Timeout and address as Agents-SDK ``ModelSettings.extra_args`` (it has no field
     for them), or ``None``. The LiteLLM provider forwards them to the completion call.
     """
-    from openkb.block_address import process_address
+    from openkb.block_address import process_address, process_extra
 
-    values = {"timeout": _runtime_timeout, "api_base": process_address()}
+    values = {"timeout": _runtime_timeout, "api_base": process_address(), **process_extra()}
     return {key: value for key, value in values.items() if value is not None} or None
 
 
