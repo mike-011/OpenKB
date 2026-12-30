@@ -173,3 +173,44 @@ def test_without_the_switch_only_a_model_of_the_proxy_could_take_its_key(monkeyp
     bundle = LlmCredentialBundle(base_url=URL)
     assert llm_route(model, bundle).api_key == key
     assert (_index_backend(bundle, model) or {}).get("api_key") == key
+
+
+@pytest.mark.parametrize(
+    ("model", "said"),
+    [
+        ("groq/llama-3.3-70b", "groq"),
+        ("gigachat/GigaChat", "gigachat"),
+        ("claude-sonnet-4-5", "anthropic"),
+        ("gpt-5-mini", None),
+        ("lm_studio/qwen", None),
+        ("ollama_chat/gemma3", None),
+    ],
+)
+def test_an_openai_address_that_does_nothing_is_named(tmp_path, caplog, model, said):
+    """The documents go to the provider, not to the address of the user (#1122)."""
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text(f"model: {model}\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"OPENAI_API_BASE={URL}\nLLM_API_KEY=k\n", encoding="utf-8")
+    for _ in range(2):  # ``openkb watch`` comes here for every file
+        _setup_llm_key(tmp_path)
+    lines = [r.getMessage() for r in caplog.records if "is not used for" in r.getMessage()]
+    assert [line.split(" is not used for ")[1].split()[0] for line in lines] == [said] * bool(said)
+    assert "models.example.com" not in "".join(lines)
+
+
+@pytest.mark.parametrize("setting", ["gateway_api_base: URL", "litellm: {api_base: URL}"])
+def test_another_setting_makes_the_openai_address_no_news(tmp_path, caplog, setting):
+    (tmp_path / ".openkb").mkdir()
+    text = f"model: groq/x\n{setting.replace('URL', URL)}\n"
+    (tmp_path / ".openkb" / "config.yaml").write_text(text, encoding="utf-8")
+    (tmp_path / ".env").write_text(f"OPENAI_API_BASE={URL}\nLLM_API_KEY=k\n", encoding="utf-8")
+    _setup_llm_key(tmp_path)
+    assert "OPENAI_API_BASE in" not in caplog.text
+
+
+def test_an_openai_address_of_the_shell_is_no_news(tmp_path, caplog, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_BASE", URL)
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text("model: groq/x\n", encoding="utf-8")
+    _setup_llm_key(tmp_path)
+    assert "is not used for" not in caplog.text

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -129,6 +130,43 @@ def use_block_address(config: dict[str, Any] | None) -> None:
             "%s. To send them to your own address, use gateway_api_base.",
             provider,
             host,
+        )
+
+
+# LiteLLM reads ``OPENAI_API_BASE`` for these; measured with all of its 199 providers.
+_READS_OPENAI_VAR = {
+    "ai21",
+    "custom_openai",
+    "litellm_proxy",
+    "lm_studio",
+    "openai",
+    "text-completion-openai",
+    "xinference",
+}
+
+
+def warn_unused_variable(kb_dir: Path, model: str) -> None:
+    """Say that ``OPENAI_API_BASE`` in the ``.env`` of *kb_dir* does nothing for *model* (#1122).
+
+    The API server uses it for every model, the command line does not. An address from the
+    shell or the global ``.env`` can be meant for another knowledge base, so it is no reason.
+    """
+    from openkb.agent.ollama_adapter import is_ollama_backend
+    from openkb.host_notice import is_own
+
+    provider = provider_of(model)
+    if process_address() or _proxied() or is_ollama_backend(model) or not provider:
+        return
+    if provider in _READS_OPENAI_VAR or not is_own(kb_dir, "OPENAI_API_BASE"):
+        return
+    if f"{provider} variable" not in _warned:
+        _warned.add(f"{provider} variable")
+        logger.warning(
+            "OPENAI_API_BASE in %s is not used for %s models on the command line. The requests "
+            "go to the provider. To send them to your own address, set gateway_api_base in "
+            "config.yaml.",
+            kb_dir / ".env",
+            provider,
         )
 
 
