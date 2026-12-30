@@ -139,7 +139,6 @@ def create_app() -> FastAPI:
     from openkb.error_logins import install_log_filter
 
     install_log_filter()  # no login of an address in a log record (#950)
-    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     litellm.suppress_debug_info = True
     load_env_file(Path(".env"))  # of the folder the server runs in
 

@@ -11,12 +11,28 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
+  huggingface.co for the file `config.json` of the model before a document was compiled and
+  after every answer, also when the model ran at another address; only the name of the model
+  was sent. OpenKB CE itself did not use the number in that file. PageIndex no
+  longer downloads the model table in a Python program that imports `openkb.indexer`. To
+  fetch the model table, set both `LITELLM_OFFLINE_MODE=false` and
+  `LITELLM_LOCAL_MODEL_COST_MAP=false`; the second alone no longer does it on the command
+  line. The larger margin for Llama 2 also covers names like `llama-v2-7b-chat` (#1025).
+- Building a request makes no connection to huggingface.co any more. For providers that take
+  one text instead of a list of messages (`replicate/`, `sagemaker/`, `petals/`,
+  `predibase/`, `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss,
+  some `bedrock/invoke/` models) LiteLLM asked there for the chat template of the model; only the
+  name of the model was sent. Now the texts of the messages are joined with spaces, unless
+  LiteLLM has a template for the model in its package. An answer can be worse where the
+  template was found before; `LITELLM_OFFLINE_MODE=false` brings the download back (#1030).
 - Counting tokens makes no connection any more. For a model with `llama-3`, `llama-2` or
   `replicate` in its name, LiteLLM asked huggingface.co for a tokenizer file, also when the
   model ran on the same machine; now it uses an estimate. OpenKB CE sets
   `LITELLM_OFFLINE_MODE=true`, so LiteLLM also no longer fetches its model table when the API
   server starts, nor its list of beta headers for Claude models; it uses the copies in its
-  package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again.
+  package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again; the
+  model table also needs `LITELLM_LOCAL_MODEL_COST_MAP=false`.
   `context_length` keeps a larger margin for Llama 2 and Code Llama (#984).
 - The source archive of a release holds only the files that `pyproject.toml` names. A file that
   git ignores outside the root `.gitignore`, such as a private note in `docs/`, could get into
