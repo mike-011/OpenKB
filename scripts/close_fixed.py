@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 _LINE = re.compile(
-    r"^[\s*-]*(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?):?((?:[\s,]+(?:and\s+)?#\d+\b)+)",
+    r"^[ \t*-]*(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?):?((?:[ \t,]+(?:and[ \t]+)?#\d+\b)+)",
     re.IGNORECASE | re.MULTILINE,
 )
 

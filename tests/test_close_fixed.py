@@ -21,6 +21,8 @@ import close_fixed  # noqa: E402
         ("* one\n\nfixes #1\n\n* two\n\nCloses: #2\nResolves #3, #4 and #5", [1, 2, 3, 4, 5]),
         ("- Fixes #1\nFixes #1\r\nFixed #2.", [1, 2]),
         ("Refs #1\nThis does not fix #2\nIt fixes #3 only in part\nFixes the rest of #4", []),
+        ("Fixes\n#1 is another ticket", []),
+        ("Fixes #1\n\n#2 is a follow-up and stays open.\nFixes #3,\n#4 too", [1, 3]),
         ("Fixes #12abc\nFixes other/place#5\nPrefixes #6", []),
     ],
 )
