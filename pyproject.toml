@@ -260,6 +260,7 @@ pytest_add_cli_args = [
     "--ignore=tests/test_docs_english.py",
     "--ignore=tests/test_example_configs.py",
     "--ignore=tests/test_file_size.py",
+    "--ignore=tests/test_hidden_characters.py",
     "--ignore=tests/test_lan_pool.py",
     "--ignore=tests/test_sdist_contents.py",
     "--deselect=tests/test_cross_platform_locks.py::test_openkb_modules_do_not_hard_import_fcntl",
@@ -272,7 +273,14 @@ line-length = 100
 
 [tool.ruff.lint]
 # Start conservative (pyflakes + pycodestyle errors + isort); ratchet up later.
-select = ["E", "F", "I"]
+# S and PLE25 (#1173): code from text, pickle, a shell, a switched off certificate
+# check, invisible characters. The ignored ones are normal here and would only be
+# noise: assert, a word like "token" in a name, a fixed command, a /tmp path in a
+# test, urlopen, random numbers that protect nothing, "try, except, pass".
+select = ["E", "F", "I", "S", "PLE25"]
+ignore = [
+    "S101", "S105", "S106", "S107", "S108", "S110", "S310", "S311", "S603", "S607",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # cli.py deliberately interleaves imports with side-effecting setup code
@@ -295,6 +303,8 @@ select = ["E", "F", "I"]
 # Test fixtures asserting exact file contents (frontmatter/index literals);
 # rewrapping the strings would change the data under test.
 "tests/test_cli.py" = ["E501"]
+# Test servers and clients on this machine.
+"tests/*" = ["S104", "S113", "S324"]
 "tests/test_compiler.py" = ["E501"]
 "tests/test_remove.py" = ["E501"]
 

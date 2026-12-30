@@ -69,6 +69,9 @@ _DECLARED_SECRETS = {
 }
 # The weekly mutation run cannot be done in 30 minutes (#463).
 _LONG_JOBS = {("mutation.yml", "mutmut"): 180}
+# Read-only access to a test bucket, for branches of this repository only: GitHub gives a
+# fork no secrets. The owner decides whether that stays (#1173).
+_SECRETS_IN_PULL_REQUESTS = {"live-s3-r2.yml"}
 _PINNED_ACTION = re.compile(r"\./.*|[\w.-]+(/[\w.-]+)+@[0-9a-f]{40}")
 _SENSITIVE_NAME = re.compile(
     r"(TOKEN|SECRET|PAT|PASSWORD|CHAT_ID|THREAD_ID|WEBHOOK|URL|_KEY)\Z", re.IGNORECASE
@@ -167,6 +170,27 @@ def builds_without_write_access(workflow: Workflow) -> list[str]:
     ]
 
 
+def gives_pull_requests_no_secret(workflow: Workflow) -> list[str]:
+    """Move the step to a run after the merge: the code of a pull request reads its secrets."""
+    if "pull_request" not in workflow.triggers or workflow.name in _SECRETS_IN_PULL_REQUESTS:
+        return []
+    return sorted(set(re.findall(r"secrets(?:\.\w+|\[.*?\])|secrets: inherit", workflow.text)))
+
+
+def keeps_foreign_code_from_the_token(workflow: Workflow) -> list[str]:
+    """Do not check out a pull request here: these runs have the secrets and may write."""
+    if not {"pull_request_target", "workflow_run", "issue_comment"} & set(workflow.triggers):
+        return []
+    refs = [
+        str((step.get("with") or {}).get(key, ""))
+        for step in workflow.steps
+        if step.get("uses", "").startswith("actions/checkout@")
+        for key in ("ref", "repository")
+    ]
+    fetches = re.findall(r"gh pr checkout|git fetch .*pull/", workflow.text)
+    return [ref for ref in refs if "${{" in ref] + fetches
+
+
 _GOOD = """
 on: push
 jobs:
@@ -196,6 +220,12 @@ _BROKEN = [
     (pins_every_pip_install, "${WHL}[web,api]", "openkb[web,api]"),
     (installs_the_frontend_once, "run: npm ci", "run: npm ci && npm ci"),
     (builds_without_write_access, "contents: read", "contents: write"),
+    (gives_pull_requests_no_secret, "on: push", "on: {pull_request: {branches: [dev]}}"),
+    (
+        keeps_foreign_code_from_the_token,
+        "on: push\n",
+        "on: {pull_request_target: {}}\nx-ref: gh pr checkout 5\n",
+    ),
     (builds_without_write_access, "permissions: {contents: read}", "name: x"),
 ]
 _RULES = list(dict.fromkeys(rule for rule, _, _ in _BROKEN))
@@ -206,6 +236,14 @@ def test_every_workflow(rule):
     assert _WORKFLOWS, "no workflow found, the check would be empty"
     problems = {name: found for name, w in _WORKFLOWS.items() if (found := rule(w))}
     assert not problems, f"{problems}. How to fix: {rule.__doc__}"
+
+
+def test_the_head_of_a_pull_request_is_foreign_code():
+    trigger = _GOOD.replace("on: push", "on: [workflow_run]")
+    assert keeps_foreign_code_from_the_token(Workflow("example.yml", trigger)) == []
+    ref = "ref: '${{ github.event.workflow_run.head_sha }}', persist-credentials: false"
+    text = trigger.replace("persist-credentials: false", ref)
+    assert keeps_foreign_code_from_the_token(Workflow("example.yml", text))
 
 
 @pytest.mark.parametrize(("rule", "good", "bad"), _BROKEN)

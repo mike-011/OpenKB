@@ -67,6 +67,13 @@ jobs:
           # default shallow clone would make the commit lint vacuous.
           fetch-depth: 0
 
+      # For the reviewer (#1173): the summary of this job lists the added lines
+      # that need a reason. It refuses nothing, also when the script itself fails.
+      - name: Lines to understand before the merge
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python3 scripts/risky_lines.py HEAD^1 HEAD >> "$GITHUB_STEP_SUMMARY"
+
       # Commit discipline gate (#164): conventional subjects and a ticket
       # reference on every commit of the PR, and a conventional PR title.
       # Stdlib-only, so it runs before the dependency install and fails

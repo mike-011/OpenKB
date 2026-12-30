@@ -129,6 +129,8 @@ Findings go into the pull request comments, one comment per finding: what is wro
 
 An approval means "I looked and I stand behind what I saw". If you did not check something, say so in a comment. That is normal and honest.
 
+The summary of the CI job `check` lists added lines that need a reason: code from text, a new process, a network call, a new host, unreadable data, a binary file. Understand each of them before you approve. Most are fine, and an empty list proves nothing. The same list for a branch: `python3 scripts/risky_lines.py origin/dev HEAD`.
+
 # Release and hotfix
 
 A release is the moment `dev` moves to `main`. There is no release pull request: the repository owner moves `main` to the head of `dev` by a fast-forward push. No new commit is created, so both branches stay on one history.
