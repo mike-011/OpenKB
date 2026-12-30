@@ -301,7 +301,8 @@ you set it, LiteLLM uses it. Two keys are special:
 - `timeout` and `extra_headers` are applied **per request** (they're needed on
   every call).
 - Every other key (`drop_params`, `ssl_verify`, …) is set on the
-  `litellm` module as a process-wide global.
+  `litellm` module as a process-wide global. When you take a key out of the block
+  while `openkb watch` runs, the next batch of files uses LiteLLM's own value again.
 
 Over REST only `timeout`, `extra_headers` and `api_base` count, because the server works
 for many knowledge bases at once.
