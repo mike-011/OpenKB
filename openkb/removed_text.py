@@ -143,6 +143,8 @@ class RemovalFailedError(Exception):
         reason = cause if isinstance(cause, str) else f"{type(cause).__name__}: {cause}"
         super().__init__(f"Could not remove {name}: {reason}. {state}")
         self.no_space = no_space  # undone, and it may work without a backup
+        # Our own reason and no exception: safe to show to a client of the API.
+        self.is_refusal = isinstance(cause, str)
 
 
 NOTHING_REMOVED = "Nothing was removed."
@@ -162,6 +164,11 @@ def refuse_linked_wiki(kb_dir: Path, name: str) -> None:
         if not (kb_dir / part).resolve().is_relative_to(kb_dir.resolve()):
             cause = f"{part} is a link to a place outside of the knowledge base"
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
+
+
+def _shown(path: Path, kb_dir: Path) -> str:
+    """*path* without the folder of the knowledge base, which an API client must not see."""
+    return path.relative_to(kb_dir).as_posix() if path.is_relative_to(kb_dir) else str(path)
 
 
 _FOLDERS = ("raw", "wiki/summaries", "wiki/sources")
@@ -185,14 +192,14 @@ def refuse_other_places(
         else:
             own = any(parent.is_relative_to(root) for root in roots)
         if path.name in ("", "..") or not own:
-            cause = f"{path} is in none of the folders with files of documents"
+            cause = f"{_shown(path, kb_dir)} is in none of the folders with files of documents"
             # Name only what is a link: a folder behind it holds files of the user.
             if link := next(
                 (p for p in (stored, stored / path.parent.name) if p.is_symlink()), None
             ):
                 cause = (
-                    f"{link} is a link to another place. Delete only this link, not the folder "
-                    "it leads to, and remove the document again"
+                    f"{_shown(link, kb_dir)} is a link to another place. Delete only this "
+                    "link, not the folder it leads to, and remove the document again"
                 )
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 
