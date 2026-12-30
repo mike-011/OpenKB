@@ -219,6 +219,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
+    from openkb.block_address import block_address, use_block_address
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
         configured_gateway_api_base,
@@ -280,6 +281,8 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if gateway:
         switch_off_reroutes(kb_dir, litellm_settings)
     _apply_litellm_settings(litellm_settings)
+    if kb_dir is not None:
+        use_block_address(str(model), None if gateway else block_address(config))
 
     if not api_key:
         # Check if any provider key is already set. OAuth-based providers

@@ -35,10 +35,6 @@ _lock = Lock()
 # What the ``.env`` of a knowledge base put into the environment of this CLI process.
 _from_kb_env: dict[tuple[Path, str], str] = {}
 
-# LiteLLM asks these two for a sign-in when it is asked for their address, and it
-# does not use ``litellm.api_base`` for them.
-_SIGN_IN_PROVIDERS = ("github_copilot", "chatgpt")
-
 _WEB = ("http", "https")
 _PROXY = (*_WEB, "socks4", "socks5", "socks5h")
 _LONGEST_HOST = 64
@@ -201,6 +197,7 @@ def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Tar
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
+    from openkb.block_address import provider_vars
     from openkb.llm_endpoint import address_vars
 
     if not litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default():
@@ -209,7 +206,7 @@ def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Tar
         _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
         # Without it LiteLLM goes on as for an OpenAI model.
         or _block_target("api_base")
-        or _env_target(kb_dir, _provider_vars("openai"))
+        or _env_target(kb_dir, provider_vars("openai"))
         or _Target("")
     )
     given = _env_target(kb_dir, address_vars(model)) if is_ollama_backend(model) else None
@@ -246,29 +243,33 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
+    from openkb.block_address import SIGN_IN_PROVIDERS, is_in_variable, provider_vars
     from openkb.llm_endpoint import address_vars
 
     provider, picked, default = model.split("/")[0].lower(), None, ""
     if is_ollama_backend(model):
         names, default = list(address_vars(model)), "http://localhost:11434"
-    elif provider in _SIGN_IN_PROVIDERS:
+    elif provider in SIGN_IN_PROVIDERS:
         names = [f"{provider.upper()}_API_BASE"]
     else:
         try:
             _, provider, _, picked = litellm.get_llm_provider(model)
         except Exception:  # an unknown model name: the request itself reports it
             return _Target("")
-        names = _provider_vars(provider)
+        names = provider_vars(provider)
         default = "https://api.openai.com/v1" if provider == "openai" else ""
 
     if picked:
         # For some providers (Mistral, Groq) LiteLLM has picked the address by now, from
-        # a variable or its own default, and ``litellm.api_base`` is not used.
+        # a variable or its own default, and ``litellm.api_base`` is not used. The variable
+        # may hold the address of the block.
         host, prefix, default = upstream_host(picked), f"{provider.upper()}_", picked
         same = [n for n in sorted(os.environ) if n.startswith(prefix)]
         same = [n for n in same if host and upstream_host(os.environ[n]) == host]
+        if is_in_variable(host) and (block := _block_target("api_base")):
+            return block
         names = sorted(same, key=lambda name: is_own(kb_dir, name))
-    elif provider not in _SIGN_IN_PROVIDERS:
+    elif provider not in SIGN_IN_PROVIDERS:
         block = _block_target(f"{provider}_api_base", "api_base")
         if block:
             return block
@@ -346,26 +347,21 @@ def is_own(kb_dir: Path, name: str) -> bool:
     return value is not None and _from_kb_env.get((kb_dir, name)) == value
 
 
-def _provider_vars(provider: str) -> list[str]:
-    """The variables LiteLLM reads the address of *provider* from, the first one wins."""
-    name = provider.upper()
-    if provider == "openai":
-        return ["OPENAI_BASE_URL", "OPENAI_API_BASE"]
-    return [f"{name}_API_BASE", f"{name.replace('_', '')}_API_BASE", f"{name}_BASE_URL"]
-
-
 def announce_request_host(kb_dir: Path) -> None:
     """The notice for a request that carries its address (REST, and PageIndex on the CLI).
 
-    The ``.env`` of the knowledge base comes first there. The ``litellm:`` block
-    is not used for such a request, so it is not reported.
+    The ``litellm:`` block of the knowledge base comes first there, then its ``.env``.
     """
+    from openkb.block_address import block_address
     from openkb.config import resolve_effective_config
     from openkb.llm_endpoint import address_vars, env_layers, resolve_env_value
 
     own = env_layers(kb_dir)[0]
-    model = str(resolve_effective_config(kb_dir)[0].get("model") or "")
-    for name in address_vars(model):
+    config = resolve_effective_config(kb_dir)[0]
+    if address := block_address(config):
+        announce_host(kb_dir, address, "litellm: api_base in config.yaml")
+        return
+    for name in address_vars(str(config.get("model") or "")):
         value = own.get(name)
         if value:
             announce_host(kb_dir, value, f"{name} in .env")
