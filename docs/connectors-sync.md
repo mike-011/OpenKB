@@ -29,7 +29,9 @@ removed` counters.
    - otherwise the object is downloaded to a temp dir and compiled through
      the regular `add` pipeline: `added` for a new document, `updated` when
      the registry already had that identity, `skipped` when `add` dedups
-     (identical content already in the KB);
+     (identical content already in the KB). When that content belongs to another
+     object or file, this one is downloaded again at the next sync, because the
+     other one can lose it;
    - an object that is empty, or has no text (a scan), is counted `skipped`
      and listed as not processed. It gets no registry entry. It is listed at
      every sync, but downloaded again only when its version changes;
