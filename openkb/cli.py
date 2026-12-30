@@ -3708,7 +3708,15 @@ def watch(ctx):
                     f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
                 )
                 continue
-            add_single_file(fp, kb_dir)
+            try:
+                add_single_file(fp, kb_dir)
+            except click.ClickException as exc:  # e.g. settings that became unreadable (#877)
+                exc.show()
+                click.echo(
+                    f"  Not added: {fp.name}. The watch goes on. When this is repaired, "
+                    "save the document again or restart the watch.",
+                    err=True,
+                )
 
     click.echo(f"Watching {raw_dir} for new documents. Press Ctrl+C to stop.")
     watch_directory(raw_dir, on_new_files)

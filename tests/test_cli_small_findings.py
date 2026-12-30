@@ -204,7 +204,7 @@ def test_web_creation_hides_no_other_knowledge_base(tmp_path, monkeypatch):
     new = tmp_path / "root" / "notes"
     empty = {"model": None, "api_key": None, "openai_api_base": None}
 
-    with pytest.raises(ValueError, match="exists already in another folder"):
+    with pytest.raises(ValueError, match="Another knowledge base has the name notes"):
         _init_kb_for_api(new, "notes", **empty)
 
     assert not new.exists()
