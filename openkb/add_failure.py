@@ -188,10 +188,10 @@ def _classify(exc: BaseException, reading: bool) -> str:
         # By name, as in ``_model_code``: the converter is costly to import.
         if type(error).__name__ == "PdfPasswordError":
             return "password"
-        if isinstance(error, LinkOutsideError):
-            return "link_outside"
         if code := _model_code(error):
             return code
+        if isinstance(error, LinkOutsideError):
+            return "link_outside"
         if isinstance(error, OSError) and error.errno is not None:
             return "storage"
     if reading:

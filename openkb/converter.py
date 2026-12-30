@@ -20,7 +20,6 @@ from openkb.images import convert_pdf_with_images, copy_relative_images, extract
 from openkb.library_lock import uses_pymupdf
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.mutation import publish_new_file
-from openkb.schema import refuse_links_outside
 from openkb.script_pages import is_long_script
 from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
@@ -375,6 +374,8 @@ def convert_document(
        save to ``wiki/sources/``.
     7. Register hash in the registry.
     """
+    from openkb.schema import refuse_links_outside
+
     with kb_ingest_lock(kb_dir / ".openkb"):
         # ------------------------------------------------------------------
         # Load config & state

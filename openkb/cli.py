@@ -105,7 +105,7 @@ from openkb.indexer import (
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
 from openkb.mutation import publish_staged_tree
-from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS, is_inside
+from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 from openkb.script_pages import index_long_script
 from openkb.script_text import SCRIPT_LANGUAGES
 from openkb.stored_settings import check_text
@@ -2897,6 +2897,8 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     ``wiki/AGENTS.md.bak`` then overwrite with ``AGENTS_MD``. No-op when the
     file is missing or already identical. Returns True if it overwrote.
     """
+    from openkb.schema import is_inside
+
     agents_file = wiki_dir / "AGENTS.md"
     if not is_inside(agents_file, wiki_dir):
         # No-op when missing or a link to elsewhere: get_agents_md() already falls back to the
