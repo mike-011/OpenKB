@@ -8,12 +8,11 @@ import json
 import logging
 import os
 import shutil
-import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from openkb.locks import _fsync_directory, _target_mode, atomic_write_json
+from openkb.locks import _fsync_directory, _target_mode, atomic_write_json, unfinished_file
 from openkb.restore_names import restore_path, restore_paths
 from openkb.state import HashRegistry
 
@@ -95,8 +94,7 @@ def _copy_file_atomic(src: Path, dest: Path) -> None:
     # new file gets the process umask mode (0o666 & ~umask), an existing file
     # keeps its current mode — the same rule ``atomic_write_bytes`` applies.
     mode = _target_mode(dest)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=dest.parent)
-    tmp_path = Path(tmp_name)
+    fd, tmp_path = unfinished_file(dest)
     try:
         with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
             shutil.copyfileobj(inp, out)
