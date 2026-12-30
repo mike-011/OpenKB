@@ -197,11 +197,16 @@ def publish_raw_copy(
 
     The name was chosen before the conversion. If a file has appeared there
     since, the copy gets the next free name; a file with the same content is
-    used as the copy. Returns the file and whether it was created here.
+    used as the copy. Returns the file and whether it was created here. Nothing new is
+    written through a raw/ that is a link to another place.
     """
+    from openkb.schema import refuse_linked_raw
+
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
     target = kb_dir / "raw" / staged.name
     while True:
+        if not os.path.lexists(target):
+            refuse_linked_raw(kb_dir)  # also when the file has gone during the conversion
         try:
             publish_new_file(staged, target)
             return target, True

@@ -24,7 +24,6 @@ import click
 from openkb import converter
 from openkb.add_failure import note_kept
 from openkb.log import append_log
-from openkb.schema import refuse_linked_raw
 from openkb.state import HashRegistry
 
 Record = dict[str, Any]  # name, path, raw_path
@@ -114,7 +113,6 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
             record["raw_path"] = converter._registry_path(src, kb_dir)
         else:
             assert staging_dir is not None
-            refuse_linked_raw(kb_dir)
             stem = converter._sanitize_stem(src.stem)
             suffix = src.suffix.lower()
             name = converter._new_raw_name(stem, suffix, file_hash, key, kb_dir, registry)

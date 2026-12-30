@@ -472,6 +472,46 @@ def test_a_file_that_is_in_a_linked_raw_already_is_added(kb, linked, tmp_path_fa
     assert [path.name for path in linked.iterdir()] == ["k.md"]
 
 
+@pytest.mark.parametrize("edit", [None, "edited"])
+def test_the_file_changes_during_the_conversion(kb, linked, tmp_path_factory, monkeypatch, edit):
+    """Nothing new is written through the link then, and the next file has its turn."""
+    home = tmp_path_factory.mktemp("home")
+    for name in ("b.md", "c.md"):
+        for folder in (home, linked):
+            (folder / name).write_text(f"text of {name}", encoding="utf-8")
+    real = cli.convert_document
+
+    def convert(path, *args, **kwargs):
+        result = real(path, *args, **kwargs)
+        if path.name == "b.md":
+            (linked / "b.md").unlink()
+            if edit:
+                (linked / "b.md").write_text(edit, encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(cli, "convert_document", convert)
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(home)])
+
+    assert isinstance(run.exception, SystemExit), run.output
+    assert "raw/ is a link to a place outside" in run.output
+    files = {path.name: path.read_text(encoding="utf-8") for path in linked.iterdir()}
+    assert files == {"c.md": "text of c.md"} | ({"b.md": edit} if edit else {})
+    (meta,) = HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values()
+    assert meta["name"] == "c.md"
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+
+
+def test_a_further_name_that_is_in_a_linked_raw_already_is_added(kb, linked, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("home") / "k.md"
+    for file in (linked / "n.md", linked / "k.md", outside):
+        file.write_text("the same text", encoding="utf-8")
+    _add(kb, kb / "raw" / "n.md")
+    _add(kb, outside)
+    (meta,) = HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values()
+    assert [record["name"] for record in meta["names"]] == ["k.md"]
+    assert sorted(path.name for path in linked.iterdir()) == ["k.md", "n.md"]
+
+
 def test_a_failed_add_of_such_a_file_leaves_nothing(kb, linked, tmp_path_factory, monkeypatch):
     outside = tmp_path_factory.mktemp("home") / "k.md"
     for file in (outside, linked / "k.md"):
