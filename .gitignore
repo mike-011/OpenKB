@@ -8,6 +8,8 @@ venv/
 *.db
 .DS_Store
 .env
+.env.*
+!.env.example
 
 # Knowledge base test artifacts
 raw/
@@ -32,7 +34,7 @@ examples/docs/
 web/
 
 # Leftovers of the frontend tools. frontend/.gitignore has them too, but hatchling
-# reads only this file: without these lines they ship in the sdist (#1009).
+# reads only this file (#1009). The list of files for the sdist is in pyproject.toml.
 /frontend/node_modules/
 /frontend/test-results/
 /frontend/playwright-report/

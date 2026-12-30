@@ -368,6 +368,8 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/lint`: run knowledge base lint
 - `/exit`: exit (Ctrl-D also works)
 
+Ctrl-C stops an answer. The chat keeps the question and the part of the answer you have seen, and marks it as stopped.
+
 </details>
 
 <a id="skill-factory"></a>
@@ -421,11 +423,13 @@ For large or complex PDFs, [PageIndex Cloud](https://docs.pageindex.ai/) can be 
 - Faster structure generation
 - Scalable indexing for large documents
 
-Set `PAGEINDEX_API_KEY` in your `.env` to enable cloud features:
+Set `PAGEINDEX_API_KEY` to enable cloud features. For the command line, put it into the `.env` of the knowledge base, into `~/.config/openkb/.env` or into the environment:
 
 ```
 PAGEINDEX_API_KEY=your_pageindex_api_key
 ```
+
+`openkb-api` and the web interface do not index with a key from the `.env` of a knowledge base: long PDFs are then indexed locally. They use such a key only to delete copies in the cloud. Set it in the environment of the server, or in the `.env` of the folder the server starts in. It then holds for every knowledge base of that server.
 
 → **Example:** local vs. cloud indexing, and importing a cloud-indexed doc — [`examples/pageindex-cloud/`](examples/pageindex-cloud/).
 
