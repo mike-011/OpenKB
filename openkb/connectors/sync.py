@@ -40,7 +40,8 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
-from openkb.doc_names import all_names
+from openkb.doc_names import all_names, move_name
+from openkb.locks import kb_ingest_lock
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
@@ -199,6 +200,18 @@ def _is_elsewhere(kb_dir: Path, identity: str, path: Path) -> bool:
     return all(record.get("path") != identity for record in (meta, *meta.get("names", ())))
 
 
+def _take_over(kb_dir: Path, identity: str, path: Path, gone: set[str]) -> bool:
+    """Give the document of an object that is gone to ``identity``, which has its content.
+
+    That is a file that moved to another folder and kept its name (#1086).
+    """
+    if not gone:
+        return False
+    with kb_ingest_lock(kb_dir / ".openkb"):
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+        return move_name(registry, HashRegistry.hash_file(path), gone, identity)
+
+
 def _record(
     kb_dir: Path,
     binding: Binding,
@@ -283,12 +296,12 @@ def _sync_one(
     assert isinstance(objects, list)
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
     allowed = _extensions()
-    remote_ids: set[str] = set()
+    remote_ids = {obj.identity for obj in objects if isinstance(obj, RemoteObject)}
+    gone = previous.keys() - remote_ids
     versions: dict[str, str] = {}
     for obj in objects:
         if not isinstance(obj, RemoteObject):
             continue
-        remote_ids.add(obj.identity)
         suffix = Path(obj.name).suffix.lower()
         if suffix not in allowed:
             skipped += 1
@@ -322,6 +335,8 @@ def _sync_one(
                 # it finishes that one ("added"). The other can lose it later, so the object
                 # is tried again (#1095).
                 elsewhere = _is_elsewhere(kb_dir, obj.identity, dest)
+                if elsewhere and prior is None:
+                    elsewhere = not _take_over(kb_dir, obj.identity, dest, gone)
         except TransientError as exc:
             failed += 1
             error = str(exc)

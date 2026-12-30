@@ -203,6 +203,21 @@ def release_name(registry: HashRegistry, key: str, new_hash: str, *, local: bool
     registry.add(file_hash, _with_names(meta, left))
 
 
+def move_name(registry: HashRegistry, file_hash: str, gone: set[str], key: str) -> bool:
+    """The document stands at ``key`` now; before, it was at one of the places in ``gone``.
+
+    False when it came from none of them. Only the entry changes, no page and no file.
+    """
+    meta = registry.get(file_hash) or {}
+    records = all_names(meta)
+    moved = next((record for record in records if record.get("path") in gone), None)
+    if moved is None:
+        return False
+    moved["path"] = key
+    registry.add(file_hash, _with_names(meta, records))
+    return True
+
+
 # --- remove -----------------------------------------------------------------
 
 

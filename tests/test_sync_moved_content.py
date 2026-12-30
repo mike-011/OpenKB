@@ -110,3 +110,39 @@ def test_exact_copies(kb, server):
     _sync(kb)
     _sync(kb)
     assert list(_texts(kb).values()) == ["ONE"]
+
+
+def _only_entry(kb) -> dict:
+    (meta,) = registry(kb).all_entries().values()
+    return meta
+
+
+def test_a_file_that_moves_to_another_folder_keeps_its_document(kb, server, monkeypatch):
+    """Also an edit by hand in its page: nothing is compiled again (#1086)."""
+    server.objects = {"x/a.md": b"ONE"}
+    _sync(kb)
+    before = _only_entry(kb)
+    page = kb / "wiki" / "summaries" / f"{before['doc_name']}.md"
+    page.write_text("edited by hand", encoding="utf-8")
+
+    server.objects = {"y/a.md": b"ONE"}
+    with monkeypatch.context() as no_model:
+        no_model.setattr(cli, "_run_compile_with_retry", lambda *a, **k: pytest.fail("compiled"))
+        assert _sync(kb).removed == 0
+        server.requests.clear()
+        assert _sync(kb).skipped == 1
+
+    assert not [line for line in server.requests if ".md" in line]
+    assert _only_entry(kb) == {**before, "path": "s3://docs/y/a.md"}
+    assert page.read_text(encoding="utf-8") == "edited by hand"
+    server.objects = {}
+    assert _sync(kb).removed == 1
+    assert not registry(kb).all_entries()
+
+
+def test_the_document_stays_with_a_copy_in_another_folder(kb, server):
+    server.objects = {"x/a.md": b"ONE", "y/a.md": b"ONE"}
+    _sync(kb)
+    del server.objects["x/a.md"]
+    assert _sync(kb).removed == 0
+    assert _only_entry(kb)["path"] == "s3://docs/y/a.md"
