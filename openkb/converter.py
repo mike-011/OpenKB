@@ -17,7 +17,9 @@ import pymupdf
 from openkb.config import resolve_effective_config
 from openkb.excel import EXCEL_EXTENSIONS, excel_to_markdown
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
+from openkb.library_lock import uses_pymupdf
 from openkb.locks import atomic_write_text, kb_ingest_lock
+from openkb.mutation import publish_new_file
 from openkb.script_pages import is_long_script
 from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
@@ -35,6 +37,7 @@ class ConvertResult:
     skipped: bool = False
     file_hash: str | None = None  # For deferred hash registration
     doc_name: str | None = None  # Stable wiki name (collision-resistant)
+    replaces_raw: bool = False  # raw_path is a new version of the document's own file
 
 
 def _registry_path(path: Path, kb_dir: Path) -> str:
@@ -58,6 +61,7 @@ def _registry_path(path: Path, kb_dir: Path) -> str:
 _WORD_CHAR_RE = re.compile(r"\w")
 _SUFFIX_LEN = 8
 _MAX_STEM_LEN = 40
+_JOINERS = "\u200c\u200d"  # zero-width non-joiner and joiner
 
 
 def _hyphenate_unsafe(text: str) -> str:
@@ -66,10 +70,18 @@ def _hyphenate_unsafe(text: str) -> str:
     ``\\w`` does not match combining marks, so the vowel signs of Hindi, Tamil
     and similar scripts are kept here (#631). A mark is kept only after a kept
     letter or digit: the variation selector of an emoji goes with the emoji.
+
+    A zero-width joiner or non-joiner never becomes a hyphen. It stays between
+    two letters, where Persian and Sinhala need it (#643), and is removed
+    anywhere else.
     """
     chars: list[str] = []
     in_word = False
-    for char in text:
+    for index, char in enumerate(text):
+        if char in _JOINERS:
+            if in_word and _WORD_CHAR_RE.match(text, index + 1):
+                chars.append(char)
+            continue
         in_word = bool(_WORD_CHAR_RE.match(char)) or (
             in_word and unicodedata.category(char) in ("Mn", "Mc")
         )
@@ -90,7 +102,7 @@ def _sanitize_stem(stem: str) -> str:
     cleaned = _hyphenate_unsafe(normalized).strip("-") or "document"
     if len(cleaned) > _MAX_STEM_LEN:
         digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
-        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-')}-{digest}"
+        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-' + _JOINERS)}-{digest}"
     return cleaned
 
 
@@ -127,15 +139,8 @@ def source_key(src: Path, kb_dir: Path, registry: HashRegistry) -> str:
     return key
 
 
-def _raw_file_name(
-    doc_name: str, suffix: str, file_hash: str, path_key: str, kb_dir: Path, registry: HashRegistry
-) -> str:
-    """Name of the document's file in raw/, never one that would destroy another file.
-
-    A document keeps the file it has. A new one gets ``{doc_name}{suffix}``, with
-    a hash suffix when that is a link, belongs to another document or has other
-    content: it may be a file the user has put there and not added yet (#709).
-    """
+def _own_raw_name(doc_name: str, suffix: str, kb_dir: Path, registry: HashRegistry) -> str | None:
+    """Name of the file in raw/ that the document has already; it keeps that name."""
     raw_dir = kb_dir / "raw"
     for meta in registry.all_entries().values():
         if (meta.get("doc_name") or Path(meta.get("name", "")).stem) != doc_name:
@@ -144,7 +149,19 @@ def _raw_file_name(
         own_file = kb_dir / (meta.get("raw_path") or f"raw/{meta.get('name')}")
         if own_file.suffix == suffix and own_file.parent.resolve() == raw_dir.resolve():
             return own_file.name
+    return None
 
+
+def _new_raw_name(
+    doc_name: str, suffix: str, file_hash: str, path_key: str, kb_dir: Path, registry: HashRegistry
+) -> str:
+    """Name for a new file in raw/, never one that would destroy another file.
+
+    It is ``{doc_name}{suffix}``, with a hash suffix when that is a link, belongs
+    to another document or has other content: it may be a file the user has put
+    there and not added yet (#709).
+    """
+    raw_dir = kb_dir / "raw"
     digest = hashlib.sha256(path_key.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
     numbered = (f"{doc_name}-{digest}-{n}" for n in count(2))
     for stem in chain([doc_name, f"{doc_name}-{digest}"], numbered):
@@ -156,6 +173,41 @@ def _raw_file_name(
         if target.is_file() and HashRegistry.hash_file(target) == file_hash:
             return target.name
     raise AssertionError("unreachable: the names never end")  # pragma: no cover
+
+
+def publish_raw_copy(
+    staged: Path,
+    file_hash: str,
+    doc_name: str,
+    src: Path,
+    identity: str | None,
+    kb_dir: Path,
+) -> tuple[Path, bool]:
+    """Move ``staged``, the copy of ``src``, into raw/ without replacing any file (#712).
+
+    The name was chosen before the conversion. If a file has appeared there
+    since, the copy gets the next free name; a file with the same content is
+    used as the copy. Returns the file and whether it was created here.
+    """
+    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+    target = kb_dir / "raw" / staged.name
+    while True:
+        try:
+            publish_new_file(staged, target)
+            return target, True
+        except FileExistsError:
+            pass
+        if (
+            target.is_file()
+            and not target.is_symlink()
+            and HashRegistry.hash_file(target) == file_hash
+        ):
+            staged.unlink()
+            return target, False
+        path_key = identity or source_key(src, kb_dir, registry)
+        target = target.with_name(
+            _new_raw_name(doc_name, staged.suffix, file_hash, path_key, kb_dir, registry)
+        )
 
 
 def resolve_doc_name(
@@ -230,6 +282,7 @@ class PdfPasswordError(ValueError):
     """The PDF cannot be read without its password (#553)."""
 
 
+@uses_pymupdf
 def get_pdf_page_count(path: Path) -> int:
     """Return the number of pages in the PDF at *path* using pymupdf.
 
@@ -276,6 +329,12 @@ def _scan_error(src: Path) -> NoTextError:
     )
 
 
+@uses_pymupdf
+def _pdf_to_markdown(src: Path, doc_name: str, images_dir: Path) -> str:
+    return convert_pdf_with_images(src, doc_name, images_dir)
+
+
+@uses_pymupdf
 def _pdf_has_text(path: Path) -> bool:
     """True when a page of the PDF has a letter or a digit."""
     with pymupdf.open(str(path)) as doc:
@@ -353,12 +412,17 @@ def convert_document(
         # ------------------------------------------------------------------
         raw_dir = artifact_root / "raw"
         raw_dir.mkdir(parents=True, exist_ok=True)
+        replaces_raw = False
         if staging_dir is None and src.resolve().is_relative_to(raw_dir.resolve()):
             # Watch mode: the file already lives in raw/ — don't copy/rename.
             raw_dest = src
         else:
-            raw_dest = raw_dir / _raw_file_name(
-                doc_name, src.suffix.lower(), file_hash, identity or src_key, kb_dir, registry
+            suffix = src.suffix.lower()
+            own_name = _own_raw_name(doc_name, suffix, kb_dir, registry)
+            replaces_raw = own_name is not None and os.path.lexists(kb_dir / "raw" / own_name)
+            raw_dest = raw_dir / (
+                own_name
+                or _new_raw_name(doc_name, suffix, file_hash, identity or src_key, kb_dir, registry)
             )
             shutil.copy2(src, raw_dest)
 
@@ -382,11 +446,16 @@ def convert_document(
                     is_long_doc=True,
                     file_hash=file_hash,
                     doc_name=doc_name,
+                    replaces_raw=replaces_raw,
                 )
 
         if src.suffix.lower() in SCRIPT_LANGUAGES and is_long_script(src):
             return ConvertResult(
-                raw_path=raw_dest, is_long_doc=True, file_hash=file_hash, doc_name=doc_name
+                raw_path=raw_dest,
+                is_long_doc=True,
+                file_hash=file_hash,
+                doc_name=doc_name,
+                replaces_raw=replaces_raw,
             )
 
         # ------------------------------------------------------------------
@@ -400,9 +469,10 @@ def convert_document(
         if src.suffix.lower() == ".md":
             markdown = decode_if_cyrillic(src.read_bytes()) or src.read_text(encoding="utf-8")
             markdown = copy_relative_images(markdown, src.parent, doc_name, images_dir)
+            markdown = extract_base64_images(markdown, doc_name, images_dir)
         elif src.suffix.lower() == ".pdf":
             # Use pymupdf dict-mode for PDFs: text + images inline at correct positions
-            markdown = convert_pdf_with_images(src, doc_name, images_dir)
+            markdown = _pdf_to_markdown(src, doc_name, images_dir)
         elif src.suffix.lower() in SCRIPT_LANGUAGES:
             markdown = script_to_markdown(src)
         elif src.suffix.lower() == ".txt" and (text := decode_if_cyrillic(src.read_bytes())):
@@ -421,6 +491,11 @@ def convert_document(
 
             mid = MarkItDown()
             result = mid.convert(str(src), keep_data_uris=True)
+            # These formats link to files next to the document (#556).
+            if src.suffix.lower() in (".markdown", ".html", ".htm"):
+                result.markdown = copy_relative_images(
+                    result.markdown, src.parent, doc_name, images_dir
+                )
             markdown = result.text_content
             if src.suffix.lower() == ".csv":
                 # Excel writes empty rows into a CSV file as well (#588).
@@ -436,4 +511,5 @@ def convert_document(
             source_path=dest_md,
             file_hash=file_hash,
             doc_name=doc_name,
+            replaces_raw=replaces_raw,
         )

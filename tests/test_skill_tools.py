@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from openkb.skill.tools import (
-    list_wiki_dir,
-    read_wiki_file_for_skill,
-    write_skill_file,
-)
+from openkb.agent.tools import list_wiki_files as list_wiki_dir
+from openkb.agent.tools import read_wiki_file as read_wiki_file_for_skill
+from openkb.skill.tools import write_skill_file
 
 
 def _make_wiki(tmp_path):

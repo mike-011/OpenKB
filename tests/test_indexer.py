@@ -18,6 +18,8 @@ from openkb.indexer import (
 
 
 class _FakeBundle:
+    gateway = False
+
     def __init__(self, api_key=None, base_url=None, extra_headers=None, timeout=None):
         self.api_key = api_key
         self.base_url = base_url
@@ -296,7 +298,9 @@ class TestIndexLongDocumentLocally:
 
         kwargs = client_cls.call_args.kwargs
         assert kwargs["model"] == "openai/kb-model"
-        assert kwargs["index_backend"] == {"api_key": "sk-kb", "api_base": "https://gw/v1"}
+        backend = dict(kwargs["index_backend"])
+        assert callable(backend.pop("logger_fn"))  # frees PDFium, see test_library_lock.py
+        assert backend == {"api_key": "sk-kb", "api_base": "https://gw/v1"}
 
 
 class TestLocalModes:
@@ -381,7 +385,7 @@ class TestIndexLongDocumentInCloud:
         assert result.doc_id == "pi-cloud"
         client.submit_document.assert_called_once_with(str(tmp_path / "sample.pdf"))
         client.wait_document.assert_called_once_with("pi-cloud")
-        client.get_page_content.assert_called_once_with("pi-cloud", "1-2")
+        client.get_page_content.assert_called_once_with("pi-cloud", "1-10000")
         pages = json.loads((kb_dir / "wiki" / "sources" / "sample.json").read_text())
         assert pages == [{"page": 1, "content": "Cloud page.", "images": []}]
         client.delete_document.assert_not_called()
@@ -466,12 +470,14 @@ def test_write_long_doc_artifacts_writes_json_and_summary(kb_dir, sample_tree):
     assert "doc_type: pageindex" in summary_path.read_text(encoding="utf-8")
 
 
-def test_fetch_cloud_pages_windows_over_1000_cap():
-    """get_page_content's range filter is capped at 1000 pages by parse_pages, so
-    _fetch_cloud_pages must request fixed 1000-page windows (never a wider range)
-    and concatenate them, preserving real page numbers.
+def test_fetch_cloud_pages_joins_windows(monkeypatch):
+    """_fetch_cloud_pages requests fixed windows (never a wider range) and
+    concatenates them, preserving real page numbers. The size is made small here;
+    ``tests/contract/test_pageindex_page_limit.py`` checks the real one.
     """
     from openkb.indexer import _fetch_cloud_pages
+
+    monkeypatch.setattr("openkb.indexer._CLOUD_PAGE_WINDOW", 1000)
 
     def fake_get(doc_id, rng):
         start = int(rng.split("-")[0])
@@ -484,24 +490,26 @@ def test_fetch_cloud_pages_windows_over_1000_cap():
     col = MagicMock()
     col.get_page_content.side_effect = fake_get
 
-    pages = _fetch_cloud_pages(col, "doc")
+    pages = _fetch_cloud_pages(col, "doc", 1500)
     assert len(pages) == 1500
     assert pages[0]["page"] == 1 and pages[-1]["page"] == 1500
     ranges = [c.args[1] for c in col.get_page_content.call_args_list]
-    # Full first window → fetch the next; the short 2nd window (500<1000) stops it.
+    # The document has 1,500 pages, so the second window is the last one.
     assert ranges == ["1-1000", "1001-2000"]
-    # Every requested window spans exactly 1000 pages → parse_pages never raises.
+    # Every requested window spans exactly the size of a window.
     for r in ranges:
         a, b = (int(x) for x in r.split("-"))
         assert b - a + 1 == 1000
 
 
-def test_fetch_cloud_pages_full_window_triggers_next_fetch():
+def test_fetch_cloud_pages_full_window_triggers_next_fetch(monkeypatch):
     """A doc whose pages exactly fill the first window must still fetch the next
     one. Regression: bounding the loop by the tree's max page index dropped the
     straggler page(s) of a doc whose tree under-reported its page count.
     """
     from openkb.indexer import _fetch_cloud_pages
+
+    monkeypatch.setattr("openkb.indexer._CLOUD_PAGE_WINDOW", 1000)
 
     def fake_get(doc_id, rng):
         start = int(rng.split("-")[0])
@@ -514,13 +522,15 @@ def test_fetch_cloud_pages_full_window_triggers_next_fetch():
     col = MagicMock()
     col.get_page_content.side_effect = fake_get
 
-    pages = _fetch_cloud_pages(col, "doc")
+    pages = _fetch_cloud_pages(col, "doc", 1000)
     assert [p["page"] for p in pages] == list(range(1, 1002))  # page 1001 NOT dropped
 
 
-def test_fetch_cloud_pages_blank_page_does_not_end_the_import():
+def test_fetch_cloud_pages_blank_page_does_not_end_the_import(monkeypatch):
     """(#557) 2,500 pages, page 7 blank: everything after page 1,000 was lost."""
     from openkb.indexer import _fetch_cloud_pages
+
+    monkeypatch.setattr("openkb.indexer._CLOUD_PAGE_WINDOW", 1000)
 
     def fake_get(doc_id, rng):
         start, end = (int(x) for x in rng.split("-"))
@@ -531,15 +541,15 @@ def test_fetch_cloud_pages_blank_page_does_not_end_the_import():
     col = MagicMock()
     col.get_page_content.side_effect = fake_get
 
-    pages = _fetch_cloud_pages(col, "doc")
+    pages = _fetch_cloud_pages(col, "doc", 2500)
     assert [p["page"] for p in pages] == [p for p in range(1, 2501) if p != 7]
 
 
 def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeypatch):
     """A cloud tree with no integer page indices must NOT request a 100000-page
-    range (parse_pages rejects >1000); it windows from page 1 instead.
+    range (the client refuses it); it windows from page 1 instead.
     """
-    from openkb.indexer import import_cloud_document
+    from openkb.indexer import _CLOUD_PAGE_WINDOW, import_cloud_document
 
     monkeypatch.setenv("PAGEINDEX_API_KEY", "test-key")
     client = MagicMock()
@@ -547,7 +557,7 @@ def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeyp
     # no start/end_index anywhere
     client.get_tree.return_value = {"result": [{"title": "n", "nodes": []}]}
     client.get_page_content.side_effect = lambda doc_id, rng: (
-        [{"page": 1, "text": "x"}] if rng == "1-1000" else []
+        [{"page": 1, "text": "x"}] if rng == f"1-{_CLOUD_PAGE_WINDOW}" else []
     )
 
     with patch("openkb.indexer.PageIndexCloudClient", return_value=client):
@@ -556,7 +566,7 @@ def test_import_cloud_document_no_indices_avoids_oversized_range(kb_dir, monkeyp
     assert result.doc_id == "c"
     for call in client.get_page_content.call_args_list:
         a, b = (int(x) for x in call.args[1].split("-"))
-        assert b - a + 1 <= 1000
+        assert b - a + 1 == _CLOUD_PAGE_WINDOW
 
 
 class TestWriteLongDocArtifactsAtomicWrites:

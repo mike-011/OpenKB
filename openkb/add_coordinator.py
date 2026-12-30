@@ -8,7 +8,8 @@ from pathlib import Path
 
 import click
 
-from openkb.add_failure import note_failure
+from openkb.add_failure import note_failure, note_kept
+from openkb.error_logins import shown_error
 from openkb.locks import kb_ingest_lock_held
 from openkb.mutation import MutationSnapshot, snapshot_paths
 from openkb.removed_text import sync_search_index
@@ -73,6 +74,9 @@ def _rollback_snapshot(plan: AddMutationPlan, snapshot) -> Path | None:
         _cleanup_staging_dirs(plan.staging_dirs)
         return None
     rollback_error = snapshot.rollback_best_effort()
+    if kept := snapshot.kept_note():
+        note_kept(kept)
+        click.echo(f"  [NOTE] {kept}")
     if rollback_error is None:
         snapshot.discard_best_effort()
     else:
@@ -119,7 +123,9 @@ def run_add_mutation(kb_dir: Path, plan: AddMutationPlan) -> bool:
             # recovery would roll back over.
             raise DirtyRollbackError(plan.operation, dirty_journal)
         note_failure(exc)
-        click.echo(f"  [ERROR] {plan.operation} failed{_failure_target(plan.details)}: {exc}")
+        click.echo(
+            f"  [ERROR] {plan.operation} failed{_failure_target(plan.details)}: {shown_error(exc)}"
+        )
         logger.debug("%s mutation failed:", plan.operation, exc_info=True)
         return False
     except BaseException:
