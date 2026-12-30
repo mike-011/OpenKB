@@ -14,7 +14,7 @@ Google Drive and OneDrive work through an OAuth app whose client id and secret a
 
 **Microsoft OneDrive.** OpenKB CE asks for `Files.Read` and `offline_access` (`ONEDRIVE_SCOPE` in `openkb/connectors/onedrive.py`). `Files.Read` lets the token read **every file in your OneDrive**; the software lists and downloads only the path you bind, and never changes, deletes or shares files.
 
-**Amazon S3 and S3-compatible storage** (Cloudflare R2, MinIO and others). OpenKB CE lists and downloads the bucket prefix you bind, with the access keys you give it. It uses Amazon S3, or the server whose address you give with `--endpoint-url`. It never writes to the bucket. With an `http` address the documents travel unencrypted, and the command warns about it.
+**Amazon S3 and S3-compatible storage** (Cloudflare R2, MinIO and others). OpenKB CE lists and downloads the bucket prefix you bind, with the access keys you give it. It uses Amazon S3, or the server whose address you give with `--endpoint-url`. It never writes to the bucket. With an `http` address the documents travel unencrypted; the command warns about it when the address is not in your own network.
 
 ## Where tokens and keys are kept
 
@@ -48,7 +48,6 @@ Your documents and questions go only to services that **you** configure. Their o
 - **PageIndex Cloud** (`api.pageindex.ai`), only if `PAGEINDEX_API_KEY` is set: a long PDF (at least `pageindex_threshold` pages, 20 by default) is uploaded **as a whole file** to that third-party service for indexing. OpenKB CE deletes the copies that it uploaded: when you remove a document or delete a knowledge base (on the command line or in the web interface), and when an add replaces a document or fails. A document that you imported by its id stays in your account. If a deletion fails, a warning names the document id; delete it in your PageIndex account. An add that is killed can leave its upload there.
 - **Google, Microsoft, or your S3 provider**: the requests needed to sign in, to list and download the bound files and to renew tokens.
 - **A website**, when you give its address to `openkb add`: the software downloads the page from it.
-- **Google Fonts**: when you open the web interface, your browser loads its fonts from `fonts.googleapis.com`. No documents or questions are sent with that request.
 - **GitHub**, when you run `openkb feedback`: it opens a new-issue page in your browser, filled with your message, the software and Python versions and the operating system.
 
 OpenKB CE does not use your data to train AI models. Whether a language model provider may do so is set by that provider's terms and your account settings with it.
