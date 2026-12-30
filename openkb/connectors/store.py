@@ -7,7 +7,8 @@ leave the previous location's counts on the new binding.
 
 from __future__ import annotations
 
-import hashlib
+import hmac
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -128,10 +129,18 @@ def _name(item: object) -> str:
     return _field(item, "name").strip() if isinstance(item, dict) else ""
 
 
+# New at every start of the server. A client with an old id loads the list again.
+_ENTRY_ID_KEY = secrets.token_bytes(32)
+
+
 def _entry_id(item: object) -> str:
     """Names an entry by its content. Its name can be damaged, missing or used twice, and
-    its position changes when another entry is removed."""
-    return hashlib.sha256(yaml.safe_dump(item).encode("utf-8")).hexdigest()[:16]
+    its position changes when another entry is removed.
+
+    Keyed: a secret written into an entry by hand could be guessed from a plain hash (#977).
+    """
+    text = yaml.safe_dump(item).encode("utf-8")
+    return hmac.new(_ENTRY_ID_KEY, text, "sha256").hexdigest()[:16]
 
 
 def unusable_bindings(kb_dir: Path) -> list[UnusableBinding]:
