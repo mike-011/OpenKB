@@ -21,6 +21,8 @@ SIGN_IN_PROVIDERS = ("github_copilot", "chatgpt")
 _SAGEMAKER = "SageMaker of your AWS region"
 _FIXED_HOSTS = {
     "bytez": "api.bytez.com",
+    "chatgpt": "ChatGPT",
+    "github_copilot": "GitHub Copilot",
     "microsoft_365_copilot": "graph.microsoft.com",
     "replicate": "api.replicate.com",
     "sagemaker": _SAGEMAKER,
@@ -71,7 +73,7 @@ def block_address(config: dict[str, Any]) -> str | None:
         return address  # LiteLLM sends the models of every provider to its proxy then
     model = str(config.get("model") or "")
     provider = provider_of(model)
-    if provider in SIGN_IN_PROVIDERS or _fixed_host(provider, model):
+    if _fixed_host(provider, model):
         return None
     return None if reads_bedrock_var(provider, model) and os.environ.get(BEDROCK_VAR) else address
 

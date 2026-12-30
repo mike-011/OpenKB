@@ -95,6 +95,18 @@ def test_a_provider_with_a_sign_in_keeps_its_own_address(tmp_path, model):
     assert resolve_credential_bundle(tmp_path).base_url is None
 
 
+@pytest.mark.parametrize(
+    ("model", "service"), [("github_copilot/x", "GitHub Copilot"), ("chatgpt/x", "ChatGPT")]
+)
+def test_a_provider_with_a_sign_in_is_named(caplog, model, service):
+    use_block_address({"model": model})
+    assert not caplog.records
+    use_block_address(_config(model))
+    use_block_address(_config(model))
+    (record,) = caplog.records
+    assert f"The requests go to {service}." in record.getMessage()
+
+
 @pytest.mark.parametrize("block", ["[]", "{api_base: }", "{api_base: 5}", "{api_base: ' '}"])
 def test_an_empty_or_damaged_block_names_no_address(block):
     config = {"model": "openai/x", "litellm": yaml.safe_load(block)}
