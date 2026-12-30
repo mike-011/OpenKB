@@ -180,7 +180,7 @@ def test_the_grader_of_a_skill_gets_only_its_own_references(tmp_path: Path, outs
 
 
 def test_a_wiki_that_is_a_link_is_read(kb: Path, tmp_path: Path):
-    """Some keep the pages in an Obsidian vault."""
+    """``add`` refuses it, search and questions do not."""
     (kb / "wiki").rename(tmp_path / "vault")
     (kb / "wiki").symlink_to(tmp_path / "vault")
     assert fts.search(kb, "zebra")
