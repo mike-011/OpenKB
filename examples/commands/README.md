@@ -141,7 +141,9 @@ without a backup; if it fails then, run it again to finish. A file in `raw/` tha
 is a link, or is in a linked folder, is deleted last, after everything else worked.
 
 `remove` stops, as `add` does, when `index.md` or a folder of `wiki/` is a link to
-a place outside of the knowledge base. `log.md` may be such a link.
+a place outside of the knowledge base. `log.md` may be such a link. When
+`raw/` is one, `add` takes only files that are in that folder already: it puts no
+copy there.
 
 ---
 

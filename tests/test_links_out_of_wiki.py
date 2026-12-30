@@ -272,7 +272,9 @@ def test_remove_deletes_nothing_behind_a_linked_pageindex_folder(kb: Path, tmp_p
 
     run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
 
-    assert run.exit_code != 0 and f"{link} is a link to another place" in run.output, run.output
+    assert (
+        run.exit_code != 0 and f"{link.relative_to(kb)} is a link to another place" in run.output
+    ), run.output
     assert (documents / "thesis.md").exists()
 
 
@@ -342,3 +344,97 @@ def test_a_wiki_that_is_a_link_is_read(kb: Path, tmp_path: Path):
     (kb / "wiki").symlink_to(tmp_path / "vault")
     assert fts.search(kb, "zebra")
     schema.refuse_links_outside(kb / "wiki")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_refused_removal_over_rest_gives_the_reason(kb, outside, monkeypatch, stream):
+    """And no path of the server (#1126)."""
+    fastapi_testclient = pytest.importorskip("fastapi.testclient")
+    from openkb.api import create_app
+    from openkb.config import register_kb_alias
+
+    monkeypatch.setenv("OPENKB_API_TOKEN", "t")
+    content = HashRegistry.hash_file(outside)
+    _registry_with(kb, {"raw_path": "home/notes.md", "original_hash": content})
+    register_kb_alias("linked", kb)
+    client = fastapi_testclient.TestClient(
+        create_app(), base_url="http://localhost", raise_server_exceptions=False
+    )
+    body = {"kb": "linked", "identifier": "own", "stream": stream}
+    answer = client.post("/api/v1/remove", json=body, headers={"Authorization": "Bearer t"})
+
+    assert answer.status_code == (200 if stream else 409), answer.text
+    assert "home/notes.md is in none of the folders" in answer.text
+    assert str(kb) not in answer.text
+    assert outside.exists()
+
+
+def test_an_add_names_raw_as_a_link_before_it_converts(kb, tmp_path_factory, monkeypatch):
+    place = tmp_path_factory.mktemp("disk")  # ``tmp_path`` is the knowledge base
+    file = tmp_path_factory.mktemp("home") / "a.md"
+    file.write_text("# A\n\ntext", encoding="utf-8")
+    _registry_with(kb, {})
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(file)])
+
+    assert run.exit_code == 1 and "raw/ is a link to a place outside" in run.output, run.output
+    assert isinstance(run.exception, SystemExit)
+    assert add_failure.failure_code() == "link_outside"
+    assert not list(place.iterdir())
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+
+
+def test_an_add_of_a_file_in_a_linked_raw_works(kb, tmp_path_factory, monkeypatch):
+    """Nothing is copied then, so there is nothing to undo."""
+    place = tmp_path_factory.mktemp("disk")
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    (kb / ".openkb" / "hashes.json").write_text("{}", encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    async def compiled(doc_name, source_path, kb_dir, *args, **kwargs):
+        (kb / "wiki" / "summaries" / f"{doc_name}.md").write_text("page", encoding="utf-8")
+
+    monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", compiled)
+    for text in ("first", "second"):
+        (place / "a.md").write_text(text, encoding="utf-8")
+        run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(kb / "raw" / "a.md")])
+        assert run.exit_code == 0, run.output
+        (entry,) = HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values()
+        page = kb / entry["source_path"]
+        assert page.read_text(encoding="utf-8").strip() == text
+
+
+def test_a_further_name_is_not_copied_through_a_linked_raw(kb, tmp_path_factory, monkeypatch):
+    place, home = tmp_path_factory.mktemp("disk"), tmp_path_factory.mktemp("home")
+    for file in (place / "n.md", home / "k.md"):
+        file.write_text("the same text", encoding="utf-8")
+    content = HashRegistry.hash_file(place / "n.md")
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    entry = {"name": "n.md", "doc_name": "n", "type": "md", "path": "raw/n.md"}
+    entries = {content: {**entry, "raw_path": "raw/n.md"}}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(home / "k.md")])
+
+    assert run.exit_code == 1 and "raw/ is a link to a place outside" in run.output, run.output
+    assert isinstance(run.exception, SystemExit)
+    assert [path.name for path in place.iterdir()] == ["n.md"]
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+    assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == entries
+
+
+def test_raw_as_a_link_inside_the_knowledge_base_is_fine(kb):
+    (kb / "files").mkdir()
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to("files")
+    schema.refuse_linked_raw(kb)

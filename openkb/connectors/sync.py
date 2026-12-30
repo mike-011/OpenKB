@@ -38,6 +38,7 @@ from openkb.connectors.state import (
     KbBusyError,
     SecretInStateError,
     describes,
+    forget_version,
     fresh_entry,
     is_stale,
     read_state,
@@ -392,6 +393,7 @@ def _sync_one(
                     backend.download(obj, dest)
 
                 _retry(download, patience)
+                forget_version(kb_dir, binding.name, obj.identity)
                 forget_failure()
                 status = add(dest, kb_dir, identity=obj.identity)
                 # The add leaves out content that another document has at the moment, also when
