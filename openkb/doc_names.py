@@ -227,17 +227,32 @@ class AmbiguousNameError(ValueError):
         self.names = names
 
 
-def is_of_another_document(kb_dir: Path, file_hash: str, path: Path) -> bool:
-    """Whether *path* is a file of another entry of the registry than *file_hash* (#1119)."""
-    entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries()
-    place = path.parent.resolve() / path.name
-    for other_hash, meta in entries.items():
-        for record in all_names(meta) if other_hash != file_hash else ():
-            if raw_path := record.get("raw_path"):
-                other = kb_dir / raw_path
-                if other.name == place.name and other.parent.resolve() / other.name == place:
-                    return True
-    return False
+def is_in(files: set[Path], path: Path) -> bool:
+    return _place(path) in files
+
+
+def _place(path: Path) -> Path:
+    """Where *path* is; of a link the link itself, not its target."""
+    return path.parent.resolve() / path.name
+
+
+def files_of_others(kb_dir: Path, file_hash: str, doc_name: str) -> set[Path]:
+    """The files in ``raw/`` that belong to other documents than *doc_name* (#1119).
+
+    An entry of an older release can have no ``raw_path``; its file is ``raw/<name>``. A
+    file of the user next to its renamed copy belongs to the document, too.
+    """
+    found: set[Path] = set()
+    for other_hash, meta in HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().items():
+        other_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
+        if other_hash == file_hash or other_name == doc_name:
+            continue
+        for record in all_names(meta):
+            name = record.get("name")
+            files = [record.get("raw_path") or (f"raw/{name}" if name else None)]
+            files.append(HashRegistry.original_in_raw(record))
+            found.update(_place(kb_dir / file) for file in files if file)
+    return found
 
 
 def plan_name_removal(
@@ -277,11 +292,12 @@ def plan_name_removal(
     for record in meant:
         raw_files += filter(None, [record.get("raw_path"), HashRegistry.original_in_raw(record)])
     raw_files += [twin for twin in twins if _same_name(Path(twin).name, name)]
+    others_files = files_of_others(kb_dir, file_hash, doc_name)
     for raw_file in dict.fromkeys(raw_files):
         path = kb_dir / raw_file
         if keep_raw or not path.is_file():
             continue
-        if is_of_another_document(kb_dir, file_hash, path):
+        if is_in(others_files, path):
             actions.append(("KEEP", f"{raw_file}  (belongs to another document)"))
         elif HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
             files.append(path)

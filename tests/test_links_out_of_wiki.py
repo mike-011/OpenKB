@@ -374,3 +374,52 @@ def test_remove_keeps_a_file_of_another_document(kb: Path, raw_path, one_name):
     else:
         assert run.exit_code == 1 and "in none of the folders" in run.output, run.output
         assert left == entries
+
+
+OTHERS = {  # how another document can own a file in raw/
+    "copy": ("raw/other.md", {"path": "other.md", "raw_path": "raw/other.md"}),
+    "before 0.4": ("raw/other.md", {}),
+    "original": ("raw/my other.md", {"path": "raw/my other.md", "raw_path": "raw/other.md"}),
+}
+
+
+@pytest.mark.parametrize("named", ["main", "further name", "original"])
+@pytest.mark.parametrize("owned", OTHERS)
+def test_remove_keeps_every_kind_of_file_of_another_document(kb: Path, owned, named):
+    file, other = OTHERS[owned]
+    (kb / "raw").mkdir(exist_ok=True)
+    (kb / "raw" / "own.md").write_text("own", encoding="utf-8")
+    (kb / file).write_text("text of the other", encoding="utf-8")
+    own: dict = {"name": "own.md", "doc_name": "own", "type": "md", "raw_path": "raw/own.md"}
+    content = HashRegistry.hash_file(kb / file)
+    if named == "main":
+        own["raw_path"] = file
+    elif named == "original":
+        own["path"] = file
+    else:
+        own["names"] = [{"name": "x.md", "path": "x.md", "raw_path": file}]
+    others = {"name": Path(file).name, "doc_name": "other", "type": "md", **other}
+    _registry_with(kb, {})
+    entries = {content: own, "c" * 64: others}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", content, "--yes"])
+
+    assert run.exit_code == 0 and "belongs to another document" in run.output, run.output
+    assert (kb / file).exists()
+    assert list(HashRegistry(kb / ".openkb" / "hashes.json").all_entries()) == ["c" * 64]
+
+
+def test_a_second_entry_of_the_same_document_keeps_no_file(kb: Path):
+    (kb / "raw").mkdir(exist_ok=True)
+    (kb / "raw" / "a.md").write_text("new", encoding="utf-8")
+    entry = {"name": "a.md", "doc_name": "a", "type": "md", "raw_path": "raw/a.md"}
+    content = HashRegistry.hash_file(kb / "raw" / "a.md")
+    _registry_with(kb, {})
+    entries = {"c" * 64: entry, content: entry}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", content, "--yes"])
+
+    assert run.exit_code == 0, run.output
+    assert not (kb / "raw" / "a.md").exists()
