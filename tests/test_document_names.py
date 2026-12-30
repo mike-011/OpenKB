@@ -398,7 +398,7 @@ def test_cloud_objects_share_one_document(kb_dir, compiled):
             downloads.append(obj.name)
             dest.write_text(remote[obj.name], encoding="utf-8")
 
-    binding = S3Binding(name="docs", region="", bucket="bucket", prefix="")
+    binding = S3Binding(name="docs", region="eu", bucket="bucket", prefix="")
     upsert_binding(kb_dir, binding)
 
     def sync():
@@ -436,7 +436,7 @@ def test_a_deleted_object_leaves_the_file_of_the_user(kb_dir):
         def download(self, obj, dest):
             dest.write_text(remote[obj.name], encoding="utf-8")
 
-    binding = S3Binding(name="docs", region="", bucket="bucket", prefix="")
+    binding = S3Binding(name="docs", region="eu", bucket="bucket", prefix="")
     upsert_binding(kb_dir, binding)
     assert _sync_one(kb_dir, binding, Backend(), _add_file, _remove_file).added == 1
     _write(kb_dir / "raw/b.md", "same")
