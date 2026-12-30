@@ -300,7 +300,7 @@ def test_two_threads_lose_no_logger(monkeypatch, first):
 
     monkeypatch.setattr(logger_notice, "_loggers_before", {n: [] for n in logger_notice._ALL_LISTS})
     monkeypatch.setattr(logger_notice, "_configured", "other")
-    monkeypatch.setattr(litellm, "callbacks", Slow())
+    monkeypatch.setattr(litellm, "callbacks", Slow(["x"]))
     mine = CustomLogger()
     added = [mine]
     if first == "add":
