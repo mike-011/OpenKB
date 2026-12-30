@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 
+import litellm
 import pymupdf
 import pytest
 
@@ -269,3 +270,16 @@ def test_pdfium_is_free_again_without_a_request(error):
 def _enter_pdfium() -> bool:
     with pdfium_until_first_request():
         return True
+
+
+@pytest.mark.parametrize("own", [["x"], {"x"}, {"x": None}, None])
+def test_the_loggers_of_the_user_can_have_any_form(monkeypatch, own):
+    """``litellm: {callbacks: {langfuse: }}`` stopped the add of each long PDF."""
+    monkeypatch.setattr(litellm, "callbacks", own)
+    for _ in range(2):
+        with indexer._pdfium_for("flash"):
+            pass
+        context_length.watch_requests(1000)
+    context_length.watch_requests(None)
+    loggers = [indexer._request_starts, context_length._size_logger]
+    assert litellm.callbacks == [*(own or []), *loggers]

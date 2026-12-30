@@ -25,6 +25,7 @@ from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
 from openkb.model_lookup import stop_model_lookups
@@ -343,8 +344,7 @@ def _pdfium_for(mode: str) -> Iterator[None]:
     if mode != "flash":
         yield
         return
-    if _request_starts not in litellm.callbacks:
-        litellm.callbacks.append(_request_starts)
+    add_own_logger(_request_starts)
     with library_lock.pdfium_until_first_request() as release:
         token = _on_request.set(release)
         try:
