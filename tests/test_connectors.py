@@ -460,7 +460,7 @@ def test_remote_deletion_removes_the_compiled_document(tmp_path, monkeypatch):
     report = outcome.reports[0]
     assert report.removed == 1
     assert report.failed == 0
-    assert removed == ["a"]
+    assert removed == [identity]
     assert read_state(kb)["papers"]["versions"] == {}
 
 
@@ -492,7 +492,7 @@ def test_a_deletion_after_an_unfinished_update_removes_the_document(tmp_path, mo
     sync()
     backend.objects = []
     assert sync().reports[0].removed == 1
-    assert removed == ["a"]
+    assert removed == [identity]
 
 
 def test_deletion_runs_the_real_remove_pipeline_by_default(tmp_path, monkeypatch):

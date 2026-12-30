@@ -39,7 +39,9 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   skipped when you add a folder, as in `openkb watch`; `openkb -v add <folder>`
   lists them. A hidden file that you name directly is added.
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
-  .txt .csv .sh .bat .cmd` (plus URLs).
+  .txt .csv .sh .bat .cmd` (plus URLs). When an `.xls` file cannot be read as an old
+  Excel file, a warning gives the reason and MarkItDown tries to read it instead. If
+  that fails too, save the file as `.xlsx` in Excel or LibreOffice and add that one.
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
   the file yourself and add it by its path. In the message for a path that does
   not exist, a login is shown as `***`.
@@ -217,6 +219,10 @@ openkb watch
 ```
 
 Watches `raw/` and runs `add` on each new supported file until you press Ctrl-C.
+
+When very many files change at once, the system can drop file events. `openkb watch`
+then says so and looks through `raw/` again for files that were not added. A file whose
+add failed before is tried again then, as at the next start.
 
 ---
 

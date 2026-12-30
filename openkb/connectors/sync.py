@@ -17,6 +17,7 @@ from types import EllipsisType
 
 from openkb.add_failure import (
     REASONS,
+    add_warning,
     error_text,
     failure_code,
     failure_message,
@@ -65,6 +66,16 @@ class NotProcessed:
 
 
 @dataclass
+class FileWarning:
+    """One object that was added, but whose result should be checked (#964)."""
+
+    name: str
+    warning_code: str
+    message: str
+    warning_details: dict[str, str] | None = None
+
+
+@dataclass
 class BindingReport:
     name: str
     provider: str
@@ -76,6 +87,7 @@ class BindingReport:
     removed: int = 0
     error: str | None = None
     stale: bool = False
+    warnings: list[FileWarning] = field(default_factory=list)
     not_processed: list[NotProcessed] = field(default_factory=list)
 
 
@@ -172,19 +184,10 @@ def _previous_reasons(kb_dir: Path, binding: Binding) -> dict[str, str]:
     return {str(key): str(value) for key, value in reasons.items() if value in REASONS}
 
 
-def _doc_id_for(registry: HashRegistry, identity: str) -> str | None:
-    """The remove identifier (doc_name, else filename) compiled from ``identity``.
-
-    ``identity`` itself when the document has other names: only this one goes.
-    """
-    for meta in registry.all_entries().values():
-        if identity not in [record.get("path") for record in all_names(meta)]:
-            continue
-        if meta.get("names"):
-            return identity
-        name = meta.get("doc_name") or meta.get("name")
-        return str(name) if isinstance(name, str) and name else None
-    return None
+def _is_added(registry: HashRegistry, identity: str) -> bool:
+    """Whether a document came from the object ``identity``."""
+    entries = registry.all_entries().values()
+    return any(identity == record.get("path") for meta in entries for record in all_names(meta))
 
 
 def _record(
@@ -246,6 +249,7 @@ def _sync_one(
     previous_reasons = _previous_reasons(kb_dir, binding)
     reasons: dict[str, str] = {}
     not_processed: list[NotProcessed] = []
+    warnings: list[FileWarning] = []
     try:
         objects = _retry(backend.list_objects)
     except (TransientError, ProviderError) as exc:
@@ -329,6 +333,8 @@ def _sync_one(
             updated += 1
         else:
             added += 1
+        if status != "skipped" and (warning := add_warning()):
+            warnings.append(FileWarning(obj.name, warning.code, warning.text, warning.details))
         # Only full success pins the version: a failed or partial compile
         # must be downloaded and compiled again on the next sync.
         # So must a document over ``context_length``: the limit can be raised.
@@ -344,11 +350,12 @@ def _sync_one(
             continue
         # Read again: a renamed object has just given its document a further name.
         registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-        doc_id = _doc_id_for(registry, identity)
-        if doc_id is None:
+        if not _is_added(registry, identity):
             continue
         try:
-            outcome = remove(kb_dir, doc_id)
+            # By the object and not by the document: a file of the user with the same
+            # content keeps the document (#874).
+            outcome = remove(kb_dir, identity)
         except Exception as exc:
             failed += 1
             error = _safe_error(f"Removal of {identity}", exc)
@@ -386,6 +393,7 @@ def _sync_one(
         failed=failed,
         removed=removed,
         error=error,
+        warnings=warnings,
         not_processed=not_processed,
     )
 
@@ -651,6 +659,7 @@ def binding_views(kb_dir: Path) -> list[dict[str, object]]:
             "description": item.reason,
             "stale": True,
             "error": item.reason,
+            "entry_id": item.entry_id,
         }
         for item in unusable_bindings(kb_dir)
     )

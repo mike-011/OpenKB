@@ -46,11 +46,37 @@ REASONS = {
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
     "answer_cut_off": "the answer of the model was cut off at its length limit",
     "model_error": "the model provider returned an error; see the server log",
+    "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
+    "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
     "storage": "the server could not read or write its files; see the server log",
     "partial": "an earlier add is incomplete; remove the document and add it again",
     "internal": "see server logs",
 }
 
+#: ``warning_code`` of an API answer: what to check in a file that was added.
+#: The web interface has its own texts for the same codes (``kb:upload.warning``).
+WARNINGS = {
+    "xls_other_reader": "The reader for .xls files could not be used, so another one read this "
+    "file. Check the result: empty rows and columns are kept, and dates and numbers can look "
+    "different",
+    "cloud_pages_missing": "PageIndex Cloud gave no text for these pages: {pages}. The other "
+    "pages are used. Check the missing ones in the original",
+}
+
+
+@dataclass(frozen=True)
+class AddWarning:
+    """What to check in a file that was added; safe to show to a user."""
+
+    code: str  # a key of ``WARNINGS``
+    details: dict[str, str] | None = None  # the values for the text
+
+    @property
+    def text(self) -> str:
+        return f"{WARNINGS[self.code].format(**(self.details or {}))}."
+
+
+_warning: ContextVar[AddWarning | None] = ContextVar("openkb_add_warning", default=None)
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 _too_long: ContextVar[TooLong | None] = ContextVar("openkb_add_too_long", default=None)
 _kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
@@ -72,6 +98,16 @@ def forget_failure() -> None:
     _code.set(None)
     _too_long.set(None)
     _kept.set(None)
+    _warning.set(None)
+
+
+def note_warning(code: str, **details: str) -> None:
+    """Keep what to check when the current add works, a key of ``WARNINGS`` (#958)."""
+    _warning.set(AddWarning(code, details or None))
+
+
+def add_warning() -> AddWarning | None:
+    return _warning.get()
 
 
 def note_kept(text: str) -> None:

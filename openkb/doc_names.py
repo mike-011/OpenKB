@@ -9,7 +9,6 @@ its own in ``raw/``, a real copy, so that an edit of one never changes another.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import shutil
 import unicodedata
@@ -17,7 +16,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from itertools import chain, count
 from pathlib import Path
 from typing import Any
 
@@ -105,10 +103,10 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
     raw_dir = kb_dir / "raw"
     in_place = src.resolve().is_relative_to(raw_dir.resolve()) and not src.is_symlink()
     record: Record = {"name": src.name, "path": key}
-    # An entry of an older release: the fields say now what was implied before.
+    # An entry of an older release: the fields say now what was implied before. It does
+    # not say where the file came from, so ``path`` stays open, see ``_find_name``.
     main_name = meta.get("name", "")
-    implied = {"path": f"raw/{main_name}", "raw_path": f"raw/{main_name}"}
-    updated = {"doc_name": Path(main_name).stem, **implied, **meta}
+    updated = {"doc_name": Path(main_name).stem, "raw_path": f"raw/{main_name}", **meta}
 
     def body(snapshot) -> None:
         if in_place:
@@ -126,6 +124,10 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
                 snapshot.note_written(copy, file_hash)
             record["raw_path"] = converter._registry_path(copy, kb_dir)
         registry.add(file_hash, {**updated, "names": [*meta.get("names", []), record]})
+        # An older version would take the page of this document at the next add.
+        for old_hash, old in registry.all_entries().items():
+            if old.get("name") == main_name and registry.is_leftover(old_hash):
+                registry.remove_by_hash(old_hash)
 
     text = f"{src.name} is now another name of {main_name}. Nothing was compiled again."
     plan = AddMutationPlan(
@@ -151,43 +153,54 @@ def _say(text: str) -> None:
 # --- update -----------------------------------------------------------------
 
 
-def shared_name(registry: HashRegistry, key: str) -> tuple[str, Record] | None:
+def _find_name(registry: HashRegistry, key: str, local: bool) -> tuple[str, Record] | None:
+    """Checksum and name record of ``key``.
+
+    Releases up to 0.3.0 did not note where a file came from: then the file name
+    counts, as in ``HashRegistry.find_legacy_by_stem``. Only for a file on this
+    computer (``local``): an object of a cloud source is never the user's file.
+    """
+    entries = [(h, r) for h, meta in registry.all_entries().items() for r in all_names(meta)]
+    for file_hash, record in entries:
+        if key in (record.get("path"), record.get("raw_path")):
+            return file_hash, record
+    if local and registry.get_by_path(key) is None:
+        for file_hash, record in reversed(entries):  # the newest version comes last
+            if not record.get("path") and _same_name(record.get("name", ""), Path(key).name):
+                return file_hash, record
+    return None
+
+
+def shared_name(
+    registry: HashRegistry, key: str, *, local: bool = True
+) -> tuple[str, Record] | None:
     """Checksum and name record of ``key`` when its document has other names too.
 
     An update through this name must leave the document to the others.
     """
-    for file_hash, meta in registry.all_entries().items():
-        if meta.get("names"):
-            for record in all_names(meta):
-                if key in (record.get("path"), record.get("raw_path")):
-                    return file_hash, record
-    return None
+    found = _find_name(registry, key, local)
+    return found if found and (registry.get(found[0]) or {}).get("names") else None
 
 
-def free_doc_name(stem: str, key: str, registry: HashRegistry) -> str:
-    """A page name that no document has, for a name that becomes its own document."""
-    candidate = converter._sanitize_stem(stem)
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[: converter._SUFFIX_LEN]
-    numbered = (f"{candidate}-{digest}-{n}" for n in count(2))
-    names = chain([candidate, f"{candidate}-{digest}"], numbered)
-    return next(name for name in names if not converter._name_taken(name, registry))
-
-
-def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, str | None]:
+def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, tuple[str, ...]]:
     """Like ``converter._own_raw_file``, for one name of several."""
     raw_path = Path(record.get("raw_path") or "")
     if raw_path.suffix == suffix and raw_path.parent == Path("raw"):
-        return raw_path.name, file_hash
-    return None, None
+        return raw_path.name, (file_hash,)
+    return None, ()
 
 
-def release_name(registry: HashRegistry, key: str, new_hash: str) -> None:
+def release_name(registry: HashRegistry, key: str, new_hash: str, *, local: bool = True) -> None:
     """Take the name ``key`` from the document it shared; its content is ``new_hash`` now."""
-    for file_hash, meta in registry.all_entries().items():
-        records = all_names(meta)
-        left = [r for r in records if key not in (r.get("path"), r.get("raw_path"))]
-        if file_hash != new_hash and left and len(left) < len(records):
-            registry.add(file_hash, _with_names(meta, left))
+    found = shared_name(registry, key, local=local)
+    if found is None or found[0] == new_hash:
+        return
+    file_hash, gone = found
+    meta = registry.get(file_hash) or {}
+    left = [r for r in all_names(meta) if r != gone]
+    if not left:
+        return
+    registry.add(file_hash, _with_names(meta, left))
 
 
 # --- remove -----------------------------------------------------------------
@@ -268,13 +281,24 @@ def plan_name_removal(
         entry=_with_names({"doc_name": doc_name, **meta}, left),
         files=files,
         actions=actions,
-        message=f"The name {name} was removed. The document stays as {others}.",
+        message=f"Only the name {name} goes. The document stays as {others}.",
     )
 
 
-def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> None:
-    """Carry out ``plan``. The registry comes first, so a file never goes too early."""
+def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
+    """Carry out ``plan`` and say what was done.
+
+    The registry comes first, so a file never goes too early.
+    """
+    message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            message += (
+                f" {path.relative_to(kb_dir).as_posix()} could not be deleted ({exc.strerror}). "
+                "Delete it by hand, or the next add records the name again."
+            )
     append_log(kb_dir / "wiki", "remove", plan.name)
+    return message
