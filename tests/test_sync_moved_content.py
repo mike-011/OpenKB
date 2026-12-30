@@ -146,3 +146,28 @@ def test_the_document_stays_with_a_copy_in_another_folder(kb, server):
     del server.objects["x/a.md"]
     assert _sync(kb).removed == 0
     assert _only_entry(kb)["path"] == "s3://docs/y/a.md"
+
+
+def test_a_stopped_sync_at_the_wrong_server_leaves_no_text(kb, server, monkeypatch):
+    """The address is put right by hand; the bucket and the file have the same name (#1107)."""
+    server.objects = {"a.md": b"RIGHT", "b.md": b"SAME"}
+    _sync(kb)
+    wrong = S3TestServer()
+    wrong.objects = {"a.md": b"WRONG", "b.md": b"SAME"}
+    config = kb / ".openkb" / "config.yaml"
+    right = config.read_text(encoding="utf-8")
+    config.write_text(right.replace(server.url, wrong.url), encoding="utf-8")
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stop:
+        stop.setattr("openkb.connectors.sync._record", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            sync_bindings(kb, bundle=None)
+    wrong.close()
+    assert _texts(kb)["a.md"] == "WRONG"
+
+    config.write_text(right, encoding="utf-8")
+    _sync(kb)
+    assert _texts(kb) == {"a.md": "RIGHT", "b.md": "SAME"}

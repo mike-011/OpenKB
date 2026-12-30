@@ -121,6 +121,26 @@ def update_state(
     _mutate(kb_dir, mutate, timeout=timeout)
 
 
+def forget_version(kb_dir: Path, name: str, identity: str) -> None:
+    """Call this before the document of ``identity`` changes.
+
+    A sync that is stopped after that leaves no version of an older text behind, also
+    not one of another place that this source had (#1107).
+    """
+
+    def version(data: dict[str, Any]) -> dict[str, Any]:
+        entry = data.get(name)
+        versions = entry.get("versions") if isinstance(entry, dict) else None
+        return versions if isinstance(versions, dict) and versions.get(identity) else {}
+
+    def mutate(data: dict[str, Any]) -> None:
+        if versions := version(data):
+            versions[identity] = ""
+
+    if version(read_state(kb_dir)):
+        _mutate(kb_dir, mutate, timeout=None)
+
+
 def _mutate(
     kb_dir: Path,
     mutate,
