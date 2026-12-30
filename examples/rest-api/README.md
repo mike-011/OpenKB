@@ -405,9 +405,12 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`link_outside` (a page of the wiki is a link to a place outside it),
 `xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
-`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial`,
+`document_too_long`, `answer_cut_off`, `no_summaries` (the model gave no summary for
+half of the sections of a long PDF or more; choose another model), `model_error`,
+`storage`, `partial`,
 `raw_edited` or `internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
@@ -424,7 +427,9 @@ A file that was added can have a `warning_code`, with the text in `message`:
 `xls_other_reader` means that the usual reader for `.xls` files could not be used and
 another one read the file, so the result should be checked. `cloud_pages_missing` means
 that PageIndex Cloud gave no text for some pages; `warning_details` names them in `pages`,
-for example `"7, 20-25"`. `POST /api/v1/connectors/sync` returns such files in the
+for example `"7, 20-25"`. `summaries_missing` means that the model gave no summary
+for some sections of a long PDF, so their summary is the start of their text;
+`warning_details` has `missing` and `sections`, the two numbers. `POST /api/v1/connectors/sync` returns such files in the
 `warnings` of each source.
 
 A file of a type that cannot be added is `skipped` with the reason `unsupported`;

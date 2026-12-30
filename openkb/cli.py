@@ -107,7 +107,7 @@ from openkb.indexer import (
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
 from openkb.mutation import publish_staged_tree
-from openkb.raw_guard import RawEditedError, overwriting_raw, refuse_if_edited
+from openkb.raw_guard import RawEditedError, is_edited, overwriting_raw, refuse_if_edited
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 from openkb.script_pages import index_long_script
 from openkb.script_text import SCRIPT_LANGUAGES
@@ -222,6 +222,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
+    from openkb.block_address import process_address, use_block_address
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
         configured_gateway_api_base,
@@ -321,11 +322,14 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
+    if kb_dir is not None:
+        use_block_address(None if gateway else config)
     if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
         warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
-    if endpoint:
+    # The address of the ``litellm:`` block goes with each request; a variable would outlive it.
+    if endpoint and not process_address():
         # Ollama-scoped only: a process-global ``litellm.api_base`` would
         # reroute every provider's requests, so it is never written (#243).
         if not os.environ.get("OLLAMA_API_BASE"):
@@ -949,7 +953,8 @@ def _files_to_add(folder: Path, kb_dir: Path) -> tuple[list[Path], list[Path]]:
 def _hidden_note(hidden: list[Path], names: bool = False) -> str:
     """Say how many hidden files a folder add skipped, with their ``names`` if asked."""
     note = f"Skipped {len(hidden)} hidden file(s): the name of the file or its folder starts with a dot."
-    return note + "".join(f"\n  - {path}" for path in hidden) if names else note
+    # A name need not be valid text, and then it cannot be printed as it is (#877).
+    return note + "".join(f"\n  - {click.format_filename(p)}" for p in hidden) if names else note
 
 
 @dataclass
@@ -1431,7 +1436,15 @@ def _add_for_api(
     from openkb.indexer import failed_cloud_deletes
 
     with failed_cloud_deletes() as cloud_failed:
-        status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
+        try:
+            status_str = add_single_file(file_path, kb_dir, bundle=bundle, identity=identity)
+        except Exception as exc:
+            if not cloud_failed:
+                raise
+            # An error answer has no place for the ids, and nobody else has them (#877).
+            logging.getLogger(__name__).error("Adding %s failed", file_path, exc_info=exc)
+            note_failure(exc)
+            status_str = "failed"
     not_processed = skip_code() if status_str == "skipped" else None
     if not_processed:
         message = skip_message(file_path.name, not_processed)
@@ -2532,8 +2545,13 @@ def _build_remove_plan(
         else:
             candidate = raw_dir / name
         if candidate.exists():
-            raw_path = candidate
-            actions.append(RemoveAction("DELETE", str(candidate.relative_to(kb_dir))))
+            shown = str(candidate.relative_to(kb_dir))
+            if is_edited(candidate, file_hash, meta.get("original_hash")):
+                # The text of the user is nowhere else (#877).
+                actions.append(RemoveAction("KEEP", f"{shown}  (edited by hand, not added yet)"))
+            else:
+                raw_path = candidate
+                actions.append(RemoveAction("DELETE", shown))
 
     # The user's own file next to a renamed raw copy: left behind, it would be
     # added again as a new document (#686). A version that was never added stays.
@@ -2603,6 +2621,7 @@ def _execute_remove_plan(
     deleted = [*wiki_files, *raw_files]
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
+    removed_text.refuse_other_places(kb_dir, name, deleted)
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
@@ -2687,7 +2706,9 @@ def _remove_document_files(
     index_md = wiki_dir / "index.md"
     if index_md.exists():
         lint_scope.append(index_md)
-    files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope)
+    deleted = [f"concepts/{slug}" for slug in concept_result["deleted"]]
+    deleted += [f"entities/{slug}" for slug in entity_result["deleted"]]
+    files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope, deleted=deleted)
     purge_search_index(kb_dir)
 
     pageindex_message: str | None = None
@@ -2987,18 +3008,20 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     ``wiki/AGENTS.md.bak`` then overwrite with ``AGENTS_MD``. No-op when the
     file is missing or already identical. Returns True if it overwrote.
     """
+    from openkb.schema import is_inside
+
     agents_file = wiki_dir / "AGENTS.md"
-    if not agents_file.exists():
-        # No-op when missing: get_agents_md() already falls back to the
+    if not is_inside(agents_file, wiki_dir):
+        # No-op when missing or a link to elsewhere: get_agents_md() already falls back to the
         # bundled AGENTS_MD default at runtime, so there is nothing to refresh.
         return False
     current = agents_file.read_text(encoding="utf-8")
     if current == AGENTS_MD:
         return False
     backup = wiki_dir / "AGENTS.md.bak"
-    backup.write_text(current, encoding="utf-8")
+    atomic_write_text(backup, current)  # takes the place of a link, never writes through it
     click.echo(f"  Backed up existing schema to {backup.relative_to(wiki_dir.parent)}")
-    agents_file.write_text(AGENTS_MD, encoding="utf-8")
+    atomic_write_text(agents_file, AGENTS_MD)
     click.echo("  Refreshed wiki/AGENTS.md to the current schema.")
     return True
 
@@ -4313,7 +4336,13 @@ def skill_history(ctx, name):
         click.echo(f"[ERROR] {err}", err=True)
         ctx.exit(1)
 
+    from openkb.skill import skill_dir
+
+    current = skill_dir(kb_dir, name)
     iters = list_iterations(kb_dir, name)
+    if not iters and not current.is_dir():
+        click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
+        ctx.exit(1)
     if not iters:
         click.echo(f"No previous iterations for '{name}'.")
         return
@@ -4331,9 +4360,6 @@ def skill_history(ctx, name):
             stamp = "-"
         click.echo(f"  {n}  {rel}  {stamp}")
 
-    from openkb.skill import skill_dir
-
-    current = skill_dir(kb_dir, name)
     if current.is_dir():
         rel_curr = current.relative_to(kb_dir)
         click.echo(f"\n  Current: {rel_curr}/")
