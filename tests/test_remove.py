@@ -11,6 +11,7 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -329,6 +330,11 @@ def test_resolve_identifier_empty(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _key(content: bytes) -> str:
+    """The registry key of a file: ``remove`` deletes only an unchanged copy (#877)."""
+    return hashlib.sha256(content).hexdigest()
+
+
 def _seed_two_doc_kb(kb_dir: Path) -> None:
     """Build a KB with two summaries and three concepts spanning them.
 
@@ -343,7 +349,7 @@ def _seed_two_doc_kb(kb_dir: Path) -> None:
     (kb_dir / ".openkb" / "hashes.json").write_text(
         json.dumps(
             {
-                "h_a": {
+                _key(b"%PDF-attention"): {
                     "name": "attention.pdf",
                     "doc_name": "attention-h_a",
                     "type": "short",
@@ -425,7 +431,7 @@ def test_cli_remove_dry_run_does_nothing(kb_dir):
     assert (kb_dir / "wiki" / "concepts" / "transformer.md").exists()
     assert (kb_dir / "raw" / "attention.pdf").exists()
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
-    assert "h_a" in hashes
+    assert _key(b"%PDF-attention") in hashes
 
 
 def test_cli_remove_preview_lists_entity_actions(kb_dir):
@@ -504,7 +510,7 @@ def test_cli_remove_yes_executes_full_plan(kb_dir):
 
     # Hash registry pruned
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
-    assert "h_a" not in hashes and "h_l" in hashes
+    assert _key(b"%PDF-attention") not in hashes and "h_l" in hashes
 
     # Index updated
     index = (kb_dir / "wiki" / "index.md").read_text()
@@ -661,7 +667,7 @@ def _seed_legacy_kb(kb_dir: Path) -> None:
     (kb_dir / ".openkb" / "hashes.json").write_text(
         json.dumps(
             {
-                "h_legacy": {"name": "ollama.md", "type": "md"},
+                _key(b"# Ollama\n"): {"name": "ollama.md", "type": "md"},
                 "h_keep": {"name": "other.md", "type": "md"},  # untouched bystander
             }
         )
@@ -707,7 +713,7 @@ def test_cli_remove_prunes_legacy_registry_entry_without_doc_name(kb_dir):
     assert result.exit_code == 0, result.output
 
     remaining = json.loads(hashes_path.read_text())
-    assert "h_legacy" not in remaining, (
+    assert _key(b"# Ollama\n") not in remaining, (
         "legacy registry entry survived remove — see issue #58 Bug 1"
     )
     # Sibling legacy entry is untouched.
@@ -1254,7 +1260,7 @@ def test_cli_remove_deletes_renamed_raw_copy(kb_dir):
     raw_file.write_text("# R", encoding="utf-8")
     (kb_dir / "wiki" / "sources" / "report-aabbccdd.md").write_text("# R", encoding="utf-8")
     HashRegistry(kb_dir / ".openkb" / "hashes.json").add(
-        "h-collide",
+        _key(b"# R"),
         {
             "name": "report.md",
             "doc_name": "report-aabbccdd",
@@ -1345,7 +1351,7 @@ def _seed_one_doc_kb(kb_dir: Path) -> None:
     (kb_dir / ".openkb" / "hashes.json").write_text(
         json.dumps(
             {
-                "h_a": {
+                _key(b"%PDF-paper"): {
                     "name": "paper.pdf",
                     "doc_name": "paper",
                     "type": "short",
@@ -1378,7 +1384,7 @@ def test_run_remove_for_api_dry_run_has_no_side_effects(kb_dir):
     assert any(a["tag"] == "DELETE" for a in result["actions"])
     # Nothing modified.
     assert (kb_dir / "wiki" / "summaries" / "paper.md").exists()
-    assert "h_a" in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
+    assert _key(b"%PDF-paper") in json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
 
 
 def test_run_remove_for_api_removes_doc(kb_dir):
@@ -1453,8 +1459,8 @@ def test_run_remove_for_api_removes_registered_partial_doc(kb_dir):
     remove."""
     _seed_one_doc_kb(kb_dir)
     hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
-    hashes["h_a"]["status"] = "partial"
-    hashes["h_a"]["missing_concepts"] = ["alpha"]
+    hashes[_key(b"%PDF-paper")]["status"] = "partial"
+    hashes[_key(b"%PDF-paper")]["missing_concepts"] = ["alpha"]
     (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps(hashes))
 
     from openkb.cli import run_remove_for_api
