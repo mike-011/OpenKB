@@ -10,6 +10,7 @@ import warnings
 warnings.filterwarnings("ignore")
 
 import asyncio
+import copy
 import json
 import logging
 from dataclasses import dataclass, field
@@ -106,6 +107,7 @@ from openkb.indexer import (
 )
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
+from openkb.logger_notice import forget_loggers
 from openkb.mutation import publish_staged_tree
 from openkb.raw_guard import RawEditedError, is_edited, overwriting_raw, refuse_if_edited
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
@@ -184,13 +186,20 @@ def _extract_provider(model: str) -> str | None:
     return "openai"
 
 
+# What LiteLLM had before the config set it, by key.
+_litellm_before: dict[str, object] = {}
+
+
 def _apply_litellm_settings(settings: dict) -> None:
     """Set each ``litellm:`` key verbatim onto the litellm module (process-wide
     globals, so they reach every LiteLLM call). Skips with a warning a key the
     installed litellm doesn't define, or one that is a litellm function (e.g.
-    ``completion``) since overwriting it would break later calls. Applied, never
-    reset — the values persist for the life of the process.
+    ``completion``) since overwriting it would break later calls. A key that an
+    earlier call set and that is gone now gets its old value back.
     """
+    forget_loggers(settings)
+    for key in _litellm_before.keys() - settings.keys():
+        setattr(litellm, key, _litellm_before.pop(key))
     for key, value in settings.items():
         if not hasattr(litellm, key):
             logger.warning(
@@ -206,6 +215,8 @@ def _apply_litellm_settings(settings: dict) -> None:
                 key,
             )
             continue
+        # A copy: LiteLLM adds to its lists.
+        _litellm_before.setdefault(key, copy.copy(getattr(litellm, key)))
         setattr(litellm, key, value)
 
 
@@ -2271,10 +2282,15 @@ def query(ctx, question, save):
 
 
 def _pageindex_files(openkb_dir: Path, doc_id: str | None) -> list[Path]:
-    """The copy of the PDF and its images that an older OpenKB CE kept."""
-    from glob import escape
+    """The copy of the PDF and its images that an older OpenKB CE kept.
 
-    return list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*")) if doc_id else []
+    The names are compared: ``doc_id`` can come from somebody else, and as a part of a
+    pattern a path or a short id would find files of other documents (#1111).
+    """
+    if not doc_id:
+        return []
+    kept = (openkb_dir / "files").glob("*/*")
+    return [path for path in kept if path.name.split(".")[0] == doc_id]
 
 
 def _cleanup_pageindex(
@@ -2538,7 +2554,12 @@ def _build_remove_plan(
     # path that no longer exists must NOT fall through, or it could
     # delete a same-named raw file belonging to another document.
     raw_path = None
-    if not keep_raw:
+    # An old entry can have an absolute path; outside of the KB it is not ours.
+    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
+    if foreign and Path(meta["raw_path"]).exists():
+        note = f"{meta['raw_path']}  (outside of the knowledge base)"
+        actions.append(RemoveAction("KEEP", note))
+    if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
             candidate = kb_dir / meta["raw_path"]
@@ -2889,6 +2910,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
     Concept and entity pages whose only source was this doc are deleted by
     default; use --keep-empty to retain them.
     """
+    from openkb.removed_text import RemovalFailedError
     from openkb.state import HashRegistry
 
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
@@ -2927,7 +2949,10 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         elif not yes and not click.confirm("\nProceed?", default=False):
             click.echo("Aborted.")
         else:
-            message = doc_names.remove_name(kb_dir, one_name, registry)
+            try:
+                message = doc_names.remove_name(kb_dir, one_name, registry)
+            except RemovalFailedError as exc:
+                raise click.ClickException(shown_error(exc)) from exc
             click.echo(f"\n  [OK] {message}")
         return
     plan = _build_remove_plan(
@@ -2976,8 +3001,6 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
                 "Nothing was removed; run the command again."
             )
             ctx.exit(1)
-
-    from openkb.removed_text import RemovalFailedError
 
     try:
         result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
