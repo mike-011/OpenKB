@@ -169,14 +169,18 @@ function KbConfigSection({ kb }: { kb: string }) {
       setBusy(true)
       try {
         // Not apply(): a typed, not yet saved key or address stays.
-        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
+        const next = await patchKbConfig(kb, { config: { [field]: value } })
+        const before = config?.openai_api_base ?? ''
+        const locked = !!config?.api_base_setting || !!next.api_base_setting
+        setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
+        setConfig(next)
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, t],
+    [kb, t, config],
   )
 
   // Persist the entity-types override (list) or revert to inherited (null).
