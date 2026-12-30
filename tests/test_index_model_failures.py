@@ -144,8 +144,9 @@ def test_subsection_titles_instead_of_a_summary_count_as_missing(capsys):
     assert "gave no summary for 1 of 4 sections" in capsys.readouterr().out
 
 
-def test_a_rest_add_with_a_single_gap_returns_the_warning(index, kb_dir, tmp_path, monkeypatch):
-    """The web interface learns about the missing summary, not only the server output (#991)."""
+@pytest.fixture
+def add_over_rest(kb_dir, tmp_path, monkeypatch):
+    """Upload ``long.pdf`` as the web interface does; the wiki pages are not compiled."""
     from openkb.agent.compiler import CompileOutcome
     from openkb.cli import _add_for_api
 
@@ -155,11 +156,43 @@ def test_a_rest_add_with_a_single_gap_returns_the_warning(index, kb_dir, tmp_pat
     monkeypatch.setattr("openkb.cli.compile_long_doc", compiled, raising=False)
     monkeypatch.setattr("openkb.agent.compiler.compile_long_doc", compiled)
     monkeypatch.setattr("openkb.cli._setup_llm_key", lambda *args, **kwargs: None)
+
+    def run():
+        upload = tmp_path / "long.pdf"
+        (kb_dir / "raw" / "long.pdf").replace(upload)
+        return _add_for_api(upload, kb_dir)
+
+    return run
+
+
+def test_a_rest_add_with_a_single_gap_returns_the_warning(index, add_over_rest):
+    """The web interface learns about the missing summary, not only the server output (#991)."""
     index(lambda prompt: False, empty=lambda prompt: _is_summary(prompt) and "Chapter 3" in prompt)
-    upload = tmp_path / "long.pdf"
-    upload.write_bytes((kb_dir / "raw" / "long.pdf").read_bytes())
-    (kb_dir / "raw" / "long.pdf").unlink()
-    result = _add_for_api(upload, kb_dir)
+    result = add_over_rest()
     assert (result.status, result.warning_code) == ("added", "summaries_missing")
     assert result.warning_details == {"missing": "1", "sections": "3"}
     assert "no summary for 1 of 3 sections" in result.message
+
+
+def test_a_rest_add_without_most_summaries_says_why(index, add_over_rest):
+    index(lambda prompt: False, empty=_is_summary)
+    result = add_over_rest()
+    assert (result.status, result.reason_code) == ("failed", "no_summaries")
+    assert "choose another model" in result.message
+
+
+def test_most_but_not_all_summaries_missing_has_the_same_reason(index, add_over_rest):
+    index(
+        lambda prompt: False,
+        empty=lambda prompt: _is_summary(prompt) and "Chapter 1" not in prompt,
+    )
+    assert add_over_rest().reason_code == "no_summaries"
+
+
+@pytest.mark.parametrize("modes", [("flash", "standard"), ("standard", "flash")])
+def test_the_reason_is_the_one_of_the_mode_that_could_read_the_file(
+    index, add_over_rest, monkeypatch, modes
+):
+    index(_is_summary)
+    monkeypatch.setattr("openkb.indexer._local_modes", lambda path: modes)
+    assert add_over_rest().reason_code == "model_key"
