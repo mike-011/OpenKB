@@ -38,9 +38,9 @@ from openkb.connectors.state import (
     KbBusyError,
     SecretInStateError,
     describes,
-    forget_version,
     fresh_entry,
     is_stale,
+    note_started,
     read_state,
     update_state,
 )
@@ -328,6 +328,8 @@ def _sync_one(
     added = skipped = updated = failed = removed = 0
     error: str | None = None
     patience = _Patience()
+    place = (binding.provider, binding.location())
+    still_bound = partial(_still_bound, kb_dir, binding)
     previous = _previous_versions(kb_dir, binding)
     previous_reasons = _previous_reasons(kb_dir, binding)
     reasons: dict[str, str] = {}
@@ -393,7 +395,7 @@ def _sync_one(
                     backend.download(obj, dest)
 
                 _retry(download, patience)
-                forget_version(kb_dir, binding.name, obj.identity)
+                note_started(kb_dir, binding.name, place, obj.identity, still_bound)
                 forget_failure()
                 status = add(dest, kb_dir, identity=obj.identity)
                 # The add leaves out content that another document has at the moment, also when
