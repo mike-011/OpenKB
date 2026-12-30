@@ -7,6 +7,7 @@ backend.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -17,6 +18,7 @@ from typing import Any, NoReturn, Protocol, cast
 
 from openkb.connectors.backend import (
     MAX_DOWNLOAD_BYTES,
+    NO_LISTING,
     AuthExpired,
     ProviderError,
     RemoteObject,
@@ -86,6 +88,11 @@ def _translate(exc: Exception) -> NoReturn:
     raise ProviderError(f"OneDrive error ({name})") from exc
 
 
+# A connection that breaks while the answer is read; urllib does not put it into a URLError.
+_BROKEN_OFF = (http.client.HTTPException, ConnectionError, TimeoutError)
+_NOT_COMPLETE = "The connection to OneDrive broke before everything arrived"
+
+
 class _StripAuthOnCrossHost(urllib.request.HTTPRedirectHandler):
     """Drop Authorization when Graph redirects to a preauthenticated download host."""
 
@@ -129,6 +136,10 @@ def _request_json(url: str, token: str) -> dict[str, Any]:
         _translate(exc)
     except urllib.error.URLError as exc:
         raise TransientError("OneDrive could not be reached") from exc
+    except _BROKEN_OFF as exc:
+        raise TransientError(_NOT_COMPLETE) from exc
+    except ValueError as exc:
+        raise ProviderError("OneDrive returned an answer that is not JSON.") from exc
     if not isinstance(body, dict):
         raise ProviderError("OneDrive returned a response that is not an object.")
     return body
@@ -140,6 +151,8 @@ def _stream_capped(response: Any, dest: Path) -> None:
     The cap is enforced twice: an honest ``Content-Length`` is rejected before
     anything is read, and the running total is checked per chunk for bodies
     that omit or lie about their length. A rejected download leaves no file.
+    A body that is shorter than declared was cut off on the way: ``read`` gives no
+    error for it, and the part would stay as the complete document (#1094).
     """
     cap = MAX_DOWNLOAD_BYTES
     oversize = f"OneDrive file exceeds the {cap}-byte download cap."
@@ -157,6 +170,8 @@ def _stream_capped(response: Any, dest: Path) -> None:
                 if written > cap:
                     raise ProviderError(oversize)
                 handle.write(chunk)
+        if isinstance(declared, str) and declared.isdigit() and written < int(declared):
+            raise TransientError(_NOT_COMPLETE)
     except BaseException:
         dest.unlink(missing_ok=True)
         raise
@@ -174,6 +189,8 @@ def download_graph_file(url: str, token: str, dest: Path) -> None:
         _translate(exc)
     except urllib.error.URLError as exc:
         raise TransientError("OneDrive could not be reached") from exc
+    except _BROKEN_OFF as exc:
+        raise TransientError(_NOT_COMPLETE) from exc
 
 
 class _GraphClient:
@@ -186,12 +203,14 @@ class _GraphClient:
         url: str | None = _children_url(folder_path) + "?$select=id,name,folder,file,eTag"
         while url:
             payload = _request_json(url, self._token)
-            for item in payload.get("value") or []:
-                if not isinstance(item, dict):
-                    continue
-                name = item.get("name")
-                if not isinstance(name, str):
-                    continue
+            # Sync removes what the listing does not show, so half an answer must fail (#1098).
+            items = payload.get("value")
+            if not isinstance(items, list):
+                raise ProviderError(f"OneDrive {NO_LISTING}")
+            for item in items:
+                name = item.get("name") if isinstance(item, dict) else None
+                if not isinstance(name, str) or not name:
+                    raise ProviderError(f"OneDrive {NO_LISTING}")
                 etag = item.get("eTag")
                 found.append(
                     {

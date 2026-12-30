@@ -12,6 +12,7 @@ from typing import BinaryIO, NoReturn, Protocol, cast
 
 from openkb.connectors.backend import (
     MAX_DOWNLOAD_BYTES,
+    NO_LISTING,
     AuthExpired,
     ProviderError,
     RemoteObject,
@@ -35,6 +36,7 @@ from openkb.connectors.sync import SignInFn
 GDRIVE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GDRIVE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+_LIST_KIND = "drive#fileList"
 _FOLDER_MIME = "application/vnd.google-apps.folder"
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 
@@ -102,7 +104,7 @@ class _GoogleClient:
                     self._service.files()
                     .list(
                         q=f"'{folder_id}' in parents and trashed = false",
-                        fields="nextPageToken, files(id, name, mimeType, modifiedTime)",
+                        fields="kind, nextPageToken, files(id, name, mimeType, modifiedTime)",
                         pageSize=1000,
                         pageToken=page_token,
                         supportsAllDrives=False,
@@ -113,11 +115,17 @@ class _GoogleClient:
                 if isinstance(exc, (ProviderError, TransientError)):
                     raise
                 _translate(exc)
-            for item in response.get("files") or []:
-                name = item.get("name")
-                file_id = item.get("id")
-                if not isinstance(name, str) or not isinstance(file_id, str):
-                    continue
+            # Sync removes what the listing does not show, so half an answer must fail (#1098).
+            items = response.get("files") if isinstance(response, dict) else None
+            if items is None and isinstance(response, dict) and response.get("kind") == _LIST_KIND:
+                items = []
+            if not isinstance(items, list):
+                raise ProviderError(f"Drive {NO_LISTING}")
+            for item in items:
+                name = item.get("name") if isinstance(item, dict) else None
+                file_id = item.get("id") if isinstance(item, dict) else None
+                if not (isinstance(name, str) and isinstance(file_id, str) and name and file_id):
+                    raise ProviderError(f"Drive {NO_LISTING}")
                 modified = item.get("modifiedTime")
                 found.append(
                     {

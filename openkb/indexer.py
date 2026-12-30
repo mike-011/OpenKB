@@ -24,6 +24,7 @@ from pageindex.utils import fallback_summary
 from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
+from openkb.block_address import process_address
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
@@ -197,7 +198,8 @@ def _index_backend(bundle) -> dict[str, Any] | None:
     (#201, #219). The keys are LiteLLM's names.
     """
     if bundle is None:
-        return None
+        address = process_address()
+        return {"api_base": address} if address else None
     backend = {
         key: value
         for key, value in {
