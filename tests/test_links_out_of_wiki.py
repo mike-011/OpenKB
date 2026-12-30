@@ -342,3 +342,35 @@ def test_a_wiki_that_is_a_link_is_read(kb: Path, tmp_path: Path):
     (kb / "wiki").symlink_to(tmp_path / "vault")
     assert fts.search(kb, "zebra")
     schema.refuse_links_outside(kb / "wiki")
+
+
+@pytest.mark.parametrize("one_name", [False, True])
+@pytest.mark.parametrize("raw_path", ["raw/other.md", "raw/../raw/other.md", "wiki/summaries/z.md"])
+def test_remove_keeps_a_file_of_another_document(kb: Path, raw_path, one_name):
+    """Also when the entry names the checksum of that file as its own (#1119)."""
+    for path in ("raw/other.md", "wiki/summaries/z.md", "wiki/summaries/own.md"):
+        (kb / path).parent.mkdir(parents=True, exist_ok=True)
+        (kb / path).write_text(f"text of {path}", encoding="utf-8")
+    content = HashRegistry.hash_file(kb / raw_path)
+    own = {"name": "own.md", "doc_name": "own", "type": "md", "original_hash": content}
+    if one_name:
+        named = {"name": "x.md", "path": "x.md", "raw_path": raw_path, "original_hash": content}
+        own["names"] = [named]
+    else:
+        own["raw_path"] = raw_path
+    other = {"name": "other.md", "doc_name": "other", "type": "md", "raw_path": "raw/other.md"}
+    _registry_with(kb, {})
+    entries = {"b": own, HashRegistry.hash_file(kb / "raw" / "other.md"): other}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    name = "x.md" if one_name else "own.md"
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", name, "--yes"])
+
+    assert (kb / raw_path).read_text(encoding="utf-8").startswith("text of "), run.output
+    left = HashRegistry(kb / ".openkb" / "hashes.json").all_entries()
+    if "other" in raw_path:
+        assert run.exit_code == 0 and "belongs to another document" in run.output, run.output
+        assert len(left) == (2 if one_name else 1)
+    else:
+        assert run.exit_code == 1 and "in none of the folders" in run.output, run.output
+        assert left == entries

@@ -227,6 +227,19 @@ class AmbiguousNameError(ValueError):
         self.names = names
 
 
+def is_of_another_document(kb_dir: Path, file_hash: str, path: Path) -> bool:
+    """Whether *path* is a file of another entry of the registry than *file_hash* (#1119)."""
+    entries = HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries()
+    place = path.parent.resolve() / path.name
+    for other_hash, meta in entries.items():
+        for record in all_names(meta) if other_hash != file_hash else ():
+            if raw_path := record.get("raw_path"):
+                other = kb_dir / raw_path
+                if other.name == place.name and other.parent.resolve() / other.name == place:
+                    return True
+    return False
+
+
 def plan_name_removal(
     kb_dir: Path, file_hash: str, meta: dict, identifier: str, *, twins: list[str], keep_raw: bool
 ) -> NameRemoval | None:
@@ -268,7 +281,9 @@ def plan_name_removal(
         path = kb_dir / raw_file
         if keep_raw or not path.is_file():
             continue
-        if HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
+        if is_of_another_document(kb_dir, file_hash, path):
+            actions.append(("KEEP", f"{raw_file}  (belongs to another document)"))
+        elif HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
             files.append(path)
             actions.append(("DELETE", raw_file))
         else:
@@ -293,7 +308,7 @@ def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
     """
     from openkb.removed_text import refuse_other_places
 
-    refuse_other_places(kb_dir, plan.name, plan.files)
+    refuse_other_places(kb_dir, plan.name, plan.files, ("raw",))
     message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:

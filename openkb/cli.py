@@ -2551,7 +2551,9 @@ def _build_remove_plan(
             candidate = raw_dir / name
         if candidate.exists():
             shown = str(candidate.relative_to(kb_dir))
-            if is_edited(candidate, file_hash, meta.get("original_hash")):
+            if doc_names.is_of_another_document(kb_dir, file_hash, candidate):
+                actions.append(RemoveAction("KEEP", f"{shown}  (belongs to another document)"))
+            elif is_edited(candidate, file_hash, meta.get("original_hash")):
                 # The text of the user is nowhere else (#877).
                 actions.append(RemoveAction("KEEP", f"{shown}  (edited by hand, not added yet)"))
             else:
@@ -2627,6 +2629,7 @@ def _execute_remove_plan(
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
     removed_text.refuse_other_places(kb_dir, name, deleted)
+    removed_text.refuse_other_places(kb_dir, name, raw_files, ("raw",))
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]

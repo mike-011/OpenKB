@@ -164,14 +164,19 @@ def refuse_linked_wiki(kb_dir: Path, name: str) -> None:
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 
 
-def refuse_other_places(kb_dir: Path, name: str, paths: list[Path]) -> None:
+_FOLDERS = ("raw", "wiki/summaries", "wiki/sources")
+
+
+def refuse_other_places(
+    kb_dir: Path, name: str, paths: list[Path], folders: tuple[str, ...] = _FOLDERS
+) -> None:
     """Stop when a file to delete is none of the document.
 
     The paths come from the registry, and that can come from somebody else (#1093). A link
     in ``raw/`` is fine: only the link is deleted. ``raw/`` itself can be a link too, but
     not a folder in ``.openkb``: no user puts one there (#1111).
     """
-    roots = [(kb_dir / folder).resolve() for folder in ["raw", "wiki/summaries", "wiki/sources"]]
+    roots = [(kb_dir / folder).resolve() for folder in folders]
     stored = kb_dir / ".openkb" / "files"
     for path in paths:
         parent = path.parent.resolve()
