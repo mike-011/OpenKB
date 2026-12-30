@@ -28,6 +28,7 @@ from openkb.cli import (
     _is_registered_raw_artifact,
 )
 from openkb.converter import _registry_path
+from openkb.doc_names import all_names
 from openkb.locks import kb_ingest_lock
 from openkb.raw_guard import RawEditedError, is_edited, refuse_if_edited
 from openkb.removed_text import own_upload_folder, release_upload_folder
@@ -62,7 +63,7 @@ def reserve_replacement(kb_dir: Path, filename: str) -> Path | None:
     not add the new one as a document of its own.
     """
     entries = _registry(kb_dir).all_entries().values()
-    if not any(meta.get("name") == filename for meta in entries):
+    if not any(record.get("name") == filename for meta in entries for record in all_names(meta)):
         return None
     folder = kb_dir / ".openkb" / "staging" / f"{_REPLACEMENT_PREFIX}{uuid.uuid4().hex}"
     own_upload_folder(folder)  # first: a folder without an owner is removed
@@ -217,7 +218,12 @@ def replace_document(saved_path: Path, kb_dir: Path, *, bundle=None) -> AddFileR
 def _replace_locked(saved_path: Path, kb_dir: Path, bundle) -> AddFileResult:
     name = saved_path.name
     registry = _registry(kb_dir)
-    matches = [(h, m) for h, m in registry.all_entries().items() if m.get("name") == name]
+    matches = [
+        (file_hash, record)
+        for file_hash, meta in registry.all_entries().items()
+        for record in all_names(meta)
+        if record.get("name") == name
+    ]
     local = [(h, m) for h, m in matches if not _REMOTE_IDENTITY_RE.match(m.get("path") or "")]
     if len(local) != 1:
         if local:
@@ -234,8 +240,9 @@ def _replace_locked(saved_path: Path, kb_dir: Path, bundle) -> AddFileResult:
         # An entry from before documents were known by path: give it one, or the
         # new version would not be recognised as the same document.
         identity = meta.get("raw_path") or f"raw/{name}"
-        doc_name = meta.get("doc_name") or Path(name).stem
-        registry.add(old_hash, {**meta, "doc_name": doc_name, "path": identity})
+        doc_name = (registry.get(old_hash) or {}).get("doc_name") or Path(name).stem
+        entry = registry.get(old_hash) or meta
+        registry.add(old_hash, {**entry, "doc_name": doc_name, "path": identity})
 
     # "My paper.md" is kept as uploaded and as raw/My-paper.md; the add checks and
     # writes only the second one.

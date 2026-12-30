@@ -231,12 +231,18 @@ def _verdict(raw: str, words: str) -> str | None:
     """
     pattern = rf"[\W_]*(?:(?:VERDICT|ANSWER)[\W_]+)?({words})(?=[\s*_`\"']*(?:$|[.,:;!(—–]|-\s))"
     echo = rf"\s*(?:\([^)]*\))?[\W_]*(?:OR[\W_]+)?({words})\b"
+    # "NO-TRIGGER: trigger words are missing" gives a reason. "TRIGGER: no-trigger, since"
+    # and "NO-TRIGGER: trigger because" give another answer.
+    reason = r"[*_`\"']*\s*(?::|[—–-]\s)[\s*_`\"']*{}\s+(?!(?:SINCE|BECAUSE|AS|FOR)\b)\w"
     found = set()
     for line in raw.upper().splitlines():
         if m := re.match(pattern, line):
             found.add(_one_spelling(m.group(1)))
-            if other := re.match(echo, line[m.end() :]):
-                found.add(_one_spelling(other.group(1)))
+            rest = line[m.end() :]
+            if other := re.match(echo, rest):
+                is_part = m.group(1).endswith(other.group(1)) and m.group(1) != other.group(1)
+                if not (is_part and re.match(reason.format(re.escape(other.group(1))), rest)):
+                    found.add(_one_spelling(other.group(1)))
     return found.pop() if len(found) == 1 else None
 
 
