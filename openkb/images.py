@@ -82,17 +82,17 @@ _REFERENCE_USE_RE = re.compile(
     _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
-# Matches code, ![alt](path) and ![alt](<path>), both with an optional title. A bare path
-# may hold spaces and one pair of nested parentheses. A run of spaces is taken
+# Matches code, <img ...>, ![alt](path) and ![alt](<path>), the last two with an optional
+# title. A bare path may hold spaces and one pair of nested parentheses. A run of spaces is taken
 # whole, so that a broken link cannot make the search slow. Embedded pictures are
 # not scanned: a large one would take gigabytes of memory here.
 _RELATIVE_RE = re.compile(
-    _CODE + rf"|!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
+    _CODE + rf"|(?P<img>{_IMG_TAG})" + rf"|!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
     r"(?:[^()\s]|\([^()\n]*(?:\([^()\n]*\)[^()\n]*){0,50}\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))"
     rf"{{1,{_MAX_TARGET}}}?))(?P<title>\s+{_TITLE})?"
     r"\s*\)",
-    re.MULTILINE,
+    re.MULTILINE | re.IGNORECASE,
 )
 
 # The kinds of pictures. Only linked files with these suffixes are copied, and
@@ -348,6 +348,8 @@ def copy_relative_images(
     - Unusable link (missing, a folder, outside ``source_dir``): log a warning
       and leave the original text unchanged.
     - Files without a picture suffix are not copied, and their links are left.
+
+    ``<img src="relative/path">`` becomes such a link too (#1166).
     """
     # Track the destination chosen for each already-copied source so the same
     # image referenced twice isn't duplicated, plus the set of taken names so
@@ -361,9 +363,12 @@ def copy_relative_images(
     def rewrite(match: re.Match[str]) -> str:
         if match["code"] is not None or in_code(match.start()):
             return match[0]
-        angle = match["angle"]
-        target = (match["bare"] if angle is None else angle).strip()
-        if target[:8].lower().startswith(("http://", "https://", "data:")):
+        if match["img"] is None:
+            alt, title = match["alt"], match["title"] or ""
+            target = (match["bare"] if match["angle"] is None else match["angle"]).strip()
+        else:
+            target, alt, title = _tag_link_parts(match["img"])
+        if not target or target[:8].lower().startswith(("http://", "https://", "data:", "//")):
             return match[0]
         if len(target) > _MAX_TARGET:
             logger.warning("Image path is too long: %s...; leaving original link.", target[:80])
@@ -392,6 +397,6 @@ def copy_relative_images(
             assigned[src] = filename
             taken.add(filename)
 
-        return md_image_ref(match["alt"], doc_name, filename)[:-1] + f"{match['title'] or ''})"
+        return md_image_ref(alt, doc_name, filename)[:-1] + f"{title})"
 
     return _RELATIVE_RE.sub(rewrite, markdown)

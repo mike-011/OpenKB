@@ -1,0 +1,98 @@
+"""Pictures that Markdown links with an HTML ``img`` tag are copied (#1166)."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+import pytest
+
+from openkb.converter import convert_document
+from openkb.images import copy_relative_images
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(90))
+
+
+@pytest.fixture
+def folder(tmp_path):
+    folder = tmp_path / "docs"
+    (folder / "assets").mkdir(parents=True)
+    for name in ("a.png", "my pic.png", "assets/схема.png"):
+        (folder / name).write_bytes(PNG)
+    (folder / "notes.txt").write_text("x", encoding="utf-8")
+    return folder
+
+
+def _copy(folder, markdown):
+    return copy_relative_images(markdown, folder, "doc", folder.parent / "out")
+
+
+@pytest.mark.parametrize(
+    ("tag", "link"),
+    [
+        ('<img src="a.png">', "![](images/doc/a.png)"),
+        ("<IMG SRC=a.png width=600 />", "![](images/doc/a.png)"),
+        ('<img\n  alt="The [1]\n plan"\n  src="./a.png"\n>', "![The (1) plan](images/doc/a.png)"),
+        ('<img src="a.png" title=\'say "hi"\'>', '![](images/doc/a.png "say \\"hi\\"")'),
+        ('<img src="my%20pic.png">', "![](images/doc/my_pic.png)"),
+        ('<img src="my pic.png">', "![](images/doc/my_pic.png)"),
+        ('<img src="assets/схема.png" alt="Схема">', "![Схема](images/doc/схема.png)"),
+    ],
+)
+def test_the_file_is_copied_and_linked(folder, tag, link):
+    assert _copy(folder, f"before {tag} after") == f"before {link} after"
+    assert (folder.parent / "out" / link.split("doc/")[1].split(")")[0].split(" ")[0]).is_file()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<img src="https://example.org/a.png">',
+        '<img src="//example.org/a.png">',
+        '<img src="data:image/png;base64,QUJD">',
+        '<img alt="no address">',
+        '<img src="">',
+        '<img src="notes.txt">',
+        '`<img src="a.png">`',
+        '```html\n<img src="a.png">\n```',
+        'text\n\n    <img src="a.png">\n',
+    ],
+)
+def test_other_tags_and_code_stay(folder, caplog, text):
+    assert _copy(folder, text) == text
+    assert not (folder.parent / "out").exists()
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("src", ["gone.png", "../secret.png"])
+def test_a_file_that_cannot_be_used_is_named(folder, caplog, src):
+    (folder.parent / "secret.png").write_bytes(PNG)
+    with caplog.at_level(logging.WARNING):
+        assert _copy(folder, f'<img src="{src}">') == f'<img src="{src}">'
+    assert src in caplog.text
+    assert not (folder.parent / "out").exists()
+
+
+def test_the_same_file_in_both_forms_is_copied_once(folder):
+    result = _copy(folder, '![x](a.png) <img src="a.png" alt="y">')
+    assert result == "![x](images/doc/a.png) ![y](images/doc/a.png)"
+    assert [p.name for p in (folder.parent / "out").iterdir()] == ["a.png"]
+
+
+def test_add_keeps_both_kinds_of_tags(kb_dir, folder):
+    uri = "data:image/png;base64,iVBORw0KGgo="
+    source = folder / "n.md"
+    source.write_text(
+        f'<p align="center"><img src="a.png" alt="plan"></p>\n\n<img src="{uri}">\n',
+        encoding="utf-8",
+    )
+    text = convert_document(source, kb_dir).source_path.read_text(encoding="utf-8")
+    assert "![plan](images/n/a.png)" in text and "![](images/n/img_001.png)" in text
+
+
+@pytest.mark.parametrize("part", ["<img ", '<img src="', "<img src=a", '<img a="b" '])
+def test_unfinished_tags_do_not_make_it_slow(folder, part):
+    text = part * 20_000
+    start = time.perf_counter()
+    assert _copy(folder, text) == text
+    assert time.perf_counter() - start < 5
