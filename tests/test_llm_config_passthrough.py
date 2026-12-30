@@ -17,6 +17,7 @@ import logging
 import litellm
 import pytest
 
+from openkb import context_length, logger_notice
 from openkb.cli import _KNOWN_PROVIDER_KEYS, _apply_litellm_settings, _setup_llm_key
 from openkb.config import get_extra_headers, get_parallel_tool_calls, get_timeout
 
@@ -81,6 +82,34 @@ def test_a_setting_that_is_gone_from_the_config_gets_its_old_value_back():
     assert litellm.modify_params is False  # still in the config
     _apply_litellm_settings({})  # the whole block is gone
     assert litellm.modify_params is True
+
+
+@pytest.mark.parametrize("setting", ["callbacks", "success_callback"])
+@pytest.mark.parametrize("later", [{}, {"drop_params": True}, {"failure_callback": ["athina"]}])
+def test_a_logger_that_is_gone_from_the_config_gets_nothing_more(monkeypatch, setting, later):
+    """LiteLLM puts an object for the name into its other lists; it must go, too (#877)."""
+
+    def in_use() -> set[str]:
+        lists = (getattr(litellm, name) or () for name in logger_notice._ALL_LISTS)
+        return {type(logger).__name__ for each in lists for logger in each}
+
+    monkeypatch.setattr(logger_notice, "_loggers_before", {})
+    monkeypatch.setattr(logger_notice, "_configured", "")
+    for name in logger_notice._ALL_LISTS:
+        monkeypatch.setattr(litellm, name, [])
+    monkeypatch.setenv("LANGSMITH_API_KEY", "fake")
+    request = {"model": "openai/x", "messages": [{"role": "user", "content": "text"}]}
+
+    _apply_litellm_settings({setting: ["langsmith"]})
+    litellm.callbacks.append(context_length._size_logger)
+    litellm.completion(**request, mock_response="answer")
+    assert "LangsmithLogger" in in_use()
+
+    _apply_litellm_settings({setting: ["langsmith"]})  # the next file, nothing changed
+    assert {"LangsmithLogger", "str"} & in_use()
+    _apply_litellm_settings(later)
+    assert not {"LangsmithLogger"} & in_use()
+    assert "langsmith" not in [x for n in logger_notice._ALL_LISTS for x in getattr(litellm, n)]
 
 
 def _write_kb_config(tmp_path, body: str):

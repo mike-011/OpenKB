@@ -10,6 +10,7 @@ import warnings
 warnings.filterwarnings("ignore")
 
 import asyncio
+import copy
 import json
 import logging
 from dataclasses import dataclass, field
@@ -104,6 +105,7 @@ from openkb.indexer import (
 )
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
+from openkb.logger_notice import forget_loggers
 from openkb.mutation import publish_staged_tree
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 from openkb.script_pages import index_long_script
@@ -192,6 +194,7 @@ def _apply_litellm_settings(settings: dict) -> None:
     ``completion``) since overwriting it would break later calls. A key that an
     earlier call set and that is gone now gets its old value back.
     """
+    forget_loggers(settings)
     for key in _litellm_before.keys() - settings.keys():
         setattr(litellm, key, _litellm_before.pop(key))
     for key, value in settings.items():
@@ -209,7 +212,8 @@ def _apply_litellm_settings(settings: dict) -> None:
                 key,
             )
             continue
-        _litellm_before.setdefault(key, getattr(litellm, key))
+        # A copy: LiteLLM adds to its lists.
+        _litellm_before.setdefault(key, copy.copy(getattr(litellm, key)))
         setattr(litellm, key, value)
 
 

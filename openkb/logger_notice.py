@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from openkb import host_notice
 
@@ -219,3 +219,43 @@ def _address(kb_dir: Path, known: _Logger) -> tuple[str, list[str]]:
             own = [f"{name} in .env" for name in names if host_notice.is_own(kb_dir, name)]
             return template.format_map(os.environ), own
     return "", []
+
+
+# Where LiteLLM keeps its loggers. From a name in one list it makes an object and puts
+# it into the others.
+_ALL_LISTS = (
+    "callbacks",
+    "input_callback",
+    "success_callback",
+    "failure_callback",
+    "service_callback",
+    "_async_input_callback",
+    "_async_success_callback",
+    "_async_failure_callback",
+)
+_loggers_before: dict[str, list[Any]] = {}
+_configured = ""
+
+
+def forget_loggers(settings: dict[str, Any]) -> None:
+    """Take the loggers of the last config out of LiteLLM when *settings* has other ones.
+
+    Without this ``openkb watch`` sends copies of the texts to a logger that the user
+    has taken out of the config. The loggers of OpenKB itself stay.
+    """
+    global _configured
+    import litellm
+
+    # As text: LiteLLM changes the lists of the config.
+    wanted = repr({name: settings[name] for name in _ALL_LISTS if name in settings})
+    if not _loggers_before:
+        _loggers_before.update({name: list(getattr(litellm, name) or ()) for name in _ALL_LISTS})
+    elif wanted != _configured:
+        for name in _ALL_LISTS:
+            kept = [
+                logger
+                for logger in getattr(litellm, name) or ()
+                if logger in _loggers_before[name] or type(logger).__module__.startswith("openkb.")
+            ]
+            setattr(litellm, name, kept)
+    _configured = wanted
