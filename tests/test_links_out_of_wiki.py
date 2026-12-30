@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from openkb import add_failure, cli, fts, lint, page_ops, schema, visualize
 from openkb.agent import compiler, query
+from openkb.removed_text import RemovalFailedError
 from openkb.skill import evaluator
 from openkb.state import HashRegistry
 
@@ -225,6 +226,28 @@ def test_remove_deletes_nothing_elsewhere(kb: Path, outside: Path, raw_path):
     assert (kb / "wiki" / "summaries" / "own.md").exists()
 
 
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("over_rest", [False, True])
+def test_the_removal_of_one_name_deletes_nothing_elsewhere(kb, outside, absolute, over_rest):
+    raw_path = str(outside) if absolute else "home/notes.md"
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    entry = {"name": "own.md", "doc_name": "own", "type": "md"}
+    entry["names"] = [{"name": "x.md", "path": "raw/x.md", "raw_path": raw_path}]
+    entries = {HashRegistry.hash_file(outside): entry}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    if over_rest:
+        with pytest.raises(RemovalFailedError, match="in none of the folders"):
+            cli.run_remove_for_api(kb, "x.md")
+    else:
+        run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "x.md", "--yes"])
+        assert run.exit_code != 0 and "in none of the folders" in run.output, run.output
+
+    assert outside.exists()
+    assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == entries
+
+
 def test_remove_follows_no_pageindex_id_to_another_place(kb: Path, outside: Path):
     _registry_with(kb, {"type": "long_pdf", "doc_id": "../../../x"})
     (kb / ".openkb" / "files" / "default").mkdir(parents=True)
@@ -234,6 +257,55 @@ def test_remove_follows_no_pageindex_id_to_another_place(kb: Path, outside: Path
     CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
 
     assert (kb / "x-notes.md").exists()
+
+
+@pytest.mark.parametrize("linked", ["files", "files/default"])
+def test_remove_deletes_nothing_behind_a_linked_pageindex_folder(kb: Path, tmp_path: Path, linked):
+    _registry_with(kb, {"type": "long_pdf", "doc_id": "thesis"})
+    documents = tmp_path / "home" / "default"
+    documents.mkdir(parents=True)
+    (documents / "thesis.md").write_text("mine", encoding="utf-8")
+    link = kb / ".openkb" / linked
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(documents.parent if linked == "files" else documents)
+    (kb / ".openkb" / "pageindex.db").touch()
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert (
+        run.exit_code != 0 and f"{link.relative_to(kb)} is a link to another place" in run.output
+    ), run.output
+    assert (documents / "thesis.md").exists()
+
+
+@pytest.mark.parametrize(
+    "doc_id",
+    ["../../../raw/ot", "/", "../default/0f", "../../files/default/0f", "0", "*", "0f9e.pdf"],
+)
+def test_remove_deletes_no_other_document_by_a_pageindex_id(kb: Path, doc_id):
+    _registry_with(kb, {"type": "long_pdf", "doc_id": doc_id})
+    stored = kb / ".openkb" / "files" / "default"
+    (stored / "0f9e").mkdir(parents=True)
+    (stored / "0f9e.pdf").touch()
+    (kb / ".openkb" / "pageindex.db").touch()
+    (kb / "raw").mkdir(exist_ok=True)
+    (kb / "raw" / "other.md").write_text("other", encoding="utf-8")
+
+    CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert (kb / "raw" / "other.md").exists()
+    assert sorted(p.name for p in stored.iterdir()) == ["0f9e", "0f9e.pdf"]
+
+
+def test_an_absolute_raw_path_does_not_stop_a_removal(kb: Path, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("home") / "notes.md"
+    outside.touch()
+    _registry_with(kb, {"raw_path": str(outside)})
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert run.exit_code == 0 and "outside of the knowledge base" in run.output, run.output
+    assert outside.exists() and not (kb / "wiki" / "summaries" / "own.md").exists()
 
 
 def _registry_with(kb: Path, entry: dict) -> None:
@@ -272,3 +344,97 @@ def test_a_wiki_that_is_a_link_is_read(kb: Path, tmp_path: Path):
     (kb / "wiki").symlink_to(tmp_path / "vault")
     assert fts.search(kb, "zebra")
     schema.refuse_links_outside(kb / "wiki")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_refused_removal_over_rest_gives_the_reason(kb, outside, monkeypatch, stream):
+    """And no path of the server (#1126)."""
+    fastapi_testclient = pytest.importorskip("fastapi.testclient")
+    from openkb.api import create_app
+    from openkb.config import register_kb_alias
+
+    monkeypatch.setenv("OPENKB_API_TOKEN", "t")
+    content = HashRegistry.hash_file(outside)
+    _registry_with(kb, {"raw_path": "home/notes.md", "original_hash": content})
+    register_kb_alias("linked", kb)
+    client = fastapi_testclient.TestClient(
+        create_app(), base_url="http://localhost", raise_server_exceptions=False
+    )
+    body = {"kb": "linked", "identifier": "own", "stream": stream}
+    answer = client.post("/api/v1/remove", json=body, headers={"Authorization": "Bearer t"})
+
+    assert answer.status_code == (200 if stream else 409), answer.text
+    assert "home/notes.md is in none of the folders" in answer.text
+    assert str(kb) not in answer.text
+    assert outside.exists()
+
+
+def test_an_add_names_raw_as_a_link_before_it_converts(kb, tmp_path_factory, monkeypatch):
+    place = tmp_path_factory.mktemp("disk")  # ``tmp_path`` is the knowledge base
+    file = tmp_path_factory.mktemp("home") / "a.md"
+    file.write_text("# A\n\ntext", encoding="utf-8")
+    _registry_with(kb, {})
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(file)])
+
+    assert run.exit_code == 1 and "raw/ is a link to a place outside" in run.output, run.output
+    assert isinstance(run.exception, SystemExit)
+    assert add_failure.failure_code() == "link_outside"
+    assert not list(place.iterdir())
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+
+
+def test_an_add_of_a_file_in_a_linked_raw_works(kb, tmp_path_factory, monkeypatch):
+    """Nothing is copied then, so there is nothing to undo."""
+    place = tmp_path_factory.mktemp("disk")
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    (kb / ".openkb" / "hashes.json").write_text("{}", encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    async def compiled(doc_name, source_path, kb_dir, *args, **kwargs):
+        (kb / "wiki" / "summaries" / f"{doc_name}.md").write_text("page", encoding="utf-8")
+
+    monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", compiled)
+    for text in ("first", "second"):
+        (place / "a.md").write_text(text, encoding="utf-8")
+        run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(kb / "raw" / "a.md")])
+        assert run.exit_code == 0, run.output
+        (entry,) = HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values()
+        page = kb / entry["source_path"]
+        assert page.read_text(encoding="utf-8").strip() == text
+
+
+def test_a_further_name_is_not_copied_through_a_linked_raw(kb, tmp_path_factory, monkeypatch):
+    place, home = tmp_path_factory.mktemp("disk"), tmp_path_factory.mktemp("home")
+    for file in (place / "n.md", home / "k.md"):
+        file.write_text("the same text", encoding="utf-8")
+    content = HashRegistry.hash_file(place / "n.md")
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    entry = {"name": "n.md", "doc_name": "n", "type": "md", "path": "raw/n.md"}
+    entries = {content: {**entry, "raw_path": "raw/n.md"}}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(home / "k.md")])
+
+    assert run.exit_code == 1 and "raw/ is a link to a place outside" in run.output, run.output
+    assert isinstance(run.exception, SystemExit)
+    assert [path.name for path in place.iterdir()] == ["n.md"]
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+    assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == entries
+
+
+def test_raw_as_a_link_inside_the_knowledge_base_is_fine(kb):
+    (kb / "files").mkdir()
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to("files")
+    schema.refuse_linked_raw(kb)

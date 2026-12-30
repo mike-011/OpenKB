@@ -16,6 +16,7 @@ identity of an object that is empty or has no text to that reason (#680).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,10 @@ BUSY_MESSAGE = (
 )
 
 _COUNT_KEYS = ("added", "skipped", "updated", "failed", "removed")
+
+
+# What holds the names and addresses that also stand in config.yaml or in the bucket.
+_NAMES = ("provider", "location", "versions", "not_processed", "last_sync_at")
 
 
 class SecretInStateError(ValueError):
@@ -49,7 +54,7 @@ def read_state(kb_dir: Path) -> dict[str, Any]:
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # also bytes that are no text
         return {}
     if not isinstance(data, dict):
         return {}
@@ -60,10 +65,18 @@ def is_stale(provider: str, location: dict[str, str], entry: dict[str, Any] | No
     """True when the saved result describes a different binding than ``location``."""
     if not entry or not entry.get("last_sync_at"):
         return True
-    return entry.get("provider") != provider or entry.get("location") != location
+    return not describes(entry, provider, location)
 
 
-def _reject_secrets(document: dict[str, Any], secrets: list[str]) -> None:
+def describes(entry: dict[str, Any], provider: str, location: dict[str, str]) -> bool:
+    """Whether ``entry`` was saved for this place, and not for one the source had before."""
+    return entry.get("provider") == provider and entry.get("location") == location
+
+
+def _reject_secrets(row: dict[str, Any], secrets: list[str]) -> None:
+    # Only the error is free text. A short key such as "minio" can also be a part of
+    # the names of the source, the bucket and the objects, and those are no secret (#1099).
+    document = [value for key, value in row.items() if key not in _NAMES]
     # json.dumps escapes quotes and non-ASCII characters, so scan both the
     # default (ascii) serialization and the readable one, and look for each
     # secret in raw AND JSON-escaped form (#246).
@@ -87,26 +100,53 @@ def update_state(
     *,
     secrets: list[str] | None = None,
     timeout: float | None = None,
+    still_valid: Callable[[], bool] = lambda: True,
 ) -> None:
     """Insert, replace, or delete one binding's status under the ingest lock.
 
-    ``entry is None`` deletes the key. ``timeout`` defaults to 30 seconds.
+    ``entry is None`` deletes the key. ``timeout`` defaults to 30 seconds. Nothing is
+    changed when ``still_valid``, asked under the lock, says no.
     """
 
     def mutate(data: dict[str, Any]) -> None:
+        if not still_valid():
+            return
         if entry is None:
             data.pop(name, None)
         else:
             data[name] = entry
 
-    _mutate(kb_dir, mutate, secrets=secrets or [], timeout=timeout)
+    if entry is not None:
+        _reject_secrets(entry, secrets or [])
+    _mutate(kb_dir, mutate, timeout=timeout)
+
+
+def forget_version(kb_dir: Path, name: str, identity: str) -> None:
+    """Call this before the document of ``identity`` changes.
+
+    A sync that is stopped after that leaves no version of an older text behind, also
+    not one of another place that this source had (#1107).
+    """
+
+    def version(data: dict[str, Any]) -> dict[str, Any]:
+        entry = data.get(name)
+        versions = entry.get("versions") if isinstance(entry, dict) else None
+        return versions if isinstance(versions, dict) and versions.get(identity) else {}
+
+    def mutate(data: dict[str, Any]) -> None:
+        if versions := version(data):
+            versions[identity] = ""
+
+    if version(read_state(kb_dir)):
+        # Without a limit, as the add that follows: another one can hold the lock for long.
+        with kb_lock(kb_dir / ".openkb", exclusive=True):
+            _mutate(kb_dir, mutate, timeout=None)
 
 
 def _mutate(
     kb_dir: Path,
     mutate,
     *,
-    secrets: list[str],
     timeout: float | None,
 ) -> None:
     wait = LOCK_TIMEOUT_SECONDS if timeout is None else timeout
@@ -114,7 +154,6 @@ def _mutate(
         with kb_lock(kb_dir / ".openkb", exclusive=True, timeout=wait):
             data = read_state(kb_dir)
             mutate(data)
-            _reject_secrets(data, secrets)
             atomic_write_json(state_path(kb_dir), data)
     except TimeoutError as exc:
         raise KbBusyError(BUSY_MESSAGE) from exc

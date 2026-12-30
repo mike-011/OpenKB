@@ -197,16 +197,15 @@ def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Tar
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
-    from openkb.block_address import process_address, provider_of
+    from openkb.block_address import process_address
     from openkb.llm_endpoint import address_vars
 
     switch = litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default()
     proxy = _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
     if address := process_address():
+        # All of them, see ``KEEP_ADDRESS``.
         block = _Target(address, "litellm: api_base in config.yaml")
-        # LiteLLM forgets the address for models with the Responses API, such as gpt-5.4-pro.
-        to_proxy = proxy and (switch or provider_of(model) == "litellm_proxy")
-        return [block, proxy] if proxy and to_proxy else [block]
+        return [block]
     if not switch:
         return [_direct_target(kb_dir, model)]
     switched = (

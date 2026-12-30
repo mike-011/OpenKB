@@ -33,6 +33,8 @@ class TooLong:
 #: own texts for the same codes (``kb:upload.failReason``).
 REASONS = {
     "unsupported": "the file type is not supported",
+    "online_only": "it is only in Google Drive, such as a Google Doc; save it as a file there, "
+    "for example as .docx",
     "empty": "the file is empty",
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "password": "the file is protected by a password; remove the password and add it again",
@@ -51,8 +53,8 @@ REASONS = {
     "model_error": "the model provider returned an error; see the server log",
     "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
     "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
-    "link_outside": "a page of the wiki is a link to a place outside it; replace the link with "
-    "a copy of what it leads to, or delete it",
+    "link_outside": "a page of the wiki or the folder raw/ is a link to a place outside; replace "
+    "the link with a copy of what it leads to",
     "storage": "the server could not read or write its files; see the server log",
     "partial": "an earlier add is incomplete; remove the document and add it again",
     "internal": "see server logs",
