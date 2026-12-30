@@ -440,14 +440,19 @@ _failed_deletes: ContextVar[list[str] | None] = ContextVar("failed_cloud_deletes
 def failed_cloud_deletes() -> Iterator[list[str]]:
     """Collect the ids :func:`release_cloud_documents` cannot delete inside the block.
 
-    For the web interface, where nobody reads the output of the server.
+    For the web interface, where nobody reads the output of the server. A block
+    around another one gets the ids of the inner block too: a source sync
+    collects those of its removes.
     """
     failed: list[str] = []
+    outer = _failed_deletes.get()
     token = _failed_deletes.set(failed)
     try:
         yield failed
     finally:
         _failed_deletes.reset(token)
+        if outer is not None:
+            outer.extend(failed)
 
 
 def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | None = None) -> None:

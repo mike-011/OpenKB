@@ -38,6 +38,7 @@ from openkb.config import LlmCredentialBundle
 from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_text
 from openkb.log import append_log
+from openkb.safe_names import JOINERS, blank_unsafe
 
 _STYLE_DICT: dict[str, str] = {
     "prompt": "bold #5fa0e0",
@@ -439,7 +440,8 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
     explore_dir.mkdir(parents=True, exist_ok=True)
 
     base = name or session.title or (session.user_turns[0] if session.user_turns else session.id)
-    slug = re.sub(r"[\W_]+", "-", base.lower()).strip("-")[:60] or session.id
+    words = blank_unsafe(base.lower(), european_as_before=True)
+    slug = re.sub(r"[ _-]+", "-", words).strip("-")[:60].rstrip(JOINERS) or session.id
     date = session.created_at[:10].replace("-", "")
     path = explore_dir / f"{slug}-{date}.md"
     # Saving again updates this chat's own file; any other file stays (#562).

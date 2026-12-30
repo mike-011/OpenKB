@@ -450,18 +450,39 @@ def _init_refusal(folder: Path) -> str | None:
     return None
 
 
+class InitRefusedError(FileExistsError):
+    """``initialize_kb`` changed nothing; ``reason`` holds no path of the server."""
+
+    def __init__(self, reason: str, folder: Path) -> None:
+        super().__init__(f"{reason}: {folder}")
+        self.reason = reason
+
+
+def _warn_lost_settings(folder: Path) -> None:
+    """Say, once in a command, why ``folder`` with a document list is passed over (#877)."""
+    if not (folder / ".openkb" / "hashes.json").is_file():
+        return
+    ctx = click.get_current_context(silent=True)
+    told = ctx.meta.setdefault("openkb.lost_settings", set()) if ctx else set()
+    if folder not in told:
+        told.add(folder)
+        click.echo(f"[WARN] {folder} is not used: {_init_refusal(folder)}.", err=True)
+
+
 def _find_kb_dir(override: Path | None = None) -> Path | None:
     """Find the KB root: explicit override → walk up from cwd → global default_kb."""
     # 0. Explicit override (--kb-dir or OPENKB_DIR)
     if override is not None:
         if _has_kb_settings(override):
             return override
+        _warn_lost_settings(override)
         return None
     # 1. Walk up from cwd
     current = Path.cwd().resolve()
     while True:
         if _has_kb_settings(current):
             return current
+        _warn_lost_settings(current)
         parent = current.parent
         if parent == current:
             break
@@ -473,6 +494,7 @@ def _find_kb_dir(override: Path | None = None) -> Path | None:
         p = Path(default)
         if _has_kb_settings(p):
             return p
+        _warn_lost_settings(p)
     return None
 
 
@@ -2667,8 +2689,11 @@ def _execute_remove_plan(
 
     uploaded_before = uploaded_documents(kb_dir)
     try:
-        with removed_text.all_or_nothing(kb_dir, name, [*backup, *rewritten]):
+        paths = [*backup, *rewritten]
+        with removed_text.all_or_nothing(kb_dir, name, paths, late) as snapshot:
             result = remove_files(registry)
+            if result.status == "removed":
+                removed_text.note_finish(snapshot, kb_dir, late)
     except removed_text.RemovalFailedError as exc:
         if not exc.no_space:
             raise
@@ -2679,12 +2704,9 @@ def _execute_remove_plan(
         except Exception as cause:
             state = "It is removed in part; run the command again to finish."
             raise removed_text.RemovalFailedError(name, cause, state) from cause
+        if result.status == "removed":
+            removed_text.finish_removal(kb_dir, name, late)
     if result.status == "removed":
-        removed_text.delete_after_removal(late)
-        try:
-            append_log(wiki_dir, "remove", name)
-        except OSError as exc:
-            click.echo(f"  [WARN] The document is removed, but wiki/log.md has no entry: {exc}")
         release_cloud_documents(kb_dir, uploaded_before)
     return result
 
@@ -4892,7 +4914,7 @@ def initialize_kb(
     openkb_dir = kb_dir / ".openkb"
     refusal = _init_refusal(kb_dir)
     if refusal:
-        raise FileExistsError(f"{refusal}: {kb_dir}")
+        raise InitRefusedError(refusal, kb_dir)
 
     for key, value in (("LLM_API_KEY", api_key), ("OPENAI_API_BASE", openai_api_base)):
         check_env_value(key, value or "")

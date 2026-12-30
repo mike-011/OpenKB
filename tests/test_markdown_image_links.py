@@ -56,6 +56,23 @@ def test_link_form_copies_the_picture(folder, tmp_path, link, expected):
     assert [p.read_bytes() for p in (tmp_path / "out").iterdir()] == [PNG]
 
 
+@pytest.mark.parametrize(
+    "example",
+    ["```\n{}\n```\n", "~~~md\n{}\n~~~\n", "text `{}` text\n", "``a ` {}``\n", "```\n{}\n"],
+    ids=["fence", "tilde fence", "code span", "long code span", "fence without an end"],
+)
+def test_a_link_in_code_is_an_example_and_stays(folder, tmp_path, example):
+    code = example.format("![a](pic.png)")
+    text = f"![a](pic.png)\n\n{code}"
+    assert _copy(text, folder, tmp_path) == f"![a](images/doc/pic.png)\n\n{code}"
+
+
+@pytest.mark.parametrize("name", ["photo.jfif", "photo.JPE"])
+def test_other_suffixes_of_a_jpeg_are_pictures(folder, tmp_path, name):
+    (folder / name).write_bytes(PNG)
+    assert _copy(f"![a]({name})", folder, tmp_path) == f"![a](images/doc/{name})"
+
+
 def test_percent_sign_in_a_real_file_name(folder, tmp_path):
     (folder / "a%20b.png").write_bytes(PNG)
     assert _copy("![a](a%20b.png)", folder, tmp_path) == "![a](images/doc/a_20b.png)"
