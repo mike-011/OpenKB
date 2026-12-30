@@ -9,21 +9,24 @@ import re
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import click
 import litellm
+from litellm.integrations.custom_logger import CustomLogger
 from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalClient
 from pageindex.utils import fallback_summary
 
 from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
+from openkb.block_address import openai_var_is_unused, process_address, process_extra
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
 from openkb.model_lookup import stop_model_lookups
@@ -186,7 +189,7 @@ def _write_long_doc_artifacts(
     return summary_path
 
 
-def _index_backend(bundle) -> dict[str, Any] | None:
+def _index_backend(bundle, model: str = "") -> dict[str, Any] | None:
     """The connection settings of the knowledge base, for PageIndex's own calls.
 
     Without them PageIndex falls back to LiteLLM's lookup in the environment,
@@ -195,7 +198,8 @@ def _index_backend(bundle) -> dict[str, Any] | None:
     (#201, #219). The keys are LiteLLM's names.
     """
     if bundle is None:
-        return None
+        address = process_address()
+        return {"api_base": address, **process_extra()} if address else None
     backend = {
         key: value
         for key, value in {
@@ -206,27 +210,18 @@ def _index_backend(bundle) -> dict[str, Any] | None:
         }.items()
         if value or (key == "timeout" and value is not None)
     }
-    return backend | pinned_args(bundle) or None
+    return backend | pinned_args(bundle, model) or None
 
 
 def _local_client(
-    config: dict[str, Any],
-    bundle,
-    storage_dir: str | Path,
-    mode: str,
-    on_request: Callable[[Any], None] | None = None,
+    config: dict[str, Any], bundle, storage_dir: str | Path, mode: str
 ) -> PageIndexLocalClient:
-    """A PageIndex client that indexes on this machine, with this KB's model.
-
-    ``on_request`` is called before each request to the model.
-    """
+    """A PageIndex client that indexes on this machine, with this KB's model."""
     kwargs: dict[str, Any] = {
         "model": sent_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
-    backend = _index_backend(bundle) or {}
-    if on_request is not None:
-        backend["logger_fn"] = on_request
+    backend = _index_backend(bundle, config.get("model", ""))
     if backend:
         kwargs["index_backend"] = backend
     concurrency = resolve_concurrency(config)
@@ -287,6 +282,10 @@ def _has_summary(node: dict[str, Any]) -> bool:
     return not (len(text) > len(summary) and text.startswith(summary))
 
 
+class NoSummariesError(RuntimeError):
+    """The model answered, but gave no summary for half of the sections or more (#1092)."""
+
+
 def _check_summaries(structure: list) -> None:
     """Notice sections that PageIndex left without a summary (#589).
 
@@ -306,11 +305,15 @@ def _check_summaries(structure: list) -> None:
         return
     problem = f"the model gave no summary for {missing} of {len(sections)} sections"
     if missing * 2 >= len(sections):
-        raise RuntimeError(f"{problem}. Nothing was added; try again when the model answers.")
+        raise NoSummariesError(
+            f"{problem}. Nothing was added; choose another model and add the file again."
+        )
     click.echo(
         f"  [WARN] {problem[0].upper()}{problem[1:]}. To repeat it, remove the document "
         "and add it again."
     )
+    # For the web interface (#991).
+    note_warning("summaries_missing", missing=str(missing), sections=str(len(sections)))
 
 
 @library_lock.uses_pymupdf
@@ -327,6 +330,39 @@ def _local_modes(pdf_path: Path) -> tuple[str, ...]:
     return _LOCAL_MODES if has_toc else _LOCAL_MODES[::-1]
 
 
+_on_request: ContextVar[Callable[[], None] | None] = ContextVar("openkb_on_request", default=None)
+
+
+class _RequestStarts(CustomLogger):
+    """Tells the running ``_index_locally`` that PageIndex asks the model.
+
+    LiteLLM calls this right before every request. Its ``logger_fn`` is left out for
+    models that have only the Responses API (#877).
+    """
+
+    def log_pre_api_call(self, model, messages, kwargs) -> None:
+        if (on_request := _on_request.get()) is not None:
+            on_request()
+
+
+_request_starts = _RequestStarts()
+
+
+@contextmanager
+def _pdfium_for(mode: str) -> Iterator[None]:
+    """Hold PDFium until the first request. "standard" reads the PDF with PyPDF2."""
+    if mode != "flash":
+        yield
+        return
+    add_own_logger(_request_starts)
+    with library_lock.pdfium_until_first_request() as release:
+        token = _on_request.set(release)
+        try:
+            yield
+        finally:
+            _on_request.reset(token)
+
+
 def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """Index ``pdf_path`` on this machine; returns ``(doc_id, tree)``.
 
@@ -336,19 +372,18 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
-    _check_model(sent_model(config.get("model", "gpt-5.4"), bundle), _index_backend(bundle) or {})
+    if openai_var_is_unused():  # as for every other request of the command line (#1122)
+        bundle = replace(bundle, base_url=None)
+    model = config.get("model", "gpt-5.4")
+    _check_model(sent_model(model, bundle), _index_backend(bundle, model) or {})
     staging = kb_dir / ".openkb" / "staging"
     staging.mkdir(parents=True, exist_ok=True)
     errors: list[tuple[str, Exception]] = []
     for mode in _local_modes(pdf_path):
         with tempfile.TemporaryDirectory(prefix="pageindex-", dir=staging) as store:
-            # Only "flash" uses PDFium; "standard" reads the PDF with PyPDF2.
-            reading = (
-                library_lock.pdfium_until_first_request() if mode == "flash" else nullcontext()
-            )
             try:
-                with reading as on_request:
-                    client = _local_client(config, bundle, store, mode, on_request)
+                with _pdfium_for(mode):
+                    client = _local_client(config, bundle, store, mode)
                     doc_id = client.submit_document(str(pdf_path), mode=mode)["doc_id"]
             except PageIndexAPIError as exc:
                 logger.warning("PageIndex mode %r failed for %s: %s", mode, pdf_path.name, exc)
@@ -360,7 +395,13 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
             _check_summaries(tree["structure"])
             return doc_id, tree
     causes = "; ".join(f"mode {mode!r}: {exc}" for mode, exc in errors)
-    raise RuntimeError(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
+    # PageIndex refuses by itself when no section has a summary. It names the cause of a
+    # failed call instead of this text.
+    # That "flash" cannot use a document says nothing about the other mode.
+    cause = next((e for _, e in errors if "no layout structure" not in str(e)), errors[0][1])
+    empty = "check the model and its context limits" in str(cause)
+    error = NoSummariesError if empty else RuntimeError
+    raise error(f"Failed to index {pdf_path.name}: {causes}") from cause
 
 
 # Ids PageIndex gives on this machine: since 0.8, and before (a plain UUID).
@@ -399,14 +440,19 @@ _failed_deletes: ContextVar[list[str] | None] = ContextVar("failed_cloud_deletes
 def failed_cloud_deletes() -> Iterator[list[str]]:
     """Collect the ids :func:`release_cloud_documents` cannot delete inside the block.
 
-    For the web interface, where nobody reads the output of the server.
+    For the web interface, where nobody reads the output of the server. A block
+    around another one gets the ids of the inner block too: a source sync
+    collects those of its removes.
     """
     failed: list[str] = []
+    outer = _failed_deletes.get()
     token = _failed_deletes.set(failed)
     try:
         yield failed
     finally:
         _failed_deletes.reset(token)
+        if outer is not None:
+            outer.extend(failed)
 
 
 def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | None = None) -> None:
@@ -451,7 +497,7 @@ def _index_in_cloud(
     try:
         pages = _fetch_cloud_pages(client, doc_id, _get_pdf_page_count(pdf_path))
     except Exception as exc:
-        logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
+        logger.warning("Cloud get_ocr failed for %s: %s", pdf_path.name, exc)
         pages = []
     if not pages:
         logger.warning(
@@ -508,12 +554,8 @@ def _store_index(
     return IndexResult(doc_id=doc_id, description=description, tree=tree)
 
 
-# The PageIndex client refuses a request for more pages than this. Every request
-# downloads the whole document and picks the pages on this machine, so a smaller
-# window would only download it more often (#945).
-_CLOUD_PAGE_WINDOW = 10_000
-# Safety bound on the windowed fetch (in pages) in case a backend never stops
-# giving pages — caps the loop at _CLOUD_PAGE_MAX / _CLOUD_PAGE_WINDOW calls.
+# Pages with a number outside 1.._CLOUD_PAGE_MAX are left out, so a wrong number in
+# the answer of the cloud cannot make the search for missing pages use all memory.
 _CLOUD_PAGE_MAX = 1_000_000
 
 
@@ -542,33 +584,28 @@ def _ranges(numbers: set[int]) -> str:
 
 
 def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict[str, Any]]:
-    """Fetch all OCR pages of a cloud doc, in windows of ``_CLOUD_PAGE_WINDOW``.
+    """Fetch all OCR pages of a cloud doc with one download.
 
-    A page can be missing in the answer, so a window with fewer pages than it asked
-    for is not always the last one (#958). ``page_count`` is the length of the
-    document as the PDF or the cloud gives it. The loop goes on up to it, and past it
-    while the last page of a window is there: the count can be too low, as the tree
-    of a real paper was. Without a count only a window without new pages ends it.
+    Every request downloads the whole document, so one request reads them all (#965).
+    All pages of the answer are kept: page_count, the length of the document as
+    the PDF or the cloud gives it, can be too low or unknown.
 
     Missing pages do not stop the add. The text of the other pages is worth having,
     and a second try gives the same answer. A warning names them.
     """
     expected = page_count if isinstance(page_count, int) else 0
-    pages: list[dict[str, Any]] = []
-    found: set[int] = set()
-    start = 1
-    while start <= _CLOUD_PAGE_MAX:
-        end = start + _CLOUD_PAGE_WINDOW - 1
-        window = client.get_page_content(doc_id, f"{start}-{end}")
-        numbers = _page_numbers(window)
-        if start == 1 or numbers - found:
-            pages.extend(_normalize_page_content(window))
-            found |= numbers
-        elif start > expected:
-            break
-        if 0 < expected <= end and end not in numbers:
-            break
-        start = end + 1
+    answer = client.get_ocr(doc_id, format="page")
+    result = answer["result"]
+    if result is None:
+        status = answer.get("status", "unknown")
+        raise PageIndexAPIError(f"Document '{doc_id}' is not ready (status: {status})")
+    raw = []
+    for item in result:
+        number = item["page"]
+        if isinstance(number, int) and 1 <= number <= _CLOUD_PAGE_MAX:
+            raw.append(item)
+    pages = _normalize_page_content(raw)
+    found = _page_numbers(raw)
     missing = set(range(1, max(found | {expected}) + 1)) - found if found else set()
     if missing:
         logger.warning(

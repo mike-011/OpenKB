@@ -36,6 +36,7 @@ from openkb.connectors.state import (
     read_state,
     state_path,
 )
+from openkb.doc_names import all_names
 from openkb.locks import atomic_write_json, kb_lock
 from openkb.state import HashRegistry
 
@@ -166,10 +167,18 @@ def _count_remote_pages(kb_dir: Path, binding: Binding) -> int:
     needle = binding.page_prefix()
     count = 0
     for meta in registry.all_entries().values():
-        path = meta.get("path")
-        if isinstance(path, str) and path.startswith(needle):
+        paths = [record.get("path") for record in all_names(meta)]
+        if any(isinstance(path, str) and path.startswith(needle) for path in paths):
             count += 1
     return count
+
+
+def _until_replaced(old: Binding, new: Binding) -> str:
+    """The endpoint is no part of the page identity, so equal names meet there."""
+    if isinstance(old, S3Binding) and isinstance(new, S3Binding) and old.bucket == new.bucket:
+        if old.endpoint_url != new.endpoint_url:
+            return "; the next sync replaces those whose object has the same name"
+    return ""
 
 
 def upsert_binding(kb_dir: Path, binding: Binding) -> str:
@@ -213,7 +222,8 @@ def upsert_binding(kb_dir: Path, binding: Binding) -> str:
                 count = _count_remote_pages(kb_dir, previous)
                 message = (
                     f"Binding `{binding.name}` now points to {binding.describe()}. "
-                    f"{count} documents compiled from the previous location remain in the wiki."
+                    f"{count} documents compiled from the previous location remain in the wiki"
+                    f"{_until_replaced(previous, binding)}."
                 )
             else:
                 message = f"Binding `{binding.name}` saved ({binding.describe()})."

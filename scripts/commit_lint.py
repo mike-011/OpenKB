@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 from typing import NamedTuple
@@ -193,21 +194,36 @@ def remote_branch_sha(name: str, repo: str | os.PathLike[str] = ".") -> str:
 
     Only ``refs/remotes/`` is searched. Git itself prefers a tag of the same
     name, and CI fetches every tag, so a pushed tag ``origin/main`` could
-    otherwise exempt any commit (#815). Raises ``ValueError`` if the branch
+    otherwise exempt any commit (#815). ``git show-ref --verify`` takes the
+    exact ref; ``git rev-parse`` alone would also find a tag named
+    ``refs/remotes/origin/main`` (#1004). Raises ``ValueError`` if the branch
     does not exist.
     """
-    proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/{name}^{{commit}}"],
+    ref = f"refs/remotes/{name}"
+    found = subprocess.run(
+        ["git", "show-ref", "--verify", "--hash", ref],
         cwd=repo,
         capture_output=True,
         text=True,
     )
-    if proc.returncode != 0:
-        raise ValueError(
-            f"--ignore-reachable: there is no remote-tracking branch {name!r} here "
-            "- fetch it first (for example `git fetch origin main`)"
+    if found.returncode == 0:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{found.stdout.strip()}^{{commit}}"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
         )
-    return proc.stdout.strip()
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    remote, _, branch = name.partition("/")
+    if not remote or not branch:
+        remote, branch = "origin", "main"
+    # An explicit destination also creates the ref in a single-branch clone.
+    fetch = shlex.join(["git", "fetch", remote, f"{branch}:refs/remotes/{remote}/{branch}"])
+    raise ValueError(
+        f"--ignore-reachable: there is no remote-tracking branch {name!r} here "
+        f"- fetch it first (for example `{fetch}`)"
+    )
 
 
 def git_log(range_spec: str, ignore_sha: str | None = None) -> list[Commit]:
