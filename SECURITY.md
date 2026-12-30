@@ -40,6 +40,8 @@ OpenKB CE informs and never blocks. When the requests go to a host that the know
 
 The line is not a complete check of a folder. Other settings, such as the address variables of some cloud providers, are not reported. For a logger that needs an extra package or settings that OpenKB CE does not check, the line says only that copies can go to it, also when `turn_off_message_logging` is set. If you got a knowledge base from someone else, read `.openkb/config.yaml` and `.env` before the first command.
 
+**A link in the wiki that leads to a file elsewhere** is not read: its text gets neither into the search nor into a request to the model, and a warning names the link. `openkb add` and `openkb recompile` stop with the name of the link before anything is sent; replace the link with a copy, or delete it. An entry of `.openkb/hashes.json` whose document name is a path is not used either, and `openkb remove` deletes only in the folders of the knowledge base. When the `wiki/` folder itself is a link, search and questions work, but `openkb add` does not.
+
 ## What is not a vulnerability
 
 Documentation errors, typos and feature requests are not vulnerabilities. Open a regular issue for them with the **Task** template — it takes documentation, typos and feature requests alike.

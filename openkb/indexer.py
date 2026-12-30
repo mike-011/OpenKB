@@ -9,7 +9,7 @@ import re
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -17,6 +17,7 @@ from typing import Any
 
 import click
 import litellm
+from litellm.integrations.custom_logger import CustomLogger
 from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalClient
 from pageindex.utils import fallback_summary
 
@@ -25,6 +26,7 @@ from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
 from openkb.block_address import process_address
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
 from openkb.model_lookup import stop_model_lookups
@@ -212,23 +214,14 @@ def _index_backend(bundle) -> dict[str, Any] | None:
 
 
 def _local_client(
-    config: dict[str, Any],
-    bundle,
-    storage_dir: str | Path,
-    mode: str,
-    on_request: Callable[[Any], None] | None = None,
+    config: dict[str, Any], bundle, storage_dir: str | Path, mode: str
 ) -> PageIndexLocalClient:
-    """A PageIndex client that indexes on this machine, with this KB's model.
-
-    ``on_request`` is called before each request to the model.
-    """
+    """A PageIndex client that indexes on this machine, with this KB's model."""
     kwargs: dict[str, Any] = {
         "model": sent_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
-    backend = _index_backend(bundle) or {}
-    if on_request is not None:
-        backend["logger_fn"] = on_request
+    backend = _index_backend(bundle)
     if backend:
         kwargs["index_backend"] = backend
     concurrency = resolve_concurrency(config)
@@ -289,6 +282,10 @@ def _has_summary(node: dict[str, Any]) -> bool:
     return not (len(text) > len(summary) and text.startswith(summary))
 
 
+class NoSummariesError(RuntimeError):
+    """The model answered, but gave no summary for half of the sections or more (#1092)."""
+
+
 def _check_summaries(structure: list) -> None:
     """Notice sections that PageIndex left without a summary (#589).
 
@@ -308,11 +305,15 @@ def _check_summaries(structure: list) -> None:
         return
     problem = f"the model gave no summary for {missing} of {len(sections)} sections"
     if missing * 2 >= len(sections):
-        raise RuntimeError(f"{problem}. Nothing was added; try again when the model answers.")
+        raise NoSummariesError(
+            f"{problem}. Nothing was added; choose another model and add the file again."
+        )
     click.echo(
         f"  [WARN] {problem[0].upper()}{problem[1:]}. To repeat it, remove the document "
         "and add it again."
     )
+    # For the web interface (#991).
+    note_warning("summaries_missing", missing=str(missing), sections=str(len(sections)))
 
 
 @library_lock.uses_pymupdf
@@ -327,6 +328,39 @@ def _local_modes(pdf_path: Path) -> tuple[str, ...]:
         logger.debug("Could not read the table of contents of %s", pdf_path.name, exc_info=True)
         has_toc = False
     return _LOCAL_MODES if has_toc else _LOCAL_MODES[::-1]
+
+
+_on_request: ContextVar[Callable[[], None] | None] = ContextVar("openkb_on_request", default=None)
+
+
+class _RequestStarts(CustomLogger):
+    """Tells the running ``_index_locally`` that PageIndex asks the model.
+
+    LiteLLM calls this right before every request. Its ``logger_fn`` is left out for
+    models that have only the Responses API (#877).
+    """
+
+    def log_pre_api_call(self, model, messages, kwargs) -> None:
+        if (on_request := _on_request.get()) is not None:
+            on_request()
+
+
+_request_starts = _RequestStarts()
+
+
+@contextmanager
+def _pdfium_for(mode: str) -> Iterator[None]:
+    """Hold PDFium until the first request. "standard" reads the PDF with PyPDF2."""
+    if mode != "flash":
+        yield
+        return
+    add_own_logger(_request_starts)
+    with library_lock.pdfium_until_first_request() as release:
+        token = _on_request.set(release)
+        try:
+            yield
+        finally:
+            _on_request.reset(token)
 
 
 def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
@@ -344,13 +378,9 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     errors: list[tuple[str, Exception]] = []
     for mode in _local_modes(pdf_path):
         with tempfile.TemporaryDirectory(prefix="pageindex-", dir=staging) as store:
-            # Only "flash" uses PDFium; "standard" reads the PDF with PyPDF2.
-            reading = (
-                library_lock.pdfium_until_first_request() if mode == "flash" else nullcontext()
-            )
             try:
-                with reading as on_request:
-                    client = _local_client(config, bundle, store, mode, on_request)
+                with _pdfium_for(mode):
+                    client = _local_client(config, bundle, store, mode)
                     doc_id = client.submit_document(str(pdf_path), mode=mode)["doc_id"]
             except PageIndexAPIError as exc:
                 logger.warning("PageIndex mode %r failed for %s: %s", mode, pdf_path.name, exc)
@@ -362,7 +392,13 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
             _check_summaries(tree["structure"])
             return doc_id, tree
     causes = "; ".join(f"mode {mode!r}: {exc}" for mode, exc in errors)
-    raise RuntimeError(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
+    # PageIndex refuses by itself when no section has a summary. It names the cause of a
+    # failed call instead of this text.
+    # That "flash" cannot use a document says nothing about the other mode.
+    cause = next((e for _, e in errors if "no layout structure" not in str(e)), errors[0][1])
+    empty = "check the model and its context limits" in str(cause)
+    error = NoSummariesError if empty else RuntimeError
+    raise error(f"Failed to index {pdf_path.name}: {causes}") from cause
 
 
 # Ids PageIndex gives on this machine: since 0.8, and before (a plain UUID).

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import glob
 import json
 import logging
 import os
@@ -15,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from openkb.locks import _fsync_directory, _target_mode, atomic_write_json
+from openkb.restore_names import restore_path, restore_paths
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
@@ -344,14 +344,6 @@ class MutationSnapshot:
         return None
 
 
-def _swap_folders(target: Path, kind: str) -> list[Path]:
-    """The ``restore-old-*`` or ``restore-new-*`` folders next to ``target``.
-
-    The name is escaped: ``Report [1]`` is a folder name, not a pattern.
-    """
-    return list(target.parent.glob(f".{glob.escape(target.name)}.restore-{kind}-*"))
-
-
 def _finish_stopped_swap(target: Path) -> None:
     """Repair what a killed :func:`_restore_dir_by_swap` left behind.
 
@@ -366,7 +358,7 @@ def _finish_stopped_swap(target: Path) -> None:
     def new_of(old: Path) -> Path:
         return old.with_name(old.name.replace(".restore-old-", ".restore-new-"))
 
-    olds = _swap_folders(target, "old")
+    olds = restore_paths(target, "old")
     stopped = [old for old in olds if new_of(old).exists()]
     if olds and not os.path.lexists(target):
         os.replace((stopped or olds)[0], target)
@@ -375,7 +367,7 @@ def _finish_stopped_swap(target: Path) -> None:
             return
         del stopped[0]
     keep = {new_of(old) for old in stopped}
-    for stale in [*_swap_folders(target, "old"), *_swap_folders(target, "new")]:
+    for stale in [*restore_paths(target, "old"), *restore_paths(target, "new")]:
         if stale not in stopped and stale not in keep:
             shutil.rmtree(stale, ignore_errors=True)
 
@@ -402,14 +394,14 @@ def _restore_dir_by_swap(backup: Path, target: Path, *, link: bool = False) -> N
     :func:`_finish_stopped_swap` repairs that before the next try.
     """
     tag = uuid.uuid4().hex[:8]
-    fresh = target.with_name(f".{target.name}.restore-new-{tag}")
+    fresh = restore_path(target, "new", tag)
     try:
         shutil.copytree(backup, fresh, copy_function=_hardlink_or_copy if link else shutil.copy2)
     except BaseException:
         shutil.rmtree(fresh, ignore_errors=True)
         raise
     if target.is_dir() and not target.is_symlink():
-        old = target.with_name(f".{target.name}.restore-old-{tag}")
+        old = restore_path(target, "old", tag)
         os.replace(target, old)
         try:
             os.replace(fresh, target)
@@ -420,7 +412,7 @@ def _restore_dir_by_swap(backup: Path, target: Path, *, link: bool = False) -> N
         target.unlink(missing_ok=True)
         os.replace(fresh, target)
     _fsync_directory(target.parent)  # both renames are on disk before "old" goes
-    for stale in [*_swap_folders(target, "old"), *_swap_folders(target, "new")]:
+    for stale in [*restore_paths(target, "old"), *restore_paths(target, "new")]:
         shutil.rmtree(stale, ignore_errors=True)
 
 
@@ -452,7 +444,7 @@ def _restore_hardlinked_dir(backup: Path, target: Path) -> None:
 
     backup_files = {p.relative_to(backup): p for p in backup.rglob("*") if p.is_file()}
 
-    fresh = target.with_name(f".{target.name}.restore-new-{uuid.uuid4().hex[:8]}")
+    fresh = restore_path(target, "new", uuid.uuid4().hex[:8])
     try:
         # Pass 1: link the modified + deleted files; ``target`` is not touched.
         changed: list[Path] = []
@@ -497,8 +489,8 @@ def _restore_file_over_dir(backup: Path, target: Path) -> None:
     also written in place, and that would change the backup.
     """
     tag = uuid.uuid4().hex[:8]
-    fresh = target.with_name(f".{target.name}.restore-new-{tag}")
-    old = target.with_name(f".{target.name}.restore-old-{tag}")
+    fresh = restore_path(target, "new", tag)
+    old = restore_path(target, "old", tag)
     try:
         _copy_file_atomic(backup, fresh)
         os.replace(target, old)
@@ -522,9 +514,8 @@ def _remove_restore_leftovers(snapshot: MutationSnapshot) -> None:
     for target, backup in snapshot.entries.items():
         if backup is None:
             continue
-        name = glob.escape(target.name)
         for kind in ("new", "old"):
-            for stale in list(target.parent.glob(f".{name}.restore-{kind}-*")):
+            for stale in restore_paths(target, kind):
                 if stale.is_dir() and not stale.is_symlink():
                     shutil.rmtree(stale, ignore_errors=True)
                 else:

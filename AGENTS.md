@@ -35,7 +35,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `excel.py` — Excel sheets as tables without empty rows; `script_pages.py` — long scripts split at their functions; `script_text.py` — scripts → markdown, Cyrillic encodings; `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `login_links.py` — cut logins out of links before they are written to disk; `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs; `library_lock.py` — one thread at a time in the PDF libraries, take it last.
 - `model_lookup.py` — keeps LiteLLM from asking huggingface.co for the data or the chat template of a model.
 - `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.
-- **KB core:** `mutation.py` — crash-safe, serial KB mutations; `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers; `watch_folder.py` — notices that a watched folder was deleted.
+- **KB core:** `mutation.py` — crash-safe, serial KB mutations (`restore_names.py` — names of the folders a rollback builds); `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers; `watch_folder.py` — notices that a watched folder was deleted.
 - **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
 - `removed_text.py` — overwrites what `openkb remove` leaves in the SQLite files.
 - **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
@@ -62,6 +62,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `agent/page_names.py` — keeps two concepts or entities of one plan out of one page file.
 - `block_address.py` — `api_base` of the `litellm:` block, for every request.
 - `add_failure.py` — why an add failed, as a text that is safe to show to a web user; `api_errors.py` — no raw errors or full server paths in API answers.
+- `doc_names.py` — several names for one document (exact copies).
 - `raw_guard.py` — an update stops when the copy in `raw/` was edited by hand.
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
