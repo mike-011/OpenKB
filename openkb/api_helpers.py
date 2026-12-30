@@ -185,8 +185,9 @@ def _init_kb_for_api(
         model = _KbConfigWritable(model=model).model
     # Before any file is made: this also stops at a global.yaml that cannot be read (#877).
     owner = resolve_kb_alias(kb_name)
-    # A folder of this name in the root folder gets the name in any case.
-    elsewhere = kb_dir != resolve_init_kb_dir(kb_name)
+    # A folder of this name in the root folder gets the name, unless that hides the other
+    # one from the list: without an alias it is listed by the name of its folder (#1115).
+    elsewhere = kb_dir != resolve_init_kb_dir(kb_name) or owner.name == kb_name
     if elsewhere and owner != kb_dir and _is_kb_dir(owner):
         raise ValueError(f"Another knowledge base has the name {kb_name}. Choose another name.")
     result = initialize_kb(

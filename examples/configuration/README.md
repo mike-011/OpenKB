@@ -531,10 +531,17 @@ libraries it uses do not read one either: OpenKB CE sets
 
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
-`OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local
-and cloud models alike. For an `ollama/...` / `ollama_chat/...` model,
-`OLLAMA_API_BASE` — when set in any of the three places — wins over
-`OPENAI_API_BASE`; it is ignored for every other provider.
+`OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run. For an
+`ollama/...` / `ollama_chat/...` model, `OLLAMA_API_BASE` — when set in any of
+the three places — wins over `OPENAI_API_BASE`; it is ignored for every other
+provider.
+
+On the command line `OPENAI_API_BASE` counts for OpenAI and Ollama models and
+for a few other providers (`lm_studio/`, `litellm_proxy/`, `xinference/`,
+`ai21/`). For a model such as `groq/...` or `mistral/...` no request goes to that
+address, and a warning says so when the variable is in `<kb>/.env`. To send
+every model to one address, set `gateway_api_base` in `config.yaml`. The REST
+server uses `OPENAI_API_BASE` for every model.
 
 The REST server (`openkb-web`) is one process for many KBs, so there the
 first two swap: `<kb>/.env`, then the server's environment, then the global

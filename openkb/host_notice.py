@@ -366,7 +366,7 @@ def announce_request_host(kb_dir: Path) -> None:
 
     The ``litellm:`` block of the knowledge base comes first there, then its ``.env``.
     """
-    from openkb.block_address import block_address
+    from openkb.block_address import block_address, openai_var_is_unused
     from openkb.config import resolve_effective_config
     from openkb.llm_endpoint import address_vars, env_layers, resolve_env_value
 
@@ -374,6 +374,8 @@ def announce_request_host(kb_dir: Path) -> None:
     config = resolve_effective_config(kb_dir)[0]
     if address := block_address(config):
         announce_host(kb_dir, address, "litellm: api_base in config.yaml")
+        return
+    if openai_var_is_unused():
         return
     for name in address_vars(str(config.get("model") or "")):
         value = own.get(name)

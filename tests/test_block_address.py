@@ -7,8 +7,9 @@ import logging
 import litellm
 import pytest
 import yaml
+from pageindex import PageIndexAPIError
 
-from openkb import block_address
+from openkb import block_address, indexer
 from openkb.block_address import process_address, use_block_address
 from openkb.cli import _setup_llm_key
 from openkb.config import (
@@ -173,3 +174,87 @@ def test_without_the_switch_only_a_model_of_the_proxy_could_take_its_key(monkeyp
     bundle = LlmCredentialBundle(base_url=URL)
     assert llm_route(model, bundle).api_key == key
     assert (_index_backend(bundle, model) or {}).get("api_key") == key
+
+
+@pytest.mark.parametrize(
+    ("model", "said"),
+    [
+        ("groq/llama-3.3-70b", "groq"),
+        ("gigachat/GigaChat", "gigachat"),
+        ("claude-sonnet-4-5", "anthropic"),
+        ("gpt-5-mini", None),
+        ("lm_studio/qwen", None),
+        ("ollama_chat/gemma3", None),
+    ],
+)
+def test_an_openai_address_that_does_nothing_is_named(tmp_path, caplog, model, said):
+    """The documents go to the provider, not to the address of the user (#1122)."""
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text(f"model: {model}\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"OPENAI_API_BASE={URL}\nLLM_API_KEY=k\n", encoding="utf-8")
+    for _ in range(2):  # ``openkb watch`` comes here for every file
+        _setup_llm_key(tmp_path)
+    lines = [r.getMessage() for r in caplog.records if "is not used for" in r.getMessage()]
+    assert [line.split(" is not used for ")[1].split()[0] for line in lines] == [said] * bool(said)
+    assert "models.example.com" not in "".join(lines)
+
+
+@pytest.mark.parametrize("setting", ["gateway_api_base: URL", "litellm: {api_base: URL}"])
+def test_another_setting_makes_the_openai_address_no_news(tmp_path, caplog, setting):
+    (tmp_path / ".openkb").mkdir()
+    text = f"model: groq/x\n{setting.replace('URL', URL)}\n"
+    (tmp_path / ".openkb" / "config.yaml").write_text(text, encoding="utf-8")
+    (tmp_path / ".env").write_text(f"OPENAI_API_BASE={URL}\nLLM_API_KEY=k\n", encoding="utf-8")
+    _setup_llm_key(tmp_path)
+    assert "OPENAI_API_BASE in" not in caplog.text
+
+
+def test_an_openai_address_of_the_shell_is_no_news(tmp_path, caplog, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_BASE", URL)
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text("model: groq/x\n", encoding="utf-8")
+    _setup_llm_key(tmp_path)
+    assert "is not used for" not in caplog.text
+
+
+@pytest.mark.parametrize("place", ["shell", ".env"])
+@pytest.mark.parametrize(
+    ("model", "address"), [("groq/x", None), ("gpt-5-mini", URL), ("ollama_chat/gemma3", URL)]
+)
+def test_the_index_of_a_long_pdf_follows_the_same_rule(
+    tmp_path, monkeypatch, caplog, place, model, address
+):
+    """PageIndex got the address, and with it the key and the pages (#1122)."""
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text(f"model: {model}\n", encoding="utf-8")
+    lines = "LLM_API_KEY=k\n"
+    if place == "shell":
+        monkeypatch.setenv("OPENAI_API_BASE", URL)
+    else:
+        lines += f"OPENAI_API_BASE={URL}\n"
+    (tmp_path / ".env").write_text(lines, encoding="utf-8")
+    seen = []
+
+    def client(config, bundle, store, mode):
+        seen.append(bundle)
+        raise PageIndexAPIError("stop")
+
+    monkeypatch.setattr(indexer, "_local_client", client)
+    monkeypatch.setattr(indexer, "_check_model", lambda *args: None)
+    monkeypatch.setattr(indexer, "_local_modes", lambda path: ["standard"])
+    _setup_llm_key(tmp_path)
+    with pytest.raises(RuntimeError, match="Failed to index"):
+        indexer._index_locally(tmp_path / "a.pdf", tmp_path)
+
+    (bundle,) = seen
+    assert (bundle.base_url, bundle.api_key) == (address, "k")
+    assert address or "models.example.com" not in caplog.text
+
+
+def test_the_api_server_uses_the_openai_address_for_every_model(tmp_path):
+    """It never calls ``_setup_llm_key``."""
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text("model: groq/x\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"OPENAI_API_BASE={URL}\n", encoding="utf-8")
+    assert not block_address.openai_var_is_unused()
+    assert resolve_credential_bundle(tmp_path).base_url == URL
