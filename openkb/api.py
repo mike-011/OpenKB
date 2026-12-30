@@ -103,7 +103,12 @@ from openkb.api_models import (
 )
 from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
-from openkb.api_security import add_request_guards, ensure_safe_bind, unread_token_hint
+from openkb.api_security import (
+    add_request_guards,
+    ensure_safe_bind,
+    unread_token_hint,
+    warn_unread_settings,
+)
 from openkb.api_stream import event_stream
 from openkb.api_telemetry import telemetry_config
 from openkb.api_unwritable import EXCEPTION_HANDLERS
@@ -121,6 +126,7 @@ from openkb.config import (
     resolve_effective_config,
     validate_kb_name,
 )
+from openkb.config_files import ConfigError
 from openkb.envfile import load_env_file
 from openkb.host_notice import announce_start_folder
 from openkb.kb_queue import run_for_kb
@@ -171,6 +177,7 @@ def create_app() -> FastAPI:
                 "bearer token before exposing the server on a reachable interface.%s",
                 unread_token_hint(),
             )
+        warn_unread_settings()
         try:
             yield
         finally:
@@ -260,6 +267,8 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=init_refusal(exc, shown(request.kb.strip())),
             ) from exc
+        except ConfigError:
+            raise  # its own answer names the settings file
         except Exception as exc:
             raise server_error("Init", exc) from exc
 
