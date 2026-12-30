@@ -4,7 +4,9 @@
   "wikiNote": "wiki/ is a plain Markdown folder on this machine — your data is always yours",
   "reader": {
     "empty": "This knowledge base has no compiled pages yet",
-    "selectPage": "Select a page on the left to view its content"
+    "selectPage": "Select a page on the left to view its content",
+    "language": "Language of the page",
+    "translating": "Translating the page. The first time takes a while…"
   },
   "upload": {
     "added": "{{count}} added",

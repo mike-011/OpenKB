@@ -210,7 +210,7 @@ def test_short_names_are_shown_in_full(client):
 NO_SECRET = {
     *("kb", "kb_root", "path", "name", "confirm_name", "doc_name", "identifier", "hash"),
     *("model", "question", "message", "intent", "content", "version", "session_id", "stream"),
-    *("provider", "bucket", "region", "prefix", "folder", "entry_id"),
+    *("provider", "bucket", "region", "prefix", "folder", "entry_id", "lang"),
     *("openai_api_base", "endpoint_url"),  # addresses; the settings show them
 }
 

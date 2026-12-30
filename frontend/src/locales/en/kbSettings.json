@@ -71,5 +71,9 @@
   "dangerCloudDocs_other": "{{count}} uploaded documents in your PageIndex Cloud account will be deleted too:",
   "dangerCloudUnreadable": "The list of documents cannot be read. Documents in PageIndex Cloud will stay in your account.",
   "dangerCloudCheckError": "Could not list the documents in PageIndex Cloud: {{error}}. Uploaded ones are still deleted with the knowledge base.",
-  "dangerDeleteError": "Delete failed: {{error}}"
+  "dangerDeleteError": "Delete failed: {{error}}",
+  "readLanguages": {
+    "label": "Pages can also be read in",
+    "note": "A page is translated when somebody opens it in this language, with the model of this knowledge base. Search and answers use the wiki language."
+  }
 }

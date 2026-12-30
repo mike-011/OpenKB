@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { fileStatusText } from '@/lib/uploadReason'
 import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
+import { PageLanguagesRow } from '@/components/PageLanguages'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
 import ModelRepair from '@/components/ModelRepair'
@@ -179,13 +180,13 @@ function KbConfigSection({ kb }: { kb: string }) {
     [kb, t],
   )
 
-  // Persist the entity-types override (list) or revert to inherited (null).
+  // Persist a list (entity types, languages) or go back to none of its own (null).
   // Always adopts the response: the row then shows the server-CLEANED list.
-  const setEntityTypesOverride = useCallback(
-    async (value: string[] | null) => {
+  const setList = useCallback(
+    async (field: 'entity_types' | 'languages', value: string[] | null) => {
       setBusy(true)
       try {
-        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
+        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
@@ -280,6 +281,7 @@ function KbConfigSection({ kb }: { kb: string }) {
         onSet={(v) => setOverride('language', v.trim() === '' ? null : languageCode(v.trim()))}
         onRevert={() => setOverride('language', null)}
       />
+      <PageLanguagesRow languages={config.languages ?? [config.language]} busy={busy} onSet={(v) => setList('languages', v)} />
       <OverrideRow
         label={t('common:fields.threshold')}
         field="pageindex_threshold"
@@ -302,8 +304,8 @@ function KbConfigSection({ kb }: { kb: string }) {
         source={config.sources.entity_types}
         effective={config.entity_types}
         busy={busy}
-        onSet={setEntityTypesOverride}
-        onRevert={() => setEntityTypesOverride(null)}
+        onSet={(v) => setList('entity_types', v)}
+        onRevert={() => setList('entity_types', null)}
       />
 
       <h3 className="pt-2 text-[12px] font-semibold text-muted-foreground tracking-wide">{t('kbSettings:credHeading')}</h3>

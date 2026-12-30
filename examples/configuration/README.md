@@ -168,6 +168,7 @@ the table.
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
+| `languages` | unset | Languages a page can be read in, for example `[en, ru]`. Without `language` the wiki is written in the first one. See [Reading in several languages](#reading-in-several-languages). |
 | `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. To say "never", write `.inf`; the web interface shows it as 1000000000. An empty value, also `""`, is not set and does not mean never. Any other value that is no number counts as never, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
 | `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
@@ -177,6 +178,36 @@ the table.
 | `litellm:` | – | A pass-through block for LiteLLM. See below. |
 | `ollama:` | – | `timeout` and `tool_call_retries` for `ollama/` and `ollama_chat/` models. |
 | `auto_delete_added_files` | `false` | **Destructive.** `openkb add` deletes a file under `raw/` after it was added completely; never after a skip, a partial compile or a failure, and never outside `raw/`. Must be a real YAML boolean. |
+
+### Reading in several languages
+
+```yaml
+languages: [en, ru]
+```
+
+The wiki is written in one language: `language`, or the first of `languages` when
+`language` is not set. Links, search, answers and checks use that text.
+
+Over each page the web interface shows a switch with the languages of the list. A page is
+translated when somebody opens it in another language for the first time; that is one
+request to the model of the knowledge base for about two pages of text, and it takes a
+while. After that the translation is there at once, until the page changes. So an added
+document costs nothing more, and you pay only for pages that are read. Links, code and
+formulas stay as they are.
+
+The list can also be set in the settings of the knowledge base in the web interface. Over
+REST, `lang` chooses the language:
+
+```bash
+curl -X POST http://127.0.0.1:7566/api/v1/page \
+  -H "Content-Type: application/json" \
+  -d '{"kb": "my-kb", "path": "concepts/attention", "lang": "ru"}'
+```
+
+The answer holds the text, its `language` and all `languages` of the page. The converted
+text of a document (`sources/`) is always in its own language. Only the original of a page
+can be edited. Translations are kept in `.openkb/translations/`; you can delete this folder
+at any time.
 
 ### Debug logging
 
