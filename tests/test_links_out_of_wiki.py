@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from openkb import add_failure, cli, fts, lint, page_ops, schema, visualize
 from openkb.agent import compiler, query
+from openkb.removed_text import RemovalFailedError
 from openkb.skill import evaluator
 from openkb.state import HashRegistry
 
@@ -223,6 +224,28 @@ def test_remove_deletes_nothing_elsewhere(kb: Path, outside: Path, raw_path):
     assert run.exit_code != 0 and "in none of the folders" in run.output, run.output
     assert outside.exists() and (kb / "raw" / "other.md").exists()
     assert (kb / "wiki" / "summaries" / "own.md").exists()
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("over_rest", [False, True])
+def test_the_removal_of_one_name_deletes_nothing_elsewhere(kb, outside, absolute, over_rest):
+    raw_path = str(outside) if absolute else "home/notes.md"
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    entry = {"name": "own.md", "doc_name": "own", "type": "md"}
+    entry["names"] = [{"name": "x.md", "path": "raw/x.md", "raw_path": raw_path}]
+    entries = {HashRegistry.hash_file(outside): entry}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    if over_rest:
+        with pytest.raises(RemovalFailedError, match="in none of the folders"):
+            cli.run_remove_for_api(kb, "x.md")
+    else:
+        run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "x.md", "--yes"])
+        assert run.exit_code != 0 and "in none of the folders" in run.output, run.output
+
+    assert outside.exists()
+    assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == entries
 
 
 def test_remove_follows_no_pageindex_id_to_another_place(kb: Path, outside: Path):

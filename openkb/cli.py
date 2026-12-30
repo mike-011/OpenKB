@@ -2879,6 +2879,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
     Concept and entity pages whose only source was this doc are deleted by
     default; use --keep-empty to retain them.
     """
+    from openkb.removed_text import RemovalFailedError
     from openkb.state import HashRegistry
 
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
@@ -2917,7 +2918,10 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         elif not yes and not click.confirm("\nProceed?", default=False):
             click.echo("Aborted.")
         else:
-            message = doc_names.remove_name(kb_dir, one_name, registry)
+            try:
+                message = doc_names.remove_name(kb_dir, one_name, registry)
+            except RemovalFailedError as exc:
+                raise click.ClickException(shown_error(exc)) from exc
             click.echo(f"\n  [OK] {message}")
         return
     plan = _build_remove_plan(
@@ -2966,8 +2970,6 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
                 "Nothing was removed; run the command again."
             )
             ctx.exit(1)
-
-    from openkb.removed_text import RemovalFailedError
 
     try:
         result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)

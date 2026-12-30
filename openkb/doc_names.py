@@ -288,8 +288,12 @@ def plan_name_removal(
 def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
     """Carry out ``plan`` and say what was done.
 
-    The registry comes first, so a file never goes too early.
+    The registry comes first, so a file never goes too early. When a path of the entry
+    leads to another place, nothing is changed (``RemovalFailedError``).
     """
+    from openkb.removed_text import refuse_other_places
+
+    refuse_other_places(kb_dir, plan.name, plan.files)
     message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:
