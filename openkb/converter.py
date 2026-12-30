@@ -394,7 +394,7 @@ def convert_document(
        save to ``wiki/sources/``.
     7. Register hash in the registry.
     """
-    from openkb.schema import refuse_links_outside
+    from openkb.schema import refuse_linked_raw, refuse_links_outside
 
     with kb_ingest_lock(kb_dir / ".openkb"):
         # ------------------------------------------------------------------
@@ -464,6 +464,9 @@ def convert_document(
                 own_name
                 or _new_raw_name(doc_name, suffix, file_hash, identity or src_key, kb_dir, registry)
             )
+            place = kb_dir / "raw" / raw_dest.name
+            if place.is_symlink() or place.resolve() != src.resolve():
+                refuse_linked_raw(kb_dir)  # a file that lies there already needs no copy
             shutil.copy2(src, raw_dest)
 
         # ------------------------------------------------------------------

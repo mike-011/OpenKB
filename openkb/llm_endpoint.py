@@ -40,6 +40,7 @@ import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from urllib.parse import urlsplit
 
 import click
 
@@ -321,12 +322,14 @@ def say_switch_ignored(kb_dir: Path) -> None:
         _say_ignored(kb_dir, _PROXY_SWITCH)
 
 
-def pinned_args(bundle: LlmCredentialBundle | None) -> dict[str, Any]:
-    """What keeps a REST request at its gateway while the proxy switch of the server is on.
+def pinned_args(bundle: LlmCredentialBundle | None, model: str = "") -> dict[str, Any]:
+    """What keeps a REST request at its address while the proxy switch of the server is on.
 
     The switch counts for all knowledge bases of the server, so it stays on, and each
     request to a gateway needs these arguments besides its address and the name of
-    :func:`sent_model`. Without the switch they are empty.
+    :func:`sent_model`. The same for another address that the knowledge base brings,
+    in its ``litellm:`` block or its ``.env`` (#1089), and then also without the switch
+    for a *model* with ``litellm_proxy/``. For all others they are empty.
 
     - ``api_key``: a request without a key would carry LITELLM_PROXY_API_KEY, which is
       for another host.
@@ -334,10 +337,37 @@ def pinned_args(bundle: LlmCredentialBundle | None) -> dict[str, Any]:
       Responses API. There it looks up the address again, without the one of the request,
       and takes LITELLM_PROXY_API_BASE. The chat path keeps the address.
     """
-    if bundle is None or bundle.gateway is not True or not _proxy_switch_is_on():
+    from openkb.block_address import KEEP_ADDRESS, provider_of
+
+    if bundle is None:
         return {}
-    api_key = bundle.api_key or os.environ.get("OPENAI_API_KEY") or "no-key"
-    return {"api_key": api_key, "_skip_responses_api_bridge": True}
+    if not _proxy_switch_is_on():
+        if bundle.gateway is True or provider_of(model) != "litellm_proxy":
+            return {}
+    if bundle.gateway is True:
+        api_key = bundle.api_key or os.environ.get("OPENAI_API_KEY") or "no-key"
+        return {"api_key": api_key, **KEEP_ADDRESS}
+    if not bundle.base_url or _server_part(bundle.base_url) in _addresses_of_the_server():
+        return {}
+    return {**KEEP_ADDRESS, **({} if bundle.api_key else {"api_key": "no-key"})}
+
+
+def _server_part(address: str) -> tuple[str, str | None, int | None]:
+    """Scheme, host and port: a key for one path of a server may go to all of them."""
+    try:
+        url = urlsplit(address.strip())
+        port = url.port or {"http": 80, "https": 443}.get(url.scheme)
+        return url.scheme, url.hostname, port
+    except ValueError:
+        return address, None, None
+
+
+def _addresses_of_the_server() -> set[tuple[str, str | None, int | None]]:
+    """The addresses its owner has set. The keys of the server may go there."""
+    names = ("LITELLM_PROXY_API_BASE", _GENERIC_VAR, _OLLAMA_VAR)
+    global_values = env_layers(None)[1]
+    values = [source.get(name) for name in names for source in (os.environ, global_values)]
+    return {_server_part(value) for value in values if value}
 
 
 def use_gateway(api_base: str | None) -> None:
@@ -409,7 +439,7 @@ def sent_model(model: str, bundle: LlmCredentialBundle | None = None) -> str:
     protocol is the same (#944).
     """
     model = request_model(model, bundle)
-    if pinned_args(bundle):
+    if bundle is not None and bundle.gateway is True and pinned_args(bundle):
         return "litellm_proxy/" + model.removeprefix(_OPENAI)
     return model
 
@@ -423,17 +453,17 @@ def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute
     """
     model = sent_model(model, bundle)
     if bundle is not None:
-        extra = pinned_args(bundle)
+        extra = pinned_args(bundle, model)
         api_key = extra.pop("api_key", bundle.api_key)
         return LlmRoute(model, bundle.base_url, api_key, extra or None)
     if _process_gateway is not None:
         return LlmRoute(model, _process_gateway)
 
     from openkb.agent.ollama_adapter import is_ollama_backend
-    from openkb.block_address import process_address
+    from openkb.block_address import process_address, process_extra
 
     if address := process_address():
-        return LlmRoute(model, address)
+        return LlmRoute(model, address, extra=process_extra() or None)
     if not is_ollama_backend(model):
         return LlmRoute(model)
     # The ollama_chat provider of LiteLLM does not read OPENAI_API_BASE, so the
