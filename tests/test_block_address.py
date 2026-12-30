@@ -109,10 +109,19 @@ def test_bedrock_mantle_does_not_read_that_variable(model, monkeypatch):
     assert block_address.block_address(_config(model)) == URL
 
 
-@pytest.mark.parametrize("model", ["replicate/a/b", "github_copilot/x"])
-def test_a_block_that_does_not_count_is_not_left_to_litellm(model, monkeypatch, caplog):
-    """With its proxy switch LiteLLM would send the texts there, and nothing said so."""
-    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
-    monkeypatch.setattr(litellm, "api_base", URL)
+def test_a_model_name_with_mantle_is_not_bedrock_mantle(monkeypatch):
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
+    model = "bedrock/converse/anthropic.mantle-v1:0"
+    assert block_address.block_address(_config(model)) is None
+
+
+@pytest.mark.parametrize("model", ["replicate/a/b", "github_copilot/x", "sagemaker/x"])
+def test_with_the_proxy_switch_the_block_counts_for_every_model(model, monkeypatch, caplog):
+    """The address of a LiteLLM proxy can stand in the block."""
     use_block_address(_config(model))
-    assert litellm.api_base is None and caplog.text == ""
+    assert litellm.api_base is None
+    caplog.clear()
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    use_block_address(_config(model))
+    assert (block_address.process_address(), litellm.api_base) == (URL, URL)
+    assert caplog.text == ""

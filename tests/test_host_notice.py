@@ -63,6 +63,12 @@ def _notices(caplog) -> list[str]:
         ("fireworks_ai/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
         ("bedrock/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
         (
+            "replicate/a/b",
+            f"api_base: {URL}",
+            "USE_LITELLM_PROXY=true",
+            "litellm: api_base in config.yaml",
+        ),
+        (
             "bedrock/x",
             "api_base: http://block.example.com",
             f"AWS_BEDROCK_RUNTIME_ENDPOINT={URL}",

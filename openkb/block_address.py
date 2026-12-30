@@ -58,6 +58,8 @@ def block_address(config: dict[str, Any]) -> str | None:
     address = _written(config)
     if address is None:
         return None
+    if _proxied():
+        return address  # LiteLLM sends the models of every provider to its proxy then
     model = str(config.get("model") or "")
     provider = provider_of(model)
     if provider in SIGN_IN_PROVIDERS or provider in _FIXED_HOSTS:
@@ -67,7 +69,13 @@ def block_address(config: dict[str, Any]) -> str | None:
 
 def reads_bedrock_var(provider: str, model: str) -> bool:
     """Whether LiteLLM asks ``BEDROCK_VAR`` for *model*; for Bedrock Mantle it does not."""
-    return provider == "bedrock" and "mantle" not in model
+    return provider == "bedrock" and "mantle" not in model.split("/")[:-1]
+
+
+def _proxied() -> bool:
+    import litellm
+
+    return litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default()
 
 
 def use_block_address(config: dict[str, Any] | None) -> None:
@@ -85,10 +93,7 @@ def use_block_address(config: dict[str, Any] | None) -> None:
     # LiteLLM sends some requests there by itself. The value of a block that does not count
     # for the model, or that is gone from the config, must not stay.
     litellm.api_base = _process_address
-    if (
-        _written(config) is None
-        or litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default()
-    ):
+    if _written(config) is None or _proxied():
         return
     provider = provider_of(str(config.get("model") or ""))
     if provider in _FIXED_HOSTS and provider not in _warned:
