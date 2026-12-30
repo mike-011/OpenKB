@@ -14,6 +14,9 @@ project), so install it from this repository:
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
+This gives **no web interface**. For it, install the release file, see
+[Install](../../README.md#install).
+
 If `openkb` isn't found *after* a successful install, the console-script directory
 isn't on your `PATH` (e.g. `pip --user` installs to `~/.local/bin`) — add it to
 `PATH`.
@@ -44,9 +47,20 @@ openkb init --model anthropic/claude-sonnet-4-6 --language en
 openkb init -m gpt-5.4 -l ru
 ```
 
-> **Non-interactive (pipes/CI):** prompts are gated on a TTY. When stdin isn't a
-> terminal, `init` uses the defaults instead of hanging, so
-> `printf 'gpt-5.4\n\nen\n' | openkb init` works in a script.
+> **Non-interactive (pipes/CI):** when stdin isn't a terminal, `init` does not ask
+> for the model or the language. It still asks for the API key and reads one line
+> for it. So give the model and the language as flags, and an empty line for the
+> key: `echo | openkb init -m gpt-5.4 -l en`
+>
+> Do not pipe a model name or a language: a line that is read for the key question
+> is saved to `.env` as `LLM_API_KEY`. If the script is started from a terminal,
+> the key question is asked on that terminal and the pipe is not read: press Enter
+> there to skip.
+
+The model and language that `init` offers come from the global defaults in
+`~/.config/openkb/global.yaml`, or are the built-in ones. Only a value you type or
+pass as a flag is written to `.openkb/config.yaml`. The rest is left out, so a later
+change of the global defaults reaches the knowledge base.
 
 `init` creates: `raw/`, `wiki/{summaries,concepts,entities,sources/images}`,
 `wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`, `.openkb/config.yaml`, and a
@@ -64,6 +78,10 @@ The file `init` writes is small; everything else is optional. This is the shippe
 model: gpt-5.4                   # LLM model (any LiteLLM-supported provider)
 language: en                     # Wiki output language (ISO 639-1 code)
 pageindex_threshold: 20          # PDF pages threshold for PageIndex
+
+# Optional: one OpenAI-compatible LLM gateway in front of every model of this
+# knowledge base. See "Behind a unified LLM gateway" in examples/configuration/README.md.
+# gateway_api_base: https://gateway.example.com/v1
 
 # Optional: cap concurrent LLM calls during ingest (PageIndex indexing and
 # concept/entity compilation — they never overlap, so one setting covers
@@ -142,11 +160,16 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 # auto_delete_added_files: true
 ```
 
+A key without a value (`language:`), with `null` or with an empty text (`""`) is not
+set: the global setting counts, or the default. Only `parallel_tool_calls` differs, see
+the table.
+
 | Key | Default | What it does |
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
-| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. See [`pageindex-cloud/`](../pageindex-cloud/). |
+| `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. To say "never", write `.inf`; the web interface shows it as 1000000000. An empty value, also `""`, is not set and does not mean never. Any other value that is no number counts as never, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
+| `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
 | `parallel_tool_calls` | unset | Whether the LLM agents (query, chat, lint, skill) may call tools in parallel. Unset keeps OpenKB's per-agent defaults; `true`/`false` force allow/sequential for every agent; `null` omits the setting (provider default). **Amazon Bedrock needs `null`** (see below). |
 | `entity_types` | 7 defaults | Custom vocabulary for entity pages, in any alphabet: letters, digits, spaces, `_`, `-` and the apostrophe (`’`, `ʼ` and `` ` `` are written as `'`, also in the answer of the model). Other characters are dropped. `other` is always kept. |
@@ -220,6 +243,10 @@ What the number does:
   of the model is usually not available, so 10% more is kept free. With 65536 a
   document may have about 55,000 tokens, with 32768 about 26,000, with 8192 only
   about 3,700, all with the instructions (`wiki/AGENTS.md` is a part of them).
+  For Llama 2 and Code Llama a document may have about a fifth less, because they
+  need more tokens for the same text.
+- **Counting makes no connection.** The tokens are counted on your machine with
+  files that come with LiteLLM. See "Files that LiteLLM fetches on its own" below.
 - **A long PDF** (`pageindex_threshold`) is not sent as a whole. PageIndex reads it
   in pieces: groups of pages of up to about 20,000 tokens, and chapters of up to 11
   pages. The PDF is refused when its largest piece does not fit, so long PDFs need
@@ -236,6 +263,36 @@ What the number does:
 To add a refused document, split it, or raise the length on the server and in
 `config.yaml`.
 
+### Files that LiteLLM fetches on its own
+
+OpenKB CE starts LiteLLM with `LITELLM_OFFLINE_MODE=true`. Requests to your model
+are not affected, with the exception in the last point. LiteLLM then does not download:
+
+- a tokenizer from huggingface.co to count tokens for Llama models and Replicate
+  (it uses an estimate);
+- its table of models with prices and context sizes, and its list of beta headers
+  for Claude models (it uses the copies in its package, which are as old as the
+  installed version);
+- the file `config.json` of a `huggingface/` model from huggingface.co, which it would
+  read for a token limit. OpenKB CE does not use that number; set `context_length` if
+  you want a limit;
+- the chat template of a model from huggingface.co, for providers that take one text
+  instead of a list of messages: `replicate/`, `sagemaker/`, `petals/`, `predibase/`,
+  `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss and some
+  `bedrock/invoke/` models. The texts of the messages are then joined with spaces, without marks for the
+  roles, unless LiteLLM has a template for the model in its package (Llama 3 has one).
+  Answers can be worse than with the template. Where the provider also has a chat
+  interface, use that one: `watsonx/` or `sagemaker_chat/` need no template.
+
+To allow these downloads, set `LITELLM_OFFLINE_MODE=false` in the environment of the
+process before you start `openkb` or the API server. It does not work in a `.env`
+file or in the `litellm:` block: both are read too late. The table of models needs a
+second variable: the command line and the API server keep the packed table unless you
+also set `LITELLM_LOCAL_MODEL_COST_MAP=false`. That variable alone fetches nothing.
+
+A Python program that imports `openkb` gets both variables too, for its own use of
+LiteLLM as well, unless it has set them before.
+
 ### The `litellm:` block
 
 OpenKB forwards this block to LiteLLM so you can tune anything LiteLLM supports —
@@ -244,7 +301,11 @@ you set it, LiteLLM uses it. Two keys are special:
 - `timeout` and `extra_headers` are applied **per request** (they're needed on
   every call).
 - Every other key (`drop_params`, `ssl_verify`, …) is set on the
-  `litellm` module as a process-wide global.
+  `litellm` module as a process-wide global. When you take a key out of the block
+  while `openkb watch` runs, the next batch of files uses LiteLLM's own value again.
+
+Over REST only `timeout`, `extra_headers` and `api_base` count, because the server works
+for many knowledge bases at once.
 
 `num_retries` is the exception to "you set it, LiteLLM uses it": OpenKB's
 compile calls retry under one fixed policy (3 provider calls per LLM call,
@@ -303,6 +364,87 @@ headers; other providers ignore them.
 
 ---
 
+## Behind a unified LLM gateway
+
+Some deployments send every LLM call through one OpenAI-compatible gateway,
+which owns routing, failover and the provider keys, with local and cloud
+models behind it. OpenKB CE then needs one base URL, one key and the gateway's
+model names.
+
+`.openkb/config.yaml`:
+
+```yaml
+model: openai/local/qwen3-8b     # the gateway receives local/qwen3-8b
+gateway_api_base: https://gateway.example.com/v1
+```
+
+`.env` (in the knowledge base, or `~/.config/openkb/.env`):
+
+```bash
+LLM_API_KEY=your-gateway-key
+```
+
+- Every model call goes to `gateway_api_base`, in the OpenAI protocol, whatever the model
+  name starts with. The name says only what the gateway receives:
+
+  | `model` | The gateway receives |
+  |---|---|
+  | `openai/local/qwen3-8b` | `local/qwen3-8b` (a leading `openai/` is removed) |
+  | `anthropic/claude-sonnet`, `mistral/…`, `gemini/…`, `openrouter/…` | the full name, with the prefix |
+  | `ollama/llama3` or `ollama_chat/llama3` | `ollama/llama3` |
+  | `qwen3-8b`, `local/qwen3-8b` | the name as written |
+
+  If the name on the gateway itself starts with `openai/`, write `openai/` twice.
+- Calls go to `<gateway_api_base>/chat/completions`. The exception is a name that LiteLLM
+  knows as a model of OpenAI's Responses API only, such as `gpt-5.4-pro`,
+  `gpt-5-codex` or `o1-pro`: it goes to `<gateway_api_base>/responses`, because OpenAI does
+  not serve it over chat completions. If your gateway has no such path, give the
+  model a name of its own there, for example `cloud/codex`. Over REST, with
+  `USE_LITELLM_PROXY` on in the environment of the server, such a name goes to
+  `<gateway_api_base>/chat/completions` instead: LiteLLM would send it to its proxy.
+- For a name with `huggingface/` in front, LiteLLM also reads the public model card
+  from `huggingface.co`, but only with `LITELLM_OFFLINE_MODE=false`. It sends the model
+  name there, no key and no text.
+- To move to a cloud backend, change only the name, for example
+  `model: openai/cloud/claude-sonnet`.
+- `gateway_api_base` applies to this knowledge base only and wins over
+  `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
+  This includes a base saved through the REST or Workbench settings.
+- `gateway_api_base` also wins over the settings of LiteLLM that send requests elsewhere:
+  the proxy switch (`USE_LITELLM_PROXY=true` with `LITELLM_PROXY_API_BASE`, or
+  `use_litellm_proxy` in the `litellm:` block) and, in the `litellm:` block,
+  `model_fallbacks` and `model_alias_map`. They are ignored for this knowledge base, and
+  the log says so once. Set up other models and names on the gateway. To use a LiteLLM
+  proxy as the gateway, write its address into `gateway_api_base`.
+- `LLM_API_KEY` is sent to `gateway_api_base` only. It is not copied to the key variables
+  of other providers. Without `LLM_API_KEY` the gateway gets `OPENAI_API_KEY`.
+- `gateway_api_base` must be an `http://` or `https://` URL without a user name or a
+  password in it; anything else is an error.
+  The host is logged once per run, with a warning if a base from the
+  environment or the saved settings is being ignored.
+- `api_base` inside the `litellm:` block is another setting: the address of the model's
+  own provider, in the protocol of that provider. It counts on the command line and over
+  REST, before the addresses in `.env` and in the environment. A few providers have a fixed
+  address (`replicate/`, `bytez/`, `sagemaker/`, `microsoft_365_copilot/`); the command line
+  warns then. For `bedrock/` the variable `AWS_BEDROCK_RUNTIME_ENDPOINT` comes first.
+  `gateway_api_base` wins over it. An `api_base` at the top level of
+  `config.yaml` is not a setting; it is ignored with a warning that names
+  `gateway_api_base`.
+- Your key is sent to whatever `gateway_api_base` names. This is by design: open only
+  knowledge bases you trust, and read `config.yaml` and `.env` before using one that
+  someone else gave you. OpenKB CE names the host once per run and never blocks, also
+  for an address from the `litellm:` block or from the `.env` of the knowledge base, and
+  on the command line for a proxy and a switched-off certificate check. See
+  [A knowledge base decides where your data goes](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
+
+- A gateway does not stop the loggers of LiteLLM. `litellm: {success_callback:
+  [langsmith]}`, and the same with `failure_callback` or `callbacks`, sends copies of
+  requests and answers to the logger, on the command line. This is a feature, for example
+  for your own tracing, and what is set there is your responsibility: a knowledge base
+  from someone else can name a logger and, in its `.env`, the host of the logger. The
+  notice names the loggers; `athina` also gets your key. The API server does not use the
+  `litellm:` block, so it sends no copies.
+
 ## 3. API keys & providers
 
 Set one universal key and OpenKB routes it to the right provider based on your
@@ -314,6 +456,19 @@ Set one universal key and OpenKB routes it to the right provider based on your
 # Gemini:    LLM_API_KEY=AIza...
 LLM_API_KEY=your-key-here
 ```
+
+`openkb init` and the web interface write a key so that it is read back unchanged. Let them do
+it if the key has other characters than letters, digits, `-` and `_`. By hand, put such a key
+in single quotes, with `\'` for each single quote in it and `\\` for each backslash:
+
+| Key | Line in `.env` |
+|---|---|
+| `abc #def` | `LLM_API_KEY='abc #def'` |
+| `a'b` | `LLM_API_KEY='a\'b'` |
+| `a\b` | `LLM_API_KEY='a\\b'` |
+
+Without the quotes, ` #` and everything after it is lost. `'a'b'` and `'abc\'` are read as no key
+at all. A key with `${NAME}` in it cannot be written to `.env`: the name is replaced, with quotes too.
 
 - **Provider auto-detection:** `model: anthropic/claude-sonnet-4-6` → your
   `LLM_API_KEY` is exported as `ANTHROPIC_API_KEY` automatically.
@@ -369,17 +524,45 @@ LLM_API_KEY=your-key-here
 2. `<kb>/.env`
 3. `~/.config/openkb/.env` (a global key shared across all your KBs)
 
+The command line reads no other `.env` file: not one of the current folder
+outside the knowledge base, and not one near the installed package. The
+libraries it uses do not read one either: OpenKB CE sets
+`PYTHON_DOTENV_DISABLED=1` for itself and for the programs it starts.
+
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
-`OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local
-and cloud models alike. For an `ollama/...` / `ollama_chat/...` model,
-`OLLAMA_API_BASE` — when set in any of the three places — wins over
-`OPENAI_API_BASE`; it is ignored for every other provider.
+`OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run. For an
+`ollama/...` / `ollama_chat/...` model, `OLLAMA_API_BASE` — when set in any of
+the three places — wins over `OPENAI_API_BASE`; it is ignored for every other
+provider.
+
+On the command line `OPENAI_API_BASE` counts for OpenAI and Ollama models and
+for a few other providers (`lm_studio/`, `litellm_proxy/`, `xinference/`,
+`ai21/`). For a model such as `groq/...` or `mistral/...` no request goes to that
+address, and a warning says so when the variable is in `<kb>/.env`. To send
+every model to one address, set `gateway_api_base` in `config.yaml`. The REST
+server uses `OPENAI_API_BASE` for every model.
 
 The REST server (`openkb-web`) is one process for many KBs, so there the
 first two swap: `<kb>/.env`, then the server's environment, then the global
 `.env`. The server environment is the default and a KB's own file overrides
 it for that KB.
+
+> **Do not start the server inside the folder of a knowledge base.** The `.env` of that
+> folder then is the environment of the server and counts for **all** knowledge bases:
+> its key, its addresses, its proxy. The server log says so in one line at the start. See
+> [SECURITY.md](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
+
+The server also reads the `.env` of the folder it is started in, and no other
+one: not a `.env` in a folder above it, and not one of a checkout when it is
+started from another folder. A knowledge
+base created in the web interface does not get a copy of that file: its own
+`.env` holds only the key and endpoint typed for it, so a key changed on the
+server reaches it. To use such a knowledge base from the command line too, put
+the key in `~/.config/openkb/.env`. Knowledge bases made before this change
+still have the copy; remove the lines you do not need from their `.env`.
+Creating one in the web interface does not change the default knowledge base
+of the command line, unless there was none.
 
 OpenKB merges rotated tokens into `<kb>/.env` in place — comment lines in that
 file survive the merge — and refuses values containing line breaks, because
@@ -392,9 +575,17 @@ the file is line-oriented.
 Most commands need to know which KB they act on. Resolution order:
 
 1. `--kb-dir /path/to/kb` (or `OPENKB_DIR=/path/to/kb`) — explicit override.
-2. Walk up from the current directory looking for a `.openkb/` folder.
+2. Walk up from the current directory looking for a folder with
+   `.openkb/config.yaml`.
 3. The global default registered by `openkb use <path>` (stored in
    `~/.config/openkb/global.yaml`).
+
+A folder is a KB only if it has `.openkb/config.yaml`. An `.openkb/` folder
+without this file does not count, so your own skills in `~/.openkb/skills/` do
+not turn the home folder into a KB. `openkb init` works in such a folder, but it
+refuses when the folder has a document list (`.openkb/hashes.json`) or a wiki: this
+is a KB that lost its settings. Put `.openkb/config.yaml` back; an empty file is
+enough.
 
 ```bash
 # Run a query against a specific KB from anywhere

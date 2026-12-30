@@ -11,9 +11,11 @@ from typing import Any, Iterator
 
 import yaml
 
+from openkb.config_files import UnusableModelError, _read_yaml
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
+from openkb.stored_settings import is_empty, is_text, usable_settings, without_empty
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +87,9 @@ def _load_global_config_unlocked() -> dict[str, Any]:
     command's hot path instead of raising ``AttributeError``.
     """
     if GLOBAL_CONFIG_PATH.exists():
-        with GLOBAL_CONFIG_PATH.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+        data = _read_yaml(GLOBAL_CONFIG_PATH)
         if isinstance(data, dict):
-            return data
+            return without_empty(data)
     return {}
 
 
@@ -271,6 +272,9 @@ def resolve_per_request_overrides(
     extra_headers = resolve_extra_headers(config)
     timeout = resolve_timeout(config)
     litellm_settings = resolve_litellm_settings(config)
+    for key in ("extra_headers", "timeout"):  # an empty one leaves the top-level key alone
+        if is_empty(litellm_settings.get(key)):
+            litellm_settings.pop(key, None)
     if "extra_headers" in litellm_settings:
         extra_headers = resolve_extra_headers(
             {"extra_headers": litellm_settings.pop("extra_headers")}
@@ -310,11 +314,14 @@ def get_timeout() -> float | None:
     return _runtime_timeout
 
 
-def get_timeout_extra_args() -> dict[str, float] | None:
-    """Timeout as Agents-SDK ``ModelSettings.extra_args`` (it has no ``timeout``
-    field), or ``None``. The LiteLLM provider forwards it to the completion call.
+def get_request_extra_args() -> dict[str, Any] | None:
+    """Timeout and address as Agents-SDK ``ModelSettings.extra_args`` (it has no field
+    for them), or ``None``. The LiteLLM provider forwards them to the completion call.
     """
-    return {"timeout": _runtime_timeout} if _runtime_timeout is not None else None
+    from openkb.block_address import process_address, process_extra
+
+    values = {"timeout": _runtime_timeout, "api_base": process_address(), **process_extra()}
+    return {key: value for key, value in values.items() if value is not None} or None
 
 
 # Process-wide agent ``parallel_tool_calls`` as ``(value, was_explicit)``, set
@@ -348,7 +355,7 @@ def resolve_model_settings(*, default_parallel_tool_calls: bool | None = False) 
     parallel_tool_calls = value if was_explicit else default_parallel_tool_calls
     return {
         "extra_headers": get_extra_headers() or None,
-        "extra_args": get_timeout_extra_args(),
+        "extra_args": get_request_extra_args(),
         "parallel_tool_calls": parallel_tool_calls,
     }
 
@@ -371,6 +378,8 @@ class LlmCredentialBundle:
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit: bool = False
     context_length: int | None = None
+    # ``base_url`` is the gateway in front of every model of this KB (#423).
+    gateway: bool = False
 
 
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
@@ -391,10 +400,23 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
-    from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
+    from openkb.error_logins import remember_address
+    from openkb.host_notice import announce_request_host
+    from openkb.llm_endpoint import (
+        configured_gateway_api_base,
+        resolve_env_value,
+        resolve_llm_endpoint,
+        say_switch_ignored,
+    )
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
+    remember_address(base_url)  # an error of the request may repeat it (#950)
+    gateway = configured_gateway_api_base(kb_dir) is not None
+    if gateway:
+        say_switch_ignored(kb_dir)
+    else:
+        announce_request_host(kb_dir)
 
     extra_headers: dict[str, str] = {}
     timeout: float | None = None
@@ -420,6 +442,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         parallel_tool_calls=parallel_tool_calls,
         parallel_tool_calls_explicit=parallel_tool_calls_explicit,
         context_length=context_length,
+        gateway=gateway,
     )
 
 
@@ -430,9 +453,8 @@ def load_config(config_path: Path) -> dict[str, Any]:
     """
     config = dict(DEFAULT_CONFIG)
     if config_path.exists():
-        with config_path.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
-        config.update(data)
+        data = _read_yaml(config_path) or {}
+        config.update(usable_settings(data, config_path))
     return config
 
 
@@ -442,8 +464,8 @@ def save_config(config_path: Path, config: dict) -> None:
 
 
 def load_global_config() -> dict[str, Any]:
-    """Load the global config from ~/.config/openkb/global.yaml."""
-    return _load_global_config_unlocked()
+    """The settings of ~/.config/openkb/global.yaml, for reading only: damaged ones are left out."""
+    return usable_settings(_load_global_config_unlocked(), GLOBAL_CONFIG_PATH)
 
 
 # Whitelisted scalar keys that global.yaml may provide as shared defaults for
@@ -461,19 +483,23 @@ GLOBAL_SCALAR_KEYS: tuple[str, ...] = (
 )
 
 
-_warned_generation: set[Path] = set()
+# Keys that a KB's config.yaml may still hold and that do nothing.
+_IGNORED_KEYS = {
+    "generation": "'generation' was removed and is ignored: nothing under it is sent to the "
+    "model. Set such values on the model server and delete the key from %s.",
+    "api_base": "'api_base' at the top level is not a setting and is ignored: no model request "
+    "goes there because of it. For one gateway in front of every model, name the key "
+    "'gateway_api_base' in %s.",
+}
+_warned_keys: set[tuple[Path, str]] = set()
 
 
-def _warn_removed_generation(config_path: Path) -> None:
-    """Say once per process that a KB still sets the removed ``generation:``."""
-    if config_path not in _warned_generation:
-        _warned_generation.add(config_path)
-        logger.warning(
-            "config: 'generation' was removed and is ignored: nothing under it is sent "
-            "to the model. Set such values on the model server and delete the key "
-            "from %s.",
-            config_path,
-        )
+def _warn_ignored_keys(config_path: Path, kb_config: dict[str, Any]) -> None:
+    """Say once per process and key that a KB sets a key of :data:`_IGNORED_KEYS`."""
+    for key, message in _IGNORED_KEYS.items():
+        if key in kb_config and (config_path, key) not in _warned_keys:
+            _warned_keys.add((config_path, key))
+            logger.warning("config: " + message, config_path)
 
 
 def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
@@ -487,9 +513,9 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
     KB did not), or ``'default'`` (neither did, so DEFAULT_CONFIG stands).
 
     Precedence is the standard one: a KB-set scalar wins over global, which wins
-    over the default. A scalar written as explicit ``null`` in the KB config
-    means "inherit" (matches the RFC 7386 revert semantics of the config PATCH)
-    and does NOT clobber the layer below. Non-scalar keys come only from the KB
+    over the default. A key written with an empty value (``null``, ``""``) in the KB
+    config means "inherit" (matches the RFC 7386 revert semantics of the config
+    PATCH) and does NOT clobber the layer below. Non-scalar keys come only from the KB
     file and are copied verbatim (including a meaningful ``null`` such as
     ``parallel_tool_calls: null``).
     """
@@ -507,26 +533,21 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
 
     kb_path = kb_dir / ".openkb" / "config.yaml"
     if kb_path.exists():
-        with kb_path.open("r", encoding="utf-8") as fh:
-            kb_config = yaml.safe_load(fh) or {}
+        kb_config = _read_yaml(kb_path) or {}
         # Same defensive coercion for a malformed KB config.yaml (list/scalar):
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
-        if "generation" in kb_config:
-            _warn_removed_generation(kb_path)
+        kb_config = usable_settings(kb_config, kb_path)
+        _warn_ignored_keys(kb_path, kb_config)
         for key, value in kb_config.items():
-            # A GLOBAL_SCALAR_KEYS value explicitly nulled — or an empty
-            # entity_types list, since an empty vocabulary is meaningless —
-            # means "inherit": don't clobber the global/default layer, and keep
-            # `sources` reporting the layer that actually supplied the value. The
-            # gate is on GLOBAL_SCALAR_KEYS so non-scalar nulls (parallel_tool_calls) stay.
-            if key in GLOBAL_SCALAR_KEYS and (value is None or value == []):
-                continue
+            # An empty value means "inherit"; usable_settings has left it out.
             effective[key] = value
             if key in GLOBAL_SCALAR_KEYS:
                 sources[key] = "kb"
 
+    if not is_text(effective["model"]):
+        raise UnusableModelError(kb_path if sources["model"] == "kb" else GLOBAL_CONFIG_PATH)
     return effective, sources
 
 
@@ -536,8 +557,11 @@ def save_global_config(config: dict[str, Any]) -> None:
         _atomic_yaml_dump(GLOBAL_CONFIG_PATH, config)
 
 
-def register_kb(kb_path: Path) -> None:
-    """Register a KB path in the global config's known_kbs list."""
+def register_kb(kb_path: Path, *, keep_default: bool = False) -> None:
+    """Register a KB path in the global config's known_kbs list.
+
+    It becomes the default one, unless ``keep_default`` and a default is set.
+    """
     with _with_global_config_lock():
         gc = _load_global_config_unlocked()
         known = gc.get("known_kbs", [])
@@ -545,7 +569,8 @@ def register_kb(kb_path: Path) -> None:
         if resolved not in known:
             known.append(resolved)
             gc["known_kbs"] = known
-        gc["default_kb"] = resolved
+        if not (keep_default and gc.get("default_kb")):
+            gc["default_kb"] = resolved
         _atomic_yaml_dump(GLOBAL_CONFIG_PATH, gc)
 
 
@@ -563,7 +588,7 @@ def kb_root_dir() -> Path:
     configured_root = os.environ.get("OPENKB_KB_ROOT")
     if configured_root:
         return Path(configured_root).expanduser().resolve()
-    global_root = _load_global_config_unlocked().get("kb_root")
+    global_root = load_global_config().get("kb_root")
     if isinstance(global_root, str) and global_root.strip():
         return Path(global_root).expanduser().resolve()
     return (GLOBAL_CONFIG_DIR / "kbs").resolve()
@@ -629,6 +654,9 @@ def validate_kb_name(name: str) -> str:
 def register_kb_alias(name: str, kb_path: Path) -> None:
     """Register a portable KB name alias for a KB path.
 
+    Used by the web interface, so it does not change the default KB of the
+    command line; it only sets one when there is none.
+
     Held under the global-config lock so concurrent API writes (uvicorn
     threadpool) can't lose an alias to a read-modify-write race.
     """
@@ -643,7 +671,8 @@ def register_kb_alias(name: str, kb_path: Path) -> None:
         aliases = gc.get("kb_aliases", {})
         aliases[alias] = resolved
         gc["kb_aliases"] = aliases
-        gc["default_kb"] = resolved
+        if not gc.get("default_kb"):
+            gc["default_kb"] = resolved
         _atomic_yaml_dump(GLOBAL_CONFIG_PATH, gc)
 
 
@@ -653,9 +682,10 @@ def resolve_kb_alias(name: str) -> Path:
     Resolution is kept in lock-step with :func:`registered_kbs` (and hence the
     ``/api/v1/kbs`` list) so the two can never disagree. Order:
 
-    1. an explicit ``kb_aliases`` entry (user-set name→path) wins outright;
-    2. else ``<kb_root>/<name>`` when it is a KB dir — a root-level KB is never
-       shadowed by a same-named off-root ``known_kbs`` entry;
+    1. ``<kb_root>/<name>`` when it is a KB dir — a root-level KB is what the
+       list shows under this name, so neither an alias nor a ``known_kbs``
+       entry may lead elsewhere (``delete-kb`` removes what the name leads to);
+    2. else an explicit ``kb_aliases`` entry (user-set name→path);
     3. else a :func:`registered_kbs` name match — an off-root registered KB is
        addressable by its directory basename (e.g. ``~/Documents/笔记`` as
        ``笔记``);
@@ -670,14 +700,14 @@ def resolve_kb_alias(name: str) -> Path:
     alias = validate_kb_name(name)
     with _with_global_config_lock():
         gc = _load_global_config_unlocked()
+    root_candidate = (kb_root_dir() / alias).resolve()
+    if _is_kb_dir(root_candidate):
+        return root_candidate
     aliases = gc.get("kb_aliases", {})
     if isinstance(aliases, dict):
         raw = aliases.get(alias)
         if isinstance(raw, str):
             return Path(raw).expanduser().resolve()
-    root_candidate = (kb_root_dir() / alias).resolve()
-    if _is_kb_dir(root_candidate):
-        return root_candidate
     for reg_name, reg_path in registered_kbs():
         if reg_name == alias:
             return reg_path

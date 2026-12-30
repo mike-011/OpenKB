@@ -24,6 +24,7 @@ Optional environment variables:
 - `OPENKB_KB_ROOT` — where REST-created knowledge bases are stored (default `~/.config/openkb/kbs`).
 - `OPENKB_API_TOKEN` — set it to require bearer auth (see [Authentication](#authentication-and-common-behavior)); leave unset for open local use.
 - `OPENKB_ALLOWED_HOSTS` — comma-separated Host-header allow-list (default `localhost,127.0.0.1,::1`; `*` disables the check); see [Host-header validation](#host-header-validation).
+- `OPENKB_API_TELEMETRY` — set it to `1` to let the server report its requests over OpenTelemetry to an address you choose. Off by default, whatever other libraries do; see [Telemetry in `fastapi`](../../docs/dependency-pins.md#telemetry-in-fastapi). A server started inside a folder reads the `.env` there: in the folder of someone else's knowledge base, that file could turn this on and name the address (reports also need the OpenTelemetry exporter, which OpenKB CE does not install).
 
 > **REST API only?** `pip install "openkb[web] @ git+https://github.com/mike-011/OpenKB.git"` needs no Node.js, but has no UI: `openkb-web` serves the API under `/api/v1` and `/` returns a 404. While working on the UI, run the Vite dev server with `npm run dev` in `frontend/` (it proxies `/api` to a running `openkb-web`).
 
@@ -35,7 +36,7 @@ Open `http://127.0.0.1:7566/` in your browser. With no `OPENKB_API_TOKEN` set it
 - **Chat** — multi-turn streaming with a persisted session list: load history, resume a session, delete it.
 - **Maintenance** — lint (with optional auto-fix), recompile (all or single doc, SSE log), and a file-watcher toggle.
 
-A right-pane **Inspector** timeline shows the vectorless retrieval & reasoning steps for every streamed operation. Creating a new KB from the Workbench inherits the project-root `config.yaml` and LLM credentials (`.env`) so it runs queries out of the box. The UI is responsive — on narrow screens the three panes collapse to a single column with a hamburger nav.
+A right-pane **Inspector** timeline shows the vectorless retrieval & reasoning steps for every streamed operation. A KB created from the Workbench gets a copy of the `config.yaml` in the server's folder, if there is one. Its credentials are not copied: the server uses its own, so the KB runs queries out of the box. The UI is responsive — on narrow screens the three panes collapse to a single column with a hamburger nav.
 
 SPA routing: an unknown path without a file extension (deep link, browser
 refresh) serves the app shell so client-side routes survive a reload, while a
@@ -81,6 +82,22 @@ variable:
   ```
 
   A missing or wrong token is rejected with `401`.
+
+The server takes the token from two places: its environment, and the `.env` of the
+folder it is started in. It does not read `OPENKB_API_TOKEN` from any other `.env`: not
+from one in a folder above, from the one of a checkout when you start the server from
+another folder, from `~/.config/openkb/.env`, or from the `.env` of a knowledge base.
+If it starts without a token and finds one in a folder above, near the installed
+package or in `~/.config/openkb/.env`, the start message names that file and says
+where to put the token. In the same way it names the other `OPENKB_*` settings and
+`LLM_API_KEY` in such a file, when the environment does not have them.
+
+Start the server in a folder of its own, not in the folder of a knowledge base. The whole
+`.env` of the start folder becomes the environment of the server. The key and the model
+address in it count for all knowledge bases that do not set their own, and a proxy in it
+counts for all. If the start folder is a knowledge base, one line in the server log says
+so at the start.
+See [SECURITY.md](../../SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
 
 HTML written by the model (`GET /api/v1/deck/{name}`, `/api/v1/output`,
 `/api/v1/graph/html`) is answered with a `Content-Security-Policy`: a sandbox, so
@@ -146,10 +163,15 @@ Common status codes across all endpoints:
   [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`;
+  a removal that stops because of a link to another place, with the reason in `detail`;
   for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
   run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
   current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
-  A run that fails changes nothing.
+  A run that fails changes nothing. The `error` event of these two has a `reason_code`
+  when the text is one for the user: `exists`, `in_use` (another run is writing the name),
+  `link` (the folder is a link or leads out of the knowledge base; nothing is written)
+  or `check_failed` (`500`: the new deck did not pass the check; the text has the reasons
+  and the folder of the deck).
 - `413` — upload over a size limit (add only; see [Add Documents](#add-documents)).
 - `500` — server error.
 
@@ -311,14 +333,23 @@ Request (`InitRequest`):
 | `api_key`         | string | no       | `null`  | written to KB-local `.env`    |
 | `openai_api_base` | string | no       | `null`  | OpenAI-compatible gateway URL |
 
+A name that already leads to a knowledge base in another folder of the same name, for
+example one made with `openkb init`, is refused with `400`.
+
 `api_key` and `openai_api_base` are written to the KB-local `.env` when the KB
 is created; secret values are not echoed back in the response. The KB gets a
 `.gitignore` keeping `.env` out of version control.
 
-When `model`, `api_key`, and `openai_api_base` are all omitted (the Workbench's
-default), the new KB inherits the operator's project-root `config.yaml` and LLM
-credentials from the server's working-directory `.env` (server-level `OPENKB_*`
-vars are filtered out), so a KB created from the UI runs queries out of the box.
+When `model` is omitted (the Workbench's default), the new KB gets a copy of the
+`config.yaml` in the server's working directory, if there is one. Without that
+file it starts with default settings.
+
+The server's `.env` is not copied into the KB. The KB's own `.env` gets only the
+`api_key` and `openai_api_base` of the request. For a value that is not there,
+the server uses its environment (which includes the `.env` of its working
+directory) and then `~/.config/openkb/.env`, so a KB created from the UI runs
+queries out of the box. To use such a KB from the `openkb` command line too, put
+the key in `~/.config/openkb/.env`.
 
 Response (`InitResponse`, `200`): `kb` (string), `created` (bool, `false` if the
 KB already existed), `env_written` (`{api_key: bool, openai_api_base: bool}`),
@@ -339,6 +370,7 @@ Authorization: Bearer test-token
 | `stream` | Text | `true` or `false`     |
 | `files`  | File | one or more documents |
 | `on_conflict` | Text | `keep_both` (default) or `replace` |
+| `overwrite_raw` | Text | `true` or `false` (default) |
 
 Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
 `.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`, `.sh`, `.bat`, `.cmd`. `stream: true` emits per-file
@@ -351,6 +383,11 @@ makes it the new version of that document; if adding it fails, the old version
 stays. `replace` answers `failed` for that file and changes nothing when several
 documents have the name, or when the document comes from a connected source.
 A file sent again after a failed upload uses its original name.
+
+`replace` also answers `failed`, with the `reason_code` `raw_edited`, when the
+copy of the document in `raw/` was edited by hand since the last add. Nothing is
+changed then. Move that file out of `raw/` to keep the edit, or send
+`overwrite_raw` = `true` to replace it.
 
 Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
 MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)
@@ -369,9 +406,13 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`link_outside` (a page of the wiki or the folder `raw/` is a link to a place outside),
+`xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
-`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial` or
-`internal`. The texts are fixed: they
+`document_too_long`, `answer_cut_off`, `no_summaries` (the model gave no summary for
+half of the sections of a long PDF or more; choose another model), `model_error`,
+`storage`, `partial`,
+`raw_edited` or `internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
 
@@ -382,6 +423,15 @@ has `reason_details` with three numbers of tokens: `size` (what the document nee
 one request), `limit` (what fits) and `context_length`. It is not a failure. Without a
 `reason_code`, `skipped` means that the document is already in the knowledge
 base. The status `added` has no `reason_code`.
+
+A file that was added can have a `warning_code`, with the text in `message`:
+`xls_other_reader` means that the usual reader for `.xls` files could not be used and
+another one read the file, so the result should be checked. `cloud_pages_missing` means
+that PageIndex Cloud gave no text for some pages; `warning_details` names them in `pages`,
+for example `"7, 20-25"`. `summaries_missing` means that the model gave no summary
+for some sections of a long PDF, so their summary is the start of their text;
+`warning_details` has `missing` and `sections`, the two numbers. `POST /api/v1/connectors/sync` returns such files in the
+`warnings` of each source.
 
 A file of a type that cannot be added is `skipped` with the reason `unsupported`;
 the other files of the request are added. A request with only such files answers
@@ -489,8 +539,9 @@ Authorization: Bearer test-token
 Request (`KbRequest`): `kb`.
 
 Response (`ListResponse`, `200`): `documents`
-(`[{hash, name, type, display_type, pages, status, missing_concepts,
-missing_entities}]` — `status` is `complete` or `partial`, the registered
+(`[{hash, name, names, type, display_type, pages, status, missing_concepts,
+missing_entities}]` — `names` are all file names of the document, more than one
+for exact copies; `status` is `complete` or `partial`, the registered
 compile state of the document; a `partial` document carries the slugs of the
 concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
@@ -570,7 +621,7 @@ Request (`RemoveRequest`):
 | Field        | Type   | Required | Default | Notes                                   |
 | ------------ | ------ | -------- | ------- | --------------------------------------- |
 | `kb`         | string | yes      | —       |                                         |
-| `identifier` | string | yes      | —       | filename, `doc_name` slug, or substring |
+| `identifier` | string | yes      | —       | filename (only this name goes while the document has another one), `doc_name` slug or hash (the document with all names), or substring |
 | `keep_raw`   | bool   | no       | `false` | keep the source file                    |
 | `keep_empty` | bool   | no       | `false` | keep now-empty concept/entity pages     |
 | `dry_run`    | bool   | no       | `false` | preview only                            |
@@ -581,8 +632,9 @@ Response (`RemoveResponse`, `200`): `status` (`removed`, `partial`, `dry_run`),
 `entities_deleted`, `lint_files_changed` and `lint_ghosts_removed` (scoped
 `lint --fix` counts after removal), `pageindex_message`/`pageindex_error`,
 `message`, `candidates`. Errors: `404` no match, `409` multiple matches (with
-`candidates`). Stream events: `start`, `plan`, `progress`, `final`, `error`,
-`done`.
+`candidates`), `500` when a step failed: then the files are as they were before,
+and the reason is in the server log. Stream events: `start`, `plan`, `progress`,
+`final`, `error`, `done`.
 
 #### Recompile
 
@@ -667,5 +719,12 @@ the same name is created, call `watch/start` again.
 `max_events` (int, `>=1`, stop after N events), `timeout_seconds` (float, `>=0`,
 stop after this many seconds). Stream events: `start`, the watcher's own events
 (e.g. `added`, `updated`, `failed`, `final`), `error`, `done`.
+
+While watching runs, a file that is renamed inside `raw/` is added under its new
+name, so a tool that writes a temporary name first works. The files of a folder
+that is moved into `raw/` or renamed there are added too. A move out of `raw/`
+adds nothing and removes nothing from the wiki. Hidden files and files in hidden
+folders are skipped, at the start and while watching; they are added once they
+get a visible name or place.
 
 The full OpenAPI schema is at [`/openapi.json`](http://127.0.0.1:7566/openapi.json) — importable into Postman or any OpenAPI-compatible client.

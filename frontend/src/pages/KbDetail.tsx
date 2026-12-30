@@ -8,7 +8,7 @@ import { toast } from 'sonner'
 import { deletePage, editPage, getDocumentSource, getKbInventory, getPage, getPageLinks, type DocumentSource, type KbInventory, type WikiDocument } from '@/api/wiki'
 import { streamUpload, removeDocument, type AddResult, type OnConflict } from '@/api/maintenance'
 import { ApiError } from '@/api/client'
-import { uploadReason, type ReasonDetails } from '@/lib/uploadReason'
+import { uploadReason, uploadWarning, type ReasonDetails } from '@/lib/uploadReason'
 import { toastCloudFailed } from '@/lib/cloudFailed'
 import MarkdownView from '@/components/MarkdownView'
 import PageList from '@/components/PageList'
@@ -39,6 +39,8 @@ interface UploadFileState {
   message?: string
   reason_code?: string | null
   reason_details?: ReasonDetails | null
+  warning_code?: string | null
+  warning_details?: Record<string, string> | null
 }
 const NO_UPLOADS: UploadFileState[] = []
 
@@ -278,7 +280,7 @@ export default function KbDetail() {
               setUploadFiles((prev) =>
                 prev.map((f, i) =>
                   i === ev.index
-                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code, reason_details: ev.file.reason_details }
+                    ? { ...f, status: ev.file.status as UploadStatus, message: ev.file.message, reason_code: ev.file.reason_code, reason_details: ev.file.reason_details, warning_code: ev.file.warning_code, warning_details: ev.file.warning_details }
                     : f,
                 ),
               )
@@ -326,7 +328,9 @@ export default function KbDetail() {
           } else if (incomplete > 0) {
             toast.warning(t('kb:upload.addedPartialToast', { summary: line }))
           } else if (res.added_count > 0) {
-            toast.success(t('kb:upload.successToast', { summary: line }))
+            const warning = res.files.map((f) => uploadWarning(t, f)).find(Boolean)
+            if (warning) toast.warning(t('kb:upload.successToast', { summary: line }), { description: warning })
+            else toast.success(t('kb:upload.successToast', { summary: line }))
           } else if (res.files.some((f) => f.reason_code)) {
             // Empty files and files without text (#680): name them, calmly.
             const names = res.files.filter((f) => f.reason_code).map((f) => f.original_name)
@@ -1223,6 +1227,9 @@ function DocumentsPane({
                     )}
                     {f.status === 'added_partial' && (
                       <div className="text-[12px] text-amber-700 dark:text-amber-400">{t('kb:docs.incompleteHint')}</div>
+                    )}
+                    {uploadWarning(t, f) && (
+                      <div className="text-[12px] text-amber-700 dark:text-amber-400 break-words">{uploadWarning(t, f)}</div>
                     )}
                     {f.status === 'skipped' && f.reason_code && (
                       <div className="text-[12px] text-muted-foreground break-words">{uploadReason(t, f)}</div>

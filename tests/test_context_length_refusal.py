@@ -30,6 +30,7 @@ from openkb.config import LlmCredentialBundle, resolve_credential_bundle
 from openkb.connectors.backend import RemoteObject
 from openkb.connectors.model import S3Binding
 from openkb.connectors.state import read_state
+from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import _sync_one
 from openkb.indexer import IndexResult, index_long_document
 from openkb.skill.creator import build_skill_create_agent
@@ -200,6 +201,7 @@ class _Bucket:
 
 def test_a_sync_names_the_file_and_tries_again_after_the_limit_is_raised(kb, model):
     binding = S3Binding(name="docs", bucket="b", region="r", prefix="")
+    upsert_binding(kb, binding)
     removed = []
 
     def sync(bucket):
@@ -328,7 +330,9 @@ def server(monkeypatch):
             elif "designing an evaluation set" in prompt:
                 answer = '{"should_trigger": ["a"], "should_not": ["b"]}'
             else:
-                answer = '{"answer": "yes", "start_begin": "yes", "toc_detected": "no"}'
+                answer = json.dumps(
+                    {"answer": "yes", "start_begin": "yes", "toc_detected": "no", "content": "c"}
+                )
             message = {"role": "assistant", "content": answer}
             data = json.dumps({"model": "m", "message": message, "done": True}).encode() + b"\n"
             self.send_response(200)
