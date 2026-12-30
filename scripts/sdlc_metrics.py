@@ -4,7 +4,7 @@
     python3 scripts/sdlc_metrics.py --days 7
 
 Needs the ``gh`` command, signed in. It only reads: one request for 25 pull requests or
-100 runs, and one or two for each cancelled run.
+100 runs, and one or two for each run that was not green at once.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -81,11 +82,16 @@ def runs(repository: str, start: datetime) -> list[dict]:
     return list(found.values())
 
 
-def cut_off(repository: str, run: dict) -> list[str]:
-    """The names of the jobs of a cancelled *run* that were stopped by their time limit."""
-    jobs = json.loads(gh("api", f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100"))
-    names = []
-    for job in jobs["jobs"]:
+def lost_jobs(repository: str, run: dict, attempt: int) -> tuple[bool, list[str]]:
+    """Whether a job of this try failed, and the names of those cut off by a time limit.
+
+    The conclusion of the run does not say it: with one job cut off it is "cancelled", also
+    when others failed.
+    """
+    path = f"repos/{repository}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100"
+    failed, names = False, []
+    for job in json.loads(gh("api", path))["jobs"]:
+        failed = failed or job["conclusion"] == "failure"
         if job["conclusion"] != "cancelled" or not job["started_at"]:
             continue
         lasted = _time(job["completed_at"]) - _time(job["started_at"])
@@ -94,7 +100,7 @@ def cut_off(repository: str, run: dict) -> list[str]:
         notes = json.loads(gh("api", f"repos/{repository}/check-runs/{job['id']}/annotations"))
         if any("exceeded the maximum execution time" in note["message"] for note in notes):
             names.append(job["name"])
-    return names
+    return failed, names
 
 
 def _hours(spans: list[timedelta]) -> str:
@@ -114,26 +120,33 @@ def report(repository: str, days: int) -> str:
         _time(pull["mergedAt"]) - since for pull in merged if (since := ready_since(pull, owner))
     ]
     checked = runs(repository, start)
-    ends = Counter(run["conclusion"] for run in checked)
-    cancelled = [run for run in checked if run["conclusion"] == "cancelled"]
+    lost = [run for run in checked if run["conclusion"] != "success"]
+    repeated = [run for run in checked if run["run_attempt"] > 1]
     with ThreadPoolExecutor(8) as pool:
-        lost = list(pool.map(lambda run: cut_off(repository, run), cancelled))
-    jobs = Counter(name for names in lost for name in names)
-    again = [run for run in checked if run["run_attempt"] > 1]
+        ends = list(pool.map(lambda r: lost_jobs(repository, r, r["run_attempt"]), lost))
+        firsts = list(pool.map(lambda r: lost_jobs(repository, r, 1), repeated))
+    red = sum(1 for failed, _ in ends if failed)
+    cut = sum(1 for failed, names in ends if names and not failed)
+    jobs = Counter(name for _, names in ends + firsts for name in names)
+    unstable = sum(
+        1
+        for run, (failed, _) in zip(repeated, firsts, strict=True)
+        if failed and run["conclusion"] == "success"
+    )
     rows = [
         ("Pull requests merged", len(merged)),
         ("Time from the verdict to the merge, median", _hours(waited)),
-        ("Ready and waiting now", sum(1 for since in waiting if since)),
+        ('With the verdict "ready", waiting now', sum(1 for since in waiting if since)),
         ("They wait, median", _hours([now - since for since in waiting if since])),
-        ("CI runs", f"{len(checked)}, green {ends['success']}, red {ends['failure']}"),
-        ("CI runs replaced by a newer one", sum(1 for names in lost if not names)),
-        ("CI runs cut off by a time limit", sum(1 for names in lost if names)),
-        ("Jobs that were cut off", ", ".join(f"{n} {c}×" for n, c in jobs.most_common()) or "–"),
-        ("CI runs started again", sum(run["run_attempt"] - 1 for run in again)),
+        ("CI runs", f"{len(checked)}, green {len(checked) - len(lost)}, red {red}"),
+        ("CI runs replaced by a newer one", len(lost) - red - cut),
+        ("CI runs cut off by a time limit", cut),
         (
-            "Unstable: green at a repeat, same commit",
-            sum(1 for run in again if run["conclusion"] == "success"),
+            "Jobs that were cut off, first tries too",
+            ", ".join(f"{n} {c}×" for n, c in jobs.most_common()) or "–",
         ),
+        ("CI runs started again", sum(run["run_attempt"] - 1 for run in repeated)),
+        ("Unstable: a job failed, the repeat was green", unstable),
     ]
     title = "the last day" if days == 1 else f"the last {days} days"
     lines = [f"**{title.capitalize()}** (until {now:%Y-%m-%d %H:%M} UTC)", "", "| | |", "|---|---|"]
@@ -146,7 +159,11 @@ def main(argv: list[str]) -> int:
     days = parser.parse_args(argv).days
     if days < 1:
         parser.error("--days must be 1 or more")
-    print(report(os.environ.get("GITHUB_REPOSITORY", "mike-011/OpenKB"), days))
+    try:
+        print(report(os.environ.get("GITHUB_REPOSITORY", "mike-011/OpenKB"), days))
+    except subprocess.CalledProcessError as exc:
+        print(f"GitHub gave no answer: {exc.stderr.strip()}", file=sys.stderr)
+        return 1
     return 0
 
 
