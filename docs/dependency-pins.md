@@ -9,8 +9,11 @@ exception broke CI on 2026-12-04.
 
 Two CI jobs install the **built wheel** and deliberately ignore `uv.lock`:
 
-- `container-smoke` — `pip install "openkb[web,api,s3,gdrive,onedrive] @ file:///dist/openkb-*.whl"`
-- `web-e2e` — `pip install "openkb[web,api] @ file:///dist/openkb-*.whl"`
+- `container-smoke` — `pip install "${WHL}[web,api,s3,gdrive,onedrive]"`
+- `web-e2e` — `pip install "${WHL}[web,api]"`
+
+`WHL` is the path of the wheel. The name of the package is left out on purpose: after a
+rename of the package pip would refuse a line with the old name (#995).
 
 Both use the public index and resolve every unpinned entry afresh, so the
 "locked" `check` job kept passing while the boot jobs tested whatever PyPI
