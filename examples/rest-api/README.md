@@ -403,7 +403,9 @@ A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
 `xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
-`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial`,
+`document_too_long`, `answer_cut_off`, `no_summaries` (the model gave no summary for
+half of the sections of a long PDF or more; choose another model), `model_error`,
+`storage`, `partial`,
 `raw_edited` or `internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
