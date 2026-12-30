@@ -311,6 +311,8 @@ def _check_summaries(structure: list) -> None:
         f"  [WARN] {problem[0].upper()}{problem[1:]}. To repeat it, remove the document "
         "and add it again."
     )
+    # For the web interface (#991).
+    note_warning("summaries_missing", missing=str(missing), sections=str(len(sections)))
 
 
 @library_lock.uses_pymupdf
