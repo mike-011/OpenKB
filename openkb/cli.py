@@ -2719,7 +2719,9 @@ def _remove_document_files(
     index_md = wiki_dir / "index.md"
     if index_md.exists():
         lint_scope.append(index_md)
-    files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope)
+    deleted = [f"concepts/{slug}" for slug in concept_result["deleted"]]
+    deleted += [f"entities/{slug}" for slug in entity_result["deleted"]]
+    files_changed, ghosts = fix_broken_links(wiki_dir, restrict_to=lint_scope, deleted=deleted)
     purge_search_index(kb_dir)
 
     pageindex_message: str | None = None
