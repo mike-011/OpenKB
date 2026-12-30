@@ -56,9 +56,9 @@ def validate_page_ref(
         raise ValueError("page ref must be '<section>/<name>' (e.g. concepts/attention)")
     section, stem = parts
     if section not in allowed:
-        raise ValueError(f"section must be one of {allowed}, got {section!r}")
+        raise ValueError(f"section must be one of {allowed}")
     if not stem or stem in (".", "..") or stem.startswith(".") or "\\" in stem:
-        raise ValueError(f"invalid page name: {stem!r}")
+        raise ValueError("invalid page name")
     return section, stem
 
 
