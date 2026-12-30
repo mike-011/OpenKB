@@ -8,6 +8,7 @@ and a small local server in place of the model.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,43 +24,70 @@ from openkb.config import LlmCredentialBundle
 pytestmark = pytest.mark.contract
 
 DOCUMENTS = 3
+TEXT = "A short summary."
+COMPLETION = {
+    "id": "1",
+    "object": "chat.completion",
+    "created": 1,
+    "model": "m",
+    "choices": [
+        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": TEXT}}
+    ],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+RESPONSE = {
+    "id": "resp_1",
+    "object": "response",
+    "created_at": 1,
+    "model": "m",
+    "status": "completed",
+    "parallel_tool_calls": False,
+    "tool_choice": "auto",
+    "tools": [],
+    "output": [
+        {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": TEXT, "annotations": []}],
+        }
+    ],
+    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+}
 
 
-def _write_pdf(path) -> None:
+def _write_pdf(path, number: int) -> None:
     with pymupdf.open() as doc:
-        for number in range(1, 5):
+        for chapter in range(1, 5):
             page = doc.new_page()
-            page.insert_text((72, 80), f"{number} Chapter {number}", fontsize=20)
+            page.insert_text((72, 80), f"{chapter} Chapter {chapter}", fontsize=20)
             for line in range(45):
-                text = f"Line {line} of chapter {number} has some words to read and to sum up."
+                text = f"Line {line} of chapter {chapter} in document-{number}, words to sum up."
                 page.insert_text((72, 110 + line * 14), text, fontsize=10)
         doc.save(path)
 
 
 @pytest.fixture
 def model():
-    """A model server; ``together`` is set once all documents ask it at the same time."""
-    waiting = threading.Barrier(DOCUMENTS)
-    together = threading.Event()
+    """A model server; ``together`` is set once all documents ask it at the same time.
+
+    ``asked`` holds the paths of the requests.
+    """
+    asked: set[str] = set()
+    waiting: set[bytes] = set()  # one document may send several requests at once
+    together, stop = threading.Event(), threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
-            if not together.is_set():
-                try:
-                    waiting.wait(timeout=20)
-                    together.set()
-                except threading.BrokenBarrierError:
-                    pass
-            message = {"role": "assistant", "content": "A short summary."}
-            answer = {
-                "id": "1",
-                "object": "chat.completion",
-                "created": 1,
-                "model": "m",
-                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            }
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            waiting.update(re.findall(rb"document-\d", body))
+            if len(waiting) == DOCUMENTS and not stop.is_set():
+                together.set()
+            if not stop.is_set() and not together.wait(timeout=20):
+                stop.set()  # the first document got no company; let the test end
+            answer = RESPONSE if self.path.endswith("/responses") else COMPLETION
+            asked.add(self.path)
             body = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -72,15 +100,23 @@ def model():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}/v1", together
+    yield f"http://127.0.0.1:{server.server_port}/v1", together, asked
     server.shutdown()
     server.server_close()
 
 
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        pytest.param("openai/m", "/v1/chat/completions", id="chat-completions"),
+        # LiteLLM knows this model as one that has only the Responses API.
+        pytest.param("openai/gpt-5-codex", "/v1/responses", id="responses"),
+    ],
+)
 def test_pdfium_is_held_while_pageindex_reads_and_free_while_the_model_works(
-    tmp_path, monkeypatch, model
+    tmp_path, monkeypatch, model, name, path
 ):
-    url, together = model
+    url, together, asked = model
     opened: list[bool] = []
     real_init = pypdfium2.PdfDocument.__init__
 
@@ -105,9 +141,7 @@ def test_pdfium_is_held_while_pageindex_reads_and_free_while_the_model_works(
     monkeypatch.setattr(flash, "extract_toc", extract_toc)
     monkeypatch.setattr(indexer, "_check_model", lambda *_args: None)
     monkeypatch.setattr(indexer, "_local_modes", lambda _pdf: ("flash",))
-    monkeypatch.setattr(
-        indexer, "resolve_effective_config", lambda _kb: ({"model": "openai/m"}, {})
-    )
+    monkeypatch.setattr(indexer, "resolve_effective_config", lambda _kb: ({"model": name}, {}))
     monkeypatch.setattr(
         indexer, "resolve_credential_bundle", lambda _kb: LlmCredentialBundle("k", base_url=url)
     )
@@ -118,12 +152,13 @@ def test_pdfium_is_held_while_pageindex_reads_and_free_while_the_model_works(
         return len(indexer._index_locally(pdfs[number], kb_dir)[1]["structure"])
 
     pdfs = [tmp_path / f"{number}.pdf" for number in range(DOCUMENTS)]
-    for pdf in pdfs:
-        _write_pdf(pdf)
+    for number, pdf in enumerate(pdfs):
+        _write_pdf(pdf, number)
     with ThreadPoolExecutor(DOCUMENTS) as pool:
         sections = list(pool.map(index, range(DOCUMENTS)))
 
     assert all(sections)
+    assert asked == {path}
     assert overlaps == []
     assert opened and all(opened)
     assert together.is_set(), "the documents did not ask the model at the same time"

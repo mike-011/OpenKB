@@ -9,7 +9,7 @@ import re
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -17,6 +17,7 @@ from typing import Any
 
 import click
 import litellm
+from litellm.integrations.custom_logger import CustomLogger
 from pageindex import PageIndexAPIError, PageIndexCloudClient, PageIndexLocalClient
 from pageindex.utils import fallback_summary
 
@@ -24,6 +25,7 @@ from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
+from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
 from openkb.locks import atomic_write_text
 from openkb.model_lookup import stop_model_lookups
@@ -210,23 +212,14 @@ def _index_backend(bundle) -> dict[str, Any] | None:
 
 
 def _local_client(
-    config: dict[str, Any],
-    bundle,
-    storage_dir: str | Path,
-    mode: str,
-    on_request: Callable[[Any], None] | None = None,
+    config: dict[str, Any], bundle, storage_dir: str | Path, mode: str
 ) -> PageIndexLocalClient:
-    """A PageIndex client that indexes on this machine, with this KB's model.
-
-    ``on_request`` is called before each request to the model.
-    """
+    """A PageIndex client that indexes on this machine, with this KB's model."""
     kwargs: dict[str, Any] = {
         "model": sent_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
-    backend = _index_backend(bundle) or {}
-    if on_request is not None:
-        backend["logger_fn"] = on_request
+    backend = _index_backend(bundle)
     if backend:
         kwargs["index_backend"] = backend
     concurrency = resolve_concurrency(config)
@@ -329,6 +322,39 @@ def _local_modes(pdf_path: Path) -> tuple[str, ...]:
     return _LOCAL_MODES if has_toc else _LOCAL_MODES[::-1]
 
 
+_on_request: ContextVar[Callable[[], None] | None] = ContextVar("openkb_on_request", default=None)
+
+
+class _RequestStarts(CustomLogger):
+    """Tells the running ``_index_locally`` that PageIndex asks the model.
+
+    LiteLLM calls this right before every request. Its ``logger_fn`` is left out for
+    models that have only the Responses API (#877).
+    """
+
+    def log_pre_api_call(self, model, messages, kwargs) -> None:
+        if (on_request := _on_request.get()) is not None:
+            on_request()
+
+
+_request_starts = _RequestStarts()
+
+
+@contextmanager
+def _pdfium_for(mode: str) -> Iterator[None]:
+    """Hold PDFium until the first request. "standard" reads the PDF with PyPDF2."""
+    if mode != "flash":
+        yield
+        return
+    add_own_logger(_request_starts)
+    with library_lock.pdfium_until_first_request() as release:
+        token = _on_request.set(release)
+        try:
+            yield
+        finally:
+            _on_request.reset(token)
+
+
 def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """Index ``pdf_path`` on this machine; returns ``(doc_id, tree)``.
 
@@ -344,13 +370,9 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     errors: list[tuple[str, Exception]] = []
     for mode in _local_modes(pdf_path):
         with tempfile.TemporaryDirectory(prefix="pageindex-", dir=staging) as store:
-            # Only "flash" uses PDFium; "standard" reads the PDF with PyPDF2.
-            reading = (
-                library_lock.pdfium_until_first_request() if mode == "flash" else nullcontext()
-            )
             try:
-                with reading as on_request:
-                    client = _local_client(config, bundle, store, mode, on_request)
+                with _pdfium_for(mode):
+                    client = _local_client(config, bundle, store, mode)
                     doc_id = client.submit_document(str(pdf_path), mode=mode)["doc_id"]
             except PageIndexAPIError as exc:
                 logger.warning("PageIndex mode %r failed for %s: %s", mode, pdf_path.name, exc)

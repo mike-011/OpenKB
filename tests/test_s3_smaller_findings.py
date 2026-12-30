@@ -285,7 +285,7 @@ def test_an_unexpected_error_is_saved(tmp_path, server, monkeypatch):
     def broken(*_):
         raise RuntimeError("/srv/secret path")
 
-    (report,) = sync_bindings(kb, backend_for=broken).reports
+    (report,) = sync_bindings(kb, backend_for=broken, bundle=None).reports
     assert report.ok is False and report.error
     saved = read_state(kb)["n"]
     assert saved["error"] == report.error
@@ -295,7 +295,7 @@ def test_an_unexpected_error_is_saved(tmp_path, server, monkeypatch):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr("openkb.connectors.sync.update_state", full_disk)
-    assert sync_bindings(kb, backend_for=broken).reports[0].error == report.error
+    assert sync_bindings(kb, backend_for=broken, bundle=None).reports[0].error == report.error
     assert saved["versions"] == versions
 
 
