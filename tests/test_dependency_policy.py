@@ -98,8 +98,13 @@ def _load_manifest() -> dict:
 
 
 def test_every_python_dependency_is_pinned_exactly():
-    project = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"]
-    groups = [project["dependencies"], *project["optional-dependencies"].values()]
+    manifest = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))
+    project = manifest["project"]
+    groups = [
+        manifest["build-system"]["requires"],
+        project["dependencies"],
+        *project["optional-dependencies"].values(),
+    ]
     requirements = [requirement for group in groups for requirement in group]
     assert requirements, "no dependencies found, the check would be empty"
     loose = [requirement for requirement in requirements if not _is_exact_pip(requirement)]

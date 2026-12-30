@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -73,3 +76,11 @@ def test_a_page_cannot_get_out_of_the_script_that_holds_it(client, deck):
     assert "alert(1)" in text
     assert text.count("</script>") == 1
     assert "<!--" not in text
+
+
+def test_the_interface_itself_may_load_nothing_from_another_server():
+    page = Path(__file__).resolve().parents[1] / "frontend" / "index.html"
+    policy = re.search(r'Content-Security-Policy" content="([^"]+)"', page.read_text("utf-8"))
+    assert policy is not None
+    assert _policy(policy[1])["font-src"] == "'self' data:"
+    assert "http" not in policy[1]

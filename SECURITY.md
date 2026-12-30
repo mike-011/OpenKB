@@ -21,8 +21,10 @@ A key, a password or a token never goes into a URL: the REST API takes them only
 **Open only knowledge bases you trust.** A knowledge base folder has its own settings, and they decide which host gets the documents, the questions and the key of the model provider. The key may be yours: it can come from your shell or from `~/.config/openkb/.env`. These settings can name the host:
 
 - `gateway_api_base` in `.openkb/config.yaml`; it wins over all the others, also over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), so with a gateway set no model request goes to another host;
-- an address in the `litellm:` block of the same file, for example `api_base` (command line only, the API server does not use it);
+- an address in the `litellm:` block of the same file, for example `api_base`. A few providers have a fixed address and do not use it; the command line warns then;
 - an address in the `.env` of the knowledge base, for example `OPENAI_API_BASE` or `OLLAMA_API_BASE`.
+
+The key of a LiteLLM proxy that the server uses (`LITELLM_PROXY_API_KEY`) is not sent to an address from a knowledge base over REST. When there is no `LLM_API_KEY` for the request either, it carries no real key.
 
 This is by design and not a vulnerability. A gateway such as LiteLLM or OmniRoute is a proxy for model requests, and like every proxy it is a host that the user chose to trust.
 
@@ -39,6 +41,8 @@ OpenKB CE informs and never blocks. When the requests go to a host that the know
 **A server started inside the folder of a knowledge base** takes the `.env` of that folder as its own environment. Its addresses, its key, its proxy and its certificate settings then count for **all** knowledge bases of this server: the questions of knowledge base B can go to a host that knowledge base A names. The server cannot tell these values from your own settings, so it does not name them for B. It writes one line to its log at the start that says it was started in such a folder. Start the server in a folder of its own.
 
 The line is not a complete check of a folder. Other settings, such as the address variables of some cloud providers, are not reported. For a logger that needs an extra package or settings that OpenKB CE does not check, the line says only that copies can go to it, also when `turn_off_message_logging` is set. If you got a knowledge base from someone else, read `.openkb/config.yaml` and `.env` before the first command.
+
+**A link in the wiki that leads to a file elsewhere** is not read: its text gets neither into the search nor into a request to the model, and a warning names the link. `openkb add` and `openkb recompile` stop with the name of the link before anything is sent; replace the link with a copy, or delete it. An entry of `.openkb/hashes.json` whose document name is a path is not used either, and `openkb remove` deletes only in the folders of the knowledge base. When the `wiki/` folder itself is a link, search and questions work, but `openkb add` does not.
 
 ## What is not a vulnerability
 
