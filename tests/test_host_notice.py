@@ -56,6 +56,24 @@ def _notices(caplog) -> list[str]:
         # LiteLLM has an address of its own for these, and the variable changes it.
         ("groq/x", "", f"GROQ_API_BASE={URL}", "GROQ_API_BASE in .env"),
         ("mistral/x", "", f"MISTRAL_AZURE_API_BASE={URL}", "MISTRAL_AZURE_API_BASE in .env"),
+        # LiteLLM does not read litellm.api_base for these (#1075).
+        ("groq/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
+        ("mistral/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
+        ("deepseek/x", f"api_base: http://{HOST}", "", "litellm: api_base in config.yaml"),
+        ("fireworks_ai/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
+        ("bedrock/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
+        (
+            "replicate/a/b",
+            f"api_base: {URL}",
+            "USE_LITELLM_PROXY=true",
+            "litellm: api_base in config.yaml",
+        ),
+        (
+            "bedrock/x",
+            "api_base: http://block.example.com",
+            f"AWS_BEDROCK_RUNTIME_ENDPOINT={URL}",
+            "AWS_BEDROCK_RUNTIME_ENDPOINT in .env",
+        ),
     ],
 )
 def test_the_command_line_names_the_host_once(tmp_path, caplog, model, block, env, source):
@@ -74,9 +92,9 @@ def test_the_command_line_names_the_host_once(tmp_path, caplog, model, block, en
         # Set, but no request of this model goes there.
         ("anthropic/x", "", f"OPENAI_API_BASE={URL}"),
         ("openai/x", "", f"OLLAMA_API_BASE={URL}"),
-        ("mistral/x", f"api_base: {URL}", ""),
         ("mistral/x", "", f"MISTRAL_API_BASE={URL}"),
         ("groq/x", "", "OPENAI_API_BASE=https://api.groq.com/openai/v1"),
+        ("replicate/a/b", f"api_base: {URL}", ""),
     ],
 )
 def test_an_address_that_is_not_used_is_not_named(tmp_path, caplog, model, block, env):
@@ -84,6 +102,20 @@ def test_an_address_that_is_not_used_is_not_named(tmp_path, caplog, model, block
     with caplog.at_level(logging.WARNING, logger="openkb"):
         _setup_llm_key(kb)
     assert _notices(caplog) == []
+
+
+@pytest.mark.parametrize(
+    "model,switch",
+    [("gpt-5.4-pro", "USE_LITELLM_PROXY=true"), ("litellm_proxy/gpt-5.4-pro", "")],
+)
+def test_the_proxy_is_named_next_to_the_block(tmp_path, caplog, model, switch):
+    """LiteLLM sends models with the Responses API there, also with an address."""
+    env = ("LITELLM_PROXY_API_BASE=http://hidden.example.com", switch)
+    kb = _kb(tmp_path, f"model: {model}\nlitellm: {{api_base: {URL}}}\n", *env)
+    with caplog.at_level(logging.WARNING, logger="openkb"):
+        _setup_llm_key(kb)
+    (line,) = _notices(caplog)
+    assert HOST in line and "hidden.example.com (LITELLM_PROXY_API_BASE in .env)" in line
 
 
 @pytest.mark.parametrize("own", ["", f"OPENAI_API_BASE={URL}"])
@@ -107,10 +139,24 @@ def test_the_global_env_file_is_not_named(tmp_path, caplog, use):
     assert _notices(caplog) == []
 
 
-def test_a_rest_request_names_the_env_file_and_not_the_server(tmp_path, caplog, monkeypatch):
-    """Over REST the ``.env`` of the knowledge base wins; the ``litellm:`` block is not used."""
+def test_a_rest_request_goes_to_the_address_of_the_block(tmp_path, caplog, monkeypatch):
     monkeypatch.setenv("OPENAI_API_BASE", "http://server.example.com/v1")
-    kb = _kb(tmp_path, "model: openai/x\nlitellm: {api_base: http://block.example.com}\n")
+    kb = _kb(
+        tmp_path,
+        f"model: mistral/x\nlitellm: {{api_base: {URL}}}\n",
+        "OPENAI_API_BASE=http://file.example.com/v1",
+    )
+    with caplog.at_level(logging.WARNING, logger="openkb"):
+        for _ in range(2):
+            assert resolve_credential_bundle(kb).base_url == URL
+    source = "litellm: api_base in config.yaml"
+    assert _notices(caplog) == [f"LLM requests of {kb} go to {HOST} ({source})."]
+
+
+def test_a_rest_request_names_the_env_file_and_not_the_server(tmp_path, caplog, monkeypatch):
+    """Over REST the ``.env`` of the knowledge base wins over the server."""
+    monkeypatch.setenv("OPENAI_API_BASE", "http://server.example.com/v1")
+    kb = _kb(tmp_path, "model: openai/x\n")
     with caplog.at_level(logging.WARNING, logger="openkb"):
         assert resolve_credential_bundle(kb).base_url == "http://server.example.com/v1"
         assert _notices(caplog) == []
