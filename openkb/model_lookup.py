@@ -1,4 +1,5 @@
-"""Reading the data of a model and building a request ask no other machine (#1025, #1030).
+"""Reading the data of a model and building a request ask no other machine (#1025, #1030),
+and a silent server of the user cannot hold them up (#1056).
 
 For a name with the prefix ``huggingface/`` LiteLLM fetches ``config.json`` from
 huggingface.co, also when the model runs at another address, and its offline mode does
@@ -9,6 +10,10 @@ use. Without it LiteLLM goes on as after a failed download: the number is not kn
 For a provider that takes one text instead of a list of messages, LiteLLM fetches the chat
 template of the model from huggingface.co while it builds the request, for any model name.
 Without it the texts of the messages are joined with spaces, as LiteLLM does by default.
+
+An Ollama server is asked for the data of its model. LiteLLM waits 6000 seconds for that
+answer, whatever ``timeout`` the knowledge base has. A lookup that fails only means that the
+size of the context is not known, so it gets a short limit.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import litellm
 import litellm.utils
 from litellm.litellm_core_utils.offline_mode import is_offline_mode
 from litellm.litellm_core_utils.prompt_templates import huggingface_template_handler
+from litellm.llms.custom_httpx.http_handler import HTTPHandler
 
 # LiteLLM's own default (``default_pt``), and it also reads a text that comes in parts, as
 # the compiler sends a document. A part without text, such as a picture, is an error. It is
@@ -40,6 +46,8 @@ _TEMPLATE_FETCHES = {
     "aget_chat_template_file": {"status": "success", "chat_template": _PLAIN_TEMPLATE},
 }
 
+OLLAMA_LOOKUP_SECONDS = 30.0
+
 
 def _unless_offline(fetch: Callable[..., Any], offline: dict[str, str]) -> Callable[..., Any]:
     """*fetch*, but in offline mode it answers *offline* and makes no connection."""
@@ -51,6 +59,17 @@ def _unless_offline(fetch: Callable[..., Any], offline: dict[str, str]) -> Calla
         return dict(offline) if is_offline_mode() else await fetch(hf_model_name)
 
     return fetch_when_allowed_async if inspect.iscoroutinefunction(fetch) else fetch_when_allowed
+
+
+def _limit_ollama_lookup() -> None:
+    post = HTTPHandler.post
+
+    def post_with_limit(self: HTTPHandler, url: str, *args: Any, **options: Any) -> Any:
+        if url.endswith("/api/show"):
+            options.setdefault("timeout", OLLAMA_LOOKUP_SECONDS)
+        return post(self, url, *args, **options)
+
+    HTTPHandler.post = post_with_limit  # type: ignore[method-assign]
 
 
 def stop_model_lookups() -> None:
@@ -79,3 +98,4 @@ def stop_model_lookups() -> None:
     for name, offline in _TEMPLATE_FETCHES.items():
         original = getattr(huggingface_template_handler, name)
         setattr(huggingface_template_handler, name, _unless_offline(original, offline))
+    _limit_ollama_lookup()
