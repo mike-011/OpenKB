@@ -27,7 +27,7 @@
 
 ## Group: OpenKB pipeline (fixture KB) — faithfulness + answer correctness
 
-**Score: 22/26** · add: ok (3125.72 s)
+**Score: 22/26** · add: failed for 1 of 8 documents, 7 added (3125.72 s)
 
 > Recounted: 22/26 (#806, 2026-12-26). No question changes.
 > 5 of the 26 questions cannot be judged again, because only the end of the answer is stored;
