@@ -1,5 +1,6 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+# Pinned like every other dependency: hatchling decides which files a release holds.
+requires = ["hatchling==1.33.0", "hatch-vcs==0.5.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -144,6 +145,97 @@ source = "vcs"
 [tool.hatch.build]
 artifacts = ["openkb/web/**", "openkb/_build_stamp", "openkb/_build_channel"]
 
+# The sdist takes only what is named here (#1017). Without the list hatchling packs
+# every file it finds, except what the root .gitignore names: it does not read
+# docs/.gitignore, frontend/.gitignore or .git/info/exclude, so a private note
+# could end up in a release. A new kind of file needs a line here;
+# tests/test_sdist_contents.py fails when a tracked file is missing.
+# The files of `artifacts` above ship as well.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/.dockerignore",
+    "/.env.example",
+    "/.gitattributes",
+    "/.gitignore",
+    "/AGENTS.md",
+    "/CHANGELOG.md",
+    "/CLAUDE.md",
+    "/CONTRIBUTING.md",
+    "/Dockerfile",
+    "/LICENSE",
+    "/PRIVACY.md",
+    "/README.md",
+    "/SECURITY.md",
+    "/compose.yaml",
+    "/config.yaml.example",
+    "/pyproject.toml",
+    "/uv.lock",
+    "/.claude-plugin/marketplace.json",
+    "/.github/**/*.md",
+    "/.github/**/*.py",
+    "/.github/**/*.sh",
+    "/.github/**/*.yml",
+    "/assets/*.webp",
+    "/benchmarks/*.md",
+    "/benchmarks/*.py",
+    "/benchmarks/pack/*.md",
+    "/benchmarks/pack/*.yaml",
+    "/benchmarks/thirdparty/",
+    # The documents by name, like docs/.gitignore does.
+    "/docs/.gitignore",
+    "/docs/connectors-sync.md",
+    "/docs/container.md",
+    "/docs/contract-tests.md",
+    "/docs/dependency-pins.md",
+    "/docs/e2e-functional.md",
+    "/docs/e2e-responsive.md",
+    "/docs/fts-hybrid-retrieval.md",
+    "/docs/golden-principles.md",
+    "/docs/live-s3-r2.md",
+    "/docs/llm-retry-policy.md",
+    "/docs/ollama_no_tools_retry.md",
+    "/docs/ollama_tool_call_adapter.md",
+    "/docs/onedrive-smoke-test.md",
+    "/docs/task-events-notify.md",
+    "/docs/telegram-ci-notifications.md",
+    "/docs/local-llm/**/*.json",
+    "/docs/local-llm/**/*.md",
+    "/examples/**/*.html",
+    "/examples/**/*.json",
+    "/examples/**/*.md",
+    "/frontend/.gitignore",
+    "/frontend/components.json",
+    "/frontend/eslint.config.js",
+    "/frontend/index.html",
+    "/frontend/package-lock.json",
+    "/frontend/package.json",
+    "/frontend/playwright.config.ts",
+    "/frontend/postcss.config.js",
+    "/frontend/tailwind.config.js",
+    "/frontend/tsconfig.app.json",
+    "/frontend/tsconfig.json",
+    "/frontend/tsconfig.node.json",
+    "/frontend/vite.config.ts",
+    "/frontend/e2e/**/*.ts",
+    "/frontend/public/**/*.txt",
+    "/frontend/public/**/*.woff2",
+    "/frontend/scripts/*.mjs",
+    "/frontend/src/**/*.css",
+    "/frontend/src/**/*.json",
+    "/frontend/src/**/*.ts",
+    "/frontend/src/**/*.tsx",
+    "/openkb/**/*.py",
+    "/openkb/prompts/*.md",
+    "/openkb/templates/*.html",
+    "/scripts/*.json",
+    "/scripts/*.py",
+    "/skills/**/*.md",
+    "/tests/**/*.py",
+    "/tests/fixtures/scripts/",
+]
+# Left out on purpose: 25 MB of sample PDFs that no build and no test needs.
+exclude = ["/examples/docs/"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["openkb"]
 
@@ -169,6 +261,7 @@ pytest_add_cli_args = [
     "--ignore=tests/test_example_configs.py",
     "--ignore=tests/test_file_size.py",
     "--ignore=tests/test_lan_pool.py",
+    "--ignore=tests/test_sdist_contents.py",
     "--deselect=tests/test_cross_platform_locks.py::test_openkb_modules_do_not_hard_import_fcntl",
     "--deselect=tests/test_declared_imports.py::test_every_imported_package_is_declared",
 ]
