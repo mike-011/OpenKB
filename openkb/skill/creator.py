@@ -27,6 +27,7 @@ from openkb.agent.ollama_adapter import (
 )
 from openkb.config import LlmCredentialBundle, resolve_effective_config, resolve_model_settings
 from openkb.context_length import context_guard
+from openkb.llm_endpoint import request_model
 from openkb.prompts import load_prompt
 from openkb.schema import get_agents_md
 from openkb.skill import skill_dir
@@ -63,7 +64,7 @@ def build_skill_create_agent(
             the existing ``resolve_model_settings`` behavior.
     """
     Path(skill_root).mkdir(parents=True, exist_ok=True)
-    model = rewrite_ollama_model(model)
+    model = rewrite_ollama_model(request_model(model, bundle))
 
     wiki_schema = get_agents_md(Path(wiki_root))
     instructions = load_prompt("skill_create").format(
@@ -220,6 +221,7 @@ async def run_skill_create(
     wiki_root = str(kb_dir / "wiki")
     skill_root = skill_root or skill_dir(kb_dir, skill_name)
 
+    model = request_model(model, bundle)
     agent = build_skill_create_agent(
         wiki_root=wiki_root,
         skill_root=str(skill_root),
