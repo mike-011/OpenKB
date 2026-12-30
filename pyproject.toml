@@ -38,7 +38,7 @@ dependencies = [
     "markitdown[docx,pptx,xlsx,xls]==0.1.10",
     "trafilatura==2.4.0",
     "click==8.5.1",
-    "watchdog==6.0.0",
+    "watchdog==7.1.1",
     "litellm==1.115.1",
     "openai-agents==0.30.0",
     "openai==3.76.1",
@@ -52,7 +52,7 @@ dependencies = [
     "pydantic==2.14.4",
     "pymupdf==1.27.2.3",
     "openpyxl==3.1.5",
-    "pandas==3.0.3",
+    "pandas==3.1.2",
 ]
 
 [project.urls]
@@ -80,6 +80,7 @@ addopts = "-m 'not live'"
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
+    "pytest-xdist==3.8.0",
     "httpx==0.29.0",
     "ruff==0.17.8",
     "mypy==2.5.0",
@@ -98,20 +99,20 @@ mutation = ["mutmut==3.10.0"]
 # `opentelemetry._logs.get_logger()` positionally on every ASGI request;
 # opentelemetry-api 1.46.0 made those parameters keyword-only, so every request
 # raised TypeError inside site-packages). Vetting: docs/dependency-pins.md.
-#   fastapi==0.139.0        — its `__call__` has no native-telemetry hook, so the
-#                             crash above cannot happen on this line.
-#   starlette==1.11.2       — fastapi 0.139.0 asks only for >=0.46.0. TestClient
+#   fastapi==0.168.4        — has a native-telemetry hook (since 0.142.0). It is
+#                             idle and sends nothing unless the operator sets it
+#                             up; the crash above is fixed since 0.165.2.
+#   starlette==1.11.2       — fastapi 0.168.4 asks only for >=1.6.0. TestClient
 #                             prefers `httpx2`; with `httpx`, which the container
 #                             boot smoke installs, it works and prints a warning.
 #   uvicorn==0.58.0,        — lock versions; pinned so the boot jobs test what
 #   python-multipart==0.0.37  `check` tests.
-#   opentelemetry-api==1.46.2 — google-api-core pulls it into the all-extras
-#                             install. 1.45.2 is no longer needed: 1.46.2 accepts
-#                             the positional `get_logger()` call again. Pinned so
-#                             that a later fastapi does not meet an unchecked
-#                             release such as 1.46.0.
+#   opentelemetry-api==1.46.2 — fastapi imports it and asks only for >=1.44.0
+#                             (google-api-core needs it too). Pinned so that
+#                             fastapi does not meet an unchecked release such as
+#                             1.46.0.
 web = [
-    "fastapi==0.139.0",
+    "fastapi==0.168.4",
     "starlette==1.11.2",
     "uvicorn==0.58.0",
     "python-multipart==0.0.37",

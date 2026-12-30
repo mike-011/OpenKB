@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useState } from "react"
+import { REPO_URL } from "@/lib/repo"
 import { Link } from "react-router"
 import { Cloud, HardDrive, ThumbsUp, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { uploadReason, type ReasonDetails } from "@/lib/uploadReason"
 import { ApiError, apiFetch } from "@/api/client"
+import UnusableSources from "@/components/UnusableSources"
+import { removeSource } from "@/lib/removeSource"
+import { uploadWarning } from "@/lib/uploadReason"
 
 /**
  * Remote document-source connectors.
@@ -20,7 +24,7 @@ export interface Connector {
   voteUrl: string
 }
 
-const REPO = "https://github.com/VectifyAI/OpenKB"
+const REPO = REPO_URL
 const voteSearch = (label: string) =>
   `${REPO}/issues?q=${encodeURIComponent(`is:issue label:connector:${label}`)}`
 
@@ -69,6 +73,14 @@ interface NotProcessed {
   message: string
 }
 
+/** A remote file that was added, but whose result should be checked (#964). */
+interface FileWarning {
+  name: string
+  warning_code: string
+  warning_details?: Record<string, string> | null
+  message: string
+}
+
 function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) {
   const { t } = useTranslation(["common", "kb"])
   const spec = FORMS[connector.id]
@@ -81,6 +93,7 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
   const [error, setError] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
   const [notProcessed, setNotProcessed] = useState<NotProcessed[]>([])
+  const [warnings, setWarnings] = useState<FileWarning[]>([])
 
   const load = useCallback(async () => {
     if (!kb) return []
@@ -133,11 +146,14 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     setPending("sync")
     setError(null)
     setNotProcessed([])
+    setWarnings([])
     try {
       const body = await apiFetch<{ results: { not_processed: NotProcessed[] }[] }>("/api/v1/connectors/sync", {
         method: "POST",
         body: { kb, name: bindingName, non_interactive: true },
       })
+      const results: { not_processed: NotProcessed[]; warnings?: FileWarning[] }[] = body.results
+      setWarnings(results.flatMap((result) => result.warnings ?? []))
       setNotProcessed(body.results.flatMap((result) => result.not_processed))
       await reload()
     } catch (exc) {
@@ -147,15 +163,12 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
     }
   }
 
-  const removeOne = async (bindingName: string) => {
+  const removeOne = async (binding: BindingView) => {
     if (!kb) return
     setPending("remove")
     setError(null)
     try {
-      await apiFetch("/api/v1/connectors/remove", {
-        method: "POST",
-        body: { kb, name: bindingName },
-      })
+      await removeSource(kb, binding)
       await reload()
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
@@ -180,8 +193,8 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
       )}
       {kb && bindings.length > 0 && (
         <ul className="mt-3 space-y-2">
-          {bindings.map((binding) => (
-            <li key={binding.name} className="text-[12px]">
+          {bindings.map((binding, index) => (
+            <li key={`${index} ${binding.entry_id ?? binding.name}`} className="text-[12px]">
               <div className="font-medium text-foreground">{binding.name}</div>
               <div className="text-muted-foreground truncate">{binding.description}</div>
               <div className="text-muted-foreground">
@@ -200,7 +213,7 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
                 <button
                   type="button"
                   disabled={pending !== null}
-                  onClick={() => removeOne(binding.name)}
+                  onClick={() => removeOne(binding)}
                   className="h-7 px-2 rounded-lg text-[12px] font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10"
                 >
                   {t("connector.remove")}
@@ -228,6 +241,15 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
           {notProcessed.map((file, index) => (
             <li key={index} className="break-words">
               <span className="text-foreground">{file.name}</span>: {uploadReason(t, file)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {warnings.length > 0 && (
+        <ul className="mt-2 space-y-1 text-[12px] text-amber-700 dark:text-amber-400">
+          {warnings.map((file, index) => (
+            <li key={index} className="break-words">
+              <span className="text-foreground">{file.name}</span>: {uploadWarning(t, file)}
             </li>
           ))}
         </ul>
@@ -298,15 +320,18 @@ function ProviderCard({ kb, connector }: { kb?: string; connector: Connector }) 
 /** Grid of connector cards. Pass `kb` on a knowledge-base page so a shipped provider can bind. */
 export default function ConnectorCards({ kb }: { kb?: string }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-      {CONNECTORS.map((connector) =>
-        SHIPPED.has(connector.id) ? (
-          <ProviderCard key={connector.id} kb={kb} connector={connector} />
-        ) : (
-          <VoteCard key={connector.id} connector={connector} />
-        ),
-      )}
-    </div>
+    <>
+      {kb && <UnusableSources kb={kb} providers={SHIPPED} />}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        {CONNECTORS.map((connector) =>
+          SHIPPED.has(connector.id) ? (
+            <ProviderCard key={connector.id} kb={kb} connector={connector} />
+          ) : (
+            <VoteCard key={connector.id} connector={connector} />
+          ),
+        )}
+      </div>
+    </>
   )
 }
 
@@ -322,6 +347,7 @@ interface BindingView {
   description: string
   stale: boolean
   error: string | null
+  entry_id?: string
 }
 
 const inputCls =

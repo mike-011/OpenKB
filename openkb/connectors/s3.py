@@ -12,9 +12,11 @@ from openkb.connectors.backend import (
     ProviderError,
     RemoteObject,
     TransientError,
+    missing_library,
 )
 from openkb.connectors.endpoint_address import connect_to_checked_addresses
 from openkb.connectors.model import S3Binding, s3_object_identity
+from openkb.error_logins import shown_error
 
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _TRANSIENT_CODES = {"SlowDown", "RequestTimeout", "Throttling", "RequestTimeoutException"}
@@ -36,10 +38,7 @@ def _load_boto3():
     try:
         import boto3  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise ProviderError(
-            "S3 support is not installed. Install it with: "
-            'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
-        ) from exc
+        raise missing_library("S3", "s3") from exc
     return boto3
 
 
@@ -60,10 +59,7 @@ def client_kwargs(binding: S3Binding) -> dict[str, object]:
     try:
         from botocore.config import Config  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise ProviderError(
-            "S3 support is not installed. Install it with: "
-            'pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"'
-        ) from exc
+        raise missing_library("S3", "s3") from exc
 
     if not binding.endpoint_url:
         kwargs["config"] = Config(ignore_configured_endpoint_urls=True, **_NETWORK_LIMITS)
@@ -83,7 +79,7 @@ def _raise_translated(exc: Exception) -> None:
     try:
         from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-not-found]
     except ImportError:
-        raise ProviderError(str(exc)) from exc
+        raise ProviderError(shown_error(exc)) from exc
     if isinstance(exc, ClientError):
         error = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
         meta = exc.response.get("ResponseMetadata", {}) if isinstance(exc.response, dict) else {}

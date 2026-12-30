@@ -146,8 +146,8 @@ that repo's default branch) through `scripts/state_repo.py` (unit-tested by
   its message lands, so a failure on message *k* leaves 1..*k*−1 recorded and
   the next tick resumes at *k* — no duplicate re-sends, no dropped moves. Once
   the whole batch is delivered the run records the full new snapshot. Dry runs
-  (`workflow_dispatch` input `dry_run`) print messages and never touch
-  Telegram or state.
+  (`workflow_dispatch` input `dry_run`) never touch Telegram or state; what
+  they print is described under [Dry runs](#dry-runs-250).
 
 Why not `actions/cache`: cache entries created on `main` are **restorable by
 pull request workflows**, and the snapshot carries every board item's title
@@ -171,6 +171,30 @@ repository as well.
 **First run without state = silent baseline initialization** — no
 notifications of any kind (including the idle warning); the run just records
 the current board.
+
+## Dry runs (#250)
+
+A dry run sends nothing and leaves the state untouched. What it prints depends
+on where it runs, because the Actions log is public and the board is private:
+
+| Where | How | Printed |
+| --- | --- | --- |
+| GitHub Actions (`GITHUB_ACTIONS=true`) | input `dry_run` of "Board watch" | item numbers and counts only |
+| Local | `python3 scripts/task_events.py watch --dry-run`, or `DRY_RUN=1` | the same, plus the full message texts |
+
+The log of a dry run in GitHub Actions:
+
+```text
+board items: 120 (previous: 120); idle days: 0; messages: 2
+dry-run: moved items: #7, #8; idle warnings: 0
+dry-run: message text not shown in GitHub Actions
+dry-run: message text not shown in GitHub Actions
+dry-run: nothing sent, state untouched
+```
+
+To read the texts, run it locally with `OPENKB_COMMON_PAT`, `TELEGRAM_CHAT_ID`
+and `STATE_PATH` (a copy of the state file) set. Without a state file the run is
+a baseline and has no messages. `new-issue --dry-run` follows the same rule.
 
 ## Pacing (#419)
 
@@ -281,13 +305,12 @@ uv run --no-sync pytest tests/test_task_events.py
 # unit: state transport (baseline semantics, create/update, workflow shape)
 uv run --no-sync pytest tests/test_state_repo.py
 
-# unit: workflow shape (no sleeping chain, one job per run, triggers)
-uv run --no-sync pytest tests/test_board_watch_workflow.py
-
-# secret-surface guard: the board token must stay in board-watch.yml only
-uv run --no-sync pytest tests/test_workflow_secrets.py
+# unit: workflow shape (no sleeping chain, one job per run, triggers) and the
+# secret-surface guard (the board token must stay in board-watch.yml only)
+uv run --no-sync pytest tests/test_workflow_lint.py
 
 # manual watcher run, no Telegram traffic, state untouched
+# (the log shows item numbers and counts only)
 gh workflow run "Board watch" --ref main -f dry_run=true
 
 # manual watcher run against the live board (real messages)
@@ -297,8 +320,8 @@ gh workflow run "Board watch" --ref main
 A real run never logs message text — it logs `message_id=… chat=… thread=…`
 per delivery, and `message_id` is the arrival evidence. Bodies reach Telegram
 only: the Actions log is public and the board is private planning tooling
-(review #162, part 2, #250). Dry runs keep printing their preview on purpose
-(see State storage). Live verification evidence (new issue + one real column
+(review #162, part 2, #250). A dry run in GitHub Actions does not log it either
+(see [Dry runs](#dry-runs-250)). Live verification evidence (new issue + one real column
 move) is recorded on #122.
 
 ## Tick reliability: the external 15-minute trigger
@@ -334,7 +357,7 @@ manual dispatches waited behind it, and every tick stacked two check runs
 (watch + chain) on the head of `main` — while the schedule backup fired only
 twice between 2026-12-10 and 2026-12-14. The chain job, `scripts/chain_next.py`
 and its tests are removed; the workflow shape is pinned by
-`tests/test_board_watch_workflow.py` (7 tests).
+`tests/test_workflow_lint.py`.
 
 ## New-issue message: the single status line (owner request)
 
