@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from openkb.api_errors import error_text, refusal_text
 from openkb.api_helpers import _is_kb_dir, require_bearer_token
 from openkb.api_models import KbDeleteRequest, KbDeleteResponse
+from openkb.api_values import shown
 from openkb.config import registered_kbs, resolve_kb_alias, validate_kb_name
 from openkb.kb_admin import delete_kb
 from openkb.kb_queue import run_for_kb
@@ -39,7 +40,9 @@ async def delete_kb_endpoint(
     # (a ghost entry) — delete_kb cleans up both; reject anything else with 404.
     registered = any(p == kb_dir for _, p in registered_kbs())
     if not _is_kb_dir(kb_dir) and not registered:
-        raise HTTPException(status_code=404, detail=f"No knowledge base named {request.kb!r}.")
+        raise HTTPException(
+            status_code=404, detail=f"No knowledge base named {shown(request.kb)!r}."
+        )
     cloud_failed: list[str] = []  # filled by delete_kb
     try:
         kept = await run_for_kb(delete_kb, kb_dir, cloud_failed)

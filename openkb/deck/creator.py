@@ -39,7 +39,9 @@ from openkb.deck.validator import (
     grammar_of,
     validate_deck,
 )
+from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_bytes, atomic_write_text
+from openkb.login_links import traceback_without_logins
 from openkb.skill.workspace import new_draft, publish_draft
 
 logger = logging.getLogger(__name__)
@@ -197,8 +199,8 @@ async def _critique(
     except SkillNotFoundError:
         raise
     except Exception as exc:
-        logger.debug("critic failed", exc_info=True)
-        problem = f"it failed: {exc}"
+        logger.debug("critic failed\n%s", traceback_without_logins(exc))
+        problem = f"it failed: {shown_error(exc)}"
     atomic_write_bytes(index, checked)
     if result.validation is None:
         result.validation = ValidationResult()

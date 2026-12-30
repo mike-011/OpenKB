@@ -22,6 +22,7 @@ from openkb.connectors.backend import (
     RemoteObject,
     TransientError,
     call_renewing_once,
+    missing_library,
 )
 from openkb.connectors.credentials import (
     ONEDRIVE_REFRESH_TOKEN,
@@ -69,10 +70,7 @@ def _load_msal() -> Any:
     try:
         import msal  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise ProviderError(
-            "OneDrive support is not installed. Install it with: "
-            'pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"'
-        ) from exc
+        raise missing_library("OneDrive", "onedrive") from exc
     return msal
 
 
