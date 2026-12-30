@@ -13,6 +13,7 @@ from s3_test_server import S3TestServer, make_kb, registry
 from openkb import cli
 from openkb.agent.compiler import CompileOutcome
 from openkb.connectors.model import parse_s3_binding
+from openkb.connectors.state import read_state, state_path
 from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import sync_bindings
 from openkb.locks import kb_ingest_lock
@@ -212,3 +213,56 @@ def test_a_changed_file_waits_for_another_add(kb, server, monkeypatch):
     locked.wait()
     assert _sync(kb).updated == 1
     worker.join()
+
+
+@pytest.mark.parametrize("synced_before", [False, True])
+def test_a_document_of_a_stopped_sync_goes_with_its_object(kb, server, monkeypatch, synced_before):
+    """The next sync knows what the stopped one had added (#1123)."""
+    server.objects = {"keep.md": b"KEEP"}
+    if synced_before:
+        _sync(kb)
+    server.objects = {"keep.md": b"KEEP", "new.md": b"NEW"}
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stop:
+        stop.setattr("openkb.connectors.sync._record", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            sync_bindings(kb, bundle=None)
+    assert _texts(kb) == {"keep.md": "KEEP", "new.md": "NEW"}
+
+    server.objects = {"keep.md": b"KEEP"}
+    assert _sync(kb).removed == 1
+    assert _texts(kb) == {"keep.md": "KEEP"}
+
+
+def test_a_moved_document_of_a_stopped_sync_goes_with_its_object(kb, server, monkeypatch):
+    server.objects = {"x/a.md": b"ONE"}
+    _sync(kb)
+    server.objects = {"y/a.md": b"ONE"}
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stop:
+        stop.setattr("openkb.connectors.sync._record", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            sync_bindings(kb, bundle=None)
+    server.objects = {}
+    _sync(kb)
+    assert _texts(kb) == {}
+
+
+def test_a_source_that_is_removed_during_its_sync_gets_no_status(kb, server):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    add = cli.add_single_file
+
+    def add_and_remove_the_source(path, kb_dir, *, identity):
+        config = kb / ".openkb" / "config.yaml"
+        config.write_text("model: gpt-4o-mini\n", encoding="utf-8")
+        state_path(kb).unlink(missing_ok=True)
+        return add(path, kb_dir, identity=identity)
+
+    sync_bindings(kb, add=add_and_remove_the_source)
+    assert read_state(kb) == {}

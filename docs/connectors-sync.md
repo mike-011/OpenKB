@@ -57,8 +57,9 @@ removed` counters.
    remove pipeline (summary and source files, concept/entity page pruning,
    index entry, registry row, PageIndex cleanup, lint sweep) and counted
    `removed`. A failed removal is counted `failed` and retried next sync.
-   Identities no completed sync ever recorded are left alone, so an
-   incomplete state can never trigger a removal.
+   Only identities that a sync has recorded are removed. Each one is recorded
+   before its document is added, so the document of a sync that was stopped
+   halfway goes too when its object is deleted before the next one.
 
 ## Change detection (version tokens)
 
@@ -66,9 +67,9 @@ Each listing carries a provider change token per object: the S3 `ETag`
 (quotes stripped; a multipart object's `<hash>-<parts>` form, which AWS and
 Cloudflare R2 both report, is just as stable), the Google Drive `modifiedTime`, the OneDrive `eTag`.
 Sync records them in `<kb>/.openkb/connector-state.json` under the binding's
-`versions` map (identity → token), rewritten only by a completed sync. Before a
-changed object is compiled, its token is cleared, so a sync that is stopped halfway
-leaves the object to the next one. An
+`versions` map (identity → token). A completed sync writes the tokens. Before a new or
+changed object is compiled, it is recorded with an empty token, so a sync that is stopped
+halfway leaves the object to the next one. An
 object whose token is empty/unknown is always downloaded and compiled.
 
 The recorded state counts for one place. After the prefix, region or endpoint was changed by
