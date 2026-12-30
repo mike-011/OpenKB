@@ -454,7 +454,7 @@ def convert_document(
         else:
             suffix = src.suffix.lower()
             if shared is not None:
-                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix)
+                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix, kb_dir)
             else:
                 own_name, old_hashes = _own_raw_file(doc_name, suffix, kb_dir, registry)
             if own_name is not None:
@@ -465,8 +465,11 @@ def convert_document(
                 or _new_raw_name(doc_name, suffix, file_hash, identity or src_key, kb_dir, registry)
             )
             place = kb_dir / "raw" / raw_dest.name
-            if place.is_symlink() or place.resolve() != src.resolve():
-                refuse_linked_raw(kb_dir)  # a file that lies there already needs no copy
+            there = own_name is None and place.is_file() and not place.is_symlink()
+            if there and HashRegistry.hash_file(place) == file_hash:
+                pass  # the same file lies there already: ``publish_raw_copy`` uses it
+            elif place.is_symlink() or place.resolve() != src.resolve():
+                refuse_linked_raw(kb_dir)
             shutil.copy2(src, raw_dest)
 
         # ------------------------------------------------------------------

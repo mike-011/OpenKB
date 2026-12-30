@@ -433,6 +433,73 @@ def test_a_further_name_is_not_copied_through_a_linked_raw(kb, tmp_path_factory,
     assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == entries
 
 
+@pytest.fixture
+def linked(kb, tmp_path_factory, monkeypatch):
+    """``raw/`` is a link to a folder on another disk; returns that folder."""
+    place = tmp_path_factory.mktemp("disk")
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    async def write_summary(doc_name, source_path, kb_dir, *args, **kwargs):
+        page = Path(kb_dir) / "wiki" / "summaries" / f"{doc_name}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(Path(source_path).read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", write_summary)
+    return place
+
+
+def _add(kb: Path, path: Path) -> str:
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(path)])
+    assert run.exit_code == 0, run.output
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+    return run.output
+
+
+def test_a_file_that_is_in_a_linked_raw_already_is_added(kb, linked, tmp_path_factory):
+    """It needs no copy (#1130)."""
+    outside = tmp_path_factory.mktemp("home") / "k.md"
+    for file in (outside, linked / "k.md"):
+        file.write_text("the same text", encoding="utf-8")
+
+    _add(kb, outside)
+
+    (meta,) = HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values()
+    assert (meta["name"], kb / meta["raw_path"]) == ("k.md", linked / "k.md")
+    assert [path.name for path in linked.iterdir()] == ["k.md"]
+
+
+def test_a_failed_add_of_such_a_file_leaves_nothing(kb, linked, tmp_path_factory, monkeypatch):
+    outside = tmp_path_factory.mktemp("home") / "k.md"
+    for file in (outside, linked / "k.md"):
+        file.write_text("the same text", encoding="utf-8")
+    monkeypatch.setattr(cli, "_run_compile_with_retry", lambda *args, **kwargs: 1 / 0)
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(outside)])
+
+    assert run.exit_code == 1 and isinstance(run.exception, SystemExit), run.output
+    assert (linked / "k.md").read_text(encoding="utf-8") == "the same text"
+    assert not HashRegistry(kb / ".openkb" / "hashes.json").all_entries()
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+
+
+def test_a_changed_further_name_in_a_linked_raw_is_added(kb, linked):
+    for name in ("n.md", "x.md"):
+        (linked / name).write_text("the same text", encoding="utf-8")
+        _add(kb, kb / "raw" / name)
+    (linked / "x.md").write_text("another text", encoding="utf-8")
+
+    _add(kb, kb / "raw" / "x.md")
+
+    entries = HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values()
+    files = {meta["name"]: (kb / meta["raw_path"]).read_text(encoding="utf-8") for meta in entries}
+    assert files == {"n.md": "the same text", "x.md": "another text"}
+    assert sorted(path.name for path in linked.iterdir()) == ["n.md", "x.md"]
+
+
 def test_raw_as_a_link_inside_the_knowledge_base_is_fine(kb):
     (kb / "files").mkdir()
     (kb / "raw").rmdir() if (kb / "raw").exists() else None
