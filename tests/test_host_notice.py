@@ -61,6 +61,13 @@ def _notices(caplog) -> list[str]:
         ("mistral/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
         ("deepseek/x", f"api_base: http://{HOST}", "", "litellm: api_base in config.yaml"),
         ("fireworks_ai/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
+        ("bedrock/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
+        (
+            "bedrock/x",
+            "api_base: http://block.example.com",
+            f"AWS_BEDROCK_RUNTIME_ENDPOINT={URL}",
+            "AWS_BEDROCK_RUNTIME_ENDPOINT in .env",
+        ),
     ],
 )
 def test_the_command_line_names_the_host_once(tmp_path, caplog, model, block, env, source):
@@ -81,6 +88,7 @@ def test_the_command_line_names_the_host_once(tmp_path, caplog, model, block, en
         ("openai/x", "", f"OLLAMA_API_BASE={URL}"),
         ("mistral/x", "", f"MISTRAL_API_BASE={URL}"),
         ("groq/x", "", "OPENAI_API_BASE=https://api.groq.com/openai/v1"),
+        ("replicate/a/b", f"api_base: {URL}", ""),
     ],
 )
 def test_an_address_that_is_not_used_is_not_named(tmp_path, caplog, model, block, env):
@@ -88,6 +96,20 @@ def test_an_address_that_is_not_used_is_not_named(tmp_path, caplog, model, block
     with caplog.at_level(logging.WARNING, logger="openkb"):
         _setup_llm_key(kb)
     assert _notices(caplog) == []
+
+
+@pytest.mark.parametrize(
+    "model,switch",
+    [("gpt-5.4-pro", "USE_LITELLM_PROXY=true"), ("litellm_proxy/gpt-5.4-pro", "")],
+)
+def test_the_proxy_is_named_next_to_the_block(tmp_path, caplog, model, switch):
+    """LiteLLM sends models with the Responses API there, also with an address."""
+    env = ("LITELLM_PROXY_API_BASE=http://hidden.example.com", switch)
+    kb = _kb(tmp_path, f"model: {model}\nlitellm: {{api_base: {URL}}}\n", *env)
+    with caplog.at_level(logging.WARNING, logger="openkb"):
+        _setup_llm_key(kb)
+    (line,) = _notices(caplog)
+    assert HOST in line and "hidden.example.com (LITELLM_PROXY_API_BASE in .env)" in line
 
 
 @pytest.mark.parametrize("own", ["", f"OPENAI_API_BASE={URL}"])

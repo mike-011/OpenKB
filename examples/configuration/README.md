@@ -425,7 +425,8 @@ LLM_API_KEY=your-gateway-key
   own provider, in the protocol of that provider. It counts on the command line and over
   REST, before the addresses in `.env` and in the environment. A few providers have a fixed
   address (`replicate/`, `bytez/`, `sagemaker/`, `microsoft_365_copilot/`); the command line
-  warns then. `gateway_api_base` wins over it. An `api_base` at the top level of
+  warns then. For `bedrock/` the variable `AWS_BEDROCK_RUNTIME_ENDPOINT` comes first.
+  `gateway_api_base` wins over it. An `api_base` at the top level of
   `config.yaml` is not a setting; it is ignored with a warning that names
   `gateway_api_base`.
 - Your key is sent to whatever `gateway_api_base` names. This is by design: open only

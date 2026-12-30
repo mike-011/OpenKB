@@ -21,7 +21,9 @@ URL = "http://models.example.com/v1"
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     monkeypatch.setattr(block_address, "_process_address", None)
+    monkeypatch.setattr(block_address, "_warned", set())
     monkeypatch.setattr(litellm, "api_base", None)
+    monkeypatch.delenv("AWS_BEDROCK_RUNTIME_ENDPOINT", raising=False)
     for name in ("OLLAMA_API_BASE", "OPENAI_API_BASE", "OPENAI_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
 
@@ -70,12 +72,12 @@ def test_a_gateway_gets_all_requests():
     assert process_address() is None
 
 
-@pytest.mark.parametrize("provider", block_address._FIXED_PROVIDERS)
+@pytest.mark.parametrize("provider", block_address._FIXED_HOSTS)
 def test_a_provider_with_a_fixed_host_is_named(provider, caplog):
     use_block_address(_config(f"{provider}/x"))
     (record,) = caplog.records
     assert record.levelno == logging.WARNING
-    assert f"{provider} models have a fixed address" in record.getMessage()
+    assert f"not used for {provider} models. The requests go to " in record.getMessage()
     assert process_address() is None
 
 
@@ -92,3 +94,10 @@ def test_a_provider_with_a_sign_in_keeps_its_own_address(tmp_path, model):
 def test_an_empty_or_damaged_block_names_no_address(block):
     config = {"model": "openai/x", "litellm": yaml.safe_load(block)}
     assert block_address.block_address(config) is None
+
+
+@pytest.mark.parametrize("model", ["bedrock/x", "bedrock/converse/x", "anthropic.claude-v2"])
+def test_the_variable_of_bedrock_comes_first(model, monkeypatch):
+    assert block_address.block_address(_config(model)) == URL
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
+    assert block_address.block_address(_config(model)) is None

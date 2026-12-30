@@ -197,17 +197,21 @@ def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Tar
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
-    from openkb.block_address import process_address
+    from openkb.block_address import process_address, provider_of
     from openkb.llm_endpoint import address_vars
 
+    switch = litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default()
+    proxy = _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
     if address := process_address():
-        return [_Target(address, "litellm: api_base in config.yaml")]
-    if not litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default():
+        block = _Target(address, "litellm: api_base in config.yaml")
+        # LiteLLM forgets the address for models with the Responses API, such as gpt-5.4-pro.
+        to_proxy = proxy and (switch or provider_of(model) == "litellm_proxy")
+        return [block, proxy] if proxy and to_proxy else [block]
+    if not switch:
         return [_direct_target(kb_dir, model)]
     switched = (
-        _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
+        proxy
         # Without it LiteLLM goes on as for an OpenAI model.
-        or _block_target("api_base")
         or _env_target(kb_dir, _provider_vars("openai"))
         or _Target("")
     )
@@ -229,14 +233,13 @@ def _env_target(kb_dir: Path, names: list[str] | tuple[str, ...]) -> _Target | N
     return None
 
 
-def _block_target(*keys: str) -> _Target | None:
+def _block_target(key: str) -> _Target | None:
     """The address from the ``litellm:`` block; only the config sets these attributes."""
     import litellm
 
-    for key in keys:
-        value = getattr(litellm, key, None)
-        if isinstance(value, str) and value.strip():
-            return _Target(value.strip(), f"litellm: {key} in config.yaml")
+    value = getattr(litellm, key, None)
+    if isinstance(value, str) and value.strip():
+        return _Target(value.strip(), f"litellm: {key} in config.yaml")
     return None
 
 
@@ -269,8 +272,9 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
         same = [n for n in same if host and upstream_host(os.environ[n]) == host]
         names = sorted(same, key=lambda name: is_own(kb_dir, name))
     elif provider not in SIGN_IN_PROVIDERS:
-        block = _block_target(f"{provider}_api_base", "api_base")
-        if block:
+        # ``litellm.api_base`` is not asked: here it is the address of a block that does not
+        # count for this model, see ``block_address``.
+        if block := _block_target(f"{provider}_api_base"):
             return block
     return _env_target(kb_dir, names) or _Target(default)
 
@@ -348,9 +352,13 @@ def is_own(kb_dir: Path, name: str) -> bool:
 
 def _provider_vars(provider: str) -> list[str]:
     """The variables LiteLLM reads the address of *provider* from, the first one wins."""
+    from openkb.block_address import BEDROCK_VAR
+
     name = provider.upper()
     if provider == "openai":
         return ["OPENAI_BASE_URL", "OPENAI_API_BASE"]
+    if provider.startswith("bedrock"):
+        return [BEDROCK_VAR]
     return [f"{name}_API_BASE", f"{name.replace('_', '')}_API_BASE", f"{name}_BASE_URL"]
 
 
