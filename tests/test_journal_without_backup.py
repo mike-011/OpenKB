@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from openkb import locks, mutation
+from openkb.add_coordinator import DirtyRollbackError
 from openkb.agent.compiler import CompileOutcome
 from openkb.cli import add_single_file
 from openkb.locks import kb_ingest_lock
@@ -77,7 +78,10 @@ def test_failed_add_keeps_the_pictures(kb_dir, source, broken_journal, monkeypat
     source.write_text("# Two\n\n![p](p.png)\n", encoding="utf-8")
     with monkeypatch.context() as patch:
         broken_journal(patch)
-        assert add_single_file(source, kb_dir) == "failed"
+        try:
+            assert add_single_file(source, kb_dir) == "failed"
+        except DirtyRollbackError:  # the journal stays, so nothing may be added on top (#913)
+            assert list((kb_dir / ".openkb" / "journal").glob("*.json"))
     _next_command(kb_dir)
     assert _files(kb_dir) == before
 

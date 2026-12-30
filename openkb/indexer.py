@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -24,7 +24,7 @@ from pageindex.utils import fallback_summary
 from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
-from openkb.block_address import process_address
+from openkb.block_address import openai_var_is_unused, process_address, process_extra
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
@@ -189,7 +189,7 @@ def _write_long_doc_artifacts(
     return summary_path
 
 
-def _index_backend(bundle) -> dict[str, Any] | None:
+def _index_backend(bundle, model: str = "") -> dict[str, Any] | None:
     """The connection settings of the knowledge base, for PageIndex's own calls.
 
     Without them PageIndex falls back to LiteLLM's lookup in the environment,
@@ -199,7 +199,7 @@ def _index_backend(bundle) -> dict[str, Any] | None:
     """
     if bundle is None:
         address = process_address()
-        return {"api_base": address} if address else None
+        return {"api_base": address, **process_extra()} if address else None
     backend = {
         key: value
         for key, value in {
@@ -210,7 +210,7 @@ def _index_backend(bundle) -> dict[str, Any] | None:
         }.items()
         if value or (key == "timeout" and value is not None)
     }
-    return backend | pinned_args(bundle) or None
+    return backend | pinned_args(bundle, model) or None
 
 
 def _local_client(
@@ -221,7 +221,7 @@ def _local_client(
         "model": sent_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
-    backend = _index_backend(bundle)
+    backend = _index_backend(bundle, config.get("model", ""))
     if backend:
         kwargs["index_backend"] = backend
     concurrency = resolve_concurrency(config)
@@ -372,7 +372,10 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
-    _check_model(sent_model(config.get("model", "gpt-5.4"), bundle), _index_backend(bundle) or {})
+    if openai_var_is_unused():  # as for every other request of the command line (#1122)
+        bundle = replace(bundle, base_url=None)
+    model = config.get("model", "gpt-5.4")
+    _check_model(sent_model(model, bundle), _index_backend(bundle, model) or {})
     staging = kb_dir / ".openkb" / "staging"
     staging.mkdir(parents=True, exist_ok=True)
     errors: list[tuple[str, Exception]] = []
@@ -437,14 +440,19 @@ _failed_deletes: ContextVar[list[str] | None] = ContextVar("failed_cloud_deletes
 def failed_cloud_deletes() -> Iterator[list[str]]:
     """Collect the ids :func:`release_cloud_documents` cannot delete inside the block.
 
-    For the web interface, where nobody reads the output of the server.
+    For the web interface, where nobody reads the output of the server. A block
+    around another one gets the ids of the inner block too: a source sync
+    collects those of its removes.
     """
     failed: list[str] = []
+    outer = _failed_deletes.get()
     token = _failed_deletes.set(failed)
     try:
         yield failed
     finally:
         _failed_deletes.reset(token)
+        if outer is not None:
+            outer.extend(failed)
 
 
 def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | None = None) -> None:

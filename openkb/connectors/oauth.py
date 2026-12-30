@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
@@ -26,7 +27,7 @@ from typing import Any
 import portalocker
 
 from openkb.connectors.backend import ProviderError, TransientError
-from openkb.connectors.credentials import resolve_connector_credential
+from openkb.connectors.credentials import resolve_connector_credential, set_outside_env_files
 from openkb.connectors.state import BUSY_MESSAGE, LOCK_TIMEOUT_SECONDS, KbBusyError
 from openkb.connectors.sync import SignInFn, recover_auth
 from openkb.envfile import merge_env_file
@@ -46,6 +47,10 @@ RefreshFn = Callable[[str], tuple[str, str | None]]
 
 class AuthRejected(ProviderError):
     """The token endpoint rejected the refresh token or the client."""
+
+
+class ClientRejected(AuthRejected):
+    """The client id or its secret is wrong, not the sign-in."""
 
 
 class _CallbackResult:
@@ -132,7 +137,11 @@ def _raise_oauth_error(body: dict[str, Any], status: int) -> None:
     if not error:
         return
     code = str(error)
-    if code in {"invalid_grant", "invalid_client", "interaction_required", "consent_required"}:
+    if code == "invalid_client":
+        raise ClientRejected(
+            "The client id or the client secret was refused (invalid_client). Check both."
+        )
+    if code in {"invalid_grant", "interaction_required", "consent_required"}:
         raise AuthRejected(f"Sign-in was rejected ({code}).")
     raise ProviderError(f"Token endpoint returned {code} (HTTP {status}).")
 
@@ -301,6 +310,12 @@ def token_from_sign_in(
     ``non_interactive`` never calls ``sign_in``.
     """
 
+    def save(token: str, old: str | None) -> None:
+        save_refresh_token(kb_dir, token_key, token)
+        if old and os.environ.get(token_key) == old:
+            # The CLI has loaded the .env file there, and the environment comes first.
+            os.environ[token_key] = token
+
     def use(token: str) -> str:
         last: TransientError | None = None
         for _attempt in range(3):
@@ -310,7 +325,7 @@ def token_from_sign_in(
                 last = exc
                 continue
             if rotated and rotated != token:
-                save_refresh_token(kb_dir, token_key, rotated)
+                save(rotated, token)
             return access
         assert last is not None
         raise ProviderError(str(last)) from last
@@ -319,7 +334,15 @@ def token_from_sign_in(
     if stored:
         try:
             return use(stored)
+        except ClientRejected:
+            raise  # a new sign-in would be refused as well
         except AuthRejected:
+            if set_outside_env_files(kb_dir, token_key):
+                # It comes before the .env file, so a new sign-in would change nothing.
+                raise ProviderError(
+                    f"The sign-in in the environment variable {token_key} is no longer valid. "
+                    "Remove the variable and run the command again."
+                ) from None
             if non_interactive:
                 raise ProviderError(
                     "Sign-in is required. Re-run without --non-interactive to open a browser."
@@ -327,5 +350,5 @@ def token_from_sign_in(
     token = recover_auth(non_interactive=non_interactive, sign_in=sign_in)
     if not isinstance(token, str) or not token:
         raise ProviderError("Sign-in did not return a refresh token.")
-    save_refresh_token(kb_dir, token_key, token)
+    save(token, stored)
     return use(token)
