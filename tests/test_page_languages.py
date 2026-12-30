@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import time
 
 import pytest
 import yaml
@@ -117,6 +119,52 @@ def test_a_lost_link_is_asked_for_again_and_then_an_error(answer):
     assert len(asked) == 2
 
 
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "$e = mc^2$",
+        r"\(a + b\)",
+        "[page](my file.md)",
+        '[page](http://x.example/a_(b) "title")',
+        "[page][ref]",
+        "\n\n[ref]: http://x.example/a\n",
+        "\n- item\n\n  ~~~sh\n  run me\n  ~~~\n",
+    ],
+)
+def test_links_code_and_formulas_in_other_forms_stay(piece):
+    expected = piece.replace("page]", "PAGE]").replace("title", "TITLE").replace("item", "ITEM")
+    assert translate(f"warm {piece} text", "x", _loud) == f"WARM {expected} TEXT"
+
+
+@pytest.mark.parametrize("text", ["a ` here\n\nand ` there", "from $5 to $10 a day"])
+def test_text_between_lone_signs_is_translated(text):
+    assert translate(text, "x", _loud) == text.upper()
+
+
+@pytest.mark.parametrize("text", ["[[a|one]] and [[b|two]]", "[one](a.md) and `two`"])
+def test_marks_in_another_order_that_breaks_a_link_are_refused(text):
+    def swap(messages):
+        marks = re.findall("⟦\\d+⟧", messages[-1]["content"])
+        order = iter([marks[-1], *marks[1:-1], marks[0]])
+        return re.sub("⟦\\d+⟧", lambda _: next(order), messages[-1]["content"])
+
+    with pytest.raises(LostMarksError):
+        translate(text, "x", swap)
+
+
+def test_links_can_change_their_places():
+    text = "[[a|one]] and [[b|two]]"
+    answer = "⟦2⟧TWO⟦3⟧ AND ⟦0⟧ONE⟦1⟧"
+    assert translate(text, "x", lambda _: answer) == "[[b|TWO]] AND [[a|ONE]]"
+
+
+@pytest.mark.parametrize("sign", ["[[", "`", "$", "](", "[a](", "[", "\\\\(", "~~~", "$ a", "` "])
+def test_a_damaged_page_does_not_hold_the_server(sign):
+    started = time.monotonic()
+    page_languages._protect(sign * 20_000)
+    assert time.monotonic() - started < 5
+
+
 def test_the_thinking_of_a_model_is_no_part_of_the_page():
     text = translate("Heat", "ru", lambda _m: "<think>\nHeat is...\n</think>\n\nТепло")
     assert text == "Тепло"
@@ -191,6 +239,24 @@ def test_a_translation_of_a_removed_or_changed_page_is_deleted(kb, client, asked
     body = {"kb": "k", "path": "concepts/heat"}
     assert client.post("/api/v1/page/delete", json=body).status_code == 200
     assert not list(folder.rglob("*.md")), "index.md changed as well"
+
+
+def test_a_long_name_of_a_language(kb, client, asked):
+    name = "українська " * 4
+    _set(kb, languages=["en", name.strip()])
+    for _ in range(2):
+        assert _read(client, lang=name.strip()).status_code == 200
+    assert len(asked) == 1
+
+
+def test_a_deleted_knowledge_base_does_not_come_back(kb, monkeypatch):
+    def delete(*args, **kwargs):
+        shutil.rmtree(kb)
+        return "TEXT"
+
+    monkeypatch.setattr(page_languages, "translate", delete)
+    page_languages.read_page_in(kb, "concepts/heat.md", PAGE, "ru", {"model": "m"}, None)
+    assert not kb.exists()
 
 
 def test_a_language_cannot_lead_out_of_the_folder(kb, client, asked):

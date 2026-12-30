@@ -97,3 +97,25 @@ test("the settings offer the other languages and store the list", async ({ page 
   await expect(russian).not.toBeChecked();
   expect(sent).toEqual([{ languages: ["en", "ru"] }, { languages: null }]);
 });
+
+test("the way back stays after leaving the knowledge base", async ({ page }) => {
+  const { server } = await open(page);
+  server.fail = 502;
+  await pick(page, "Русский");
+  await expect(page.getByText(/The model lost links/)).toBeVisible();
+  await page.evaluate(() => (location.hash = "#/"));
+  await expect(language(page)).toHaveCount(0);
+  await page.evaluate((hash) => (location.hash = hash), `#/kb/${KB_ALPHA}?page=concepts/${CONCEPT_1}`);
+  await pick(page, "English");
+  await expect(page.getByText(TEXT.en)).toBeVisible();
+});
+
+test("a language that becomes the one of the wiki can be edited", async ({ page }) => {
+  const { server } = await open(page);
+  await pick(page, "Русский");
+  await expect(page.getByText(TEXT.ru)).toBeVisible();
+  server.languages = ["ru", "en"];
+  await page.locator("main").getByRole("button", { name: CONCEPT_2, exact: true }).click();
+  await expect(page.getByText(`concepts/${CONCEPT_2}`, { exact: true })).toBeVisible();
+  await expect(edit(page)).toBeVisible();
+});

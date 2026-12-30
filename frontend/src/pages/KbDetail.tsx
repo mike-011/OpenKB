@@ -74,6 +74,8 @@ function pageTotal(inv: KbInventory): number {
   return inv.concepts.length + inv.entities.length + inv.summaries.length + inv.reports.length
 }
 
+const NO_LANGUAGES: string[] = []
+
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** The section card that goes with the address, or undefined when the page
@@ -121,7 +123,8 @@ export default function KbDetail() {
   const [pageError, setPageError] = useState<{ path: string; lang: string | null; message: string } | null>(null)
   // The language to read in, kept from page to page; null is the page as it is written.
   const [lang, setLang] = useKbState<string | null>(id, 'page:language', null)
-  const [languages, setLanguages] = useState<string[]>([])
+  // Kept as well: a failed or slow translation must leave the way back to the original.
+  const [languages, setLanguages] = useKbState(id, 'page:languages', NO_LANGUAGES)
 
   // Documents section: upload state. `uploadFiles` tracks per-file progress
   // for the current/most-recent streaming upload; it is reset at the start of
@@ -202,7 +205,8 @@ export default function KbDetail() {
       .then((r) => {
         if (cancelled) return
         setPage({ path, lang, content: stripFrontmatter(r.content) })
-        setLanguages(r.languages ?? [])
+        setLanguages(r.languages ?? NO_LANGUAGES)
+        if (lang !== null && r.languages?.[0] === lang) setLang(null) // it is the language of the wiki now
         setPageError(null)
       })
       .catch((e) => {
@@ -214,7 +218,7 @@ export default function KbDetail() {
     return () => {
       cancelled = true
     }
-  }, [id, selectedPath, pageLoad, lang, setLang])
+  }, [id, selectedPath, pageLoad, lang, setLang, setLanguages])
 
   /** Re-fetch the inventory and the open page (after an upload / recompile that
    *  changed docs). */
