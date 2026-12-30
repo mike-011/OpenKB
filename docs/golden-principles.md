@@ -244,6 +244,9 @@ ticket is integrated. The integrator role (`devteam-integrator`) runs it:
   before the merge; a conflicted branch is never merged — it waits for a person;
 - no verdict, no merge: the integrator neither reviews nor edits code.
 
+`python3 scripts/sdlc_metrics.py --days 7` prints how long ready pull requests wait and how
+many CI runs are cut off or have to be repeated.
+
 The same role prepares the release: a draft `CHANGELOG.md` section, the release
 notes, and the annotated tag of a release candidate on `dev`. The tag of a release
 comes after `main` has been moved (CONTRIBUTING.md "Release and hotfix").
