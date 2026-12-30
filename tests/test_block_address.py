@@ -96,15 +96,20 @@ def test_a_provider_with_a_sign_in_keeps_its_own_address(tmp_path, model):
 
 
 @pytest.mark.parametrize(
-    ("model", "service"), [("github_copilot/x", "GitHub Copilot"), ("chatgpt/x", "ChatGPT")]
+    ("model", "service"),
+    [
+        ("github_copilot/x", "GitHub Copilot, or to GITHUB_COPILOT_API_BASE"),
+        ("chatgpt/x", "ChatGPT, or to CHATGPT_API_BASE or OPENAI_CHATGPT_API_BASE"),
+    ],
 )
 def test_a_provider_with_a_sign_in_is_named(caplog, model, service):
+    """With the variables that LiteLLM reads for it: they do change the address."""
     use_block_address({"model": model})
     assert not caplog.records
     use_block_address(_config(model))
     use_block_address(_config(model))
     (record,) = caplog.records
-    assert f"The requests go to {service}." in record.getMessage()
+    assert f"The requests go to {service} if" in record.getMessage()
 
 
 @pytest.mark.parametrize("block", ["[]", "{api_base: }", "{api_base: 5}", "{api_base: ' '}"])

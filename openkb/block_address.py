@@ -17,12 +17,12 @@ logger = logging.getLogger(__name__)
 
 # LiteLLM signs in when it is asked for the address of these two, and has its own for them.
 SIGN_IN_PROVIDERS = ("github_copilot", "chatgpt")
-# LiteLLM sends the requests of these to a fixed host, also with an address.
+# LiteLLM sends the requests of these to its own host, also with an address in the request.
 _SAGEMAKER = "SageMaker of your AWS region"
 _FIXED_HOSTS = {
     "bytez": "api.bytez.com",
-    "chatgpt": "ChatGPT",
-    "github_copilot": "GitHub Copilot",
+    "chatgpt": "ChatGPT, or to CHATGPT_API_BASE or OPENAI_CHATGPT_API_BASE if one is set",
+    "github_copilot": "GitHub Copilot, or to GITHUB_COPILOT_API_BASE if that is set",
     "microsoft_365_copilot": "graph.microsoft.com",
     "replicate": "api.replicate.com",
     "sagemaker": _SAGEMAKER,
