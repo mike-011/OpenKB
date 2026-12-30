@@ -11,9 +11,13 @@ import yaml
 from openkb import block_address
 from openkb.block_address import process_address, use_block_address
 from openkb.cli import _setup_llm_key
-from openkb.config import resolve_credential_bundle, resolve_model_settings
+from openkb.config import (
+    LlmCredentialBundle,
+    resolve_credential_bundle,
+    resolve_model_settings,
+)
 from openkb.indexer import _index_backend
-from openkb.llm_endpoint import llm_route
+from openkb.llm_endpoint import llm_route, pinned_args
 
 URL = "http://models.example.com/v1"
 
@@ -125,3 +129,36 @@ def test_with_the_proxy_switch_the_block_counts_for_every_model(model, monkeypat
     use_block_address(_config(model))
     assert (block_address.process_address(), litellm.api_base) == (URL, URL)
     assert caplog.text == ""
+
+
+def test_a_later_mantle_in_the_name_is_not_the_route(monkeypatch):
+    """LiteLLM takes ``converse`` here and asks the variable (#1089)."""
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
+    assert block_address.block_address(_config("bedrock/converse/mantle/x")) is None
+
+
+def test_agentcore_goes_to_its_own_host(caplog):
+    arn = "arn:aws:bedrock-agentcore:us-west-2:000000000000:runtime/x"
+    use_block_address(_config(f"bedrock/agentcore/{arn}"))
+    assert process_address() is None
+    assert "The requests go to Bedrock AgentCore" in caplog.text
+
+
+def test_a_request_keeps_the_address_only_where_the_proxy_could_take_it(monkeypatch):
+    use_block_address(_config("openai/gpt-5.4-pro"))
+    assert block_address.process_extra() == {}
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    use_block_address(_config("openai/gpt-5.4-pro"))
+    kept = {"_skip_responses_api_bridge": True}
+    assert llm_route("openai/gpt-5.4-pro").extra == kept
+    assert _index_backend(None) == {"api_base": URL, **kept}
+    use_block_address(None)
+    assert block_address.process_extra() == {}
+
+
+def test_an_address_of_the_server_may_get_the_keys_of_the_server(monkeypatch):
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    monkeypatch.setenv("LITELLM_PROXY_API_BASE", URL)
+    assert pinned_args(LlmCredentialBundle(base_url=URL)) == {}
+    other = pinned_args(LlmCredentialBundle(base_url="http://other.example.com"))
+    assert other["api_key"] == "no-key"
