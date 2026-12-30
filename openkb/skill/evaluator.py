@@ -37,18 +37,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-import yaml
 from agents import Agent, Runner
 from agents.exceptions import MaxTurnsExceeded
 from agents.model_settings import ModelSettings
 
 from openkb.config import get_extra_headers, get_timeout_extra_args
 from openkb.context_length import context_guard
-from openkb.skill import extract_body, extract_frontmatter
+from openkb.error_logins import shown_error
+from openkb.llm_endpoint import request_model
+from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
 EVAL_DEFAULT_COUNT = 10  # 10 trigger + 10 no-trigger = 20 prompts
 REFERENCES_PREVIEW_BYTES = 4000  # cap reference content fed to the eval LLM
@@ -96,6 +98,8 @@ class EvalResult:
     # grader-malfunction doesn't silently inflate ``coverage_misses`` and
     # deflate ``coverage_rate``.
     coverage_ambiguous: list[CoverageMiss] = field(default_factory=list)
+    # The same for the trigger grader (neither TRIGGER nor NO-TRIGGER).
+    trigger_ambiguous: list[EvalPrompt] = field(default_factory=list)
     # Prompts whose grader raised (typically ``RuntimeError`` from a
     # ``MaxTurnsExceeded`` wrap or a malformed-response failure inside
     # the SDK). Captured per-task via ``return_exceptions=True`` in
@@ -115,8 +119,8 @@ class EvalResult:
 
     @property
     def trigger_scored(self) -> int:
-        """Trigger prompts the grader returned a verdict on (no error)."""
-        return self.total - len(self.trigger_errors)
+        """Prompts the trigger grader returned a clear verdict on."""
+        return self.total - len(self.trigger_errors) - len(self.trigger_ambiguous)
 
     @property
     def pass_rate(self) -> float:
@@ -151,8 +155,11 @@ def _read_description(skill_dir: Path) -> str:
     fm = extract_frontmatter(text)
     if fm is None:
         raise RuntimeError(f"{skill_md} has no YAML frontmatter.")
-    meta = yaml.safe_load(fm) or {}
-    desc = meta.get("description")
+    try:
+        meta = load_frontmatter(fm)
+    except ValueError as exc:
+        raise RuntimeError(f"{skill_md}: {exc}") from exc
+    desc = meta.get("description") if isinstance(meta, dict) else None
     if not isinstance(desc, str) or not desc:
         raise RuntimeError(f"{skill_md} has no description: field.")
     return desc
@@ -191,6 +198,50 @@ def _skill_content_block(skill_dir: Path) -> str:
     if not refs:
         return f"SKILL.md body:\n{body}"
     return f"SKILL.md body:\n{body}\n\nReferences (excerpts):\n{refs}"
+
+
+def _eval_prompts(data: object, source: str) -> list[EvalPrompt]:
+    """The questions in ``data``, or a ``RuntimeError`` that names ``source``."""
+    sides: list[tuple[str, Literal["trigger", "no-trigger"]]] = [
+        ("should_trigger", "trigger"),
+        ("should_not", "no-trigger"),
+    ]
+    prompts: list[EvalPrompt] = []
+    for key, expected in sides:
+        questions = data.get(key, []) if isinstance(data, dict) else None
+        if not isinstance(questions, list) or not all(
+            isinstance(q, str) and q.strip() for q in questions
+        ):
+            raise RuntimeError(
+                f'{source} must be a JSON object with "should_trigger" and "should_not", '
+                f"each a list of questions."
+            )
+        prompts += [EvalPrompt(question=q, expected=expected) for q in questions]
+    if not prompts:
+        raise RuntimeError(f"{source} has no questions.")
+    return prompts
+
+
+def _verdict(raw: str, words: str) -> str | None:
+    """The one word of ``words`` (a pattern) that ``raw`` gives as its answer.
+
+    It counts at the start of a line, alone or before a punctuation mark. A word
+    inside a sentence does not: "This should not trigger." is no answer. A line that
+    goes on with another word, as our own question does, is no answer either.
+    """
+    pattern = rf"[\W_]*(?:(?:VERDICT|ANSWER)[\W_]+)?({words})(?=[\s*_`\"']*(?:$|[.,:;!(—–]|-\s))"
+    echo = rf"\s*(?:\([^)]*\))?[\W_]*(?:OR[\W_]+)?({words})\b"
+    found = set()
+    for line in raw.upper().splitlines():
+        if m := re.match(pattern, line):
+            found.add(_one_spelling(m.group(1)))
+            if other := re.match(echo, line[m.end() :]):
+                found.add(_one_spelling(other.group(1)))
+    return found.pop() if len(found) == 1 else None
+
+
+def _one_spelling(word: str) -> str:
+    return re.sub(r"[^A-Z]", "-", word)
 
 
 async def generate_eval_set(
@@ -236,7 +287,7 @@ async def generate_eval_set(
         name="eval-set-generator",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -252,10 +303,7 @@ async def generate_eval_set(
     raw = (result.final_output or "").strip()
 
     # Strip optional code fence
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-        if raw.startswith("json"):
-            raw = raw[4:].lstrip()
+    raw = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", raw)
 
     try:
         data = json.loads(raw)
@@ -265,11 +313,12 @@ async def generate_eval_set(
             f"Try a more capable model — small models often ignore "
             f"'output only JSON' instructions. First 200 chars: {raw[:200]!r}"
         ) from exc
-    prompts: list[EvalPrompt] = []
-    for q in data.get("should_trigger", []):
-        prompts.append(EvalPrompt(question=q, expected="trigger"))
-    for q in data.get("should_not", []):
-        prompts.append(EvalPrompt(question=q, expected="no-trigger"))
+    prompts = _eval_prompts(data, "The answer of the eval set generator")
+    if len({p.expected for p in prompts}) < 2:
+        raise RuntimeError(
+            "The answer of the eval set generator has questions for one side only. "
+            "Try again, or try a more capable model."
+        )
     return prompts
 
 
@@ -278,14 +327,15 @@ async def grade_one(
     question: str,
     *,
     model: str,
-) -> Literal["trigger", "no-trigger"]:
+) -> Literal["trigger", "no-trigger", "ambiguous"]:
     """Ask the trigger grader LLM whether the description suggests this
     skill should be loaded for the given question.
 
     The grader deliberately sees ONLY the description — that is the
     trigger surface external agents will see when deciding to load the
     skill. The body is irrelevant to *this* metric; see
-    :func:`grade_coverage` for the body-aware check.
+    :func:`grade_coverage` for the body-aware check. An answer that is not
+    clearly one of the two words is ``"ambiguous"``.
     """
     instructions = (
         "You are deciding whether an agent should load a specific skill to "
@@ -299,7 +349,7 @@ async def grade_one(
         name="trigger-grader",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -312,13 +362,10 @@ async def grade_one(
             f"Trigger grader hit the max-turn cap on question: {question!r}. "
             f"Try a more capable model."
         ) from exc
-    raw = (result.final_output or "").strip().upper()
-    if "NO-TRIGGER" in raw or "NO TRIGGER" in raw:
-        return "no-trigger"
-    if "TRIGGER" in raw:
-        return "trigger"
-    # Default: assume no-trigger on ambiguous output
-    return "no-trigger"
+    word = _verdict(result.final_output or "", "NO[-_ \u2010-\u2013]TRIGGER|TRIGGER")
+    if word is None:
+        return "ambiguous"
+    return "trigger" if word == "TRIGGER" else "no-trigger"
 
 
 async def grade_coverage(
@@ -352,7 +399,7 @@ async def grade_coverage(
         name="coverage-grader",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -366,11 +413,11 @@ async def grade_coverage(
             f"Try a more capable model."
         ) from exc
     raw = (result.final_output or "").strip()
-    upper = raw.upper()
+    word = _verdict(raw, "UNSUPPORTED|SUPPORTED")
     verdict: Literal["supported", "unsupported", "ambiguous"]
-    if "UNSUPPORTED" in upper:
+    if word == "UNSUPPORTED":
         verdict = "unsupported"
-    elif "SUPPORTED" in upper:
+    elif word == "SUPPORTED":
         verdict = "supported"
     else:
         # Grader didn't emit a parseable verdict — surface as a distinct
@@ -419,7 +466,7 @@ async def run_eval(
     # LLM calls to avoid hitting provider rate limits.
     sem = asyncio.Semaphore(EVAL_CONCURRENCY)
 
-    async def _trigger(p: EvalPrompt) -> Literal["trigger", "no-trigger"]:
+    async def _trigger(p: EvalPrompt) -> Literal["trigger", "no-trigger", "ambiguous"]:
         async with sem:
             return await grade_one(desc, p.question, model=model)
 
@@ -448,14 +495,16 @@ async def run_eval(
     # even though the gather() above completed out of order.
     for prompt, graded in zip(eval_set, trigger_results):
         if isinstance(graded, BaseException):
-            result.trigger_errors.append(CoverageMiss(prompt=prompt, reason=str(graded)))
+            result.trigger_errors.append(CoverageMiss(prompt=prompt, reason=shown_error(graded)))
             continue
-        if graded != prompt.expected:
+        if graded == "ambiguous":
+            result.trigger_ambiguous.append(prompt)
+        elif graded != prompt.expected:
             result.misses.append(EvalMiss(prompt=prompt, graded=graded))
 
     for prompt, outcome in zip(coverage_prompts, coverage_results):
         if isinstance(outcome, BaseException):
-            result.coverage_errors.append(CoverageMiss(prompt=prompt, reason=str(outcome)))
+            result.coverage_errors.append(CoverageMiss(prompt=prompt, reason=shown_error(outcome)))
             continue
         verdict, reason = outcome
         if verdict == "ambiguous":
@@ -484,11 +533,12 @@ def save_eval_set(
 
 
 def load_eval_set(path: Path) -> list[EvalPrompt]:
-    """Load an eval set previously saved via ``save_eval_set``."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    out: list[EvalPrompt] = []
-    for q in data.get("should_trigger", []):
-        out.append(EvalPrompt(question=q, expected="trigger"))
-    for q in data.get("should_not", []):
-        out.append(EvalPrompt(question=q, expected="no-trigger"))
-    return out
+    """Load an eval set previously saved via ``save_eval_set``.
+
+    Raises ``RuntimeError`` if the file cannot be read or has another shape.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Cannot read the eval set {path}: {exc}") from exc
+    return _eval_prompts(data, f"The eval set {path}")

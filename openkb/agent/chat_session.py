@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, AsyncIterator, Callable
 
 from openkb.locks import flock, funlock
+from openkb.login_links import without_logins
 
 _IMAGE_HISTORY_NOTE = "Image output omitted from chat history to avoid persisting raw data URLs."
 
@@ -85,7 +86,8 @@ def _extract_get_image_path(item: dict[str, Any]) -> str | None:
         payload = json.loads(arguments)
     except json.JSONDecodeError:
         return None
-    image_path = payload.get("image_path")
+    # The model may send valid JSON that is not an object: "null", "[]".
+    image_path = payload.get("image_path") if isinstance(payload, dict) else None
     if isinstance(image_path, str) and image_path:
         return image_path
     return None
@@ -197,6 +199,10 @@ class ChatSession:
         new_history: list[dict[str, Any]],
         trace: list[dict[str, Any]] | None = None,
     ) -> None:
+        # A password in a link must not reach the session file or /save (#843).
+        user_message, assistant_text, new_history, trace = without_logins(
+            [user_message, assistant_text, new_history, trace]
+        )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Two tabs, or the web and the terminal, may answer in the same chat.
         with (self.path.parent / ".lock").open("a") as lock:

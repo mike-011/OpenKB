@@ -31,10 +31,13 @@ Frontmatter::
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Iterable, Tuple
 
-import yaml
+from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SKILL_ROOTS: Tuple[str, ...] = (
     "skills",  # relative to kb_dir
@@ -59,19 +62,14 @@ def _parse_frontmatter(text: str) -> Tuple[dict, str]:
     frontmatter delimited by ``---`` lines. Files without frontmatter
     return ``({}, full_text)``.
     """
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    frontmatter = extract_frontmatter(text)
+    if frontmatter is None:
         return {}, text
     try:
-        end = lines.index("---", 1)
+        meta = load_frontmatter(frontmatter)
     except ValueError:
-        return {}, text
-    try:
-        meta = yaml.safe_load("\n".join(lines[1:end])) or {}
-    except yaml.YAMLError:
         meta = {}
-    body = "\n".join(lines[end + 1 :])
-    return meta if isinstance(meta, dict) else {}, body
+    return meta if isinstance(meta, dict) else {}, extract_body(text)
 
 
 def scan_local_skills(
@@ -106,10 +104,13 @@ def scan_local_skills(
             if not md.is_file():
                 continue
             try:
-                text = md.read_text(encoding="utf-8")
-            except OSError:
+                meta = load_frontmatter(extract_frontmatter(md.read_text(encoding="utf-8")) or "")
+                if not isinstance(meta, dict | None):
+                    raise ValueError("the frontmatter is not a YAML mapping")
+            except (OSError, ValueError) as exc:  # also UnicodeDecodeError
+                logger.warning("Skipped the skill %s: %s", md, exc)
                 continue
-            meta, _body = _parse_frontmatter(text)
+            meta = meta or {}
             name = str(meta.get("name") or skill_dir.name).strip()
             desc = str(meta.get("description") or "").strip()
             if not name or not desc:

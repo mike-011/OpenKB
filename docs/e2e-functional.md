@@ -94,8 +94,6 @@ parentheses against `frontend/e2e/`:
   base" arms the prompt; "Delete permanently" only gets `toHaveCount(1)`.
 - **lint / Structure check** (`POST /api/v1/lint`) — "Structure check" is only
   counted.
-- **connector remove** (`POST /api/v1/connectors/remove`) — the Remove button is
-  never used. Saving a source is in `frontend/e2e/connector-save-message.spec.ts` (#793).
 - **credential save** (`PATCH /api/v1/kb/config`) — the write-only hint and a
   "Clear" count only; no key is entered or saved.
 - **page save** (`PUT /api/v1/page`) — the editor opens and is only cancelled.
@@ -141,6 +139,13 @@ that replaces a page that could not be drawn.
 The server adds a document also when some of its wiki pages could not be
 written. The upload message, the file row, the recompile summary and the
 document list say so, and an unknown status gets a neutral text.
+
+## Small findings (`review-part-10.spec.ts`, #772)
+
+Streams that break off, errors 422, the language of the page, dialogs in a low
+window, the numbers in the side bar, long lists and long lines, and the state
+that is reset while drawing. `messages-theme.spec.ts` (#769) and
+`section-animation.spec.ts` (#751) check the messages and the section change.
 
 ## Running
 
