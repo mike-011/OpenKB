@@ -46,10 +46,11 @@ from agents import Agent, Runner
 from agents.exceptions import MaxTurnsExceeded
 from agents.model_settings import ModelSettings
 
-from openkb.config import get_extra_headers, get_timeout_extra_args
+from openkb.config import get_extra_headers, get_request_extra_args
 from openkb.context_length import context_guard
 from openkb.error_logins import shown_error
 from openkb.llm_endpoint import request_model
+from openkb.schema import pages_inside
 from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
 EVAL_DEFAULT_COUNT = 10  # 10 trigger + 10 no-trigger = 20 prompts
@@ -182,7 +183,7 @@ def _read_references_preview(skill_dir: Path) -> str:
     if not refs_dir.is_dir():
         return ""
     chunks: list[str] = []
-    for ref in sorted(refs_dir.rglob("*.md")):
+    for ref in pages_inside(refs_dir, skill_dir, "**/*.md"):
         rel = ref.relative_to(skill_dir)
         text = ref.read_text(encoding="utf-8", errors="replace")
         if len(text) > REFERENCES_PREVIEW_BYTES:
@@ -231,12 +232,18 @@ def _verdict(raw: str, words: str) -> str | None:
     """
     pattern = rf"[\W_]*(?:(?:VERDICT|ANSWER)[\W_]+)?({words})(?=[\s*_`\"']*(?:$|[.,:;!(—–]|-\s))"
     echo = rf"\s*(?:\([^)]*\))?[\W_]*(?:OR[\W_]+)?({words})\b"
+    # "NO-TRIGGER: trigger words are missing" gives a reason. "TRIGGER: no-trigger, since"
+    # and "NO-TRIGGER: trigger because" give another answer.
+    reason = r"[*_`\"']*\s*(?::|[—–-]\s)[\s*_`\"']*{}\s+(?!(?:SINCE|BECAUSE|AS|FOR)\b)\w"
     found = set()
     for line in raw.upper().splitlines():
         if m := re.match(pattern, line):
             found.add(_one_spelling(m.group(1)))
-            if other := re.match(echo, line[m.end() :]):
-                found.add(_one_spelling(other.group(1)))
+            rest = line[m.end() :]
+            if other := re.match(echo, rest):
+                is_part = m.group(1).endswith(other.group(1)) and m.group(1) != other.group(1)
+                if not (is_part and re.match(reason.format(re.escape(other.group(1))), rest)):
+                    found.add(_one_spelling(other.group(1)))
     return found.pop() if len(found) == 1 else None
 
 
@@ -290,7 +297,7 @@ async def generate_eval_set(
         model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
-            extra_args=get_timeout_extra_args(),
+            extra_args=get_request_extra_args(),
         ),
     )
     try:
@@ -352,7 +359,7 @@ async def grade_one(
         model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
-            extra_args=get_timeout_extra_args(),
+            extra_args=get_request_extra_args(),
         ),
     )
     try:
@@ -402,7 +409,7 @@ async def grade_coverage(
         model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
-            extra_args=get_timeout_extra_args(),
+            extra_args=get_request_extra_args(),
         ),
     )
     try:

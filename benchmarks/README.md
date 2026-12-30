@@ -308,7 +308,9 @@ a verdict:
   a new series, not a delta.
 
 The metadata that must match is `model`, `ctx`, `provider`, `temperature`,
-`seed` and `repeat`. The last three arrived with the repeat protocol: absent on
+`seed` and `repeat`, and in each group `sampling_applied`: a pipeline run whose
+queries got the pins is another series than one where they did not. The settings
+`temperature`, `seed` and `repeat` arrived with the repeat protocol: absent on
 both sides is a match (the published runs predate them); recorded on one side
 only is a difference — so a single-pass run against a `--repeat N` run is read
 and diffed correctly but is `not-comparable`. `api_base` is not compared (it is

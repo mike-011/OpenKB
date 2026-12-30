@@ -55,6 +55,17 @@ def resolve_connector_credential(kb_dir: Path, key: str) -> str | None:
     return _dotenv_get(GLOBAL_CONFIG_DIR / ".env", key)
 
 
+def set_outside_env_files(kb_dir: Path, key: str) -> bool:
+    """Whether the value in force comes from the shell and not from a ``.env`` file.
+
+    ``cli._setup_llm_key`` loads the files into the environment, so a value there can be
+    one of theirs.
+    """
+    process = os.environ.get(key)
+    files = (kb_dir / ".env", GLOBAL_CONFIG_DIR / ".env")
+    return bool(process) and all(_dotenv_get(path, key) != process for path in files)
+
+
 def s3_credentials(kb_dir: Path) -> tuple[str, str] | None:
     """Return the S3 key pair, or ``None`` when either key is absent."""
     access = resolve_connector_credential(kb_dir, S3_ACCESS_KEY_ID)

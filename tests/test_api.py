@@ -976,6 +976,7 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
         {
             "hash": "abc123",
             "name": "paper.pdf",
+            "names": ["paper.pdf"],
             "type": "pdf",
             "display_type": "short",
             "pages": 12,
@@ -986,6 +987,7 @@ def test_list_endpoint_returns_structured_inventory(monkeypatch, kb_dir):
         {
             "hash": "def456",
             "name": "notes.md",
+            "names": ["notes.md"],
             "type": "md",
             "display_type": "short",
             "pages": None,
@@ -3060,6 +3062,25 @@ def test_init_endpoint_creates_kb_at_custom_absolute_path(monkeypatch, tmp_path)
     body = client.get("/api/v1/kbs", headers=_auth()).json()
     entry = next(k for k in body["knowledge_bases"] if k["name"] == "outside-kb")
     assert entry["path"] == str(custom.resolve())
+
+
+@pytest.mark.parametrize("old_path", [None, "far"], ids=["in the root folder", "elsewhere"])
+def test_init_endpoint_refuses_the_name_of_another_kb(monkeypatch, tmp_path, old_path):
+    """Otherwise the name led to one base only, and nobody was told (#877)."""
+    client = _client(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path / "api-kbs"))
+    old = {"kb": "notes"} | ({"path": str(tmp_path / old_path)} if old_path else {})
+    assert client.post("/api/v1/init", json=old, headers=_auth()).status_code == 200
+    listed = client.get("/api/v1/kbs", headers=_auth()).json()
+
+    new = {"kb": "notes", "path": str(tmp_path / "new")}
+    response = client.post("/api/v1/init", json=new, headers=_auth())
+
+    assert response.status_code == 400
+    assert "Another knowledge base has the name notes" in response.json()["detail"]
+    assert not (tmp_path / "new").exists()
+    assert client.get("/api/v1/kbs", headers=_auth()).json() == listed
 
 
 def test_init_endpoint_rejects_relative_path(monkeypatch, tmp_path):

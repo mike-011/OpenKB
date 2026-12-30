@@ -5,8 +5,9 @@ globals (``drop_params``, ``modify_params``, ``ssl_verify``, ...).
 ``cli._apply_litellm_settings`` assigns each key onto the ``litellm`` module so
 it takes effect process-wide for every call routed through LiteLLM. It warns,
 without blocking, for a key the installed LiteLLM doesn't expose (typo / version
-mismatch) and refuses to overwrite a LiteLLM *function*. Settings are sticky:
-applied, never reset — see ``test_apply_is_sticky_not_reset``.
+mismatch) and refuses to overwrite a LiteLLM *function*. A key that is gone from
+the config gets its old value back: ``openkb watch`` reads the config again for
+every batch of files (#877).
 """
 
 from __future__ import annotations
@@ -16,18 +17,20 @@ import logging
 import litellm
 import pytest
 
+from openkb import context_length, logger_notice
 from openkb.cli import _KNOWN_PROVIDER_KEYS, _apply_litellm_settings, _setup_llm_key
 from openkb.config import get_extra_headers, get_parallel_tool_calls, get_timeout
 
 
 @pytest.fixture(autouse=True)
-def _restore_litellm_globals():
+def _restore_litellm_globals(monkeypatch):
     """Snapshot and restore the litellm globals these tests mutate.
 
     setattr on the litellm module is process-wide, so without this an applied
     value would leak into every later test sharing the interpreter. ``api_key``
     is included because the end-to-end test exercises full ``_setup_llm_key``.
     """
+    monkeypatch.setattr("openkb.cli._litellm_before", {})
     keys = ("drop_params", "modify_params", "ssl_verify", "api_key", "api_base")
     saved = {k: getattr(litellm, k) for k in keys}
     try:
@@ -70,18 +73,58 @@ def test_apply_refuses_to_overwrite_callable(caplog):
     assert "function" in caplog.text
 
 
-def test_apply_is_sticky_not_reset():
-    """Documented contract: settings are applied, never reset. Applying {} after
-    a real setting leaves the earlier value in place (it does NOT revert to the
-    LiteLLM default) — unlike timeout/extra_headers. Pins the intentional
-    process-wide stickiness so a future 'reset on empty' change is caught.
-    """
+def test_a_setting_that_is_gone_from_the_config_gets_its_old_value_back():
     litellm.drop_params = False
     litellm.modify_params = True
     _apply_litellm_settings({"drop_params": True, "modify_params": False})
-    _apply_litellm_settings({})  # a later config without a litellm: block
-    assert litellm.drop_params is True  # stays set, not reset to default
-    assert litellm.modify_params is False
+    _apply_litellm_settings({"modify_params": False})
+    assert litellm.drop_params is False
+    assert litellm.modify_params is False  # still in the config
+    _apply_litellm_settings({})  # the whole block is gone
+    assert litellm.modify_params is True
+
+
+@pytest.mark.parametrize("setting", ["callbacks", "success_callback"])
+@pytest.mark.parametrize("later", [{}, {"drop_params": True}, {"failure_callback": ["athina"]}])
+def test_a_logger_that_is_gone_from_the_config_gets_nothing_more(monkeypatch, setting, later):
+    """LiteLLM puts an object for the name into its other lists; it must go, too (#877)."""
+
+    def in_use() -> set[str]:
+        lists = (getattr(litellm, name) or () for name in logger_notice._ALL_LISTS)
+        return {type(logger).__name__ for each in lists for logger in each}
+
+    monkeypatch.setattr(logger_notice, "_loggers_before", {})
+    monkeypatch.setattr(logger_notice, "_configured", "")
+    for name in logger_notice._ALL_LISTS:
+        monkeypatch.setattr(litellm, name, [])
+    monkeypatch.setenv("LANGSMITH_API_KEY", "fake")
+    request = {"model": "openai/x", "messages": [{"role": "user", "content": "text"}]}
+
+    _apply_litellm_settings({setting: ["langsmith"]})
+    litellm.callbacks.append(context_length._size_logger)
+    litellm.completion(**request, mock_response="answer")
+    assert "LangsmithLogger" in in_use()
+
+    _apply_litellm_settings({setting: ["langsmith"]})  # the next file, nothing changed
+    assert {"LangsmithLogger", "str"} & in_use()
+    _apply_litellm_settings(later)
+    assert not {"LangsmithLogger"} & in_use()
+    assert "langsmith" not in [x for n in logger_notice._ALL_LISTS for x in getattr(litellm, n)]
+
+
+@pytest.mark.parametrize("damaged", [True, 5, "langsmith"])
+def test_a_damaged_list_of_loggers_does_not_stay(monkeypatch, damaged):
+    """A running ``openkb watch`` goes on when the config is correct again (#1105)."""
+    monkeypatch.setattr(logger_notice, "_loggers_before", {})
+    monkeypatch.setattr(logger_notice, "_configured", "")
+    for name in logger_notice._ALL_LISTS:
+        monkeypatch.setattr(litellm, name, [])
+    _apply_litellm_settings({"callbacks": ["langsmith"]})
+    _apply_litellm_settings({"callbacks": damaged})
+    _apply_litellm_settings({"callbacks": ["opik"]})
+    assert litellm.callbacks == ["opik"]
+    _apply_litellm_settings({})
+    assert litellm.callbacks == []
 
 
 def _write_kb_config(tmp_path, body: str):

@@ -19,8 +19,8 @@
         "name": "Ray",
         "email": "ray@vectify.ai"
       },
-      "homepage": "https://github.com/VectifyAI/OpenKB",
-      "repository": "https://github.com/VectifyAI/OpenKB",
+      "homepage": "https://github.com/mike-011/OpenKB",
+      "repository": "https://github.com/mike-011/OpenKB",
       "license": "Apache-2.0",
       "keywords": ["knowledge-base", "wiki", "openkb", "rag", "agent-skill"],
       "skills": [

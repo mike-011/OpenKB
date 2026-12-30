@@ -9,8 +9,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
+### Changed
+
+- OpenKB CE reads all pages of a PageIndex Cloud document with one download, also for a
+  document of 10,000 pages or more and for an import without a page count.
+
 ### Fixed
 
+- The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and
   after every answer, also when the model ran at another address; only the name of the model
@@ -40,10 +46,20 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   package. `LITELLM_OFFLINE_MODE=false` in the environment allows the downloads again; the
   model table also needs `LITELLM_LOCAL_MODEL_COST_MAP=false`.
   `context_length` keeps a larger margin for Llama 2 and Code Llama (#984).
+- The source archive of a release holds only the files that `pyproject.toml` names. A file that
+  git ignores outside the root `.gitignore`, such as a private note in `docs/`, could get into
+  it. `scripts/check_sdist.py` compares an archive with git before it is published (#1017).
 - `openkb add` no longer hangs forever while it retries a model of the Responses API whose
   answer failed while it was read (a server that speaks only the chat API, or a
   `response.failed` event). The failed answer stayed open and could block the next attempt
   with no time limit; now every answer is closed as soon as it is read or has failed (#985).
+
+### Dependencies
+
+- `.xls` files are still read with `xlrd`. `calamine`, which pandas names as the
+  replacement, was compared and not taken: it turns plain numbers of Excel 95 files into
+  dates and leaves out some results of formulas, both without an error.
+  `docs/dependency-pins.md` has the comparison (#948).
 
 ## [0.7.0] — 2026-12-29
 

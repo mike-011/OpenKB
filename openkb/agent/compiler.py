@@ -30,7 +30,7 @@ from typing import Any, NamedTuple
 
 import litellm
 
-from openkb import frontmatter
+from openkb import frontmatter, schema
 from openkb.agent import retry_policy
 from openkb.agent.answer_form import read_answer
 from openkb.agent.llm_clients import close_clients_of_this_loop, closed_after_use
@@ -39,6 +39,7 @@ from openkb.agent.page_names import (
     MAX_NAME_BYTES,
     fold,
     keep_old_pages,
+    keep_pages_without_marks,
     refuse_shared_files,
     with_digest,
 )
@@ -59,6 +60,7 @@ from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.llm_endpoint import LlmRoute, llm_route
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
+from openkb.safe_names import blank_unsafe
 from openkb.schema import INDEX_SEED, get_agents_md
 
 logger = logging.getLogger(__name__)
@@ -1474,26 +1476,34 @@ def _write_unprocessable_stub(wiki_dir: Path, doc_name: str, reason: str) -> Non
     _update_index(wiki_dir, doc_name, [], doc_brief=description)
 
 
-_SAFE_NAME_RE = re.compile(r"[^\w\-]")
-
-
 # "++", "+" and "#" at the end of a word are part of the name ("C++"), between
 # two words they are not ("A+B").
 _SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)(?![\w+#])")
 _SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
 
 
-def _sanitize_concept_name(name: str) -> str:
-    """Sanitize a concept name for safe use as a filename."""
+def _sanitize_concept_name(name: str, *, marks: bool = True) -> str:
+    """Sanitize a concept name for safe use as a filename.
+
+    ``marks=False`` gives the name it had before #642, without vowel signs.
+    """
     name = unicodedata.normalize("NFKC", name)
     # Names that differ only in these signs must not share a file (#612):
     # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
     name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
-    sanitized = _SAFE_NAME_RE.sub("-", name).strip("-")
+    if marks:
+        safe = blank_unsafe(name, european_as_before=True).replace(" ", "-")
+    else:
+        safe = re.sub(r"[^\w\-]", "-", name)
+    sanitized = safe.strip("-")
     if len(sanitized.encode("utf-8")) > MAX_NAME_BYTES:
         # Two long names with the same start must not share a file (#612).
         sanitized = with_digest(sanitized, sanitized)
     return sanitized or "unnamed-concept"
+
+
+def _name_without_marks(name: str) -> str:
+    return _sanitize_concept_name(name, marks=False)
 
 
 def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
@@ -1866,12 +1876,10 @@ def _remove_doc_from_pages(
     modified: list[str] = []
     deleted: list[str] = []
 
-    for path in sorted(pages_dir.glob("*.md")):
+    for path in schema.pages_inside(pages_dir, wiki_dir):
         text = path.read_text(encoding="utf-8")
-        # Cheap filter: skip pages that don't reference the doc at all.
-        if source_file not in text and bare_source not in text:
-            continue
-
+        # Every list is read, as the preview does it: the name may be written with
+        # an escape such as "\\u005f", so a search in the text can miss it (#877).
         new_text, sources_empty = _remove_source_from_frontmatter(text, source_file)
 
         # Drop the doc's entry from the "## Related Documents" section.
@@ -1925,7 +1933,7 @@ def scan_affected_pages(pages_dir: Path, source_file_marker: str) -> list[tuple[
     affected: list[tuple[str, int]] = []
     if not pages_dir.is_dir():
         return affected
-    for path in sorted(pages_dir.glob("*.md")):
+    for path in schema.pages_inside(pages_dir, pages_dir.parent):
         parts = frontmatter.split(path.read_text(encoding="utf-8"))
         found = parts and frontmatter.find_list(_frontmatter_lines(parts[0])[0], "sources")
         if found and source_file_marker in found[2]:
@@ -1940,7 +1948,7 @@ def pages_with_unread_sources(pages_dir: Path, source_file_marker: str) -> list[
     cost the rest, #611), so the preview says that they need a look.
     """
     unread: list[str] = []
-    for path in sorted(pages_dir.glob("*.md")) if pages_dir.is_dir() else []:
+    for path in schema.pages_inside(pages_dir, pages_dir.parent):
         parts = frontmatter.split(path.read_text(encoding="utf-8"))
         if parts is None or not re.search(r"""^\s*["']?sources["']?\s*:""", parts[0], re.MULTILINE):
             continue
@@ -2007,7 +2015,7 @@ def remove_doc_from_index(
     them.
     """
     index_path = wiki_dir / "index.md"
-    if not index_path.exists():
+    if not schema.is_inside(index_path, wiki_dir):
         return
 
     lines = index_path.read_text(encoding="utf-8").split("\n")
@@ -2324,6 +2332,9 @@ async def _compile_concepts(
 
     for group, folder in ((plan, "concepts"), (entities_plan, "entities")):
         items, related = group["update"] + group["create"], group["related"]
+        keep_pages_without_marks(
+            wiki_dir / folder, items, related, _sanitize_concept_name, _name_without_marks
+        )
         keep_old_pages(wiki_dir / folder, items, related, _sanitize_concept_name)
     _distinct_file_names([plan["update"], plan["create"]])
     _distinct_file_names([entities_plan["update"], entities_plan["create"]])
@@ -2992,6 +3003,7 @@ async def compile_short_doc(
     entity_types = resolve_entity_types(config)
 
     wiki_dir = kb_dir / "wiki"
+    schema.refuse_links_outside(wiki_dir)
     schema_md = get_agents_md(wiki_dir)
     content = source_path.read_text(encoding="utf-8")
 
@@ -3121,6 +3133,7 @@ async def compile_long_doc(
     entity_types = resolve_entity_types(config)
 
     wiki_dir = kb_dir / "wiki"
+    schema.refuse_links_outside(wiki_dir)
     schema_md = get_agents_md(wiki_dir)
     summary_content = summary_path.read_text(encoding="utf-8")
 
