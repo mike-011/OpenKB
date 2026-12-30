@@ -2425,7 +2425,8 @@ class RemoveResult:
 def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> list[str]:
     """Files in raw/ with the content ``file_hash``, without ``known`` ones.
 
-    A file of another document is not one, also when it now has this content.
+    A file of another document is not one, also when it now has this content. Nor is a
+    file behind a link such as raw/ itself: nobody added it, so it is the user's own.
     """
     from openkb.state import HashRegistry
     from openkb.watcher import _files_in
@@ -2436,9 +2437,11 @@ def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> 
         key = _registry_path(Path(path), kb_dir)
         if key in known or registry.get_by_path(key) is not None:
             continue
+        if doc_names.is_elsewhere(kb_dir, Path(path)):
+            continue
         try:
             if HashRegistry.hash_file(Path(path)) == file_hash:
-                found.append(key)
+                found.append(Path(path).relative_to(kb_dir).as_posix())
         except OSError:
             continue  # not readable: not known as the same content
     return found
@@ -2614,9 +2617,6 @@ def _build_remove_plan(
         # Further files with the same content would bring it back as well (#710).
         known = {original, _registry_path(raw_path, kb_dir) if raw_path else None}
         for duplicate in _duplicates_in_raw(kb_dir, file_hash, known):
-            if doc_names.is_outside(kb_dir, duplicate):
-                actions.append(RemoveAction("KEEP", f"{duplicate}  {outside}"))
-                continue
             other_raw_files.append(kb_dir / duplicate)
             actions.append(RemoveAction("DELETE", f"{duplicate}  (same content)"))
 

@@ -256,6 +256,11 @@ def _place(path: Path) -> Path:
     return path.parent.resolve() / path.name
 
 
+def is_elsewhere(kb_dir: Path, path: Path) -> bool:
+    """Whether *path* lies outside of the knowledge base; of a link the link itself."""
+    return not _place(path).is_relative_to(kb_dir.resolve())
+
+
 def is_outside(kb_dir: Path, recorded: str) -> bool:
     """Whether the registry names *recorded* by its place outside of the knowledge base.
 
