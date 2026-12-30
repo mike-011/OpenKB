@@ -93,7 +93,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from github_api import LookupFailed, get_json  # noqa: E402
-from telegram_send import send_message  # noqa: E402
+from telegram_send import in_github_actions, send_message  # noqa: E402
 
 TELEGRAM_API = "https://api.telegram.org"
 
@@ -638,7 +638,11 @@ def resolve_context(explicit: str, commit_message: str, trailer_trusted: bool) -
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Send a Telegram CI notification")
-    parser.add_argument("--dry-run", action="store_true", help="print payload, do not send")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print payload, do not send (in GitHub Actions: run and PR numbers only)",
+    )
     args = parser.parse_args(argv)
 
     env = os.environ
@@ -736,6 +740,12 @@ def main(argv: list[str] | None = None) -> int:
         prs=pr_numbers,
     )
     payload = build_payload(chat_id, thread_id, text)
+
+    if dry_run and in_github_actions():  # numbers only in the public log (#250)
+        prs = ", ".join(f"#{number}" for number in pr_numbers) or "none"
+        print(f"dry-run: run: #{run.get('run_number') or '-'}; PRs: {prs}; messages: 1")
+        print("dry-run: message text not shown in GitHub Actions, nothing sent")
+        return 0
 
     # Logs are public in this repo: never let the environment URL reach them.
     print("message preview (environment URL masked):")

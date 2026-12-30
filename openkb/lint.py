@@ -17,8 +17,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import unquote
 
-import yaml
-
 from openkb import frontmatter
 from openkb.locks import atomic_write_text
 from openkb.schema import PAGE_CONTENT_DIRS
@@ -410,12 +408,13 @@ def find_orphans(wiki: Path) -> list[str]:
     Returns:
         List of relative page paths that are orphaned.
     """
-    # Exclude index, schema, log, and sources/ (sources are auto-generated, not expected to be linked)
+    # Exclude index, schema, log, sources/ and reports/ (generated files, not expected to be linked)
     all_mds = [
         p
         for p in wiki.rglob("*.md")
         if p.name not in {"index.md", *_EXCLUDED_FILES}
         and "sources" not in p.relative_to(wiki).parts
+        and p.relative_to(wiki).parts[0] != "reports"
     ]
     if not all_mds:
         return []
@@ -449,6 +448,18 @@ def find_orphans(wiki: Path) -> list[str]:
             orphans.append(rel)
 
     return sorted(orphans)
+
+
+# Files the operating system puts into a folder; hidden files start with a dot.
+_SYSTEM_FILES = frozenset({"thumbs.db", "desktop.ini"})
+
+
+def _is_no_document(name: str) -> bool:
+    """A file that a system or a program keeps in raw/ for itself.
+
+    ``~$report.docx`` is the lock file of an open Office document.
+    """
+    return name.startswith((".", "~$")) or name.lower() in _SYSTEM_FILES
 
 
 def find_missing_entries(
@@ -516,7 +527,7 @@ def find_missing_entries(
                     if not present:
                         missing.append(f.name)
                     continue
-            if f.stem not in known_stems:
+            if f.stem not in known_stems and not _is_no_document(f.name):
                 missing.append(f.name)
 
     return sorted(missing)
@@ -592,7 +603,7 @@ def find_invalid_frontmatter(
     wiki: Path,
     pages: dict[Path, str] | None = None,
 ) -> list[str]:
-    """Return wiki pages whose YAML frontmatter fails ``yaml.safe_load``.
+    """Return wiki pages whose YAML frontmatter fails ``frontmatter.load_yaml``.
 
     Catches the silent-write class of bug where an LLM-authored field
     (e.g. ``brief:``) ships unquoted and turns a colon-bearing value
@@ -617,7 +628,7 @@ def find_invalid_frontmatter(
             continue
         fm_block = parts[0]
         # Extract the raw YAML between the two ``---`` delimiters so that
-        # yaml.safe_load can surface the exact error message.  The closing
+        # frontmatter.load_yaml can surface the exact error message.  The closing
         # delimiter is line-anchored (frontmatter.split guarantees this),
         # so we strip the opening ``---\n`` and everything from the final
         # ``\n---`` onward.
@@ -626,8 +637,8 @@ def find_invalid_frontmatter(
         if close != -1:
             inner = inner[:close]
         try:
-            yaml.safe_load(inner)
-        except yaml.YAMLError as exc:
+            frontmatter.load_yaml(inner)
+        except ValueError as exc:
             rel = path.relative_to(wiki)
             msg = str(exc).splitlines()[0]
             issues.append(f"{rel}: {msg}")
