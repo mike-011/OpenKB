@@ -15,6 +15,7 @@ from openkb.error_logins import (
     install_error_hooks,
     install_log_filter,
     remember_address,
+    remember_key,
     shown_error,
     without_address_logins,
 )
@@ -23,10 +24,11 @@ from openkb.error_logins import (
 @pytest.fixture(autouse=True)
 def no_addresses(monkeypatch):
     for name in list(os.environ):
-        if name.upper().endswith(("_PROXY", "_API_BASE", "_BASE_URL")):
+        if name.upper().endswith(("_PROXY", "_API_BASE", "_BASE_URL", *error_logins._KEY_NAMES)):
             monkeypatch.delenv(name)
     monkeypatch.setattr(litellm, "api_base", None)
     monkeypatch.setattr(error_logins, "_seen", set())
+    monkeypatch.setattr(error_logins, "_seen_keys", set())
     factory = logging.getLogRecordFactory()
     yield
     logging.setLogRecordFactory(factory)
@@ -190,3 +192,44 @@ def test_the_search_is_quick_without_a_login(monkeypatch):
     for _ in range(50):
         logging.getLogRecordFactory()("n", 30, "p", 1, "text", (), None)
     assert error_logins._litellm_names.cache_info().misses == 1
+
+
+KEY = "sk-made-up-0123456789"
+
+
+@pytest.mark.parametrize("name", ["LLM_API_KEY", "openai_api_key", "OPENKB_API_TOKEN", None])
+def test_an_api_key_in_an_error_text_is_not_shown(monkeypatch, caplog, name):
+    remember_key(KEY) if name is None else monkeypatch.setenv(name, f" {KEY} ")
+    text = "Incorrect API key provided: {}. Check it."
+    assert shown_error(ValueError(text.format(KEY))) == text.format("***")
+    install_log_filter()
+    logging.getLogger("some.library").warning("refused: %s", KEY)
+    assert "refused: ***" in caplog.text and KEY not in caplog.text
+
+
+@pytest.mark.parametrize("word", ["ollama", "not-needed", "placeholder-key", "123456789012"])
+def test_a_word_in_place_of_a_key_stays_in_the_text(monkeypatch, word):
+    monkeypatch.setenv("LLM_API_KEY", word)
+    remember_key(word)
+    assert shown_error(ValueError(f"{word} is not running")) == f"{word} is not running"
+
+
+def test_a_server_that_repeats_the_key(monkeypatch, tmp_path):
+    """The whole way of ``openkb query``, up to the console."""
+    from click.testing import CliRunner
+
+    from openkb import cli
+
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / ".openkb").mkdir()
+    (tmp_path / ".openkb" / "config.yaml").write_text("model: openai/m\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_API_KEY", KEY)
+
+    async def refused(*args, **kwargs):
+        raise RuntimeError(f"Incorrect API key provided: {KEY}")
+
+    monkeypatch.setattr("openkb.agent.query.run_query", refused)
+    result = CliRunner().invoke(cli.cli, ["--kb-dir", str(tmp_path), "query", "what?"])
+    assert result.exit_code == 1
+    assert "Query failed: Incorrect API key provided: ***" in result.output
+    assert KEY not in result.output

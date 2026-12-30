@@ -397,7 +397,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
-    from openkb.error_logins import remember_address
+    from openkb.error_logins import remember_address, remember_key
     from openkb.host_notice import announce_request_host
     from openkb.llm_endpoint import (
         configured_gateway_api_base,
@@ -407,6 +407,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     )
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
+    remember_key(key)  # some servers repeat a refused key (#1070)
     base_url = resolve_llm_endpoint(kb_dir)
     remember_address(base_url)  # an error of the request may repeat it (#950)
     gateway = configured_gateway_api_base(kb_dir) is not None

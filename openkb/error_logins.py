@@ -6,6 +6,8 @@ repeat the address, or only a part of the password (``Invalid port: 's3cret'`` f
 a password with a "/" in it). No pattern finds such a part, so the parts of the
 addresses that are set now are looked up in the text. ``openkb.login_links`` is the
 counterpart for links that a user has typed.
+
+The API keys in use are cut out too: some servers repeat a refused key (#1070).
 """
 
 from __future__ import annotations
@@ -31,12 +33,28 @@ _AT = "[@\uff20\ufe6b]"
 _SHORTEST = 4
 # Addresses of REST requests, which no variable of the server holds.
 _seen: set[str] = set()
+_KEY_NAMES = ("_API_KEY", "_API_TOKEN", "_AUTH_TOKEN", "_ACCESS_KEY", "_SECRET", "_SECRET_KEY")
+# "ollama" or "not-needed" for a local server is an everyday word, no key.
+_KEY = re.compile(r"(?=.*\d)(?=.*[^\W\d_])\S{12,}")
+# API keys of REST requests, which no variable of the server holds.
+_seen_keys: set[str] = set()
 
 
 def remember_address(address: str | None) -> None:
     """Note an address with a login that is not in the environment of this process."""
     if address and _login(address):
         _seen.add(address)
+
+
+def remember_key(key: str | None) -> None:
+    """Note an API key that is not in the environment of this process."""
+    if key and _KEY.fullmatch(key.strip()):
+        _seen_keys.add(key.strip())
+
+
+def _keys() -> set[str]:
+    values = [v.strip() for n, v in list(os.environ.items()) if n.upper().endswith(_KEY_NAMES)]
+    return {value for value in values if _KEY.fullmatch(value)} | set(tuple(_seen_keys))
 
 
 def _login(address: str) -> str:
@@ -109,13 +127,15 @@ def _pattern(login: str) -> re.Pattern[str]:
 
 
 def without_address_logins(text: str) -> str:
-    """*text* with ``***`` for each login, or part of a password, of a configured address.
+    """*text* with ``***`` for each API key and each login, or part of a password, of an address.
 
     It never raises: it runs while an error is reported and would hide that error.
     """
     try:
         for login in sorted(_logins(), key=len, reverse=True):
             text = _pattern(login).sub(HIDDEN, text)
+        for key in sorted(_keys(), key=len, reverse=True):
+            text = text.replace(key, HIDDEN)
         return text
     except Exception as exc:  # any fault of this module: see above; the text may hold a login
         return f"(text not shown: the login in it could not be cut out, {type(exc).__name__})"
@@ -159,7 +179,7 @@ def install_log_filter() -> None:
 
     def record_without_logins(*args, **kwargs) -> logging.LogRecord:
         record = before(*args, **kwargs)
-        if not _logins():
+        if not (_logins() or _keys()):
             return record
         try:
             _clean_message(record)
