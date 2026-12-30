@@ -387,7 +387,7 @@ Set `PAGEINDEX_API_KEY` to enable cloud features. For the command line, put it i
 PAGEINDEX_API_KEY=your_pageindex_api_key
 ```
 
-`openkb-api` and the web interface do not take it from the `.env` of a knowledge base: long PDFs are then indexed locally. Set it in the environment of the server, or in the `.env` of the folder the server starts in. It then holds for every knowledge base of that server.
+`openkb-api` and the web interface do not index with a key from the `.env` of a knowledge base: long PDFs are then indexed locally. They use such a key only to delete copies in the cloud. Set it in the environment of the server, or in the `.env` of the folder the server starts in. It then holds for every knowledge base of that server.
 
 → **Example:** local vs. cloud indexing, and importing a cloud-indexed doc — [`examples/pageindex-cloud/`](examples/pageindex-cloud/).
 
