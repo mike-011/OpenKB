@@ -81,6 +81,12 @@ of the old place stay, and what was deleted there meanwhile is not noticed.
 | Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
 | OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
 
+### Objects with the same content
+
+Two objects with the same content are one document with two names; the second is
+not compiled. When one of them is deleted, only its name goes. So a rename in an
+S3 bucket costs no model call: the new key becomes a name, then the old one goes.
+
 ### Two buckets of the same name
 
 Two S3 bindings of one knowledge base collide when they have the same bucket
