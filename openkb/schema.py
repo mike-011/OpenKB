@@ -49,8 +49,9 @@ def refuse_linked_raw(kb_dir: Path) -> None:
     if not (kb_dir / "raw").resolve().is_relative_to(kb_dir.resolve()):
         raise LinkOutsideError(
             "raw/ is a link to a place outside of the knowledge base, so no copy is put there. "
-            "Nothing was added. Put the file into that folder yourself and add it again, or "
-            "replace the link with a folder."
+            "Nothing was added. Replace the link with a folder; to use another disk, move the whole "
+            "knowledge base there. Or put the file directly into raw/ yourself, with a name "
+            "without spaces, and add it there."
         )
 
 

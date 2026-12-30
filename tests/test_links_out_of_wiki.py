@@ -410,6 +410,29 @@ def test_an_add_of_a_file_in_a_linked_raw_works(kb, tmp_path_factory, monkeypatc
         assert page.read_text(encoding="utf-8").strip() == text
 
 
+def test_a_further_name_is_not_copied_through_a_linked_raw(kb, tmp_path_factory, monkeypatch):
+    place, home = tmp_path_factory.mktemp("disk"), tmp_path_factory.mktemp("home")
+    for file in (place / "n.md", home / "k.md"):
+        file.write_text("the same text", encoding="utf-8")
+    content = HashRegistry.hash_file(place / "n.md")
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    entry = {"name": "n.md", "doc_name": "n", "type": "md", "path": "raw/n.md"}
+    entries = {content: {**entry, "raw_path": "raw/n.md"}}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(home / "k.md")])
+
+    assert run.exit_code == 1 and "raw/ is a link to a place outside" in run.output, run.output
+    assert isinstance(run.exception, SystemExit)
+    assert [path.name for path in place.iterdir()] == ["n.md"]
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+    assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == entries
+
+
 def test_raw_as_a_link_inside_the_knowledge_base_is_fine(kb):
     (kb / "files").mkdir()
     (kb / "raw").rmdir() if (kb / "raw").exists() else None
