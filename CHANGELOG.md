@@ -39,6 +39,12 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   `response.failed` event). The failed answer stayed open and could block the next attempt
   with no time limit; now every answer is closed as soon as it is read or has failed (#985).
 
+### Security
+
+- An S3 endpoint on a cloud metadata address outside the link-local ranges is refused, too:
+  `fd00:ec2::254` (AWS), `fd20:ce::254` (Google Cloud) and `100.100.100.200` (Alibaba Cloud),
+  in every spelling and also when a host name resolves to one of them (#1052).
+
 ## [0.7.0] — 2026-12-29
 
 Released on GitHub only, not on PyPI: install from the release file or by the repository
