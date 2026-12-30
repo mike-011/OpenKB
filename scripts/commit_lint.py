@@ -32,13 +32,18 @@ mechanical for every future PR, whatever the touched files are.
 Usage:
     python scripts/commit_lint.py [--range BASE..HEAD] [--pr-title TITLE]
         [--tickets {required,optional}] [--ticketless-author NAME]
+        [--ignore-reachable REMOTE/BRANCH]
 
 ``--range`` walks ``git log --no-merges`` over the range (merge commits are
 skipped: their subjects are git-generated). ``--pr-title`` lints the PR
 title; it falls back to the ``PR_TITLE`` environment variable, which is how
 CI passes it without shell-interpolating untrusted text. ``--tickets
 optional`` skips rule 2 for the range (the dependency-PR exception above);
-it defaults to ``required``. The checks are independent; omit one to skip
+it defaults to ``required``. ``--ignore-reachable origin/main`` leaves out
+the commits of the range that are already on that remote branch: a true merge
+of ``main`` into ``dev`` brings them along, and their messages cannot be
+rewritten (#815). A branch that does not exist is an error, never an empty
+exemption. The checks are independent; omit one to skip
 it. Exit codes: 0 clean, 1 violations, 2 usage/git error. Stdlib only — no
 install needed to run the gate.
 """
@@ -183,10 +188,36 @@ def parse_log(raw: str) -> list[Commit]:
     return commits
 
 
-def git_log(range_spec: str) -> list[Commit]:
-    """Walk ``range_spec`` and return its non-merge commits, oldest first."""
+def remote_branch_sha(name: str, repo: str | os.PathLike[str] = ".") -> str:
+    """Return the commit of the remote-tracking branch ``name`` (``origin/main``).
+
+    Only ``refs/remotes/`` is searched. Git itself prefers a tag of the same
+    name, and CI fetches every tag, so a pushed tag ``origin/main`` could
+    otherwise exempt any commit (#815). Raises ``ValueError`` if the branch
+    does not exist.
+    """
     proc = subprocess.run(
-        ["git", "log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", range_spec],
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/{name}^{{commit}}"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise ValueError(
+            f"--ignore-reachable: there is no remote-tracking branch {name!r} here "
+            "- fetch it first (for example `git fetch origin main`)"
+        )
+    return proc.stdout.strip()
+
+
+def git_log(range_spec: str, ignore_sha: str | None = None) -> list[Commit]:
+    """Return the non-merge commits of ``range_spec``, newest first.
+
+    Commits reachable from ``ignore_sha`` are left out.
+    """
+    exclude = ["--not", ignore_sha] if ignore_sha else []
+    proc = subprocess.run(
+        ["git", "log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", range_spec, *exclude],
         capture_output=True,
         text=True,
     )
@@ -240,6 +271,12 @@ def main(argv: list[str] | None = None) -> int:
         "merge-result check, where the pull request author is not known "
         "(#165)",
     )
+    parser.add_argument(
+        "--ignore-reachable",
+        metavar="REMOTE/BRANCH",
+        help="skip --range commits that are already on this remote-tracking "
+        "branch, e.g. origin/main (#815); it is an error if it does not exist",
+    )
     args = parser.parse_args(argv)
 
     raw_title = args.pr_title if args.pr_title is not None else os.environ.get("PR_TITLE")
@@ -251,7 +288,13 @@ def main(argv: list[str] | None = None) -> int:
     if title is not None:
         violations.extend(f"PR title: {p}" for p in lint_subject(title))
     if args.range_spec:
-        commits = git_log(args.range_spec)
+        ignore_sha = None
+        if args.ignore_reachable is not None:
+            try:
+                ignore_sha = remote_branch_sha(args.ignore_reachable)
+            except ValueError as exc:
+                parser.error(str(exc))
+        commits = git_log(args.range_spec, ignore_sha)
         exempt: set[str] = set()
         if args.ticketless_author:
             exempt = shas_by_author(args.range_spec, args.ticketless_author)
