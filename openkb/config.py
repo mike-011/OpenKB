@@ -9,12 +9,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-import click
 import yaml
 
+from openkb.config_files import UnusableModelError, _read_yaml
 from openkb.entity_types import DEFAULT_ENTITY_TYPES
 from openkb.entity_types import resolve_entity_types as resolve_entity_types
 from openkb.locks import atomic_write_text, flock, funlock
+from openkb.stored_settings import is_empty, is_text, usable_settings, without_empty
 
 logger = logging.getLogger(__name__)
 
@@ -67,38 +68,6 @@ def _with_global_config_lock() -> Iterator[None]:
             funlock(fh)
 
 
-class ConfigError(click.ClickException):
-    """A settings file that cannot be read; the CLI prints it without a traceback."""
-
-
-def _read_yaml(path: Path) -> Any:
-    """Parse a settings file; a typing mistake names the file and the line."""
-    try:
-        with path.open("r", encoding="utf-8") as fh:
-            return yaml.safe_load(fh)
-    except yaml.MarkedYAMLError as exc:
-        line = f", line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
-        raise ConfigError(f"Cannot read {path}{line}: {exc.problem}") from exc
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"Cannot read {path}: {exc}") from exc
-
-
-def _as_threshold(value: Any) -> int | float | None:
-    """``pageindex_threshold`` as a number; ``'20'`` counts, other text does not."""
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError:
-            pass
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        return value
-    if value is not None:
-        logger.warning(
-            "config: 'pageindex_threshold' must be a number, got %r — ignoring it.", value
-        )
-    return None
-
-
 def _atomic_yaml_dump(path: Path, config: dict[str, Any]) -> None:
     atomic_write_text(
         path,
@@ -120,7 +89,7 @@ def _load_global_config_unlocked() -> dict[str, Any]:
     if GLOBAL_CONFIG_PATH.exists():
         data = _read_yaml(GLOBAL_CONFIG_PATH)
         if isinstance(data, dict):
-            return data
+            return without_empty(data)
     return {}
 
 
@@ -303,6 +272,9 @@ def resolve_per_request_overrides(
     extra_headers = resolve_extra_headers(config)
     timeout = resolve_timeout(config)
     litellm_settings = resolve_litellm_settings(config)
+    for key in ("extra_headers", "timeout"):  # an empty one leaves the top-level key alone
+        if is_empty(litellm_settings.get(key)):
+            litellm_settings.pop(key, None)
     if "extra_headers" in litellm_settings:
         extra_headers = resolve_extra_headers(
             {"extra_headers": litellm_settings.pop("extra_headers")}
@@ -403,6 +375,8 @@ class LlmCredentialBundle:
     parallel_tool_calls: bool | None = None
     parallel_tool_calls_explicit: bool = False
     context_length: int | None = None
+    # ``base_url`` is the gateway in front of every model of this KB (#423).
+    gateway: bool = False
 
 
 def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
@@ -423,10 +397,23 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
-    from openkb.llm_endpoint import resolve_env_value, resolve_llm_endpoint
+    from openkb.error_logins import remember_address
+    from openkb.host_notice import announce_request_host
+    from openkb.llm_endpoint import (
+        configured_gateway_api_base,
+        resolve_env_value,
+        resolve_llm_endpoint,
+        say_switch_ignored,
+    )
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
     base_url = resolve_llm_endpoint(kb_dir)
+    remember_address(base_url)  # an error of the request may repeat it (#950)
+    gateway = configured_gateway_api_base(kb_dir) is not None
+    if gateway:
+        say_switch_ignored(kb_dir)
+    else:
+        announce_request_host(kb_dir)
 
     extra_headers: dict[str, str] = {}
     timeout: float | None = None
@@ -452,6 +439,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
         parallel_tool_calls=parallel_tool_calls,
         parallel_tool_calls_explicit=parallel_tool_calls_explicit,
         context_length=context_length,
+        gateway=gateway,
     )
 
 
@@ -463,11 +451,7 @@ def load_config(config_path: Path) -> dict[str, Any]:
     config = dict(DEFAULT_CONFIG)
     if config_path.exists():
         data = _read_yaml(config_path) or {}
-        config.update(data)
-        threshold = _as_threshold(config["pageindex_threshold"])
-        config["pageindex_threshold"] = (
-            DEFAULT_CONFIG["pageindex_threshold"] if threshold is None else threshold
-        )
+        config.update(usable_settings(data, config_path))
     return config
 
 
@@ -477,8 +461,8 @@ def save_config(config_path: Path, config: dict) -> None:
 
 
 def load_global_config() -> dict[str, Any]:
-    """Load the global config from ~/.config/openkb/global.yaml."""
-    return _load_global_config_unlocked()
+    """The settings of ~/.config/openkb/global.yaml, for reading only: damaged ones are left out."""
+    return usable_settings(_load_global_config_unlocked(), GLOBAL_CONFIG_PATH)
 
 
 # Whitelisted scalar keys that global.yaml may provide as shared defaults for
@@ -496,19 +480,23 @@ GLOBAL_SCALAR_KEYS: tuple[str, ...] = (
 )
 
 
-_warned_generation: set[Path] = set()
+# Keys that a KB's config.yaml may still hold and that do nothing.
+_IGNORED_KEYS = {
+    "generation": "'generation' was removed and is ignored: nothing under it is sent to the "
+    "model. Set such values on the model server and delete the key from %s.",
+    "api_base": "'api_base' at the top level is not a setting and is ignored: no model request "
+    "goes there because of it. For one gateway in front of every model, name the key "
+    "'gateway_api_base' in %s.",
+}
+_warned_keys: set[tuple[Path, str]] = set()
 
 
-def _warn_removed_generation(config_path: Path) -> None:
-    """Say once per process that a KB still sets the removed ``generation:``."""
-    if config_path not in _warned_generation:
-        _warned_generation.add(config_path)
-        logger.warning(
-            "config: 'generation' was removed and is ignored: nothing under it is sent "
-            "to the model. Set such values on the model server and delete the key "
-            "from %s.",
-            config_path,
-        )
+def _warn_ignored_keys(config_path: Path, kb_config: dict[str, Any]) -> None:
+    """Say once per process and key that a KB sets a key of :data:`_IGNORED_KEYS`."""
+    for key, message in _IGNORED_KEYS.items():
+        if key in kb_config and (config_path, key) not in _warned_keys:
+            _warned_keys.add((config_path, key))
+            logger.warning("config: " + message, config_path)
 
 
 def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
@@ -522,9 +510,9 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
     KB did not), or ``'default'`` (neither did, so DEFAULT_CONFIG stands).
 
     Precedence is the standard one: a KB-set scalar wins over global, which wins
-    over the default. A scalar written as explicit ``null`` in the KB config
-    means "inherit" (matches the RFC 7386 revert semantics of the config PATCH)
-    and does NOT clobber the layer below. Non-scalar keys come only from the KB
+    over the default. A key written with an empty value (``null``, ``""``) in the KB
+    config means "inherit" (matches the RFC 7386 revert semantics of the config
+    PATCH) and does NOT clobber the layer below. Non-scalar keys come only from the KB
     file and are copied verbatim (including a meaningful ``null`` such as
     ``parallel_tool_calls: null``).
     """
@@ -536,8 +524,6 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
     global_config = load_global_config()
     for key in GLOBAL_SCALAR_KEYS:
         value = global_config.get(key)
-        if key == "pageindex_threshold":
-            value = _as_threshold(value)
         if value is not None:
             effective[key] = value
             sources[key] = "global"
@@ -549,22 +535,16 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
-        if "generation" in kb_config:
-            _warn_removed_generation(kb_path)
+        kb_config = usable_settings(kb_config, kb_path)
+        _warn_ignored_keys(kb_path, kb_config)
         for key, value in kb_config.items():
-            if key == "pageindex_threshold":
-                value = _as_threshold(value)
-            # A GLOBAL_SCALAR_KEYS value explicitly nulled — or an empty
-            # entity_types list, since an empty vocabulary is meaningless —
-            # means "inherit": don't clobber the global/default layer, and keep
-            # `sources` reporting the layer that actually supplied the value. The
-            # gate is on GLOBAL_SCALAR_KEYS so non-scalar nulls (parallel_tool_calls) stay.
-            if key in GLOBAL_SCALAR_KEYS and (value is None or value == []):
-                continue
+            # An empty value means "inherit"; usable_settings has left it out.
             effective[key] = value
             if key in GLOBAL_SCALAR_KEYS:
                 sources[key] = "kb"
 
+    if not is_text(effective["model"]):
+        raise UnusableModelError(kb_path if sources["model"] == "kb" else GLOBAL_CONFIG_PATH)
     return effective, sources
 
 
@@ -605,7 +585,7 @@ def kb_root_dir() -> Path:
     configured_root = os.environ.get("OPENKB_KB_ROOT")
     if configured_root:
         return Path(configured_root).expanduser().resolve()
-    global_root = _load_global_config_unlocked().get("kb_root")
+    global_root = load_global_config().get("kb_root")
     if isinstance(global_root, str) and global_root.strip():
         return Path(global_root).expanduser().resolve()
     return (GLOBAL_CONFIG_DIR / "kbs").resolve()
