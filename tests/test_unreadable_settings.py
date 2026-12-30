@@ -98,6 +98,37 @@ def test_init_writes_nothing_with_a_broken_global_file(tmp_path, broken):
     assert list(root.iterdir()) == []
 
 
+def test_api_init_writes_nothing_with_a_broken_global_file(kbs, broken):
+    _break("global.yaml", kbs[0], broken[0])
+    client = TestClient(create_app(), base_url="http://localhost")
+
+    response = client.post("/api/v1/init", json={"kb": "new"})
+
+    assert response.status_code == 500
+    assert response.json()["detail"].startswith("Cannot read global.yaml: ")
+    assert not (kbs[0].parent / "new").exists()
+
+
+def test_watch_goes_on_when_the_settings_break(kbs, broken, monkeypatch):
+    """The callback runs in a thread of the watch, where an error was a traceback (#877)."""
+    kb, _ = kbs
+    text, reason = broken
+
+    def watch(raw_dir, callback):
+        for name in ("one.md", "two.md"):
+            (raw_dir / name).write_text("text", encoding="utf-8")
+        _break("config.yaml", kb, text)
+        callback([str(raw_dir / "one.md"), str(raw_dir / "two.md")])
+
+    monkeypatch.setattr("openkb.watcher.watch_directory", watch)
+
+    result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "watch"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count(reason) == 2
+    assert "Not added: one.md" in result.output and "Not added: two.md" in result.output
+
+
 @pytest.mark.parametrize(
     "content, reason",
     [(b"model: \xff\n", "utf-8"), (b"model: a\x07\n", "special characters are not allowed")],

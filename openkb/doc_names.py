@@ -24,6 +24,7 @@ import click
 from openkb import converter
 from openkb.add_failure import note_kept
 from openkb.log import append_log
+from openkb.schema import refuse_linked_raw
 from openkb.state import HashRegistry
 
 Record = dict[str, Any]  # name, path, raw_path
@@ -113,6 +114,7 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
             record["raw_path"] = converter._registry_path(src, kb_dir)
         else:
             assert staging_dir is not None
+            refuse_linked_raw(kb_dir)
             stem = converter._sanitize_stem(src.stem)
             suffix = src.suffix.lower()
             name = converter._new_raw_name(stem, suffix, file_hash, key, kb_dir, registry)
@@ -203,6 +205,24 @@ def release_name(registry: HashRegistry, key: str, new_hash: str, *, local: bool
     registry.add(file_hash, _with_names(meta, left))
 
 
+def move_name(registry: HashRegistry, file_hash: str, gone: set[str], key: str) -> bool:
+    """The document stands at ``key`` now; before, it was at one of the places in ``gone``.
+
+    False when it came from none of them, or had another file name there. Only the entry
+    changes, no page and no file.
+    """
+    meta = registry.get(file_hash) or {}
+    records = all_names(meta)
+    name = key.rsplit("/", 1)[-1]
+    here = [r for r in records if r.get("path") in gone and _same_name(r.get("name", ""), name)]
+    moved = next(iter(here), None)
+    if moved is None:
+        return False
+    moved["path"] = key
+    registry.add(file_hash, _with_names(meta, records))
+    return True
+
+
 # --- remove -----------------------------------------------------------------
 
 
@@ -225,6 +245,35 @@ class AmbiguousNameError(ValueError):
     def __init__(self, names: list[str]) -> None:
         super().__init__(", ".join(names))
         self.names = names
+
+
+def is_in(files: set[Path], path: Path) -> bool:
+    return _place(path) in files
+
+
+def _place(path: Path) -> Path:
+    """Where *path* is; of a link the link itself, not its target."""
+    return path.parent.resolve() / path.name
+
+
+def files_of_others(kb_dir: Path, file_hash: str, doc_name: str) -> set[Path]:
+    """The files in ``raw/`` that belong to other documents than *doc_name* (#1119).
+
+    An entry of an older release can have no ``raw_path``; its file is ``raw/<name>``. An
+    imported cloud document has none either, but it has no file. A file of the user next
+    to its renamed copy belongs to the document, too.
+    """
+    found: set[Path] = set()
+    for other_hash, meta in HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().items():
+        other_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
+        if other_hash == file_hash or other_name == doc_name:
+            continue
+        for record in all_names(meta):
+            name = None if meta.get("type") == "pageindex_cloud" else record.get("name")
+            files = [record.get("raw_path") or (f"raw/{name}" if name else None)]
+            files.append(HashRegistry.original_in_raw(record))
+            found.update(_place(kb_dir / file) for file in files if file)
+    return found
 
 
 def plan_name_removal(
@@ -264,11 +313,14 @@ def plan_name_removal(
     for record in meant:
         raw_files += filter(None, [record.get("raw_path"), HashRegistry.original_in_raw(record)])
     raw_files += [twin for twin in twins if _same_name(Path(twin).name, name)]
+    others_files = files_of_others(kb_dir, file_hash, doc_name)
     for raw_file in dict.fromkeys(raw_files):
         path = kb_dir / raw_file
         if keep_raw or not path.is_file():
             continue
-        if HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
+        if is_in(others_files, path):
+            actions.append(("KEEP", f"{raw_file}  (belongs to another document)"))
+        elif HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
             files.append(path)
             actions.append(("DELETE", raw_file))
         else:
@@ -288,8 +340,12 @@ def plan_name_removal(
 def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
     """Carry out ``plan`` and say what was done.
 
-    The registry comes first, so a file never goes too early.
+    The registry comes first, so a file never goes too early. When a path of the entry
+    leads to another place, nothing is changed (``RemovalFailedError``).
     """
+    from openkb.removed_text import refuse_other_places
+
+    refuse_other_places(kb_dir, plan.name, plan.files, ("raw",))
     message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:

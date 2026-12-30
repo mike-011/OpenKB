@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import openai
 
 from openkb.login_links import traceback_without_logins
+from openkb.schema import LinkOutsideError
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,8 @@ class TooLong:
 #: own texts for the same codes (``kb:upload.failReason``).
 REASONS = {
     "unsupported": "the file type is not supported",
+    "online_only": "it is only in Google Drive, such as a Google Doc; save it as a file there, "
+    "for example as .docx",
     "empty": "the file is empty",
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "password": "the file is protected by a password; remove the password and add it again",
@@ -45,9 +48,13 @@ REASONS = {
     "model_unreachable": "the model provider did not answer; try again later",
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
     "answer_cut_off": "the answer of the model was cut off at its length limit",
+    "no_summaries": "the model gave no summary for most sections of the document; choose "
+    "another model in the settings and add the file again",
     "model_error": "the model provider returned an error; see the server log",
     "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
     "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
+    "link_outside": "a page of the wiki or the folder raw/ is a link to a place outside; replace "
+    "the link with a copy of what it leads to",
     "storage": "the server could not read or write its files; see the server log",
     "partial": "an earlier add is incomplete; remove the document and add it again",
     "internal": "see server logs",
@@ -195,6 +202,8 @@ def _classify(exc: BaseException, reading: bool) -> str:
             return "raw_edited"
         if code := _model_code(error):
             return code
+        if isinstance(error, LinkOutsideError):
+            return "link_outside"
         if isinstance(error, OSError) and error.errno is not None:
             return "storage"
     if reading:
@@ -208,6 +217,8 @@ def _model_code(error: BaseException) -> str | None:
     name = type(error).__name__
     if name == "TruncatedResponseError":
         return "answer_cut_off"
+    if name == "NoSummariesError":
+        return "no_summaries"
     if name == "TransientStreamError":
         return "model_unreachable"
     if name == "ContextWindowExceededError":

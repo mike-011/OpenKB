@@ -19,7 +19,7 @@ from urllib.parse import unquote
 
 from openkb import frontmatter
 from openkb.locks import atomic_write_text
-from openkb.schema import PAGE_CONTENT_DIRS
+from openkb.schema import PAGE_CONTENT_DIRS, is_inside
 
 # Matches [[wikilink]], [[subdir/link]] and the embed form ![[...]]
 _WIKILINK_RE = re.compile(r"(!?)\[\[([^\]]+)\]\]")
@@ -335,6 +335,7 @@ def repair_links(
             for md in wiki.rglob("*.md")
             if md.name not in _EXCLUDED_FILES
             and md.relative_to(wiki).parts[:1] not in (("reports",), ("sources",))
+            and is_inside(md, wiki)
         ]
     else:
         wiki_resolved = wiki.resolve()
@@ -374,6 +375,7 @@ def find_broken_links(wiki: Path) -> list[str]:
         List of error strings describing each broken link.
     """
     pages = _all_wiki_pages(wiki)
+    links = WikiLinks(wiki)
     errors: list[str] = []
 
     for md in wiki.rglob("*.md"):
@@ -385,12 +387,9 @@ def find_broken_links(wiki: Path) -> list[str]:
             continue
         text = _read_md(md)
         for target in _extract_wikilinks(text):
-            # Normalise target: strip leading/trailing whitespace and slashes
-            target_norm = target.strip().strip("/")
-            # Check if target resolves as a key in our page map
-            if target_norm not in pages:
-                rel = md.relative_to(wiki)
-                errors.append(f"Broken link [[{target}]] in {rel}")
+            # A short name of several pages is left by --fix, so it is no fault here.
+            if target.strip().strip("/") not in pages and not links._is_kept(target):
+                errors.append(f"Broken link [[{target}]] in {md.relative_to(wiki)}")
 
     return sorted(errors)
 
