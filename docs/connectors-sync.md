@@ -77,7 +77,9 @@ of the old place stay, and what was deleted there meanwhile is not noticed.
 
 Two objects with the same content are one document with two names; the second is
 not compiled. When one of them is deleted, only its name goes. So a rename in an
-S3 bucket costs no model call: the new key becomes a name, then the old one goes.
+S3 bucket costs no model call: the new key becomes a name, then the old one goes. A
+file that moves to another folder and keeps its name keeps its document and its pages
+too; only the place in the registry changes.
 
 ### Two buckets of the same name
 
