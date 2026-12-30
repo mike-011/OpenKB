@@ -19,6 +19,7 @@ This module exists only to:
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 from openkb.agent.skill_runner import (
@@ -31,8 +32,17 @@ from openkb.agent.skill_runner import (
 from openkb.config import LlmCredentialBundle
 from openkb.deck import deck_dir, decks_root
 from openkb.deck.external_refs import with_network_policy
-from openkb.deck.validator import ValidationResult, count_filled_slides, count_slides, validate_deck
+from openkb.deck.validator import (
+    ValidationResult,
+    count_filled_slides,
+    count_slides,
+    grammar_of,
+    validate_deck,
+)
+from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_bytes, atomic_write_text
+from openkb.login_links import traceback_without_logins
+from openkb.skill.workspace import new_draft, publish_draft
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +116,11 @@ async def run_deck_create(
         ) from exc
 
     if critique:
-        await _critique(index, intent, kb_dir, model, result, bundle)
+        try:
+            await _critique(index, intent, kb_dir, model, result, bundle)
+        except SkillNotFoundError:
+            # Critic missing is non-fatal — the unpatched deck still ships.
+            pass
 
     # Last, so that the critic cannot drop it: a policy inside the file that
     # stops requests the validator cannot see, such as those of a script.
@@ -114,6 +128,30 @@ async def run_deck_create(
     atomic_write_text(index, with_network_policy(html))
 
     return result
+
+
+async def critique_deck(*, kb_dir: Path, deck_name: str, model: str) -> Path | None:
+    """Let the critic patch a finished deck, by the rules of a new version of it.
+
+    Returns the folder with the version from before, or ``None`` if the critic
+    changed nothing. Raises ``RuntimeError``, and leaves the deck as it is, when
+    the critic is missing, fails or makes the deck worse, or when another run is
+    writing this deck.
+    """
+    current = deck_dir(kb_dir, deck_name)
+    with new_draft(kb_dir, deck_name, "decks", overwrite=True) as draft:
+        shutil.copytree(current, draft, dirs_exist_ok=True)
+        index = (draft / "index.html").resolve()
+        old = index.read_bytes()
+        result = SkillRunResult(skill_name=CRITIC_SKILL)
+        await _critique(index, "(not known)", kb_dir, model, result, None)
+        if result.validation is not None:
+            raise RuntimeError(" ".join(result.validation.warnings))
+        html = index.read_text(encoding="utf-8", errors="replace")
+        atomic_write_text(index, with_network_policy(html))
+        if index.read_bytes() == old:
+            return None
+        return publish_draft(kb_dir, deck_name, "decks", draft)
 
 
 async def _critique(
@@ -130,9 +168,11 @@ async def _critique(
         f"Critique and patch the HTML deck at: {index.relative_to(kb_dir.resolve())}\n"
         f"Original user brief (for context, do NOT change content):\n{intent}"
     )
-    grammar = result.metadata.get("deck_grammar")
-    before = result.validation or validate_deck(index.parent, grammar=grammar)
     old = checked.decode("utf-8", errors="replace")
+    # The skill is not known for a finished deck: the critic must not break the
+    # rules that the deck kept (#796).
+    grammar = result.metadata.get("deck_grammar") or grammar_of(old)
+    before = result.validation or validate_deck(index.parent, grammar=grammar)
     try:
         await run_skill(
             skill_name=CRITIC_SKILL,
@@ -157,11 +197,10 @@ async def _critique(
                 result.validation = after
             return
     except SkillNotFoundError:
-        # Critic missing is non-fatal — the unpatched deck still ships.
-        return
+        raise
     except Exception as exc:
-        logger.debug("critic failed", exc_info=True)
-        problem = f"it failed: {exc}"
+        logger.debug("critic failed\n%s", traceback_without_logins(exc))
+        problem = f"it failed: {shown_error(exc)}"
     atomic_write_bytes(index, checked)
     if result.validation is None:
         result.validation = ValidationResult()

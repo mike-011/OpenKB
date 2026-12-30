@@ -7,6 +7,7 @@ before calling the user's callback with a sorted list of affected paths.
 from __future__ import annotations
 
 import threading
+from logging import getLogger
 from pathlib import Path
 from typing import Callable
 
@@ -15,6 +16,22 @@ from watchdog.observers import Observer
 
 from openkb.locks import kb_read_lock
 from openkb.state import HashRegistry
+
+logger = getLogger(__name__)
+
+
+def is_hidden(path: Path, raw_dir: Path | None) -> bool:
+    """A hidden file, or a file in a hidden folder of *raw_dir* (#739).
+
+    Download and sync tools keep unfinished files there. The folders above
+    *raw_dir* do not count: the default place of a knowledge base is hidden.
+    """
+    if raw_dir is not None:
+        # Some systems report events under the resolved path of the folder.
+        for root in (raw_dir, raw_dir.resolve()):
+            if path.is_relative_to(root):
+                return any(part.startswith(".") for part in path.relative_to(root).parts)
+    return path.name.startswith(".")
 
 
 def _files_in(raw_dir: Path) -> set[str]:
@@ -25,14 +42,19 @@ def _files_in(raw_dir: Path) -> set[str]:
         str(path)
         for path in raw_dir.rglob("*")
         if path.suffix.lower() in SUPPORTED_EXTENSIONS
-        and not any(part.startswith(".") for part in path.relative_to(raw_dir).parts)
+        and not is_hidden(path, raw_dir)
         and path.is_file()
     }
 
 
 def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
-    """Those of *paths* whose content is in the registry or earlier in *paths*."""
+    """Those of *paths* that an add would only skip.
+
+    Known content under a name that is not recorded yet is not one of them: the
+    add records the name (#874).
+    """
     from openkb.converter import _registry_path
+    from openkb.doc_names import is_settled
 
     hashes: dict[str, str] = {}
     for path in paths:
@@ -43,15 +65,11 @@ def _already_added(paths: list[str], kb_dir: Path) -> set[str]:
     # The lock waits for a document that is being added right now.
     with kb_read_lock(kb_dir / ".openkb"):
         registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-    seen = set(registry.all_entries())
-    known = set()
-    for path, file_hash in hashes.items():
-        if file_hash in seen or registry.is_old_original(
-            _registry_path(Path(path), kb_dir), file_hash
-        ):
-            known.add(path)
-        seen.add(file_hash)
-    return known
+    return {
+        path
+        for path, file_hash in hashes.items()
+        if is_settled(registry, file_hash, _registry_path(Path(path), kb_dir))
+    }
 
 
 class DebouncedHandler(FileSystemEventHandler):
@@ -59,24 +77,31 @@ class DebouncedHandler(FileSystemEventHandler):
 
     Collects file creation, modification and rename events and waits *debounce_seconds*
     after the last event before calling *callback* with all pending paths.
-    Directories and dotfiles (hidden files) are ignored.
+    Directories, hidden files and files in hidden folders are ignored.
 
     Args:
         callback: Called with a sorted list of path strings when the debounce
             timer fires.
         debounce_seconds: How long to wait after the last event before
             flushing. Defaults to 2.0 seconds.
+        raw_dir: The watched folder. Without it only the name of a file decides
+            whether it is hidden.
     """
 
     def __init__(
-        self, callback: Callable[[list[str]], None], debounce_seconds: float = 2.0
+        self,
+        callback: Callable[[list[str]], None],
+        debounce_seconds: float = 2.0,
+        raw_dir: Path | None = None,
     ) -> None:
         super().__init__()
+        self._raw_dir = raw_dir
         self._callback = callback
         self._debounce_seconds = debounce_seconds
         self._pending: set[str] = set()
         self._kb_dir: Path | None = None
         self._timer: threading.Timer | None = None
+        self._events_lost = False
         self._lock = threading.Lock()
 
     def add_existing(self, raw_dir: Path) -> None:
@@ -92,6 +117,15 @@ class DebouncedHandler(FileSystemEventHandler):
             return
         with self._lock:
             self._pending |= found
+        self._schedule_flush()
+
+    def on_events_lost(self, event) -> None:
+        """The system dropped events (too many at once): look through the folder again.
+
+        The next flush does it, so a burst of losses costs one look (#947).
+        """
+        with self._lock:
+            self._events_lost = True
         self._schedule_flush()
 
     def _schedule_flush(self) -> None:
@@ -110,9 +144,18 @@ class DebouncedHandler(FileSystemEventHandler):
         are gone: an add writes to raw/ too, and must not start another one (#687).
         """
         with self._lock:
-            paths = sorted(self._pending)
+            pending = set(self._pending)
             self._pending.clear()
             self._timer = None
+            look_again, self._events_lost = self._events_lost, False
+        if look_again and self._raw_dir is not None:
+            logger.warning(
+                "The system lost file events of %s. Looking through the folder again for "
+                "files that were not added.",
+                self._raw_dir,
+            )
+            pending |= _files_in(self._raw_dir)
+        paths = sorted(pending)
         if paths and self._kb_dir is not None:
             known = _already_added(paths, self._kb_dir)
             paths = [path for path in paths if path not in known and Path(path).exists()]
@@ -125,8 +168,7 @@ class DebouncedHandler(FileSystemEventHandler):
             self._add(Path(event.src_path))
 
     def _add(self, path: Path) -> None:
-        # Ignore hidden/dotfiles
-        if path.name.startswith("."):
+        if is_hidden(path, self._raw_dir):
             return
         with self._lock:
             self._pending.add(str(path))
@@ -196,7 +238,7 @@ def start_watch(
     Returns:
         The started watchdog Observer.
     """
-    handler = DebouncedHandler(callback, debounce_seconds=debounce)
+    handler = DebouncedHandler(callback, debounce_seconds=debounce, raw_dir=raw_dir)
     observer = Observer()
     observer.schedule(handler, str(raw_dir), recursive=True)
     observer.start()

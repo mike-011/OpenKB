@@ -13,6 +13,9 @@ export interface AddFileItem {
   reason_details?: ReasonDetails | null
   /** PageIndex Cloud documents that are no longer used but were not deleted. */
   cloud_failed?: string[]
+  /** What to check in a file that was added; texts in `kb:upload.warning`. */
+  warning_code?: string | null
+  warning_details?: Record<string, string> | null
 }
 
 /** What to do with a file named like a document: make it the new version of

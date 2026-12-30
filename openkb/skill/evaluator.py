@@ -48,6 +48,8 @@ from agents.model_settings import ModelSettings
 
 from openkb.config import get_extra_headers, get_timeout_extra_args
 from openkb.context_length import context_guard
+from openkb.error_logins import shown_error
+from openkb.llm_endpoint import request_model
 from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
 EVAL_DEFAULT_COUNT = 10  # 10 trigger + 10 no-trigger = 20 prompts
@@ -285,7 +287,7 @@ async def generate_eval_set(
         name="eval-set-generator",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -347,7 +349,7 @@ async def grade_one(
         name="trigger-grader",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -397,7 +399,7 @@ async def grade_coverage(
         name="coverage-grader",
         hooks=context_guard(model),
         instructions=instructions,
-        model=f"litellm/{model}",
+        model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
             extra_args=get_timeout_extra_args(),
@@ -493,7 +495,7 @@ async def run_eval(
     # even though the gather() above completed out of order.
     for prompt, graded in zip(eval_set, trigger_results):
         if isinstance(graded, BaseException):
-            result.trigger_errors.append(CoverageMiss(prompt=prompt, reason=str(graded)))
+            result.trigger_errors.append(CoverageMiss(prompt=prompt, reason=shown_error(graded)))
             continue
         if graded == "ambiguous":
             result.trigger_ambiguous.append(prompt)
@@ -502,7 +504,7 @@ async def run_eval(
 
     for prompt, outcome in zip(coverage_prompts, coverage_results):
         if isinstance(outcome, BaseException):
-            result.coverage_errors.append(CoverageMiss(prompt=prompt, reason=str(outcome)))
+            result.coverage_errors.append(CoverageMiss(prompt=prompt, reason=shown_error(outcome)))
             continue
         verdict, reason = outcome
         if verdict == "ambiguous":

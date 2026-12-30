@@ -26,15 +26,20 @@ import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import click
 
-_USER_AGENT = "openkb/url-fetcher (+https://github.com/VectifyAI/OpenKB)"
+from openkb import __version__
+from openkb.error_logins import shown_error
+from openkb.url_guard import open_url
+
+_USER_AGENT = f"OpenKB-CE/{__version__} (+https://github.com/mike-011/OpenKB)"
 _TIMEOUT_SECONDS = 30
 _CHUNK_BYTES = 64 * 1024
 _SNIFF_BYTES = 512
 _HTML_MIN_EXTRACT_CHARS = 300
+_HTML_MAX_BYTES = 20_000_000
 _MAX_FILENAME_STEM = 80
 # File names are limited to 255 bytes; this leaves room for suffixes added later.
 _MAX_FILENAME_STEM_BYTES = 200
@@ -78,6 +83,29 @@ def hide_login(typed: str) -> str:
 def looks_like_url(s: str) -> bool:
     """Cheap check used by ``openkb add`` to branch into URL ingest."""
     return s.strip().lower().startswith(("http://", "https://"))
+
+
+def _ascii_url(url: str) -> str:
+    """Return ``url`` in ASCII, the only thing ``urllib`` accepts (#632).
+
+    A non-Latin host name gets its IDNA form (``xn--…``). Other characters,
+    also those of a user name and password before the host, are percent-encoded.
+    ``%`` is printable ASCII and stays, so a link that is already encoded is not
+    encoded twice.
+    """
+    url = url.strip()
+    netloc = urlparse(url).netloc
+    userinfo, at, host = netloc.rpartition("@")
+    if not host.isascii():
+        # Not the "idna" codec: it turns "ß" into "ss", which is another name.
+        labels = unicodedata.normalize("NFKC", host).lower().replace("\u3002", ".")
+        ascii_host = re.sub(
+            r"[^.:]+",
+            lambda m: m[0] if m[0].isascii() else "xn--" + m[0].encode("punycode").decode(),
+            labels,
+        )
+        url = url.replace(netloc, userinfo + at + ascii_host, 1)
+    return re.sub(r"[^!-~]+", lambda m: quote(m[0]), url)
 
 
 def _sniff_content_type(head: bytes, declared: str) -> str:
@@ -227,9 +255,32 @@ def _download_pdf_chunked(response, head_bytes: bytes, target: Path) -> None:
         part.unlink(missing_ok=True)
 
 
-def _extract_html(url: str, raw_dir: Path) -> Path | None:
-    """Fetch the URL through trafilatura, extract the main content as
-    Markdown, and write it to ``raw/<title-slug>.md``.
+def _read_page(response, head_bytes: bytes) -> bytes | None:
+    """The whole web page of the first answer, so that it is not downloaded a
+    second time without the address check (#684). None if it cannot be used.
+    """
+    try:
+        page = head_bytes + response.read(_HTML_MAX_BYTES)
+    except (OSError, http.client.HTTPException) as exc:
+        click.echo(f"  [ERROR] Download failed, nothing was saved: {shown_error(exc)}", err=True)
+        return None
+    announced = response.headers.get("Content-Length") or ""
+    if len(page) > _HTML_MAX_BYTES:
+        click.echo("  [ERROR] The web page is too large, nothing was saved.", err=True)
+        return None
+    if announced.isdigit() and len(page) < int(announced):
+        click.echo(
+            f"  [ERROR] Download failed, nothing was saved: only {len(page)} "
+            f"of {announced} bytes arrived",
+            err=True,
+        )
+        return None
+    return page
+
+
+def _extract_html(raw_html: bytes, url: str, raw_dir: Path) -> Path | None:
+    """Extract the main content of the page as Markdown with trafilatura,
+    and write it to ``raw/<title-slug>.md``.
 
     Returns the saved path, or None if extraction failed entirely. A
     short extraction (< 300 chars) is saved anyway but flagged on
@@ -237,11 +288,6 @@ def _extract_html(url: str, raw_dir: Path) -> Path | None:
     near-empty extractions.
     """
     import trafilatura
-
-    raw_html = trafilatura.fetch_url(url)
-    if not raw_html:
-        click.echo(f"  [ERROR] Could not fetch URL: {url}", err=True)
-        return None
 
     markdown = trafilatura.extract(
         raw_html,
@@ -301,12 +347,14 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
 
     click.echo(f"Downloading: {url}")
 
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": _USER_AGENT, "Accept": "*/*"},
-    )
     try:
-        response = urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS)
+        # Every later step, trafilatura included, must use this same address.
+        url = _ascii_url(url)
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": _USER_AGENT, "Accept": "*/*"},
+        )
+        response = open_url(request, timeout=_TIMEOUT_SECONDS)
     except urllib.error.HTTPError as exc:
         click.echo(f"  [ERROR] HTTP {exc.code} {exc.reason}", err=True)
         return None
@@ -314,7 +362,7 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
         click.echo(f"  [ERROR] Network error: {exc.reason}", err=True)
         return None
     except Exception as exc:
-        click.echo(f"  [ERROR] Fetch failed: {exc}", err=True)
+        click.echo(f"  [ERROR] Fetch failed: {shown_error(exc)}", err=True)
         return None
 
     with response:
@@ -322,7 +370,9 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
         try:
             head_bytes = response.read(_SNIFF_BYTES)
         except (OSError, http.client.HTTPException) as exc:
-            click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+            click.echo(
+                f"  [ERROR] Download failed, nothing was saved: {shown_error(exc)}", err=True
+            )
             return None
         actual = _sniff_content_type(head_bytes, declared)
 
@@ -342,14 +392,17 @@ def fetch_url_to_raw(url: str, kb_dir: Path) -> Path | None:
             try:
                 _download_pdf_chunked(response, head_bytes, target)
             except (EOFError, OSError, http.client.HTTPException) as exc:
-                click.echo(f"  [ERROR] Download failed, nothing was saved: {exc}", err=True)
+                click.echo(
+                    f"  [ERROR] Download failed, nothing was saved: {shown_error(exc)}", err=True
+                )
                 return None
             size_mb = target.stat().st_size / (1024 * 1024)
             click.echo(f"  Saved: raw/{target.name} ({size_mb:.1f} MB PDF)")
             return target
 
-    if actual == "html":
-        return _extract_html(url, raw_dir)
+        if actual == "html":
+            page = _read_page(response, head_bytes)
+            return None if page is None else _extract_html(page, url, raw_dir)
 
     click.echo(
         f"  [ERROR] Unsupported content type {declared!r} for URL ingest. "
