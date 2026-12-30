@@ -331,6 +331,9 @@ Request (`InitRequest`):
 | `api_key`         | string | no       | `null`  | written to KB-local `.env`    |
 | `openai_api_base` | string | no       | `null`  | OpenAI-compatible gateway URL |
 
+A name that already leads to a knowledge base in another folder of the same name, for
+example one made with `openkb init`, is refused with `400`.
+
 `api_key` and `openai_api_base` are written to the KB-local `.env` when the KB
 is created; secret values are not echoed back in the response. The KB gets a
 `.gitignore` keeping `.env` out of version control.

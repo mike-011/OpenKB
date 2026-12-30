@@ -194,6 +194,24 @@ def test_web_creation_keeps_the_default_knowledge_base(tmp_path):
     assert config.resolve_kb_alias("new") == (tmp_path / "new").resolve()
 
 
+def test_web_creation_hides_no_other_knowledge_base(tmp_path, monkeypatch):
+    """One made with the command line is listed by the name of its folder."""
+    from openkb.api_helpers import _init_kb_for_api
+
+    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path / "root"))
+    mine = _make_kb(tmp_path / "Documents" / "notes")
+    config.register_kb(mine)
+    new = tmp_path / "root" / "notes"
+    empty = {"model": None, "api_key": None, "openai_api_base": None}
+
+    with pytest.raises(ValueError, match="exists already in another folder"):
+        _init_kb_for_api(new, "notes", **empty)
+
+    assert not new.exists()
+    assert config.resolve_kb_alias("notes") == mine.resolve()
+    _init_kb_for_api(tmp_path / "root" / "other", "other", **empty)
+
+
 def test_web_creation_sets_a_default_when_there_is_none(tmp_path):
     initialize_kb(tmp_path / "new")
     assert config.load_global_config()["default_kb"] == str((tmp_path / "new").resolve())

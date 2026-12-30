@@ -711,6 +711,20 @@ def resolve_kb_alias(name: str) -> Path:
     return root_candidate
 
 
+def check_name_is_free(name: str, kb_dir: Path) -> None:
+    """Refuse a new KB in *kb_dir* that would hide another one from the KB list.
+
+    A KB made with the command line is listed by the name of its folder. A new one with
+    that name takes its place in the list, and the old one can no longer be opened there.
+    """
+    current = resolve_kb_alias(name)
+    if current.name == name and current != kb_dir.resolve() and _is_kb_dir(current):
+        raise ValueError(
+            f"A knowledge base with the name {name} exists already in another folder. "
+            "Choose another name."
+        )
+
+
 def registered_kbs() -> list[tuple[str, Path]]:
     """Enumerate registered KBs as UNIQUE ``(name, resolved_path)`` pairs.
 

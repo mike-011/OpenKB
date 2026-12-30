@@ -62,6 +62,7 @@ from openkb.cli import (
 from openkb.config import (
     DEFAULT_CONFIG,
     _is_kb_dir,
+    check_name_is_free,
     register_kb_alias,
     resolve_effective_config,
     resolve_kb_alias,
@@ -181,6 +182,7 @@ def _init_kb_for_api(
         from openkb.api_models import _KbConfigWritable
 
         model = _KbConfigWritable(model=model).model
+    check_name_is_free(kb_name, kb_dir)
     result = initialize_kb(
         kb_dir,
         model=model,
