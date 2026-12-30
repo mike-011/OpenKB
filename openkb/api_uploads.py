@@ -85,7 +85,8 @@ def reserve_unsupported(kb_dir: Path, filename: str) -> Path:
     written to ``raw/``.
     """
     folder = kb_dir / ".openkb" / "staging" / f"{_UNSUPPORTED_PREFIX}{uuid.uuid4().hex}"
-    folder.mkdir(parents=True)
+    own_upload_folder(folder)  # first: a folder without an owner is removed
+    folder.mkdir()
     path = folder / filename
     path.touch()
     return path
@@ -93,6 +94,8 @@ def reserve_unsupported(kb_dir: Path, filename: str) -> Path:
 
 def refuse_if_nothing_supported(reserved: list[tuple[Path, str]], kb_dir: Path) -> None:
     """Refuse a request that has only files of unsupported types."""
+    from openkb.api_values import shown
+
     if not all(_is_unsupported(path) for path, _ in reserved):
         return
     for path, _ in reserved:
@@ -101,7 +104,8 @@ def refuse_if_nothing_supported(reserved: list[tuple[Path, str]], kb_dir: Path) 
     raise HTTPException(
         status_code=400,
         detail=(
-            f"Unsupported file type: {suffix}. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+            f"Unsupported file type: {shown(suffix)}. "
+            f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
         ),
     )
 

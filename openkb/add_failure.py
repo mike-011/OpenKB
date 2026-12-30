@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import openai
 
+from openkb.login_links import traceback_without_logins
+
 
 @dataclass(frozen=True)
 class TooLong:
@@ -41,18 +43,48 @@ REASONS = {
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
     "answer_cut_off": "the answer of the model was cut off at its length limit",
     "model_error": "the model provider returned an error; see the server log",
+    "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
+    "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
     "storage": "the server could not read or write its files; see the server log",
     "partial": "an earlier add is incomplete; remove the document and add it again",
     "internal": "see server logs",
 }
 
+#: ``warning_code`` of an API answer: what to check in a file that was added.
+#: The web interface has its own texts for the same codes (``kb:upload.warning``).
+WARNINGS = {
+    "xls_other_reader": "The reader for .xls files could not be used, so another one read this "
+    "file. Check the result: empty rows and columns are kept, and dates and numbers can look "
+    "different",
+    "cloud_pages_missing": "PageIndex Cloud gave no text for these pages: {pages}. The other "
+    "pages are used. Check the missing ones in the original",
+}
+
+
+@dataclass(frozen=True)
+class AddWarning:
+    """What to check in a file that was added; safe to show to a user."""
+
+    code: str  # a key of ``WARNINGS``
+    details: dict[str, str] | None = None  # the values for the text
+
+    @property
+    def text(self) -> str:
+        return f"{WARNINGS[self.code].format(**(self.details or {}))}."
+
+
+_warning: ContextVar[AddWarning | None] = ContextVar("openkb_add_warning", default=None)
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 _too_long: ContextVar[TooLong | None] = ContextVar("openkb_add_too_long", default=None)
+_kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
 
 
 def error_text(action: str, exc: BaseException) -> str:
-    """Log ``exc`` in full and return the fixed text for an API client (#689)."""
-    logging.getLogger(__name__).error("%s failed", action, exc_info=exc)
+    """Log ``exc`` in full and return the fixed text for an API client (#689).
+
+    Only a login in a link is cut out of the log (#888).
+    """
+    logging.getLogger(__name__).error("%s failed\n%s", action, traceback_without_logins(exc))
     too_long = _too_long_of(exc)
     reason = too_long.text if too_long else REASONS[_classify(exc, reading=False)]
     return f"{action} failed: {reason}"
@@ -62,6 +94,26 @@ def forget_failure() -> None:
     """Drop the reason of an earlier add; call it when an add starts."""
     _code.set(None)
     _too_long.set(None)
+    _kept.set(None)
+    _warning.set(None)
+
+
+def note_warning(code: str, **details: str) -> None:
+    """Keep what to check when the current add works, a key of ``WARNINGS`` (#958)."""
+    _warning.set(AddWarning(code, details or None))
+
+
+def add_warning() -> AddWarning | None:
+    return _warning.get()
+
+
+def note_kept(text: str) -> None:
+    """Keep which file of the user the failed add left alone (#741); no server paths."""
+    _kept.set(text)
+
+
+def _with_kept(message: str) -> str:
+    return f"{message}. {kept}" if (kept := _kept.get()) else message
 
 
 def note_failure(cause: BaseException | str, *, reading: bool = False) -> None:
@@ -81,8 +133,8 @@ def failure_message(name: str) -> str:
     """The ``message`` of a failed file in an API answer."""
     code = failure_code()
     if code == "internal":
-        return f"Failed to add: {name} ({REASONS[code]})"
-    return f"Failed to add: {name}: {_reason(code)}"
+        return _with_kept(f"Failed to add: {name} ({REASONS[code]})")
+    return _with_kept(f"Failed to add: {name}: {_reason(code)}")
 
 
 def skip_code() -> str | None:
@@ -96,7 +148,7 @@ def skip_code() -> str | None:
 
 def skip_message(name: str, code: str) -> str:
     """The text for a file that will not be processed."""
-    return f"Not processed: {name}: {_reason(code)}"
+    return _with_kept(f"Not processed: {name}: {_reason(code)}")
 
 
 def too_long_text() -> str | None:

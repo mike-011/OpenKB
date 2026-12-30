@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
@@ -71,3 +72,21 @@ def relative_path(path: Path | str | None, kb_dir: Path) -> str | None:
         return Path(path).relative_to(kb_dir).as_posix()
     except ValueError:
         return Path(path).name
+
+
+def generation_error(action: str, exc: Exception) -> dict[str, Any]:
+    """The ``error`` event of a deck or skill run that ended with ``exc``.
+
+    ``reason_code`` is there when the text is one for the user (#796).
+    """
+    from openkb.skill.generator import DeckCheckError
+    from openkb.skill.workspace import OutputConflictError, OutputExistsError, OutputLinkError
+
+    event: dict[str, Any] = {"event": "error", "code": 500, "message": str(exc)}
+    if isinstance(exc, OutputConflictError):
+        codes = {OutputExistsError: "exists", OutputLinkError: "link"}
+        code = codes.get(type(exc), "in_use")
+        return {**event, "code": 409, "reason_code": code}
+    if isinstance(exc, DeckCheckError):
+        return {**event, "reason_code": "check_failed"}
+    return {**event, "message": error_text(action, exc)}

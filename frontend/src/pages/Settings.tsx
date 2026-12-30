@@ -3,10 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { Cpu, FolderCog, Cloud, Info, Loader2, Save, KeyRound, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { getGlobalConfig, patchGlobalConfig, type GlobalConfig, type GlobalConfigPatch } from '@/api/config'
-import { getApiBase, openConnectionDialog } from '@/api/client'
+import { ApiError, getApiBase, openConnectionDialog } from '@/api/client'
 import ConnectorCards from '@/components/ConnectorCards'
 import AboutTab from '@/components/AboutTab'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
+import ModelRepair from '@/components/ModelRepair'
 import { cn } from '@/lib/utils'
 import LanguageSelect from '@/components/LanguageSelect'
 import { languageCode } from '@/lib/languages'
@@ -36,6 +37,7 @@ export default function Settings() {
   // this to build a minimal merge-patch on save.
   const [config, setConfig] = useState<GlobalConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [modelDamaged, setModelDamaged] = useState(false)
   const [loading, setLoading] = useState(true)
 
   // Editable form state.
@@ -82,7 +84,11 @@ export default function Settings() {
     let cancelled = false
     getGlobalConfig()
       .then((c) => !cancelled && applyConfig(c))
-      .catch((e) => !cancelled && setLoadError(errMsg(e)))
+      .catch((e) => {
+        if (cancelled) return
+        setLoadError(errMsg(e))
+        setModelDamaged(e instanceof ApiError && e.status === 409)
+      })
       .finally(() => !cancelled && setLoading(false))
     return () => {
       cancelled = true
@@ -158,6 +164,17 @@ export default function Settings() {
     }
   }, [buildPatch, applyConfig, t])
 
+  const repairModel = async (value: string) => {
+    try {
+      applyConfig(await patchGlobalConfig({ config: { model: value } }))
+      setLoadError(null)
+      setModelDamaged(false)
+      toast.success(t('settings:savedToast'))
+    } catch (e) {
+      toast.error(t('common:saveError', { error: errMsg(e) }))
+    }
+  }
+
   const hasKey = !!config?.has_api_key
   // Env-pinned root is display-only: it shows the effective OPENKB_KB_ROOT and
   // cannot be edited here (buildPatch also refuses to diff/emit it).
@@ -177,7 +194,7 @@ export default function Settings() {
         <h1 className="text-[22px] font-extrabold tracking-tight text-foreground anim-fade-up">{t('common:nav.settings')}</h1>
 
         {/* 子页签 */}
-        <div className="mt-5 flex gap-1.5 anim-fade-up anim-d1">
+        <div className="mt-5 flex flex-wrap gap-1.5 anim-fade-up anim-d1">
           {subtabs.map((st) => (
             <button
               key={st.id}
@@ -199,6 +216,7 @@ export default function Settings() {
             <button type="button" onClick={openConnectionDialog} className="ml-2 font-medium underline">
               {t('settings:general.connectionChange')}
             </button>
+            {modelDamaged && <ModelRepair onSave={repairModel} />}
           </div>
         )}
 
