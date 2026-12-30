@@ -14,6 +14,8 @@ T = TypeVar("T")
 
 # Largest remote file a connector writes to disk; a bigger one is rejected.
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+# The end of the error for an answer that is no complete listing.
+NO_LISTING = "listing failed: the answer is not a list of files. Nothing was removed."
 _REPO = "https://github.com/mike-011/OpenKB"
 
 
