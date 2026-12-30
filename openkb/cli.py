@@ -222,6 +222,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
+    from openkb.block_address import process_address, use_block_address
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
         configured_gateway_api_base,
@@ -321,11 +322,14 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
+    if kb_dir is not None:
+        use_block_address(None if gateway else config)
     if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
         warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
-    if endpoint:
+    # The address of the ``litellm:`` block goes with each request; a variable would outlive it.
+    if endpoint and not process_address():
         # Ollama-scoped only: a process-global ``litellm.api_base`` would
         # reroute every provider's requests, so it is never written (#243).
         if not os.environ.get("OLLAMA_API_BASE"):
@@ -2617,6 +2621,7 @@ def _execute_remove_plan(
     deleted = [*wiki_files, *raw_files]
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
+    removed_text.refuse_other_places(kb_dir, name, deleted)
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
@@ -3003,18 +3008,20 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     ``wiki/AGENTS.md.bak`` then overwrite with ``AGENTS_MD``. No-op when the
     file is missing or already identical. Returns True if it overwrote.
     """
+    from openkb.schema import is_inside
+
     agents_file = wiki_dir / "AGENTS.md"
-    if not agents_file.exists():
-        # No-op when missing: get_agents_md() already falls back to the
+    if not is_inside(agents_file, wiki_dir):
+        # No-op when missing or a link to elsewhere: get_agents_md() already falls back to the
         # bundled AGENTS_MD default at runtime, so there is nothing to refresh.
         return False
     current = agents_file.read_text(encoding="utf-8")
     if current == AGENTS_MD:
         return False
     backup = wiki_dir / "AGENTS.md.bak"
-    backup.write_text(current, encoding="utf-8")
+    atomic_write_text(backup, current)  # takes the place of a link, never writes through it
     click.echo(f"  Backed up existing schema to {backup.relative_to(wiki_dir.parent)}")
-    agents_file.write_text(AGENTS_MD, encoding="utf-8")
+    atomic_write_text(agents_file, AGENTS_MD)
     click.echo("  Refreshed wiki/AGENTS.md to the current schema.")
     return True
 
@@ -4329,7 +4336,13 @@ def skill_history(ctx, name):
         click.echo(f"[ERROR] {err}", err=True)
         ctx.exit(1)
 
+    from openkb.skill import skill_dir
+
+    current = skill_dir(kb_dir, name)
     iters = list_iterations(kb_dir, name)
+    if not iters and not current.is_dir():
+        click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
+        ctx.exit(1)
     if not iters:
         click.echo(f"No previous iterations for '{name}'.")
         return
@@ -4347,9 +4360,6 @@ def skill_history(ctx, name):
             stamp = "-"
         click.echo(f"  {n}  {rel}  {stamp}")
 
-    from openkb.skill import skill_dir
-
-    current = skill_dir(kb_dir, name)
     if current.is_dir():
         rel_curr = current.relative_to(kb_dir)
         click.echo(f"\n  Current: {rel_curr}/")
