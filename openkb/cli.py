@@ -1211,7 +1211,7 @@ def _add_single_file_locked_impl(
         if created or result.replaces_raw:  # a new version is written by publish_staged_tree
             snapshot.note_written(final_raw, raw_hash)
         if result.replaces_raw:  # the conversion can take minutes: look again
-            refuse_if_edited(final_raw, kb_dir, result.old_raw_hash, raw_hash)
+            refuse_if_edited(final_raw, kb_dir, *result.old_raw_hashes, raw_hash)
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
