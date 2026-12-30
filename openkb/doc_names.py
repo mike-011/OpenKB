@@ -9,7 +9,6 @@ its own in ``raw/``, a real copy, so that an edit of one never changes another.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import shutil
 import unicodedata
@@ -17,7 +16,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from itertools import chain, count
 from pathlib import Path
 from typing import Any
 
@@ -182,15 +180,6 @@ def shared_name(
     """
     found = _find_name(registry, key, local)
     return found if found and (registry.get(found[0]) or {}).get("names") else None
-
-
-def free_doc_name(stem: str, key: str, registry: HashRegistry) -> str:
-    """A page name that no document has, for a name that becomes its own document."""
-    candidate = converter._sanitize_stem(stem)
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[: converter._SUFFIX_LEN]
-    numbered = (f"{candidate}-{digest}-{n}" for n in count(2))
-    names = chain([candidate, f"{candidate}-{digest}"], numbered)
-    return next(name for name in names if not converter._name_taken(name, registry))
 
 
 def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, tuple[str, ...]]:

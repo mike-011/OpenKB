@@ -527,3 +527,17 @@ def test_a_file_that_cannot_be_deleted_is_named(kb_dir, two, monkeypatch):
     unlink = Path.unlink
     monkeypatch.setattr(Path, "unlink", refuse)
     assert "raw/b.md could not be deleted" in _run(kb_dir, "remove", "b.md", "--yes")
+
+
+def test_a_page_name_with_a_digest_can_be_taken_too(kb_dir):
+    """``december.md`` keeps the page that was made for the second ``report.md``."""
+    raw = kb_dir / "raw"
+    add_single_file(_write(raw / "report.md", "one"), kb_dir)
+    add_single_file(_write(raw / "copy.md", "one"), kb_dir)
+    add_single_file(_write(raw / "report.md", "two"), kb_dir)
+    add_single_file(_write(raw / "december.md", "two"), kb_dir)
+    _run(kb_dir, "remove", "report.md", "--yes")
+    assert add_single_file(_write(raw / "report.md", "three"), kb_dir) == "added"
+    assert sorted(_names(kb_dir).values()) == [["copy.md"], ["december.md"], ["report.md"]]
+    raw_texts = _raw(kb_dir)
+    assert [raw_texts[f"{n}.md"] for n in ("copy", "december", "report")] == ["one", "two", "three"]
