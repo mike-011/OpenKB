@@ -281,6 +281,8 @@ def _replace(
     while match := pattern.search(text, pos):
         pos = match.end()
         if match["code"] is not None or in_code(match.start()):
+            if match["img"] is not None:  # it may reach beyond the code
+                pos = match.start() + len("<img")
             continue
         if match["img"] is None or _is_whole_tag(match["img"]):
             parts += (text[done : match.start()], rewrite(match))

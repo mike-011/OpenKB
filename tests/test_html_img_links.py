@@ -150,6 +150,8 @@ def test_a_doubtful_tag_with_a_broken_picture_or_in_code(folder, caplog):
     assert "Failed to decode" in caplog.text
     code = 'text\n\n    <img src="a.png" v-else>\n\n`<img src="a.png" v-else>`'
     assert _copy(folder, code) == code
+    code = 'Example:\n\n    <img src="a.png"\n         alt="x"\n\nText ![b](a.png)\n\n> note'
+    assert _copy(folder, code) == code.replace("(a.png)", "(images/doc/a.png)")
     away = '<img src="https://example.org/a.png" v-else> ![b](a.png)'
     assert _copy(folder, away) == away.replace("(a.png)", "(images/doc/a.png)")
 
