@@ -895,7 +895,6 @@ def _deck_of(path: Path, kb_dir: Path) -> str | None:
     """
     from openkb.deck import decks_root
 
-    path = Path(os.path.normpath(path))
     if path.name != "index.html" or path.parent.parent.resolve() != decks_root(kb_dir).resolve():
         return None
     return None if path.parent.name.endswith("-workspace") else path.parent.name
