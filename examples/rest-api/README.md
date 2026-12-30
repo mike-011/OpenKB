@@ -365,6 +365,7 @@ Authorization: Bearer test-token
 | `stream` | Text | `true` or `false`     |
 | `files`  | File | one or more documents |
 | `on_conflict` | Text | `keep_both` (default) or `replace` |
+| `overwrite_raw` | Text | `true` or `false` (default) |
 
 Supported types match the CLI: `.pdf`, `.md`, `.markdown`, `.docx`, `.pptx`,
 `.xlsx`, `.xls`, `.html`, `.htm`, `.txt`, `.csv`, `.sh`, `.bat`, `.cmd`. `stream: true` emits per-file
@@ -377,6 +378,11 @@ makes it the new version of that document; if adding it fails, the old version
 stays. `replace` answers `failed` for that file and changes nothing when several
 documents have the name, or when the document comes from a connected source.
 A file sent again after a failed upload uses its original name.
+
+`replace` also answers `failed`, with the `reason_code` `raw_edited`, when the
+copy of the document in `raw/` was edited by hand since the last add. Nothing is
+changed then. Move that file out of `raw/` to keep the edit, or send
+`overwrite_raw` = `true` to replace it.
 
 Upload size limits answer `413`: `OPENKB_MAX_UPLOAD_FILE_BYTES` (default 100
 MiB) caps a single file, `OPENKB_MAX_UPLOAD_REQUEST_BYTES` (default 500 MiB)
@@ -397,8 +403,8 @@ A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
 `xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
-`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial` or
-`internal`. The texts are fixed: they
+`document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial`,
+`raw_edited` or `internal`. The texts are fixed: they
 hold no server path, key or answer of a provider. The details are in the server
 log.
 
@@ -523,8 +529,9 @@ Authorization: Bearer test-token
 Request (`KbRequest`): `kb`.
 
 Response (`ListResponse`, `200`): `documents`
-(`[{hash, name, type, display_type, pages, status, missing_concepts,
-missing_entities}]` — `status` is `complete` or `partial`, the registered
+(`[{hash, name, names, type, display_type, pages, status, missing_concepts,
+missing_entities}]` — `names` are all file names of the document, more than one
+for exact copies; `status` is `complete` or `partial`, the registered
 compile state of the document; a `partial` document carries the slugs of the
 concept/entity updates it still owes), `document_count`, `summaries`,
 `concepts`, `reports` (lists of page names).
@@ -604,7 +611,7 @@ Request (`RemoveRequest`):
 | Field        | Type   | Required | Default | Notes                                   |
 | ------------ | ------ | -------- | ------- | --------------------------------------- |
 | `kb`         | string | yes      | —       |                                         |
-| `identifier` | string | yes      | —       | filename, `doc_name` slug, or substring |
+| `identifier` | string | yes      | —       | filename (only this name goes while the document has another one), `doc_name` slug or hash (the document with all names), or substring |
 | `keep_raw`   | bool   | no       | `false` | keep the source file                    |
 | `keep_empty` | bool   | no       | `false` | keep now-empty concept/entity pages     |
 | `dry_run`    | bool   | no       | `false` | preview only                            |
