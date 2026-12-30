@@ -22,7 +22,8 @@ _SAGEMAKER = "SageMaker of your AWS region"
 _FIXED_HOSTS = {
     "bytez": "api.bytez.com",
     "chatgpt": "ChatGPT, or to CHATGPT_API_BASE or OPENAI_CHATGPT_API_BASE if one is set",
-    "github_copilot": "GitHub Copilot, or to GITHUB_COPILOT_API_BASE if that is set",
+    "github_copilot": "GitHub Copilot, at the address that GitHub names for your account "
+    "(GITHUB_COPILOT_API_BASE counts only when it names none)",
     "microsoft_365_copilot": "graph.microsoft.com",
     "replicate": "api.replicate.com",
     "sagemaker": _SAGEMAKER,
