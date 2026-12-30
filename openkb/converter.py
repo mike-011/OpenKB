@@ -39,7 +39,7 @@ class ConvertResult:
     file_hash: str | None = None  # For deferred hash registration
     doc_name: str | None = None  # Stable wiki name (collision-resistant)
     replaces_raw: bool = False  # raw_path is a new version of the document's own file
-    old_raw_hash: str | None = None  # checksum of that own file at the last add
+    old_raw_hashes: tuple[str, ...] = ()  # checksums that own file had when it was added
 
 
 def _registry_path(path: Path, kb_dir: Path) -> str:
@@ -143,18 +143,22 @@ def source_key(src: Path, kb_dir: Path, registry: HashRegistry) -> str:
 
 def _own_raw_file(
     doc_name: str, suffix: str, kb_dir: Path, registry: HashRegistry
-) -> tuple[str | None, str | None]:
-    """Name of the file in raw/ that the document has already, and its checksum at
-    the last add. The file keeps its name."""
+) -> tuple[str | None, tuple[str, ...]]:
+    """Name of the file in raw/ that the document has already, and the checksums it had
+    when it was added. The file keeps its name. Releases up to 0.3.0 kept the old entry
+    at each update, so there can be more than one."""
     raw_dir = kb_dir / "raw"
+    found: dict[str, list[str]] = {}
     for file_hash, meta in registry.all_entries().items():
         if (meta.get("doc_name") or Path(meta.get("name", "")).stem) != doc_name:
             continue
         # Entries of older releases have no raw_path: the file has its own name.
         own_file = kb_dir / (meta.get("raw_path") or f"raw/{meta.get('name')}")
         if own_file.suffix == suffix and own_file.parent.resolve() == raw_dir.resolve():
-            return own_file.name, file_hash
-    return None, None
+            found.setdefault(own_file.name, []).append(file_hash)
+    for name, hashes in found.items():
+        return name, tuple(hashes)
+    return None, ()
 
 
 def _new_raw_name(
@@ -424,18 +428,19 @@ def convert_document(
         # ------------------------------------------------------------------
         raw_dir = artifact_root / "raw"
         raw_dir.mkdir(parents=True, exist_ok=True)
-        replaces_raw, old_hash = False, None
+        replaces_raw = False
+        old_hashes: tuple[str, ...] = ()
         if staging_dir is None and src.resolve().is_relative_to(raw_dir.resolve()):
             # Watch mode: the file already lives in raw/ — don't copy/rename.
             raw_dest = src
         else:
             suffix = src.suffix.lower()
             if shared is not None:
-                own_name, old_hash = doc_names.own_raw_file(shared[1], shared[0], suffix)
+                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix)
             else:
-                own_name, old_hash = _own_raw_file(doc_name, suffix, kb_dir, registry)
+                own_name, old_hashes = _own_raw_file(doc_name, suffix, kb_dir, registry)
             if own_name is not None:
-                refuse_if_edited(kb_dir / "raw" / own_name, kb_dir, old_hash, file_hash)
+                refuse_if_edited(kb_dir / "raw" / own_name, kb_dir, *old_hashes, file_hash)
                 replaces_raw = os.path.lexists(kb_dir / "raw" / own_name)
             raw_dest = raw_dir / (
                 own_name
@@ -464,7 +469,7 @@ def convert_document(
                     file_hash=file_hash,
                     doc_name=doc_name,
                     replaces_raw=replaces_raw,
-                    old_raw_hash=old_hash,
+                    old_raw_hashes=old_hashes,
                 )
 
         if src.suffix.lower() in SCRIPT_LANGUAGES and is_long_script(src):
@@ -474,7 +479,7 @@ def convert_document(
                 file_hash=file_hash,
                 doc_name=doc_name,
                 replaces_raw=replaces_raw,
-                old_raw_hash=old_hash,
+                old_raw_hashes=old_hashes,
             )
 
         # ------------------------------------------------------------------
@@ -531,5 +536,5 @@ def convert_document(
             file_hash=file_hash,
             doc_name=doc_name,
             replaces_raw=replaces_raw,
-            old_raw_hash=old_hash,
+            old_raw_hashes=old_hashes,
         )

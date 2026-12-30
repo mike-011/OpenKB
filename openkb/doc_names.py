@@ -173,12 +173,12 @@ def free_doc_name(stem: str, key: str, registry: HashRegistry) -> str:
     return next(name for name in names if not converter._name_taken(name, registry))
 
 
-def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, str | None]:
+def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, tuple[str, ...]]:
     """Like ``converter._own_raw_file``, for one name of several."""
     raw_path = Path(record.get("raw_path") or "")
     if raw_path.suffix == suffix and raw_path.parent == Path("raw"):
-        return raw_path.name, file_hash
-    return None, None
+        return raw_path.name, (file_hash,)
+    return None, ()
 
 
 def release_name(registry: HashRegistry, key: str, new_hash: str) -> None:
