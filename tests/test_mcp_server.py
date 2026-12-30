@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -69,6 +70,9 @@ def test_a_program_reads_the_wiki(kb):
     assert not any(answer.is_error for answer in answers)
     search, listed, page, pages, picture, missing = [answer.content[0] for answer in answers]
     assert "concepts/heat" in search.text
+    names = {tool.name for tool in tools}
+    assert "read_page" in search.text and "read_file" not in search.text
+    assert {"read_page", "read_document_pages"} <= names
     assert "heat.md" in listed.text
     assert "[[concepts/heat]]" in page.text
     assert "Text of page 2" in pages.text and "Text of page 1" not in pages.text
@@ -91,14 +95,32 @@ def test_nothing_outside_the_wiki_is_read(kb, path):
 def test_the_entry_for_the_settings_starts_the_server(kb, monkeypatch, tmp_path):
     monkeypatch.setattr("openkb.mcp_server.shutil.which", lambda name: str(tmp_path / "openkb"))
     result = CliRunner().invoke(cli, ["--kb-dir", str(kb), "mcp", "--show-config"])
+    (name,) = json.loads(result.output)["mcpServers"]
+    assert re.fullmatch(r"openkb-[0-9a-f]{6}", name)  # Claude Code refuses other letters
     assert json.loads(result.output) == {
         "mcpServers": {
-            "openkb-мої нотатки": {
+            name: {
                 "command": str(tmp_path / "openkb"),
                 "args": ["--kb-dir", str(kb.resolve()), "mcp"],
             }
         }
     }
+
+
+def test_what_cannot_be_read_is_said(kb):
+    (kb / "wiki" / "concepts" / "old.md").write_bytes(b"\xff\xfe\x00")
+    (kb / "wiki" / "sources" / "bad.json").write_text("[{", encoding="utf-8")
+    folder, no_text, damaged, sources = _talk(
+        kb,
+        ("read_page", {"path": "concepts"}),
+        ("read_page", {"path": "concepts/old.md"}),
+        ("read_document_pages", {"document": "bad", "pages": "1"}),
+        ("list_pages", {"folder": "sources"}),
+    )[2]
+    assert "could not be read" in folder.content[0].text
+    assert "not text in UTF-8" in no_text.content[0].text
+    assert "damaged" in damaged.content[0].text
+    assert sources.content[0].text.splitlines() == ["bad.json", "heat.json"]
 
 
 def test_without_a_knowledge_base_stdout_stays_empty(tmp_path):

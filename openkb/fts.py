@@ -463,8 +463,14 @@ def search(kb_dir: Path, query: str, limit: int = 8) -> list[dict]:
     ]
 
 
-def format_hits(hits: list[dict]) -> str:
-    """Render hits as the text returned by the agent's `search` tool."""
+_NEXT = (
+    "Next: read_file() the .md hits; for 'page' hits call get_page_content(doc_name, pages) "
+    "with doc_name = path minus 'sources/' and '.json'."
+)
+
+
+def format_hits(hits: list[dict], next_step: str = _NEXT) -> str:
+    """Render hits as the text of a `search` tool; ``next_step`` names the tools to go on with."""
     if not hits:
         return (
             "No full-text hits. Fall back to navigation: read index.md, "
@@ -480,9 +486,5 @@ def format_hits(hits: list[dict]) -> str:
             f" {left_out} other words were left out. Search again with fewer words if"
             " something is missing."
         )
-    lines.append(
-        "\nNext: read_file() the .md hits; for 'page' hits call "
-        "get_page_content(doc_name, pages) with doc_name = path minus "
-        "'sources/' and '.json'."
-    )
+    lines.append(f"\n{next_step}")
     return "\n".join(lines)

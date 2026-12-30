@@ -218,7 +218,8 @@ openkb --kb-dir ~/my-kb mcp --show-config
 
 prints an entry like this one. Put it into the settings of your program, for example
 `claude_desktop_config.json` of Claude Desktop or `~/.cursor/mcp.json` of Cursor, and start the
-program again:
+program again. If the file has a block `mcpServers` already, add only the inner entry to it.
+Claude Desktop opens the file with **Settings → Developer → Edit Config**.
 
 ```json
 {
