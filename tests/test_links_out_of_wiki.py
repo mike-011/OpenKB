@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from openkb import add_failure, cli, fts, lint, page_ops, schema, visualize
 from openkb.agent import compiler, query
+from openkb.removed_text import RemovalFailedError
 from openkb.skill import evaluator
 from openkb.state import HashRegistry
 
@@ -225,6 +226,28 @@ def test_remove_deletes_nothing_elsewhere(kb: Path, outside: Path, raw_path):
     assert (kb / "wiki" / "summaries" / "own.md").exists()
 
 
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("over_rest", [False, True])
+def test_the_removal_of_one_name_deletes_nothing_elsewhere(kb, outside, absolute, over_rest):
+    raw_path = str(outside) if absolute else "home/notes.md"
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    entry = {"name": "own.md", "doc_name": "own", "type": "md"}
+    entry["names"] = [{"name": "x.md", "path": "raw/x.md", "raw_path": raw_path}]
+    entries = {HashRegistry.hash_file(outside): entry}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    if over_rest:
+        with pytest.raises(RemovalFailedError, match="in none of the folders"):
+            cli.run_remove_for_api(kb, "x.md")
+    else:
+        run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "x.md", "--yes"])
+        assert run.exit_code != 0 and "in none of the folders" in run.output, run.output
+
+    assert outside.exists()
+    assert HashRegistry(kb / ".openkb" / "hashes.json").all_entries() == entries
+
+
 def test_remove_follows_no_pageindex_id_to_another_place(kb: Path, outside: Path):
     _registry_with(kb, {"type": "long_pdf", "doc_id": "../../../x"})
     (kb / ".openkb" / "files" / "default").mkdir(parents=True)
@@ -234,6 +257,53 @@ def test_remove_follows_no_pageindex_id_to_another_place(kb: Path, outside: Path
     CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
 
     assert (kb / "x-notes.md").exists()
+
+
+@pytest.mark.parametrize("linked", ["files", "files/default"])
+def test_remove_deletes_nothing_behind_a_linked_pageindex_folder(kb: Path, tmp_path: Path, linked):
+    _registry_with(kb, {"type": "long_pdf", "doc_id": "thesis"})
+    documents = tmp_path / "home" / "default"
+    documents.mkdir(parents=True)
+    (documents / "thesis.md").write_text("mine", encoding="utf-8")
+    link = kb / ".openkb" / linked
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(documents.parent if linked == "files" else documents)
+    (kb / ".openkb" / "pageindex.db").touch()
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert run.exit_code != 0 and f"{link} is a link to another place" in run.output, run.output
+    assert (documents / "thesis.md").exists()
+
+
+@pytest.mark.parametrize(
+    "doc_id",
+    ["../../../raw/ot", "/", "../default/0f", "../../files/default/0f", "0", "*", "0f9e.pdf"],
+)
+def test_remove_deletes_no_other_document_by_a_pageindex_id(kb: Path, doc_id):
+    _registry_with(kb, {"type": "long_pdf", "doc_id": doc_id})
+    stored = kb / ".openkb" / "files" / "default"
+    (stored / "0f9e").mkdir(parents=True)
+    (stored / "0f9e.pdf").touch()
+    (kb / ".openkb" / "pageindex.db").touch()
+    (kb / "raw").mkdir(exist_ok=True)
+    (kb / "raw" / "other.md").write_text("other", encoding="utf-8")
+
+    CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert (kb / "raw" / "other.md").exists()
+    assert sorted(p.name for p in stored.iterdir()) == ["0f9e", "0f9e.pdf"]
+
+
+def test_an_absolute_raw_path_does_not_stop_a_removal(kb: Path, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("home") / "notes.md"
+    outside.touch()
+    _registry_with(kb, {"raw_path": str(outside)})
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert run.exit_code == 0 and "outside of the knowledge base" in run.output, run.output
+    assert outside.exists() and not (kb / "wiki" / "summaries" / "own.md").exists()
 
 
 def _registry_with(kb: Path, entry: dict) -> None:

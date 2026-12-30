@@ -203,6 +203,24 @@ def release_name(registry: HashRegistry, key: str, new_hash: str, *, local: bool
     registry.add(file_hash, _with_names(meta, left))
 
 
+def move_name(registry: HashRegistry, file_hash: str, gone: set[str], key: str) -> bool:
+    """The document stands at ``key`` now; before, it was at one of the places in ``gone``.
+
+    False when it came from none of them, or had another file name there. Only the entry
+    changes, no page and no file.
+    """
+    meta = registry.get(file_hash) or {}
+    records = all_names(meta)
+    name = key.rsplit("/", 1)[-1]
+    here = [r for r in records if r.get("path") in gone and _same_name(r.get("name", ""), name)]
+    moved = next(iter(here), None)
+    if moved is None:
+        return False
+    moved["path"] = key
+    registry.add(file_hash, _with_names(meta, records))
+    return True
+
+
 # --- remove -----------------------------------------------------------------
 
 
@@ -288,8 +306,12 @@ def plan_name_removal(
 def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
     """Carry out ``plan`` and say what was done.
 
-    The registry comes first, so a file never goes too early.
+    The registry comes first, so a file never goes too early. When a path of the entry
+    leads to another place, nothing is changed (``RemovalFailedError``).
     """
+    from openkb.removed_text import refuse_other_places
+
+    refuse_other_places(kb_dir, plan.name, plan.files)
     message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:
