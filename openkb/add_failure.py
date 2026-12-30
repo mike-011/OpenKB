@@ -36,6 +36,9 @@ REASONS = {
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "password": "the file is protected by a password; remove the password and add it again",
     "unreadable": "the file could not be read; it may be damaged or protected by a password",
+    "raw_edited": "the copy of the document in raw/ was edited by hand, so nothing was changed; "
+    "move that file out of raw/ to keep the edit, or replace it with overwrite_raw "
+    "(openkb add --overwrite-raw)",
     "model_key": "the model provider refused the API key; check the key in the settings",
     "model_not_found": "the model was not found; check the model name in the settings",
     "model_rate_limit": "the model provider is over its request limit; try again later",
@@ -112,7 +115,7 @@ def note_kept(text: str) -> None:
     _kept.set(text)
 
 
-def _with_kept(message: str) -> str:
+def with_kept(message: str) -> str:
     return f"{message}. {kept}" if (kept := _kept.get()) else message
 
 
@@ -133,8 +136,8 @@ def failure_message(name: str) -> str:
     """The ``message`` of a failed file in an API answer."""
     code = failure_code()
     if code == "internal":
-        return _with_kept(f"Failed to add: {name} ({REASONS[code]})")
-    return _with_kept(f"Failed to add: {name}: {_reason(code)}")
+        return with_kept(f"Failed to add: {name} ({REASONS[code]})")
+    return with_kept(f"Failed to add: {name}: {_reason(code)}")
 
 
 def skip_code() -> str | None:
@@ -148,7 +151,7 @@ def skip_code() -> str | None:
 
 def skip_message(name: str, code: str) -> str:
     """The text for a file that will not be processed."""
-    return _with_kept(f"Not processed: {name}: {_reason(code)}")
+    return with_kept(f"Not processed: {name}: {_reason(code)}")
 
 
 def too_long_text() -> str | None:
@@ -185,6 +188,8 @@ def _classify(exc: BaseException, reading: bool) -> str:
         # By name, as in ``_model_code``: the converter is costly to import.
         if type(error).__name__ == "PdfPasswordError":
             return "password"
+        if type(error).__name__ == "RawEditedError":
+            return "raw_edited"
         if code := _model_code(error):
             return code
         if isinstance(error, OSError) and error.errno is not None:
