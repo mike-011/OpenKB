@@ -21,8 +21,10 @@ A key, a password or a token never goes into a URL: the REST API takes them only
 **Open only knowledge bases you trust.** A knowledge base folder has its own settings, and they decide which host gets the documents, the questions and the key of the model provider. The key may be yours: it can come from your shell or from `~/.config/openkb/.env`. These settings can name the host:
 
 - `gateway_api_base` in `.openkb/config.yaml`; it wins over all the others, also over LiteLLM's proxy switch (`USE_LITELLM_PROXY`), so with a gateway set no model request goes to another host;
-- an address in the `litellm:` block of the same file, for example `api_base` (command line only, the API server does not use it);
+- an address in the `litellm:` block of the same file, for example `api_base`. A few providers have a fixed address and do not use it; the command line warns then;
 - an address in the `.env` of the knowledge base, for example `OPENAI_API_BASE` or `OLLAMA_API_BASE`.
+
+The key of a LiteLLM proxy that the server uses (`LITELLM_PROXY_API_KEY`) is not sent to an address from a knowledge base over REST. When there is no `LLM_API_KEY` for the request either, it carries no real key.
 
 This is by design and not a vulnerability. A gateway such as LiteLLM or OmniRoute is a proxy for model requests, and like every proxy it is a host that the user chose to trust.
 
