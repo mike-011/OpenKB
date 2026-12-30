@@ -369,9 +369,9 @@ def test_a_refused_removal_over_rest_gives_the_reason(kb, outside, monkeypatch, 
     assert outside.exists()
 
 
-def test_an_add_names_raw_as_a_link_before_it_converts(kb, tmp_path, monkeypatch):
-    place, file = tmp_path / "disk", tmp_path / "a.md"
-    place.mkdir()
+def test_an_add_names_raw_as_a_link_before_it_converts(kb, tmp_path_factory, monkeypatch):
+    place = tmp_path_factory.mktemp("disk")  # ``tmp_path`` is the knowledge base
+    file = tmp_path_factory.mktemp("home") / "a.md"
     file.write_text("# A\n\ntext", encoding="utf-8")
     _registry_with(kb, {})
     (kb / "raw").rmdir() if (kb / "raw").exists() else None

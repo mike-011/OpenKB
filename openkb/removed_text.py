@@ -193,8 +193,8 @@ def refuse_other_places(kb_dir: Path, name: str, paths: list[Path]) -> None:
                 (p for p in (stored, stored / path.parent.name) if p.is_symlink()), None
             ):
                 cause = (
-                    f"{_shown(link, kb_dir)} is a link to another place. Delete only this link, not the folder "
-                    "it leads to, and remove the document again"
+                    f"{_shown(link, kb_dir)} is a link to another place. Delete only this "
+                    "link, not the folder it leads to, and remove the document again"
                 )
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 
