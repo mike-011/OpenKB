@@ -281,8 +281,6 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     if gateway:
         switch_off_reroutes(kb_dir, litellm_settings)
     _apply_litellm_settings(litellm_settings)
-    if kb_dir is not None:
-        use_block_address(str(model), None if gateway else block_address(config))
 
     if not api_key:
         # Check if any provider key is already set. OAuth-based providers
@@ -321,6 +319,8 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # effect depended on whether the adapter happened to be imported before or
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
+    if kb_dir is not None:
+        use_block_address(str(model), None if gateway else block_address(config))
     if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
         warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
