@@ -370,9 +370,11 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     causes = "; ".join(f"mode {mode!r}: {exc}" for mode, exc in errors)
     # PageIndex refuses by itself when no section has a summary. It names the cause of a
     # failed call instead of this text.
-    empty = any("check the model and its context limits" in str(exc) for _, exc in errors)
+    # That "flash" cannot use a document says nothing about the other mode.
+    cause = next((e for _, e in errors if "no layout structure" not in str(e)), errors[0][1])
+    empty = "check the model and its context limits" in str(cause)
     error = NoSummariesError if empty else RuntimeError
-    raise error(f"Failed to index {pdf_path.name}: {causes}") from errors[0][1]
+    raise error(f"Failed to index {pdf_path.name}: {causes}") from cause
 
 
 # Ids PageIndex gives on this machine: since 0.8, and before (a plain UUID).

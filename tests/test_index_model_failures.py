@@ -179,3 +179,20 @@ def test_a_rest_add_without_most_summaries_says_why(index, add_over_rest):
     result = add_over_rest()
     assert (result.status, result.reason_code) == ("failed", "no_summaries")
     assert "choose another model" in result.message
+
+
+def test_most_but_not_all_summaries_missing_has_the_same_reason(index, add_over_rest):
+    index(
+        lambda prompt: False,
+        empty=lambda prompt: _is_summary(prompt) and "Chapter 1" not in prompt,
+    )
+    assert add_over_rest().reason_code == "no_summaries"
+
+
+@pytest.mark.parametrize("modes", [("flash", "standard"), ("standard", "flash")])
+def test_the_reason_is_the_one_of_the_mode_that_could_read_the_file(
+    index, add_over_rest, monkeypatch, modes
+):
+    index(_is_summary)
+    monkeypatch.setattr("openkb.indexer._local_modes", lambda path: modes)
+    assert add_over_rest().reason_code == "model_key"
