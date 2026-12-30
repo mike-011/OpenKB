@@ -117,3 +117,4 @@ also posted as a comment on that ticket.
 
 - [Indexing of long PDFs](indexing/README.md): cost and resulting tree per PageIndex version and mode (not part of the model suite).
 - [Pictures from tools](pictures/README.md): in which form a picture goes to the model, and the checks to run per host.
+- [Speed of the shared local-model instance](shared-instance/README.md): what is normal on the two-card home machine, and the rules for using it.

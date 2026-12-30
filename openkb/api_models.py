@@ -154,6 +154,7 @@ class LintRequest(BaseModel):
 class DocumentItem(BaseModel):
     hash: str
     name: str
+    names: list[str] = []  # all names of the document, ``name`` first (#874)
     type: str
     display_type: str
     pages: int | None = None

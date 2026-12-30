@@ -14,6 +14,9 @@ project), so install it from this repository:
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
+This gives **no web interface**. For it, install the release file, see
+[Install](../../README.md#install).
+
 If `openkb` isn't found *after* a successful install, the console-script directory
 isn't on your `PATH` (e.g. `pip --user` installs to `~/.local/bin`) — add it to
 `PATH`.
@@ -240,6 +243,10 @@ What the number does:
   of the model is usually not available, so 10% more is kept free. With 65536 a
   document may have about 55,000 tokens, with 32768 about 26,000, with 8192 only
   about 3,700, all with the instructions (`wiki/AGENTS.md` is a part of them).
+  For Llama 2 and Code Llama a document may have about a fifth less, because they
+  need more tokens for the same text.
+- **Counting makes no connection.** The tokens are counted on your machine with
+  files that come with LiteLLM. See "Files that LiteLLM fetches on its own" below.
 - **A long PDF** (`pageindex_threshold`) is not sent as a whole. PageIndex reads it
   in pieces: groups of pages of up to about 20,000 tokens, and chapters of up to 11
   pages. The PDF is refused when its largest piece does not fit, so long PDFs need
@@ -255,6 +262,36 @@ What the number does:
 
 To add a refused document, split it, or raise the length on the server and in
 `config.yaml`.
+
+### Files that LiteLLM fetches on its own
+
+OpenKB CE starts LiteLLM with `LITELLM_OFFLINE_MODE=true`. Requests to your model
+are not affected, with the exception in the last point. LiteLLM then does not download:
+
+- a tokenizer from huggingface.co to count tokens for Llama models and Replicate
+  (it uses an estimate);
+- its table of models with prices and context sizes, and its list of beta headers
+  for Claude models (it uses the copies in its package, which are as old as the
+  installed version);
+- the file `config.json` of a `huggingface/` model from huggingface.co, which it would
+  read for a token limit. OpenKB CE does not use that number; set `context_length` if
+  you want a limit;
+- the chat template of a model from huggingface.co, for providers that take one text
+  instead of a list of messages: `replicate/`, `sagemaker/`, `petals/`, `predibase/`,
+  `triton/`, `text-completion-codestral/`, `watsonx_text/` with gpt-oss and some
+  `bedrock/invoke/` models. The texts of the messages are then joined with spaces, without marks for the
+  roles, unless LiteLLM has a template for the model in its package (Llama 3 has one).
+  Answers can be worse than with the template. Where the provider also has a chat
+  interface, use that one: `watsonx/` or `sagemaker_chat/` need no template.
+
+To allow these downloads, set `LITELLM_OFFLINE_MODE=false` in the environment of the
+process before you start `openkb` or the API server. It does not work in a `.env`
+file or in the `litellm:` block: both are read too late. The table of models needs a
+second variable: the command line and the API server keep the packed table unless you
+also set `LITELLM_LOCAL_MODEL_COST_MAP=false`. That variable alone fetches nothing.
+
+A Python program that imports `openkb` gets both variables too, for its own use of
+LiteLLM as well, unless it has set them before.
 
 ### The `litellm:` block
 
@@ -362,8 +399,8 @@ LLM_API_KEY=your-gateway-key
   `USE_LITELLM_PROXY` on in the environment of the server, such a name goes to
   `<gateway_api_base>/chat/completions` instead: LiteLLM would send it to its proxy.
 - For a name with `huggingface/` in front, LiteLLM also reads the public model card
-  from `huggingface.co`. It sends the model name there, no key and no text. Give the
-  model another name on the gateway if that is not wanted.
+  from `huggingface.co`, but only with `LITELLM_OFFLINE_MODE=false`. It sends the model
+  name there, no key and no text.
 - To move to a cloud backend, change only the name, for example
   `model: openai/cloud/claude-sonnet`.
 - `gateway_api_base` applies to this knowledge base only and wins over
