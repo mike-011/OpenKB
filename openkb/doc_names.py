@@ -239,8 +239,9 @@ def _place(path: Path) -> Path:
 def files_of_others(kb_dir: Path, file_hash: str, doc_name: str) -> set[Path]:
     """The files in ``raw/`` that belong to other documents than *doc_name* (#1119).
 
-    An entry of an older release can have no ``raw_path``; its file is ``raw/<name>``. A
-    file of the user next to its renamed copy belongs to the document, too.
+    An entry of an older release can have no ``raw_path``; its file is ``raw/<name>``. An
+    imported cloud document has none either, but it has no file. A file of the user next
+    to its renamed copy belongs to the document, too.
     """
     found: set[Path] = set()
     for other_hash, meta in HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().items():
@@ -248,7 +249,7 @@ def files_of_others(kb_dir: Path, file_hash: str, doc_name: str) -> set[Path]:
         if other_hash == file_hash or other_name == doc_name:
             continue
         for record in all_names(meta):
-            name = record.get("name")
+            name = None if meta.get("type") == "pageindex_cloud" else record.get("name")
             files = [record.get("raw_path") or (f"raw/{name}" if name else None)]
             files.append(HashRegistry.original_in_raw(record))
             found.update(_place(kb_dir / file) for file in files if file)

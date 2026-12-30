@@ -412,6 +412,24 @@ def test_remove_keeps_every_kind_of_file_of_another_document(kb: Path, owned, na
     assert list(HashRegistry(kb / ".openkb" / "hashes.json").all_entries()) == ["c" * 64]
 
 
+def test_an_imported_cloud_document_owns_no_file_in_raw(kb: Path):
+    """It can have the same name as a file of the user."""
+    (kb / "raw").mkdir(exist_ok=True)
+    (kb / "raw" / "звіт.md").write_text("text", encoding="utf-8")
+    content = HashRegistry.hash_file(kb / "raw" / "звіт.md")
+    own = {"name": "звіт.md", "doc_name": "звіт", "type": "md", "raw_path": "raw/звіт.md"}
+    cloud = {"name": "звіт.md", "doc_name": "звіт-1", "type": "pageindex_cloud", "origin": "cloud"}
+    cloud |= {"path": "pageindex-cloud:pi-1", "doc_id": "pi-1"}
+    _registry_with(kb, {})
+    entries = {content: own, "c" * 64: cloud}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", content, "--yes"])
+
+    assert run.exit_code == 0, run.output
+    assert not (kb / "raw" / "звіт.md").exists()
+
+
 def test_a_second_entry_of_the_same_document_keeps_no_file(kb: Path):
     (kb / "raw").mkdir(exist_ok=True)
     (kb / "raw" / "a.md").write_text("new", encoding="utf-8")
