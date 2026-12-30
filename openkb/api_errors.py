@@ -7,15 +7,36 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 
 from openkb.add_failure import error_text
+from openkb.agent.chat_session import ChatSession
 
-__all__ = ["error_text", "init_refusal", "refusal_text", "relative_path", "server_error"]
+__all__ = [
+    "chat_error",
+    "error_text",
+    "init_refusal",
+    "refusal_text",
+    "relative_path",
+    "server_error",
+]
 
 
 def server_error(action: str, exc: Exception) -> HTTPException:
     """The ``500`` answer for ``exc``; the full text goes to the server log."""
     return HTTPException(status_code=500, detail=error_text(action, exc))
+
+
+def chat_error(exc: Exception, session: ChatSession) -> JSONResponse:
+    """The ``500`` of a chat turn without streaming (#866).
+
+    It names the session when that is saved, so that the client can show or
+    continue it. A streamed turn gives the id in its ``start`` event.
+    """
+    content = {"detail": error_text("Chat", exc)}
+    if session.path.exists():
+        content["session_id"] = session.id
+    return JSONResponse(content, status_code=500)
 
 
 def refusal_text(action: str, exc: Exception, check: Callable[[], object]) -> str:
@@ -34,7 +55,8 @@ def refusal_text(action: str, exc: Exception, check: Callable[[], object]) -> st
 def init_refusal(exc: Exception, kb_name: str) -> str:
     """The ``detail`` of a ``400`` of init (#703)."""
     if isinstance(exc, FileExistsError) and exc.errno is None:  # from initialize_kb itself
-        return f"Knowledge base already initialized: {kb_name.strip()}"
+        reason = getattr(exc, "reason", "Knowledge base already initialized")
+        return f"{reason}: {kb_name.strip()}"
     if isinstance(exc, (FileExistsError, UnicodeError)):  # about a file of the server
         return error_text("Init", exc)
     return str(exc)  # a check of a value of the request

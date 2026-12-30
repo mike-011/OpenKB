@@ -1,24 +1,39 @@
 import json
 import os
 import urllib.request
+from pathlib import Path
 
 import network_guard
 import pytest
+from document_tests import READS_DOCUMENTS
+
+
+# Before the selection by `-m`, which pytest does in the same hook.
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    marked = {Path(__file__).parent / name for name in READS_DOCUMENTS}
+    for item in items:
+        if item.path in marked:
+            item.add_marker("docs")
 
 
 def pytest_configure(config):
     """Before any test module is imported: no keys and no way out (#957)."""
-    if config.option.markexpr.strip() == "live":
+    if network_guard.only_live_tests(config.option.markexpr):
         return  # the live tests need both
     network_guard.remove_private_names(os.environ)
     # LiteLLM would load its price list when it is imported, in compiled code.
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
     network_guard.use_packaged_token_files()
-    network_guard.start()
+    config.stash[_GUARDED] = network_guard.start()
 
 
-def pytest_unconfigure():
-    network_guard.stop()
+_GUARDED = pytest.StashKey[bool]()  # this run has started the guard and must stop it
+
+
+def pytest_unconfigure(config):
+    if config.stash.get(_GUARDED, False):  # not a run inside a test
+        network_guard.stop()
 
 
 def _fail_if_refused():
@@ -78,14 +93,16 @@ def _temporary_global_settings(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _reset_extra_headers():
-    """Keep the process-wide LLM extra-headers / timeout / parallel-tool-calls
-    stashes from leaking across tests."""
+    """Keep the process-wide LLM extra-headers / timeout / parallel-tool-calls /
+    address stashes from leaking across tests."""
+    from openkb.block_address import use_block_address
     from openkb.config import set_extra_headers, set_parallel_tool_calls, set_timeout
 
     yield
     set_extra_headers({})
     set_timeout(None)
     set_parallel_tool_calls(None, False)
+    use_block_address(None)
 
 
 @pytest.fixture(autouse=True)
