@@ -13,7 +13,6 @@ import threading
 from pathlib import Path
 
 import pytest
-from watchdog.version import VERSION_INFO as WATCHDOG
 
 from openkb.watch_service import WatchRegistry
 from openkb.watcher import start_watch
@@ -88,9 +87,6 @@ def test_the_files_of_a_folder_moved_into_raw_are_reported(watched):
     assert reported.wait_for(*expected) == expected
 
 
-@pytest.mark.skipif(
-    WATCHDOG < (7, 1, 1), reason="watchdog 6 does not watch such a folder; #523 brings 7.1.1"
-)
 def test_a_file_put_later_into_a_folder_moved_into_raw_is_reported(watched):
     raw, outside, reported = watched
     _write(outside / "new" / "inner" / "a.md")
