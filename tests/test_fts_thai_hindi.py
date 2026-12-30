@@ -123,3 +123,22 @@ def test_other_languages_are_as_before(text, indexed, query):
         indexed.split()
     )
     assert fts._fts_expr(text)[0] == query
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("เอกสารภาษาไทย และ/หรือ ภาษาอังกฤษ", "และ/หรือ"),
+        ("กทม.แถลงข่าววันนี้", "กทม.แถลง"),
+        ("โปรแกรม(ใหม่)ดี", "โปรแกรม(ใหม่)"),
+        ("ไทย-จีน ความร่วมมือ", "ไทย-จีน"),
+        ("ปี2567มีฝน", "2567มี"),
+        ("ปี2567มีฝน", "ปี2567มี"),
+        ("รุ่น ก/ข-ค ใหม่", "ก/ข-ค"),
+    ],
+)
+def test_thai_words_with_a_sign_or_a_number_between_them(tmp_path, text, query):
+    folder = tmp_path / "wiki" / "summaries"
+    folder.mkdir(parents=True)
+    (folder / "page.md").write_text(text, encoding="utf-8")
+    assert _found(tmp_path, query) == ["page"]

@@ -368,10 +368,8 @@ def _fts_expr(query: str, *, other_forms: bool = False) -> tuple[str, str, list[
         # being glued into unmatchable "gpt4" / "foopy".
         pieces = [p for p in _PUNCT_RE.split(tok) if p]
         raw_terms.extend(pieces)
-        parts: list[str] = []
-        n_ngram = 0
+        subs: list[tuple[str, str]] = []
         for piece in pieces:
-            subs: list[tuple[str, str]] = []
             pos = 0
             for m in _NGRAM_RE.finditer(piece):
                 if m.start() > pos:
@@ -380,29 +378,29 @@ def _fts_expr(query: str, *, other_forms: bool = False) -> tuple[str, str, list[
                 pos = m.end()
             if pos < len(piece):
                 subs.append(("latin", piece[pos:]))
-            for i, (kind, s) in enumerate(subs, 1):
-                if kind == "ngram":
-                    # A run that something follows ends there, as in the index.
-                    parts.append(_bigramize(s, to_end=i < len(subs)))
-                    n_ngram += 1
-                else:
-                    parts.append(s)
+        # A run that something follows ends there, as in the index.
+        parts = [
+            _bigramize(s, to_end=i < len(subs)) if kind == "ngram" else s
+            for i, (kind, s) in enumerate(subs, 1)
+        ]
+        n_ngram = sum(kind == "ngram" for kind, _ in subs)
 
         if not parts:
             continue
+        # One Thai letter with its marks at the end: the bigrams that begin with it.
+        single = _THAI_RE.match(parts[-1]) and len(_UNIT_RE.findall(parts[-1])) == 1
+        one_letter = "*" if single else ""
         if len(parts) == 1:
             # Quoting keeps FTS5 keywords (AND/OR/NOT) as literal words.
             expr = f'"{parts[0]}"' if n_ngram else f'"{_word_start(parts[0])}"*'
-            if n_ngram and _THAI_RE.match(parts[0]) and len(_UNIT_RE.findall(parts[0])) == 1:
-                # One Thai letter with its marks: the bigrams that begin with it.
-                expr += "*"
+            expr += one_letter
             if other_forms and (forms := _other_forms(parts[0])):
                 # Whole words only: "ключа" finds "ключ", but not "ключица".
                 expr = f"({expr} OR " + " OR ".join(f'"{form}"' for form in forms) + ")"
         else:
             # Mixed or punctuated token (e.g. "ETA公司", "gpt-4", "v0.5.1"):
             # adjacency phrase, no prefix star.
-            expr = '"' + " ".join(parts) + '"'
+            expr = '"' + " ".join(parts) + '"' + one_letter
             if not n_ngram and len(parts[-1]) >= 4 and parts[-1].isalpha():
                 # Ends in a word ("VPN-сервера"): find its other forms too.
                 expr = '"' + " ".join([*parts[:-1], _without_ending(parts[-1])]) + '"*'
