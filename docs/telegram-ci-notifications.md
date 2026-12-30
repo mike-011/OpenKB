@@ -170,7 +170,10 @@ or suppress a notification.
   - `fake_conclusion` — send with a faked conclusion (failure path);
   - `title` — override line 2 text;
   - `context` — extra context line;
-  - `dry_run` — print the payload instead of sending (no Telegram traffic).
+  - `dry_run` — send nothing (no Telegram traffic). In GitHub Actions the log
+    shows only the run number, the PR numbers and the message count (#250); the
+    full payload is printed only by a local run
+    (`python3 .github/scripts/telegram_notify.py --dry-run`).
 
 The notify workflow does **not** list itself as a `workflow_run` source —
 otherwise each notification would trigger the next one forever.
@@ -251,7 +254,7 @@ Before this, a read timeout stopped the script and the alert was lost.
 gh workflow run "Telegram notify" --ref main \
   -f fake_conclusion=success -f title="Telegram notify smoke test (#101)"
 
-# failure path / payload only, no Telegram traffic (env URL masked in log)
+# failure path, no Telegram traffic (the log shows numbers only, no text)
 gh workflow run "Telegram notify" --ref main \
   -f fake_conclusion=timed_out -f dry_run=true
 

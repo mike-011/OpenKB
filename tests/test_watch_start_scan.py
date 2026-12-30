@@ -14,6 +14,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -173,15 +174,36 @@ def test_same_new_content_under_two_names_is_added_once(kb_dir, watch, compiled)
     assert compiled == ["one", "zz-new"]
 
 
-def test_document_being_added_during_the_start_is_not_added_again(kb_dir, watch, compiled):
+def test_document_being_added_during_the_start_is_not_added_again(
+    kb_dir, watch, compiled, monkeypatch
+):
     """An upload or the worker of a stopped watcher may still be at work."""
+    waits = threading.Event()
+    real_lock = watcher.kb_read_lock
+
+    def kb_read_lock(openkb_dir):
+        waits.set()
+        return real_lock(openkb_dir)
+
+    known: list[set[str]] = []
+    real_look = watcher._already_added
+
+    def already_added(paths, kb_dir):
+        known.append(real_look(paths, kb_dir))
+        return known[-1]
+
+    monkeypatch.setattr(watcher, "kb_read_lock", kb_read_lock)
+    monkeypatch.setattr(watcher, "_already_added", already_added)
     paper = _write(kb_dir, "paper.md", "# Paper")
     _write(kb_dir, "zz-new.md", "# New")
     with kb_ingest_lock(kb_dir / ".openkb"):
         watch.start(debounce=0.01)
-        time.sleep(0.2)  # the look through raw/ now waits for this document
+        in_time = waits.wait(_LIMIT)
         assert add_single_file(paper, kb_dir) == "added"
     _wait_for(kb_dir, "zz-new")
+    assert in_time, "the look through raw/ did not wait for the document that was being added"
+    # The add skips a document it knows, so `compiled` alone does not show a too early look.
+    assert known[0] == {str(paper)}, "the look through raw/ read the registry too early"
     assert compiled == ["paper", "zz-new"]
 
 
@@ -203,22 +225,59 @@ def test_hidden_and_unsupported_files_are_not_reported(tmp_path):
     assert batches == [[str(new)]]
 
 
-def test_file_still_being_copied_at_the_start_waits_for_the_debounce(tmp_path):
+class _Clock:
+    """Makes the timers of the watcher; their time passes only in ``pass_by``."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self._running: dict[object, tuple] = {}
+        self.started = 0
+
+    def timer(self, seconds, function) -> SimpleNamespace:
+        key = object()
+
+        def start() -> None:
+            self._running[key] = (self.now + seconds, function)
+            self.started += 1
+
+        return SimpleNamespace(start=start, cancel=lambda: self._running.pop(key, None))
+
+    def pass_by(self, seconds: float) -> None:
+        self.now += seconds
+        for key, (end, function) in list(self._running.items()):
+            if end <= self.now and self._running.pop(key, None):
+                function()
+
+
+def test_file_still_being_copied_at_the_start_waits_for_the_debounce(tmp_path, monkeypatch):
     kb_dir = tmp_path / "kb"
     growing = _write(kb_dir, "big.md", "start ")
-    contents, arrived = [], threading.Event()
+    contents: list[str] = []
+    clock = _Clock()
+    monkeypatch.setattr(watcher.threading, "Timer", clock.timer)
 
     def callback(paths):
         contents.extend(Path(path).read_text(encoding="utf-8") for path in paths)
-        arrived.set()
 
     observer = watcher.start_watch(kb_dir / "raw", callback, debounce=1.0)
+    deadline = time.monotonic() + _LIMIT
     try:
         for part in ("middle ", "end"):
-            time.sleep(0.6)
+            clock.pass_by(0.6)
+            started = clock.started
             with growing.open("a", encoding="utf-8") as fh:
                 fh.write(part)
-        assert arrived.wait(_LIMIT)
+            while clock.started == started:
+                assert time.monotonic() < deadline, "a write did not start the debounce again"
+                time.sleep(0.02)
+        assert contents == [], "the file was reported while it was still growing"
+        written = clock.now
+        while not contents:
+            assert time.monotonic() < deadline, "the file was never reported"
+            clock.pass_by(1.0)
+            time.sleep(0.02)
+        # One debounce; a late second event of a write may start it once more.
+        assert clock.now - written <= 3.0, "the debounce was too long"
     finally:
         observer.stop()
         observer.join()

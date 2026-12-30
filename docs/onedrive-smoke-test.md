@@ -61,6 +61,9 @@ from **Overview**.
 Use a throw-away knowledge base (`openkb init` in an empty directory outside any
 git repository), with an LLM configured as in the README.
 
+The line below is for testing a branch. It gives **no web interface**, and on an
+install from a release file it removes the one that is there.
+
 ```bash
 pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git@dev"
 cd <kb>

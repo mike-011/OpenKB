@@ -49,7 +49,9 @@ jobs:
       # computed enum reaches the shell, never the actor login. A release
       # pull request (into main) carries squashed dependency commits that
       # have no ticket and another pull-request author, so there they are
-      # exempted per commit, as on push (#395).
+      # exempted per commit, as on push (#395). Commits that are already on
+      # main are skipped (#815): a merge of main into dev brings them along.
+      # The full checkout above has origin/main; without it the step fails.
       - name: Commit lint (PR title + commits)
         if: github.event_name == 'pull_request'
         env:
@@ -60,6 +62,7 @@ jobs:
           python3 scripts/commit_lint.py \
             --tickets "$TICKETS" \
             --ticketless-author "$TICKETLESS_AUTHOR" \
+            --ignore-reachable origin/main \
             --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
 
       # The same gate on what actually landed (#165): the squash message is
@@ -104,8 +107,9 @@ jobs:
       - name: Mypy
         run: uv run --no-sync mypy openkb
 
+      # Four processes, one for each core of the runner (#818).
       - name: Pytest
-        run: uv run --no-sync pytest
+        run: uv run --no-sync pytest -n 4
         env:
           # tests/test_message_lint.py: on pull_request events lint the PR
           # title and the PR's own commits. Both are empty outside PR events -
@@ -152,7 +156,7 @@ jobs:
         run: uv run --no-sync python -c "import sys, openkb, litellm; print(sys.version)"
 
       - name: Pytest
-        run: uv run --no-sync pytest
+        run: uv run --no-sync pytest -n 4
 
   # Contract tests against the REAL pinned dependency surface (tests/contract,
   # #227). The `check` job's dev+api install has no connector SDKs, so the
@@ -222,7 +226,9 @@ jobs:
   # Packaging smoke: install the built wheel with ALL extras in a clean
   # python:3.11-slim container, check the CLI entry point and boot the
   # REST app (no LLM calls, no network beyond PyPI). Catches broken
-  # wheels, missing deps and missing extras (#46 class).
+  # wheels, missing deps and missing extras (#46 class). The wheel is installed
+  # by its path, here and in `web-e2e`, so no line depends on the name of the
+  # package (#995).
   container-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -249,8 +255,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/.github/scripts:/smoke:ro" python:3.11-slim sh -c '
             set -e
-            WHL=$(ls /dist/openkb-*.whl)
-            pip install -q httpx==0.29.0 "openkb[web,api,s3,gdrive,onedrive] @ file://${WHL}"
+            WHL=$(ls /dist/*.whl)
+            pip install -q httpx==0.29.0 "${WHL}[web,api,s3,gdrive,onedrive]"
             openkb --help > /dev/null
             python /smoke/boot_smoke.py
           '
@@ -290,7 +296,8 @@ jobs:
         run: |
           (cd frontend && npm ci && npm run build)
           uv build --wheel
-          python3 -m pip install -q uvicorn==0.58.0 httpx==0.29.0 "openkb[web,api] @ file://$(ls $PWD/dist/openkb-*.whl)"
+          WHL=$(ls "$PWD"/dist/*.whl)
+          python3 -m pip install -q uvicorn==0.58.0 httpx==0.29.0 "${WHL}[web,api]"
 
       - name: Install Playwright chromium
         working-directory: frontend

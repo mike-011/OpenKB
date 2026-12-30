@@ -35,6 +35,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
@@ -619,7 +620,7 @@ async def _handle_slash_skill(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -757,7 +758,7 @@ async def _handle_slash_deck(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -960,10 +961,10 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
             output_file=target,
         )
     except SkillNotFoundError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     _fmt(style, ("class:slash.ok", f"Critique pass complete: {rel_str}\n"))
@@ -1211,4 +1212,4 @@ async def _chat_loop(
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:
-            _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+            _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
