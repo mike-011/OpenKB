@@ -1868,10 +1868,8 @@ def _remove_doc_from_pages(
 
     for path in schema.pages_inside(pages_dir, wiki_dir):
         text = path.read_text(encoding="utf-8")
-        # Cheap filter: skip pages that don't reference the doc at all.
-        if source_file not in text and bare_source not in text:
-            continue
-
+        # Every list is read, as the preview does it: the name may be written with
+        # an escape such as "\\u005f", so a search in the text can miss it (#877).
         new_text, sources_empty = _remove_source_from_frontmatter(text, source_file)
 
         # Drop the doc's entry from the "## Related Documents" section.
