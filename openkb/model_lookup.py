@@ -21,7 +21,6 @@ import litellm
 import litellm.utils
 from litellm.litellm_core_utils.offline_mode import is_offline_mode
 from litellm.litellm_core_utils.prompt_templates import huggingface_template_handler
-from litellm.llms.custom_httpx.http_handler import HTTPHandler
 
 OLLAMA_LOOKUP_SECONDS = 30.0
 
@@ -51,6 +50,8 @@ def _limit_ollama_lookup() -> None:
     ``timeout`` the knowledge base has. A lookup that fails only means that the size of the
     context is not known, so it gets a short limit.
     """
+    from litellm.llms.custom_httpx.http_handler import HTTPHandler
+
     post = HTTPHandler.post
 
     def post_with_limit(self: HTTPHandler, url: str, *args: Any, **options: Any) -> Any:
