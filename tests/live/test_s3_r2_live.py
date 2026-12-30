@@ -28,6 +28,7 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from click.testing import CliRunner
@@ -113,12 +114,17 @@ class LiveRun:
                 if meta.get("path") == identity:
                     registry.remove_by_doc_name(str(meta["doc_name"]))
             digest = hashlib.sha256(data).hexdigest()
-            registry.add(digest, {"path": identity, "doc_name": identity, "name": path.name})
+            registry.add(
+                digest, {"path": identity, "doc_name": quote(identity, safe=""), "name": path.name}
+            )
             self.downloaded[identity] = target
             return "added"
 
         def remove(kb_dir: Path, doc_id: str) -> str:
-            HashRegistry(kb_dir / ".openkb" / "hashes.json").remove_by_doc_name(doc_id)
+            registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+            for meta in registry.all_entries().values():
+                if doc_id in (meta["doc_name"], meta["path"]):
+                    registry.remove_by_doc_name(str(meta["doc_name"]))
             return "removed"
 
         outcome = sync_bindings(
