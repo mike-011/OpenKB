@@ -32,6 +32,12 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   name of the model was sent. Now the texts of the messages are joined with spaces, unless
   LiteLLM has a template for the model in its package. An answer can be worse where the
   template was found before; `LITELLM_OFFLINE_MODE=false` brings the download back (#1030).
+- An interruption of `benchmarks/model_suite.py` no longer costs hours of finished work.
+  `--work` keeps the finished steps and the knowledge bases on disk, the same command goes
+  on with the first open step, and `--max-seconds` ends a slice after the running step.
+  `--only` does single groups, passes or steps, `--drop` leaves a test out, `--list` shows
+  the steps. A partial run says "not complete". A refused or lost connection, HTTP 502 to
+  504 and a timeout are tried again up to twice; the report names these steps (#1042).
 - Counting tokens makes no connection any more. For a model with `llama-3`, `llama-2` or
   `replicate` in its name, LiteLLM asked huggingface.co for a tokenizer file, also when the
   model ran on the same machine; now it uses an estimate. OpenKB CE sets
