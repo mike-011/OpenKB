@@ -460,7 +460,7 @@ def test_remote_deletion_removes_the_compiled_document(tmp_path, monkeypatch):
     report = outcome.reports[0]
     assert report.removed == 1
     assert report.failed == 0
-    assert removed == ["a"]
+    assert removed == [identity]
     assert read_state(kb)["papers"]["versions"] == {}
 
 
@@ -492,7 +492,7 @@ def test_a_deletion_after_an_unfinished_update_removes_the_document(tmp_path, mo
     sync()
     backend.objects = []
     assert sync().reports[0].removed == 1
-    assert removed == ["a"]
+    assert removed == [identity]
 
 
 def test_deletion_runs_the_real_remove_pipeline_by_default(tmp_path, monkeypatch):
@@ -677,6 +677,12 @@ def test_s3_stub_boto3_translates_sdk_errors(tmp_path, monkeypatch):
             backend.download(obj, out)
 
 
+def test_a_sync_without_a_word_about_the_model_settings_is_refused(tmp_path):
+    """Forgotten in a new route, it would change the settings of the whole server (#877)."""
+    with pytest.raises(TypeError, match="bundle"):
+        sync_bindings(_kb(tmp_path))
+
+
 def test_sync_end_to_end_ingests_through_the_real_add_pipeline(tmp_path, monkeypatch):
     """Refs #212: no ``add=`` and no backend hooks — sync downloads through the
     stub SDK and runs the real ``sync._add_file`` -> ``add_single_file``
@@ -712,7 +718,7 @@ def test_sync_end_to_end_ingests_through_the_real_add_pipeline(tmp_path, monkeyp
     monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", compile_noop)
     monkeypatch.setattr("openkb.cli._setup_llm_key", lambda *args, **kwargs: None)
 
-    outcome = sync_bindings(kb)
+    outcome = sync_bindings(kb, bundle=None)
 
     report = outcome.reports[0]
     assert (report.ok, report.added, report.skipped, report.updated, report.failed) == (

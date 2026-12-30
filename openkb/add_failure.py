@@ -46,6 +46,8 @@ REASONS = {
     "model_unreachable": "the model provider did not answer; try again later",
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
     "answer_cut_off": "the answer of the model was cut off at its length limit",
+    "no_summaries": "the model gave no summary for most sections of the document; choose "
+    "another model in the settings and add the file again",
     "model_error": "the model provider returned an error; see the server log",
     "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
     "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
@@ -64,6 +66,9 @@ WARNINGS = {
     "different",
     "cloud_pages_missing": "PageIndex Cloud gave no text for these pages: {pages}. The other "
     "pages are used. Check the missing ones in the original",
+    "summaries_missing": "The model gave no summary for {missing} of {sections} sections, so "
+    "their summary is the start of their text. To repeat it, remove the document and add it "
+    "again",
 }
 
 
@@ -118,7 +123,7 @@ def note_kept(text: str) -> None:
     _kept.set(text)
 
 
-def _with_kept(message: str) -> str:
+def with_kept(message: str) -> str:
     return f"{message}. {kept}" if (kept := _kept.get()) else message
 
 
@@ -139,8 +144,8 @@ def failure_message(name: str) -> str:
     """The ``message`` of a failed file in an API answer."""
     code = failure_code()
     if code == "internal":
-        return _with_kept(f"Failed to add: {name} ({REASONS[code]})")
-    return _with_kept(f"Failed to add: {name}: {_reason(code)}")
+        return with_kept(f"Failed to add: {name} ({REASONS[code]})")
+    return with_kept(f"Failed to add: {name}: {_reason(code)}")
 
 
 def skip_code() -> str | None:
@@ -154,7 +159,7 @@ def skip_code() -> str | None:
 
 def skip_message(name: str, code: str) -> str:
     """The text for a file that will not be processed."""
-    return _with_kept(f"Not processed: {name}: {_reason(code)}")
+    return with_kept(f"Not processed: {name}: {_reason(code)}")
 
 
 def too_long_text() -> str | None:
@@ -210,6 +215,8 @@ def _model_code(error: BaseException) -> str | None:
     name = type(error).__name__
     if name == "TruncatedResponseError":
         return "answer_cut_off"
+    if name == "NoSummariesError":
+        return "no_summaries"
     if name == "TransientStreamError":
         return "model_unreachable"
     if name == "ContextWindowExceededError":
