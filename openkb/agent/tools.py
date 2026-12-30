@@ -212,7 +212,9 @@ def read_wiki_image(path: str, wiki_root: str) -> dict:
     import base64
 
     root = Path(wiki_root).resolve()
-    full_path = (root / path.removeprefix("../")).resolve()
+    if path.startswith("../sources/images/"):  # as it stands on a summary page
+        path = path.removeprefix("../")
+    full_path = (root / path).resolve()
     if not full_path.is_relative_to(root):
         return {"type": "text", "text": "Access denied: path escapes wiki root."}
     if not full_path.exists():
