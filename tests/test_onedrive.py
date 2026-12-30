@@ -474,9 +474,9 @@ def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
     pages = {
         f"{GRAPH_ROOT}Documents/Papers:/children?$select=id,name,folder,file,eTag": {
             "value": [{"name": "sub", "folder": {}}, {"name": "a.txt", "file": {}}],
-            "@odata.nextLink": "https://example.invalid/next-page",
+            "@odata.nextLink": "https://graph.microsoft.com/next-page",
         },
-        "https://example.invalid/next-page": {"value": [{"name": "c.bin", "file": {}}]},
+        "https://graph.microsoft.com/next-page": {"value": [{"name": "c.bin", "file": {}}]},
         f"{GRAPH_ROOT}Documents/Papers/sub:/children?$select=id,name,folder,file,eTag": {
             "value": [{"name": "b.pdf", "file": {}}]
         },
@@ -526,7 +526,7 @@ def test_graph_stub_sdk_constructs_lists_and_downloads(tmp_path, monkeypatch):
     ]
     assert seen[0][0].endswith("Documents/Papers:/children?$select=id,name,folder,file,eTag")
     assert seen[0][1] == "Bearer access-token"
-    assert seen[1][0] == "https://example.invalid/next-page"
+    assert seen[1][0] == "https://graph.microsoft.com/next-page"
     assert seen[2][0].endswith("Documents/Papers/sub:/children?$select=id,name,folder,file,eTag")
 
     out = tmp_path / "a.txt"
@@ -568,7 +568,7 @@ def test_graph_stub_sdk_translates_errors(tmp_path, monkeypatch):
         (urllib.error.HTTPError("u", 429, "rate", None, None), TransientError, "HTTP 429"),
         (urllib.error.HTTPError("u", 503, "busy", None, None), TransientError, "HTTP 503"),
         (urllib.error.URLError("down"), TransientError, "could not be reached"),
-        (urllib.error.HTTPError("u", 404, "gone", None, None), ProviderError, "OneDrive error"),
+        (urllib.error.HTTPError("u", 404, "gone", None, None), ProviderError, "no such folder"),
     ]
     for exc, expected, match in list_cases:
         boom[:] = [exc]
