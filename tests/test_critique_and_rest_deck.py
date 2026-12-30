@@ -137,9 +137,14 @@ async def test_good_critique_saves_the_old_deck_and_keeps_the_policy(kb: Path, c
 
 
 @pytest.mark.asyncio
-async def test_critique_does_not_change_a_deck_behind_a_link(kb: Path, capsys, tmp_path_factory):
+@pytest.mark.parametrize("inside", [True, False])
+async def test_critique_does_not_change_a_deck_behind_a_link(
+    kb: Path, capsys, tmp_path_factory, inside: bool
+):
     """No version of it can be saved, so it is refused as for ``deck new`` (#877)."""
-    elsewhere = tmp_path_factory.mktemp("elsewhere") / "index.html"
+    folder = kb / "output" / "shared" if inside else tmp_path_factory.mktemp("elsewhere")
+    folder.mkdir(parents=True, exist_ok=True)
+    elsewhere = folder / "index.html"
     elsewhere.write_text(_deck("old"), encoding="utf-8")
     (kb / "output" / "decks").mkdir(parents=True)
     (kb / "output" / "decks" / "one").symlink_to(elsewhere.parent)
@@ -148,6 +153,21 @@ async def test_critique_does_not_change_a_deck_behind_a_link(kb: Path, capsys, t
 
     assert "[ERROR]" in output and "link" in output
     assert elsewhere.read_text(encoding="utf-8") == _deck("old")
+
+
+@pytest.mark.asyncio
+async def test_critique_takes_a_path_through_a_link_as_the_system_does(
+    kb: Path, capsys, tmp_path_factory
+):
+    """``one/../two`` is next to the target of the link ``one``, not the own deck ``two``."""
+    _put(kb, _deck("mine"), "decks/two/index.html")
+    (kb / "output/decks/one").symlink_to(tmp_path_factory.mktemp("elsewhere"))
+    before = _files(kb)
+
+    assert "[ERROR]" in await _critique(
+        kb, capsys, _deck("new"), path="output/decks/one/../two/index.html"
+    )
+    assert _files(kb) == before
 
 
 @pytest.mark.asyncio

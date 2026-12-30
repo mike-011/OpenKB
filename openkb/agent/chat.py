@@ -35,6 +35,7 @@ from openkb.agent.query import (
     iter_agent_response_events,
 )
 from openkb.config import LlmCredentialBundle
+from openkb.error_logins import shown_error
 from openkb.locks import atomic_write_text
 from openkb.log import append_log
 
@@ -402,11 +403,13 @@ async def _run_turn(
         async for event in iter_chat_turn_events(agent, session, user_input, config=config):
             kind, data = event["event"], event["data"]
             if kind == "delta":
+                text = data["text"]
                 if need_blank_before_text:
-                    sys.stdout.write("\n")
+                    # One empty line after the tool line, however the text starts.
+                    text = "\n" + text.lstrip("\n")
                     need_blank_before_text = False
                 last_was_text = True
-                sys.stdout.write(data["text"])
+                sys.stdout.write(text)
                 sys.stdout.flush()
             elif kind in ("tool_call", "reset"):
                 if last_was_text:
@@ -617,7 +620,7 @@ async def _handle_slash_skill(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -755,7 +758,7 @@ async def _handle_slash_deck(arg: str, kb_dir: Path, style: Style) -> None:
     try:
         await gen.run()
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     # Surface validation issues from Generator.run. Unlike the CLI
@@ -891,7 +894,6 @@ def _deck_of(path: Path, kb_dir: Path) -> str | None:
     """
     from openkb.deck import decks_root
 
-    path = Path(os.path.normpath(path))
     if path.name != "index.html" or path.parent.parent.resolve() != decks_root(kb_dir).resolve():
         return None
     return None if path.parent.name.endswith("-workspace") else path.parent.name
@@ -962,10 +964,10 @@ async def _handle_slash_critique(arg: str, kb_dir: Path, style: Style) -> None:
             output_file=target,
         )
     except SkillNotFoundError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
     except RuntimeError as exc:
-        _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+        _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))
         return
 
     _fmt(style, ("class:slash.ok", f"Critique pass complete: {rel_str}\n"))
@@ -1213,4 +1215,4 @@ async def _chat_loop(
         except KeyboardInterrupt:
             _fmt(style, ("class:error", "\n[aborted]\n"))
         except Exception as exc:
-            _fmt(style, ("class:error", f"[ERROR] {exc}\n"))
+            _fmt(style, ("class:error", f"[ERROR] {shown_error(exc)}\n"))

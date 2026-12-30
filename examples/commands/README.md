@@ -39,12 +39,24 @@ openkb add --from-pageindex-cloud <DOC_ID>         # an already-indexed cloud do
   skipped when you add a folder, as in `openkb watch`; `openkb -v add <folder>`
   lists them. A hidden file that you name directly is added.
 - **Supported formats:** `.pdf .md .markdown .docx .pptx .xlsx .xls .html .htm
-  .txt .csv .sh .bat .cmd` (plus URLs).
+  .txt .csv .sh .bat .cmd` (plus URLs). When an `.xls` file cannot be read as an old
+  Excel file, a warning gives the reason and MarkItDown tries to read it instead. If
+  that fails too, save the file as `.xlsx` in Excel or LibreOffice and add that one.
 - **Links with a login** (`https://user:password@host/…`) are refused. Download
   the file yourself and add it by its path. In the message for a path that does
   not exist, a login is shown as `***`.
 - **URLs** are sniffed by content type: PDFs are downloaded and indexed; HTML is
   run through a main-content extractor (trafilatura) and ingested as Markdown.
+- **Only public addresses:** a link to this computer or to the local network is
+  refused, also when a public server redirects there. To add such a link on
+  purpose, set `OPENKB_ALLOW_PRIVATE_URLS=1`, for example
+  `OPENKB_ALLOW_PRIVATE_URLS=1 openkb add http://192.168.0.17/paper.pdf`.
+  Behind a proxy, the name is checked on this computer; the proxy makes the
+  connection. A host in an unusual spelling (`0x7f.1`, `2130706433`) is refused
+  there. A name that only the proxy can resolve cannot be checked: it is refused
+  when it has no dot or a local ending such as `.local` or `.internal`, and any
+  other name goes to the proxy. Block private addresses in the proxy itself if
+  its network has such names.
 - **Long vs. short PDFs** are split by `pageindex_threshold` — see
   [`pageindex-cloud/`](../pageindex-cloud/).
 - **Files without text** are skipped, and this is not a failure: an empty file, or
@@ -105,6 +117,15 @@ this doc, unless `--keep-empty`); prunes `index.md` and the hash registry; and
 runs a scoped `lint --fix` to clean any dangling `[[wikilinks]]`. For long local
 PDFs it also clears the PageIndex state, and deletes the document that `add`
 uploaded to PageIndex Cloud. Use `--dry-run` first when unsure.
+
+A removal is all or nothing: when a step fails, the files are put back, and the
+message says why. If `remove` was killed, the next command puts them back. The
+backup needs about 1 MB of free space. On a full disk `remove` says so and works
+without a backup; if it fails then, run it again to finish. A file in `raw/` that
+is a link, or is in a linked folder, is deleted last, after everything else worked.
+
+`remove` stops, as `add` does, when `index.md` or a folder of `wiki/` is a link to
+a place outside of the knowledge base. `log.md` may be such a link.
 
 ---
 
@@ -182,6 +203,10 @@ openkb watch
 ```
 
 Watches `raw/` and runs `add` on each new supported file until you press Ctrl-C.
+
+When very many files change at once, the system can drop file events. `openkb watch`
+then says so and looks through `raw/` again for files that were not added. A file whose
+add failed before is tried again then, as at the next start.
 
 ---
 

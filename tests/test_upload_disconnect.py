@@ -25,7 +25,7 @@ class _SlowAdd:
         self.added: list[str] = []
 
     def __call__(self, file_path, kb_dir, *, bundle=None) -> AddFileResult:
-        assert self.release.wait(20)
+        assert self.release.wait(60)
         self.added.append(file_path.name)
         return AddFileResult(file_path.name, str(file_path), "added", "Added")
 
@@ -45,10 +45,25 @@ def slow_add(monkeypatch):
 
 
 @pytest.fixture
-def server_url(monkeypatch, kb_dir):
+def request_ended() -> threading.Event:
+    """Set when the server is done with a request, or has dropped it."""
+    return threading.Event()
+
+
+@pytest.fixture
+def server_url(monkeypatch, kb_dir, request_ended):
     monkeypatch.delenv("OPENKB_API_TOKEN", raising=False)
     monkeypatch.setattr(api_helpers, "resolve_kb_alias", lambda kb: kb_dir)
-    server = uvicorn.Server(uvicorn.Config(create_app(), port=0, log_level="warning"))
+    app = create_app()
+
+    async def watched_app(scope, receive, send) -> None:
+        try:
+            await app(scope, receive, send)
+        finally:
+            if scope["type"] == "http":
+                request_ended.set()
+
+    server = uvicorn.Server(uvicorn.Config(watched_app, port=0, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20
@@ -61,7 +76,9 @@ def server_url(monkeypatch, kb_dir):
     thread.join(10)
 
 
-def test_all_files_are_added_when_the_connection_closes_at_the_first(slow_add, server_url):
+def test_all_files_are_added_when_the_connection_closes_at_the_first(
+    slow_add, server_url, request_ended
+):
     files = [("files", (name, name.encode(), "text/markdown")) for name in NAMES]
     with httpx.Client(trust_env=False, timeout=20) as client:
         with client.stream(
@@ -71,10 +88,11 @@ def test_all_files_are_added_when_the_connection_closes_at_the_first(slow_add, s
             for line in response.iter_lines():
                 if line == "event: file_start":
                     break
-    time.sleep(0.3)  # let the server notice that the client has gone
+    noticed = request_ended.wait(20)
     slow_add.release.set()
 
     assert slow_add.wait_for_all() == NAMES
+    assert noticed, "the server did not notice that the client has gone"
 
 
 def _saved(kb_dir):

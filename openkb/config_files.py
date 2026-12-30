@@ -32,6 +32,19 @@ class ConfigError(click.ClickException):
         self.public_message = f"Cannot read {path.name}: {reason}"
 
 
+class UnusableModelError(ConfigError):
+    """The ``model`` in use is no text. REST answers 409: a new one repairs it (#968)."""
+
+    def __init__(self, path: Path) -> None:
+        reason = (
+            "'model' must be text such as 'openai/gpt-5.4'. Set it again in the settings, "
+            "or correct or delete it in the file"
+        )
+        super().__init__(path, reason)
+        self.message = f"Cannot use {path}: {reason}"
+        self.public_message = f"Cannot use {path.name}: {reason}"
+
+
 @lru_cache
 def _warn_not_mapping(path: Path, mtime_ns: int) -> None:
     """Say it once per version of the file: one command reads it several times."""
@@ -82,20 +95,4 @@ def _read_yaml(path: Path) -> Any:
     if data is None or isinstance(data, dict):
         return data
     _warn_not_mapping(path, path.stat().st_mtime_ns)
-    return None
-
-
-def _as_threshold(value: Any) -> int | float | None:
-    """``pageindex_threshold`` as a number; ``'20'`` counts, other text does not."""
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError:
-            pass
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        return value
-    if value is not None:
-        logger.warning(
-            "config: 'pageindex_threshold' must be a number, got %r — ignoring it.", value
-        )
     return None
