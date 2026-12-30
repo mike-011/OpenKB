@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from functools import partial
 from importlib import import_module
 from pathlib import Path
+from types import EllipsisType
 
 from openkb.add_failure import (
     REASONS,
@@ -545,7 +546,7 @@ def sync_bindings(
     backend_for: Callable[[S3Binding, str, str], ObjectBackend] | None = None,
     gdrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
     onedrive_backend_for: Callable[[Binding, str], ObjectBackend] | None = None,
-    bundle: LlmCredentialBundle | None = None,
+    bundle: LlmCredentialBundle | None | EllipsisType = ...,
 ) -> SyncOutcome:
     """Sync every binding, or the one named ``name``.
 
@@ -560,11 +561,15 @@ def sync_bindings(
     hooks exist so tests skip the network, the compiler and the remove
     pipeline. S3 never calls ``sign_in``.
 
-    The API server must pass ``bundle``, the model settings of this knowledge
-    base. Without it they are set for the whole process, which only the command
-    line may do: other knowledge bases of a server would use them too (#909).
+    ``bundle`` has the model settings of this knowledge base, and every caller
+    that passes no ``add`` must name it. ``None`` sets them for the whole process.
+    Only the command line may do that: other knowledge bases of a server would
+    use them too (#909).
     """
-    add = add or partial(_add_file, bundle=bundle)
+    if add is None:
+        if bundle is ...:
+            raise TypeError("sync_bindings needs bundle: the model settings, or None in a command")
+        add = partial(_add_file, bundle=bundle)
     if non_interactive:
         sign_in = None
         announce = None
