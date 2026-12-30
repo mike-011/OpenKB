@@ -287,7 +287,11 @@ def test_deleting_a_page_that_shares_its_name_with_a_generated_file(kb_dir, name
     wiki = kb_dir / "wiki"
     _write(wiki, {f"concepts/{name}": "# Page\n", f"{folder}/{name}": "text"})
     _write(wiki, {"concepts/b": f"[[{name}]]"})
-    assert delete_wiki_page(kb_dir, f"concepts/{name}")["backlinks"] == ["concepts/b"]
+    _write(wiki, {"concepts/c": f"[[{name}]] [[{folder}/{name}]]"})
+    assert delete_wiki_page(kb_dir, f"concepts/{name}")["backlinks"] == ["concepts/b", "concepts/c"]
+    # The word stays as text; only a link that names the file still leads to it (#877).
+    assert _read(wiki, "concepts/b") == name
+    assert _read(wiki, "concepts/c") == f"{name} [[{folder}/{name}]]"
 
 
 @each_document

@@ -40,7 +40,7 @@ from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
 from openkb.api_deck_skill import _stream_deck, _stream_skill
 from openkb.api_documents_router import documents_router
-from openkb.api_errors import init_refusal, relative_path, server_error
+from openkb.api_errors import chat_error, init_refusal, relative_path, server_error
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
@@ -103,7 +103,12 @@ from openkb.api_models import (
 )
 from openkb.api_output import artifact_file, output_router
 from openkb.api_pages_router import pages_router
-from openkb.api_security import add_request_guards, ensure_safe_bind, unread_token_hint
+from openkb.api_security import (
+    add_request_guards,
+    ensure_safe_bind,
+    unread_token_hint,
+    warn_unread_settings,
+)
 from openkb.api_stream import event_stream
 from openkb.api_telemetry import telemetry_config
 from openkb.api_unwritable import EXCEPTION_HANDLERS
@@ -121,11 +126,13 @@ from openkb.config import (
     resolve_effective_config,
     validate_kb_name,
 )
+from openkb.config_files import ConfigError
 from openkb.envfile import load_env_file
 from openkb.host_notice import announce_start_folder
 from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
+from openkb.removed_text import RemovalFailedError
 from openkb.watch_service import WatchRegistry
 
 logger = logging.getLogger(__name__)
@@ -170,6 +177,7 @@ def create_app() -> FastAPI:
                 "bearer token before exposing the server on a reachable interface.%s",
                 unread_token_hint(),
             )
+        warn_unread_settings()
         try:
             yield
         finally:
@@ -259,6 +267,8 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=init_refusal(exc, shown(request.kb.strip())),
             ) from exc
+        except ConfigError:
+            raise  # its own answer names the settings file
         except Exception as exc:
             raise server_error("Init", exc) from exc
 
@@ -269,6 +279,7 @@ def create_app() -> FastAPI:
         kb: str = Form(...),
         stream: str = Form("true"),
         on_conflict: Literal["keep_both", "replace"] = Form("keep_both"),
+        overwrite_raw: bool = Form(False),
         files: list[UploadFile] = File(default=[]),
         _: None = Depends(require_bearer_token),
     ) -> Any:
@@ -286,11 +297,10 @@ def create_app() -> FastAPI:
                 _reserve_add_uploads, resolved_kb_dir, files, on_conflict
             )
         saved_uploads = await _write_add_uploads(reserved, files, resolved_kb_dir)
+        options: dict[str, Any] = {"bundle": bundle, "overwrite_raw": overwrite_raw}
         if _parse_stream_form(stream):
-            return event_stream(
-                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
-            )
-        return await _run_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
+            return event_stream(_stream_add_uploads(kb, resolved_kb_dir, saved_uploads, **options))
+        return await _run_add_uploads(kb, resolved_kb_dir, saved_uploads, **options)
 
     @app.post("/api/v1/query", response_model=QueryResponse)
     async def query_endpoint(
@@ -358,7 +368,7 @@ def create_app() -> FastAPI:
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:
-            raise server_error("Chat", exc) from exc
+            return chat_error(exc, session)
         return ChatResponse(
             session_id=session.id,
             answer=answer,
@@ -465,14 +475,19 @@ def create_app() -> FastAPI:
         kb_dir = _resolve_kb(request.kb)
         if request.stream:
             return event_stream(_stream_remove(request, kb_dir))
-        result = await run_for_kb(
-            run_remove_for_api,
-            kb_dir,
-            request.identifier,
-            keep_raw=request.keep_raw,
-            keep_empty=request.keep_empty,
-            dry_run=request.dry_run,
-        )
+        try:
+            result = await run_for_kb(
+                run_remove_for_api,
+                kb_dir,
+                request.identifier,
+                keep_raw=request.keep_raw,
+                keep_empty=request.keep_empty,
+                dry_run=request.dry_run,
+            )
+        except RemovalFailedError as exc:
+            if not exc.is_refusal:
+                raise
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         status_value = result.get("status")
         if status_value == "not_found":
             detail = result.get("message", "Document not found.")

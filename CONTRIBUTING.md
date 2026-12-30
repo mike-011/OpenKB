@@ -141,6 +141,18 @@ A release is the moment `dev` moves to `main`. There is no release pull request:
 
 The version is read from the tag, not from a file. In `pyproject.toml` the version is declared dynamic, and the build tool derives it from the tag name. The tag is therefore not decoration — it is the version number of the built package.
 
+The release files are built from a fresh checkout of the tag, never in a working folder, so that nothing of yours gets into them. For the tag `v0.8.0`:
+
+```bash
+git worktree add ../openkb-ce-release v0.8.0 && cd ../openkb-ce-release
+(cd frontend && npm ci && npm run build)        # the web interface, openkb/web
+python scripts/stamp_build.py --channel stable
+python -m build                                 # `pip install build==1.6.1`
+python scripts/check_sdist.py dist/*.tar.gz     # must end with exit code 0
+```
+
+The last step compares the source archive with git and fails when it holds a file that is not in git and that the build did not make. Do not attach the files in that case. A warning lists tracked files that are missing from the archive: a new kind of file has to be named in the `include` list of the sdist in `pyproject.toml`.
+
 Publishing to PyPI is disabled on purpose: the `openkb` name there belongs to upstream, and a fork cannot publish under it. The publish workflow runs manually only and comes back to life after the package is renamed.
 
 A published release cannot be edited afterwards — release immutability is enabled on this repository. So always work through a draft: create the release as a draft, write the description, attach the assets, check it — and only then publish. Everything stays editable until **Publish release** is pressed; after that it does not.

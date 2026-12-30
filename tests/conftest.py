@@ -82,14 +82,16 @@ def _temporary_global_settings(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _reset_extra_headers():
-    """Keep the process-wide LLM extra-headers / timeout / parallel-tool-calls
-    stashes from leaking across tests."""
+    """Keep the process-wide LLM extra-headers / timeout / parallel-tool-calls /
+    address stashes from leaking across tests."""
+    from openkb.block_address import use_block_address
     from openkb.config import set_extra_headers, set_parallel_tool_calls, set_timeout
 
     yield
     set_extra_headers({})
     set_timeout(None)
     set_parallel_tool_calls(None, False)
+    use_block_address(None)
 
 
 @pytest.fixture(autouse=True)
