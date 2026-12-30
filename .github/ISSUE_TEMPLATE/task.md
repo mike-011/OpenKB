@@ -22,6 +22,11 @@ assignees: ""
 
 <!-- The command, the steps or the test that proves the work is done. -->
 
+## Estimate
+
+<!-- Filled in by the maintainer who takes the task, not needed to open a ticket.
+     Count it with `python3 scripts/estimate.py`, see "Estimates" in CONTRIBUTING.md. -->
+
 ## Notes
 
 <!-- Optional: links, related tickets, constraints.
