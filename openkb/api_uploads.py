@@ -256,18 +256,6 @@ def _replace_locked(saved_path: Path, kb_dir: Path, bundle) -> AddFileResult:
             note_failure(exc)
             return AddFileResult(name, None, "failed", failure_message(name), failure_code())
 
-    # "My paper.md" is kept as uploaded and as raw/My-paper.md; the add checks and
-    # writes only the second one.
-    uploaded = kb_dir / identity
-    known = (old_hash, meta.get("original_hash"), HashRegistry.hash_file(saved_path))
-    if identity.startswith("raw/"):
-        forget_failure()
-        try:
-            refuse_if_edited(uploaded, kb_dir, *known)
-        except RawEditedError as exc:
-            note_failure(exc)
-            return AddFileResult(name, None, "failed", failure_message(name), failure_code())
-
     result = _add_for_api(saved_path, kb_dir, bundle=bundle, identity=identity)
     if result.status in ("added", "added_partial"):
         raw_path = (_registry(kb_dir).get_by_path(identity) or {}).get("raw_path")
