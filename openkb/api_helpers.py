@@ -40,6 +40,7 @@ from openkb.api_models import (
 from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
+    not_tried,
     raw_candidates,
     refuse_if_nothing_supported,
     replace_document,
@@ -366,12 +367,11 @@ async def _run_add_uploads(
     bundle=None,
     overwrite_raw: bool = False,
 ) -> AddResponse:
-    results = [
-        await kb_queue.run_for_kb(
-            _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
-        )
-        for saved_path, original_name in saved_uploads
-    ]
+    results: list[AddFileItem] = []
+    for saved_path, name in saved_uploads:
+        args = (kb_dir, saved_path, name, overwrite_raw)
+        item = await kb_queue.run_for_kb(_add_saved_file, *args, bundle=bundle, after=results)
+        results.append(item)
     return _summarize_add_results(kb, results)
 
 
@@ -400,9 +400,8 @@ async def _stream_add_uploads(
                 "file_start",
                 {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
-            item = await kb_queue.run_for_kb(
-                _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
-            )
+            args = (kb_dir, saved_path, original_name, overwrite_raw)
+            item = await kb_queue.run_for_kb(_add_saved_file, *args, bundle=bundle, after=results)
             results.append(item)
             yield _sse("file_done", _model_payload(item))
         final = _summarize_add_results(kb, results)
@@ -415,8 +414,10 @@ async def _stream_add_uploads(
 
 
 def _add_saved_file(
-    kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw: bool = False, *, bundle=None
+    kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw=False, bundle=None, after=()
 ) -> AddFileItem:
+    if item := not_tried(after, saved_path, original_name, kb_dir):
+        return item
     with overwriting_raw(overwrite_raw), doc_names.given_name(original_name):
         result = replace_document(saved_path, kb_dir, bundle=bundle)
         if result is None:

@@ -115,6 +115,11 @@ retries. The summary names the address and the number of files left out. A
 timeout, an unknown host name or an HTTP error stops nothing: the next document
 can work.
 
+The same holds for `openkb recompile --all`, for `openkb source sync` within one source
+(the objects left out are fetched again with the next sync), and over REST and in the web
+interface for a recompile and for an upload of several files (#1083, #1091). The message
+names the proxy instead when `HTTP_PROXY` or `HTTPS_PROXY` leads there.
+
 ## Bounded recoveries that are not retries
 
 Two recovery tiers deliberately do not retry an identical call, so the

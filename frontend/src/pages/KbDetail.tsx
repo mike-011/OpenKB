@@ -324,7 +324,10 @@ export default function KbDetail() {
             toast.error(t('kb:upload.errorToast', { summary: line }) + (reason ? t('kb:upload.reasonSuffix', { reason }) : ''))
           } else if (res.failed_count > 0) {
             // Some added, some failed — not a clean success.
-            toast.warning(t('kb:upload.partialToast', { summary: line }))
+            const refused = res.files.find((f) => f.reason_code === 'model_refused')
+            toast.warning(t('kb:upload.partialToast', { summary: line }), {
+              description: refused && uploadReason(t, refused),
+            })
           } else if (incomplete > 0) {
             toast.warning(t('kb:upload.addedPartialToast', { summary: line }))
           } else if (res.added_count > 0) {

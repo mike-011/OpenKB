@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from functools import wraps
 from itertools import count
 from pathlib import Path
@@ -15,12 +15,14 @@ from typing import ParamSpec, TypeVar, cast
 from fastapi import HTTPException
 
 from openkb.add_failure import (
+    REASONS,
     failure_code,
     failure_message,
     forget_failure,
     note_failure,
     skip_message,
 )
+from openkb.api_models import AddFileItem
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     AddFileResult,
@@ -127,6 +129,17 @@ def discard_upload(saved_path: Path, kb_dir: Path) -> None:
         # Registered: the same file was uploaded twice at the same time, and the
         # other upload has already added it under this name.
         saved_path.unlink(missing_ok=True)
+
+
+def not_tried(
+    earlier: Sequence[AddFileItem], saved_path: Path, name: str, kb_dir: Path
+) -> AddFileItem | None:
+    """The result of an upload after one that met no model server, else ``None`` (#1083)."""
+    if not any(item.reason_code == "model_refused" for item in earlier):
+        return None
+    discard_upload(saved_path, kb_dir)
+    text = f"{name}: {REASONS['not_tried']}"
+    return AddFileItem(original_name=name, status="failed", message=text, reason_code="not_tried")
 
 
 def _release_uploads(saved_uploads: list[tuple[Path, str]]) -> None:
