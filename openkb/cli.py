@@ -2530,17 +2530,18 @@ def _build_remove_plan(
     # path that no longer exists must NOT fall through, or it could
     # delete a same-named raw file belonging to another document.
     raw_path = None
-    if not keep_raw:
+    # An old entry can have an absolute path; outside of the KB it is not ours.
+    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
+    if foreign and Path(meta["raw_path"]).exists():
+        note = f"{meta['raw_path']}  (outside of the knowledge base)"
+        actions.append(RemoveAction("KEEP", note))
+    if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
             candidate = kb_dir / meta["raw_path"]
         else:
             candidate = raw_dir / name
-        if not candidate.is_relative_to(kb_dir):  # an absolute path of an old entry
-            if candidate.exists():
-                note = "outside of the knowledge base"
-                actions.append(RemoveAction("KEEP", f"{candidate}  ({note})"))
-        elif candidate.exists():
+        if candidate.exists():
             raw_path = candidate
             actions.append(RemoveAction("DELETE", str(candidate.relative_to(kb_dir))))
 
