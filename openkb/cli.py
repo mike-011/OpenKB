@@ -53,6 +53,7 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     note_failure,
+    refused_address,
     reason_details,
     skip_code,
     skip_message,
@@ -1004,6 +1005,7 @@ class _FolderAdd:
     deleted: int = 0
     empty: list[Path] = field(default_factory=list)
     too_long: list[str] = field(default_factory=list)
+    stop: str = ""  # why the rest was not tried
 
     def record(self, file_path: Path, outcome: AddStatus, too_long: str | None = None) -> None:
         """Count one outcome and delete the file if ``auto_delete_added_files`` says so.
@@ -1024,6 +1026,19 @@ class _FolderAdd:
         if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
             self.deleted += 1
 
+    def stops(self, refused: str | None, rest: int) -> bool:
+        """Whether to leave out the ``rest`` files, because nothing answers there (#1045).
+
+        ``refused`` is ``refused_address()`` of the thread that ran the add.
+        """
+        if refused and rest:
+            self.stop = (
+                f"Stopped: the model server at {refused} refuses connections, "
+                f"so {rest} more file(s) were not tried.\n"
+                "Start the server or correct its address, then run the same command again."
+            )
+        return bool(self.stop)
+
     def finish(self) -> str:
         """Clean up empty folders under raw/ if enabled, and return the summary."""
         summary = (
@@ -1041,6 +1056,8 @@ class _FolderAdd:
         if self.too_long:
             summary += f"\nToo long for the model, not processed ({len(self.too_long)}):"
             summary += "".join(f"\n  - {line}" for line in self.too_long)
+        if self.stop:
+            summary += f"\n{self.stop}"
         return f"Summary: {summary}"
 
 
@@ -2067,7 +2084,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
 
     Exit code is 0 when every file was added or skipped, and 1 when any file
     failed or was left ``added_partial`` (both count under "Failed:" in the
-    batch summary) — and when a URL could not be fetched, PATH does not exist
+    batch summary), also when the rest of a folder was not tried because the
+    model server refuses connections — and when a URL could not be fetched, PATH does not exist
     or a named file has an unsupported type.
 
     An update stops when the document's copy in ``raw/`` was edited by hand
@@ -2150,6 +2168,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
             click.echo(f"\n[{i}/{total}] ", nl=False)
             outcome = add_single_file(f, kb_dir)
             folder_add.record(f, outcome, too_long_text())
+            if folder_add.stops(refused_address(), total - i):
+                break
 
         click.echo(f"\n\n{folder_add.finish()}")
         # The exit code must agree with the printed summary: anything counted
