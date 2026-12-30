@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterator, NoReturn
@@ -211,10 +212,22 @@ class _RequestSizes(CustomLogger):
 _size_logger = _RequestSizes()
 
 
+# For every change of ``litellm.callbacks``: two at once would each write a list without
+# the logger of the other.
+callbacks_lock = threading.Lock()
+
+
+def add_own_logger(logger: CustomLogger) -> None:
+    """Add a logger of OpenKB to those of the user, whose setting can also be a mapping or a set."""
+    with callbacks_lock:
+        if logger not in (litellm.callbacks or ()):
+            litellm.callbacks = [*(litellm.callbacks or ()), logger]
+
+
 def watch_requests(length: int | None) -> None:
     """Note the size of every request from now on, for ``refuse_cut_requests``."""
-    if length is not None and _size_logger not in litellm.callbacks:
-        litellm.callbacks.append(_size_logger)
+    if length is not None:
+        add_own_logger(_size_logger)
     _request_sizes.set(None if length is None else [])
 
 

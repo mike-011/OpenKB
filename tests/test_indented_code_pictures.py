@@ -28,6 +28,8 @@ EXAMPLE = "data:image/png;base64,..."
         f"- item\n\ntext\n\n    ![a]({URI})\n",
         f"text\r\n\r\n    ![a]({URI})\r\n",
         f"```\ncode\n```\n    ![a]({URI})\n",
+        f"!!! note\n\n        ![a]({URI})\n",
+        f"[^1]: text\n\ntext\n\n    ![a]({URI})\n",
         "![a][b]\n\n[b]: <data:image/png;base64,!!!>\n\n    ![a][b]\n",
     ],
     ids=[
@@ -42,6 +44,8 @@ EXAMPLE = "data:image/png;base64,..."
         "after a list",
         "windows line ends",
         "after fence",
+        "code in a note",
+        "after a footnote",
         "use of a bad definition",
     ],
 )
@@ -65,6 +69,12 @@ def test_picture_in_indented_code_stays(tmp_path, md):
         "- item\nlazy line\n\n    {}\n",
         "- item\n\n  ```\n  code\n  ```\n\n    {}\n",
         "text\n\n   {}\n",
+        "text\n\n!!! note\n\n    {}\n",
+        '??? tip "Title"\n    text\n\n    {}\n',
+        '=== "Tab"\n\n    {}\n',
+        "[^1]: text\n\n    {}\n",
+        "Term\n:   text\n\n    {}\n",
+        "- item\n\n    !!! note\n\n        {}\n",
     ],
     ids=[
         "paragraph",
@@ -75,6 +85,12 @@ def test_picture_in_indented_code_stays(tmp_path, md):
         "lazy line",
         "fence in list",
         "three spaces",
+        "note",
+        "folding note",
+        "tab of a page",
+        "footnote",
+        "definition",
+        "note in list",
     ],
 )
 @pytest.mark.parametrize("link", [f"![a]({URI})", f'<img src="{URI}">'], ids=["md", "img"])
