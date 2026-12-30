@@ -803,7 +803,6 @@ async def _handle_slash(
         arg = arg[1:]
 
     if head in ("/exit", "/quit"):
-        _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
         return "exit"
 
     if head == "/help":
@@ -1143,7 +1142,9 @@ async def run_chat(
     try:
         await _chat_loop(kb_dir, session, pending_log, no_color=no_color)
     finally:
-        _log_rest(kb_dir, pending_log, use_color=_use_color(force_off=no_color))
+        use_color = _use_color(force_off=no_color)
+        _log_rest(kb_dir, pending_log, use_color=use_color)
+    _fmt(_build_style(use_color), ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
 
 
 async def _chat_loop(
@@ -1177,13 +1178,11 @@ async def _chat_loop(
         except KeyboardInterrupt:
             now = time.monotonic()
             if last_sigint and (now - last_sigint) < _SIGINT_EXIT_WINDOW:
-                _fmt(style, ("class:header", "\nBye. Thanks for using OpenKB.\n\n"))
                 return
             last_sigint = now
             _fmt(style, ("class:header", "\n(Press Ctrl-C again to exit)\n"))
             continue
         except EOFError:
-            _fmt(style, ("class:header", "Bye. Thanks for using OpenKB.\n\n"))
             return
 
         user_input = (user_input or "").strip()
