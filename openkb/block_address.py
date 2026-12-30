@@ -29,6 +29,9 @@ _FIXED_HOSTS = {
 # LiteLLM takes this variable before the address of a request to Bedrock.
 BEDROCK_VAR = "AWS_BEDROCK_RUNTIME_ENDPOINT"
 
+# The ways to Bedrock that do not ask for it.
+_OWN_ADDRESS = ("mantle", "agentcore", "claude_platform")
+
 # The address of this CLI process, which serves one knowledge base.
 _process_address: str | None = None
 _process_extra: dict[str, Any] = {}
@@ -73,7 +76,7 @@ def block_address(config: dict[str, Any]) -> str | None:
 
 def reads_bedrock_var(provider: str, model: str) -> bool:
     """Whether LiteLLM asks ``BEDROCK_VAR`` for *model*."""
-    return provider == "bedrock" and _bedrock_route(model) not in ("mantle", "agentcore")
+    return provider == "bedrock" and _bedrock_route(model) not in _OWN_ADDRESS
 
 
 def _bedrock_route(model: str) -> str | None:

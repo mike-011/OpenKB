@@ -187,7 +187,7 @@ def _write_long_doc_artifacts(
     return summary_path
 
 
-def _index_backend(bundle) -> dict[str, Any] | None:
+def _index_backend(bundle, model: str = "") -> dict[str, Any] | None:
     """The connection settings of the knowledge base, for PageIndex's own calls.
 
     Without them PageIndex falls back to LiteLLM's lookup in the environment,
@@ -208,7 +208,7 @@ def _index_backend(bundle) -> dict[str, Any] | None:
         }.items()
         if value or (key == "timeout" and value is not None)
     }
-    return backend | pinned_args(bundle) or None
+    return backend | pinned_args(bundle, model) or None
 
 
 def _local_client(
@@ -226,7 +226,7 @@ def _local_client(
         "model": sent_model(config.get("model", "gpt-5.4"), bundle),
         "storage_path": str(storage_dir),
     }
-    backend = _index_backend(bundle) or {}
+    backend = _index_backend(bundle, config.get("model", "")) or {}
     if on_request is not None:
         backend["logger_fn"] = on_request
     if backend:
@@ -338,7 +338,8 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
-    _check_model(sent_model(config.get("model", "gpt-5.4"), bundle), _index_backend(bundle) or {})
+    model = config.get("model", "gpt-5.4")
+    _check_model(sent_model(model, bundle), _index_backend(bundle, model) or {})
     staging = kb_dir / ".openkb" / "staging"
     staging.mkdir(parents=True, exist_ok=True)
     errors: list[tuple[str, Exception]] = []

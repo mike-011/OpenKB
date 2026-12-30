@@ -147,7 +147,10 @@ def test_over_rest_the_switch_counts_only_without_a_gateway(tmp_path, proxy_key)
     assert wrong == {}
 
 
-def test_over_rest_the_key_of_the_proxy_stays_away_from_an_address_of_a_knowledge_base(tmp_path):
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_over_rest_the_key_of_the_proxy_stays_away_from_an_address_of_a_knowledge_base(
+    tmp_path, switch
+):
     """The ``litellm:`` block or the ``.env`` names the address, with and without a key (#1089)."""
 
     def with_block(name, model, *env):
@@ -155,12 +158,12 @@ def test_over_rest_the_key_of_the_proxy_stays_away_from_an_address_of_a_knowledg
         return {"config": config, "env": list(env)}
 
     kbs = {
-        "a": with_block("a", RESPONSES_MODEL, f"LLM_API_KEY={KEY}"),
-        "b": with_block("b", RESPONSES_MODEL),
-        "d": {"config": "{model: openai/model-d}", "env": ["OPENAI_API_BASE={d}/v1"]},
+        "a": with_block("a", "litellm_proxy/gpt-5.4-pro", f"LLM_API_KEY={KEY}"),
+        "b": with_block("b", "litellm_proxy/gpt-5.4-pro"),
+        "d": {"config": "{model: litellm_proxy/model-d}", "env": ["OPENAI_API_BASE={d}/v1"]},
     }
     shell = {
-        "USE_LITELLM_PROXY": "true",
+        "USE_LITELLM_PROXY": switch,
         "LITELLM_PROXY_API_BASE": "http://proxy.example.com",
         "LITELLM_PROXY_API_KEY": "fake-proxy-key",
     }

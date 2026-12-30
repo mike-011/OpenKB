@@ -107,8 +107,10 @@ def test_the_variable_of_bedrock_comes_first(model, monkeypatch):
     assert block_address.block_address(_config(model)) is None
 
 
-@pytest.mark.parametrize("model", ["bedrock_mantle/x", "bedrock/mantle/x"])
-def test_bedrock_mantle_does_not_read_that_variable(model, monkeypatch):
+@pytest.mark.parametrize(
+    "model", ["bedrock_mantle/x", "bedrock/mantle/x", "bedrock/claude_platform/x"]
+)
+def test_other_ways_to_bedrock_do_not_read_that_variable(model, monkeypatch):
     monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "http://mine.example.com")
     assert block_address.block_address(_config(model)) == URL
 
@@ -158,7 +160,16 @@ def test_a_request_keeps_the_address_only_where_the_proxy_could_take_it(monkeypa
 
 def test_an_address_of_the_server_may_get_the_keys_of_the_server(monkeypatch):
     monkeypatch.setenv("USE_LITELLM_PROXY", "true")
-    monkeypatch.setenv("LITELLM_PROXY_API_BASE", URL)
+    monkeypatch.setenv("LITELLM_PROXY_API_BASE", "http://Models.example.com:80")
     assert pinned_args(LlmCredentialBundle(base_url=URL)) == {}
     other = pinned_args(LlmCredentialBundle(base_url="http://other.example.com"))
     assert other["api_key"] == "no-key"
+
+
+@pytest.mark.parametrize("model,key", [("litellm_proxy/x", "no-key"), ("openai/x", None)])
+def test_without_the_switch_only_a_model_of_the_proxy_could_take_its_key(monkeypatch, model, key):
+    monkeypatch.delenv("USE_LITELLM_PROXY", raising=False)
+    monkeypatch.setenv("LITELLM_PROXY_API_BASE", "http://proxy.example.com")
+    bundle = LlmCredentialBundle(base_url=URL)
+    assert llm_route(model, bundle).api_key == key
+    assert (_index_backend(bundle, model) or {}).get("api_key") == key
