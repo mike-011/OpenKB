@@ -1341,7 +1341,7 @@ def _add_single_file_locked_impl(
                 ):
                     registry.remove_by_hash(existing_hash)
             key = identity or source_key(file_path, kb_dir, registry)
-            doc_names.release_name(registry, key, result.file_hash)
+            doc_names.release_name(registry, key, result.file_hash, local=identity is None)
             registry.add(result.file_hash, meta)
 
     def append_ingest_log() -> None:
@@ -2784,7 +2784,7 @@ def run_remove_for_api(
             return {"status": "multiple", "identifier": identifier, "candidates": candidates}
         if one_name is not None:
             if not dry_run:
-                doc_names.remove_name(kb_dir, one_name, registry)
+                one_name.message = doc_names.remove_name(kb_dir, one_name, registry)
             return {
                 "status": "dry_run" if dry_run else "removed",
                 "name": one_name.name,
@@ -2906,8 +2906,8 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         elif not yes and not click.confirm("\nProceed?", default=False):
             click.echo("Aborted.")
         else:
-            doc_names.remove_name(kb_dir, one_name, registry)
-            click.echo(f"\n  [OK] {one_name.message}")
+            message = doc_names.remove_name(kb_dir, one_name, registry)
+            click.echo(f"\n  [OK] {message}")
         return
     plan = _build_remove_plan(
         kb_dir,

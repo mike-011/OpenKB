@@ -126,6 +126,10 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
                 snapshot.note_written(copy, file_hash)
             record["raw_path"] = converter._registry_path(copy, kb_dir)
         registry.add(file_hash, {**updated, "names": [*meta.get("names", []), record]})
+        # An older version would take the page of this document at the next add.
+        for old_hash, old in registry.all_entries().items():
+            if old.get("name") == main_name and registry.is_leftover(old_hash):
+                registry.remove_by_hash(old_hash)
 
     text = f"{src.name} is now another name of {main_name}. Nothing was compiled again."
     plan = AddMutationPlan(
@@ -151,29 +155,32 @@ def _say(text: str) -> None:
 # --- update -----------------------------------------------------------------
 
 
-def _find_name(registry: HashRegistry, key: str) -> tuple[str, Record] | None:
+def _find_name(registry: HashRegistry, key: str, local: bool) -> tuple[str, Record] | None:
     """Checksum and name record of ``key``.
 
     Releases up to 0.3.0 did not note where a file came from: then the file name
-    counts, as in ``HashRegistry.find_legacy_by_stem``.
+    counts, as in ``HashRegistry.find_legacy_by_stem``. Only for a file on this
+    computer (``local``): an object of a cloud source is never the user's file.
     """
     entries = [(h, r) for h, meta in registry.all_entries().items() for r in all_names(meta)]
     for file_hash, record in entries:
         if key in (record.get("path"), record.get("raw_path")):
             return file_hash, record
-    if registry.get_by_path(key) is None:
+    if local and registry.get_by_path(key) is None:
         for file_hash, record in reversed(entries):  # the newest version comes last
             if not record.get("path") and _same_name(record.get("name", ""), Path(key).name):
                 return file_hash, record
     return None
 
 
-def shared_name(registry: HashRegistry, key: str) -> tuple[str, Record] | None:
+def shared_name(
+    registry: HashRegistry, key: str, *, local: bool = True
+) -> tuple[str, Record] | None:
     """Checksum and name record of ``key`` when its document has other names too.
 
     An update through this name must leave the document to the others.
     """
-    found = _find_name(registry, key)
+    found = _find_name(registry, key, local)
     return found if found and (registry.get(found[0]) or {}).get("names") else None
 
 
@@ -194,9 +201,9 @@ def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | Non
     return None, ()
 
 
-def release_name(registry: HashRegistry, key: str, new_hash: str) -> None:
+def release_name(registry: HashRegistry, key: str, new_hash: str, *, local: bool = True) -> None:
     """Take the name ``key`` from the document it shared; its content is ``new_hash`` now."""
-    found = shared_name(registry, key)
+    found = shared_name(registry, key, local=local)
     if found is None or found[0] == new_hash:
         return
     file_hash, gone = found
@@ -205,12 +212,6 @@ def release_name(registry: HashRegistry, key: str, new_hash: str) -> None:
     if not left:
         return
     registry.add(file_hash, _with_names(meta, left))
-    if not gone.get("path"):
-        # Up to 0.3.0 each update left the entry of the older version behind.
-        for old_hash, old in registry.all_entries().items():
-            if old_hash != file_hash and not old.get("path") and not old.get("names"):
-                if _same_name(old.get("name", ""), gone["name"]):
-                    registry.remove_by_hash(old_hash)
 
 
 # --- remove -----------------------------------------------------------------
@@ -295,13 +296,20 @@ def plan_name_removal(
     )
 
 
-def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> None:
-    """Carry out ``plan``. The registry comes first, so a file never goes too early."""
+def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
+    """Carry out ``plan`` and say what was done.
+
+    The registry comes first, so a file never goes too early.
+    """
+    message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
-            text = f"raw/{path.name} could not be deleted ({exc.strerror}). Delete it by hand, "
-            _say(text + "or the next add records the name again.")
+            message += (
+                f" {path.relative_to(kb_dir).as_posix()} could not be deleted ({exc.strerror}). "
+                "Delete it by hand, or the next add records the name again."
+            )
     append_log(kb_dir / "wiki", "remove", plan.name)
+    return message

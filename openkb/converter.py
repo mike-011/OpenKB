@@ -398,7 +398,13 @@ def convert_document(
         # ------------------------------------------------------------------
         file_hash = HashRegistry.hash_file(src)
         src_key = source_key(src, kb_dir, registry)
-        if registry.is_known(file_hash) or (
+        from openkb import doc_names
+
+        # The content of an older version is new again under another name (#874).
+        new_again = registry.is_leftover(file_hash) and not doc_names.is_settled(
+            registry, file_hash, identity or src_key
+        )
+        if (registry.is_known(file_hash) and not new_again) or (
             identity is None and registry.is_old_original(src_key, file_hash)
         ):
             logger.info("Skipping already-known file: %s", src.name)
@@ -408,9 +414,7 @@ def convert_document(
                 file_hash=file_hash,
                 doc_name=stored.get("doc_name") or Path(stored.get("name", src.name)).stem,
             )
-        from openkb import doc_names
-
-        shared = doc_names.shared_name(registry, identity or src_key)
+        shared = doc_names.shared_name(registry, identity or src_key, local=identity is None)
         if shared is not None:
             # The other names keep the document, this one gets its own (#874).
             doc_name = doc_names.free_doc_name(src.stem, identity or src_key, registry)

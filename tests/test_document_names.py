@@ -470,6 +470,45 @@ def test_the_original_of_an_older_release_is_updated(kb_dir, docs, versions, doc
     assert _names(kb_dir) == {"notes": ["копія.md"]}
 
 
+@pytest.fixture
+def old_kb(kb_dir, docs):
+    """``notes.md`` from a release up to 0.3.0, in two versions, with ``копія.md`` as a name."""
+    _write(kb_dir / "raw/notes.md", "same")
+    texts = [_write(docs / "x", text) and HashRegistry.hash_file(docs / "x") for text in OLD_TEXTS]
+    old = {digest: {"name": "notes.md", "type": "md", "doc_name": "notes"} for digest in texts}
+    (kb_dir / ".openkb/hashes.json").write_text(json.dumps(old))
+    _write(kb_dir / "wiki/sources/notes.md", "same")
+    add_single_file(_write(docs / "копія.md", "same"), kb_dir)
+    return kb_dir
+
+
+OLD_TEXTS = ["old", "same"]
+
+
+def test_an_object_is_never_the_file_of_the_user(old_kb, docs):
+    remote = _write(docs / "download/notes.md", "from the bucket")
+    assert add_single_file(remote, old_kb, identity="s3://b/notes.md") == "added"
+    assert _raw(old_kb)["notes.md"] == "same"
+    assert _names(old_kb)["notes"] == ["notes.md", "копія.md"]
+    assert _remove_file(old_kb, "s3://b/notes.md") == "removed"
+    assert _raw(old_kb) == {"notes.md": "same", "копія.md": "same"}
+
+
+def test_another_file_with_the_same_stem_is_another_document(old_kb, docs):
+    assert add_single_file(_write(docs / "notes.txt", "text"), old_kb) == "added"
+    names = _names(old_kb)
+    assert names["notes"] == ["notes.md", "копія.md"] and ["notes.txt"] in names.values()
+
+
+def test_a_copy_of_an_older_version_is_a_document(old_kb, docs, compiled):
+    """The text of that version is on no page any more."""
+    assert add_single_file(_write(docs / "notes-old.md", "old"), old_kb) == "added"
+    assert compiled[-1] == "old"
+    assert add_single_file(_write(docs / "notes.md", "new"), old_kb) == "added"
+    names = _names(old_kb)
+    assert names["notes-old"] == ["notes-old.md"] and names["notes"] == ["копія.md"]
+
+
 def test_a_link_in_raw_goes_with_the_document(kb_dir, docs):
     add_single_file(_write(docs / "a.md", "same"), kb_dir)
     (kb_dir / "raw/l.md").symlink_to(_write(docs / "original.md", "same"))
