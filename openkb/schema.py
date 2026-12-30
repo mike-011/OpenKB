@@ -1,10 +1,38 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # The compiled page-type subdirectories under wiki/. Shared source of truth
 # for surfaces that enumerate page content (list, lint, status, skill gate).
 PAGE_CONTENT_DIRS = ("summaries", "concepts", "entities")
+
+
+_named: set[Path] = set()  # the search looks at every page each time
+
+
+def is_inside(path: Path, root: Path) -> bool:
+    """Whether the file ``path`` exists and really is in ``root``.
+
+    A link in a knowledge base from somebody else can lead to any file of the user.
+    Its text must not get into a request to the model or into the search index.
+    """
+    if not path.exists():
+        return False
+    if path.resolve().is_relative_to(root.resolve()):
+        return True
+    if path not in _named:
+        _named.add(path)
+        logger.warning("%s is a link to a place outside %s. It is not read.", path, root)
+    return False
+
+
+def pages_inside(folder: Path, root: Path, pattern: str = "*.md") -> list[Path]:
+    """The files of ``folder`` that match, in order, without links that lead out of ``root``."""
+    return [path for path in sorted(folder.glob(pattern)) if is_inside(path, root)]
+
 
 # Canonical empty index.md seed. Used by `openkb init` and the compiler's
 # lazy-create path so they never drift.
@@ -74,6 +102,6 @@ def get_agents_md(wiki_dir: Path) -> str:
         AGENTS_MD default.
     """
     agents_file = wiki_dir / "AGENTS.md"
-    if agents_file.exists():
+    if is_inside(agents_file, wiki_dir):
         return agents_file.read_text(encoding="utf-8")
     return AGENTS_MD

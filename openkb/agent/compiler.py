@@ -59,7 +59,7 @@ from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.llm_endpoint import LlmRoute, llm_route
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
-from openkb.schema import INDEX_SEED, get_agents_md
+from openkb.schema import INDEX_SEED, get_agents_md, is_inside, pages_inside
 
 logger = logging.getLogger(__name__)
 
@@ -1199,7 +1199,9 @@ def _distinct_file_names(groups: list[list[dict]]) -> None:
 def _read_wiki_context(wiki_dir: Path) -> tuple[str, list[str]]:
     """Read current index.md content and list of existing concept slugs."""
     index_path = wiki_dir / "index.md"
-    index_content = index_path.read_text(encoding="utf-8") if index_path.exists() else ""
+    index_content = (
+        index_path.read_text(encoding="utf-8") if is_inside(index_path, wiki_dir) else ""
+    )
 
     concepts_dir = wiki_dir / "concepts"
     existing = sorted(p.stem for p in concepts_dir.glob("*.md")) if concepts_dir.exists() else []
@@ -1234,7 +1236,7 @@ def _read_concept_briefs(wiki_dir: Path) -> str:
     if not concepts_dir.exists():
         return "(none yet)"
 
-    md_files = sorted(concepts_dir.glob("*.md"))
+    md_files = pages_inside(concepts_dir, wiki_dir)
     if not md_files:
         return "(none yet)"
 
@@ -1264,7 +1266,7 @@ def _read_entity_briefs(wiki_dir: Path) -> str:
     if not entities_dir.exists():
         return "(none yet)"
 
-    md_files = sorted(entities_dir.glob("*.md"))
+    md_files = pages_inside(entities_dir, wiki_dir)
     if not md_files:
         return "(none yet)"
 
@@ -2482,7 +2484,7 @@ async def _compile_concepts(
         name = concept["name"]
         title = concept.get("title", name)
         concept_path = wiki_dir / "concepts" / f"{_sanitize_concept_name(name)}.md"
-        if concept_path.exists():
+        if is_inside(concept_path, wiki_dir):
             raw_text = concept_path.read_text(encoding="utf-8")
             ex_parts = frontmatter.split(raw_text)
             existing_content = ex_parts[1].strip() if ex_parts is not None else raw_text
@@ -2548,7 +2550,7 @@ async def _compile_concepts(
         title = ent.get("title", name)
         etype = ent.get("type", "other")
         epath = wiki_dir / "entities" / f"{_sanitize_concept_name(name)}.md"
-        if epath.exists():
+        if is_inside(epath, wiki_dir):
             raw_text = epath.read_text(encoding="utf-8")
             ex_parts = frontmatter.split(raw_text)
             existing_content = ex_parts[1].strip() if ex_parts is not None else raw_text
