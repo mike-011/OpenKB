@@ -76,6 +76,13 @@ def _translate(exc: Exception) -> NoReturn:
         raise ProviderError(
             "Drive has no such folder or file, or the account may not see it. Check the folder id."
         ) from exc
+    if status == 403 and "accessNotConfigured" in _reasons(exc):
+        raise ProviderError(
+            "Drive refused access: the Google Drive API is not switched on in the Google Cloud "
+            "project of the client id."
+        ) from exc
+    if status == 403 and "LimitExceeded" in _reasons(exc):
+        raise ProviderError("Drive refused access: a limit of Google is used up.") from exc
     if status == 403:
         raise ProviderError("Drive refused access: the account may not read this.") from exc
     name = type(exc).__name__

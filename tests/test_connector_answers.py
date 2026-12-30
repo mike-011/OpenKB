@@ -136,14 +136,14 @@ def test_sync_waits_as_long_as_the_server_asks(server, monkeypatch):
 
     monkeypatch.setattr(sync.time, "sleep", sleep)
     server.answers = {"/first": (429, {"Retry-After": "5"}, {})}
-    assert sync._retry(_onedrive) and waited == [5]
+    assert sync._retry(_onedrive, sync._Patience()) and waited == [5]
 
     server.answers = {"/first": (429, {"Retry-After": "3600"}, {})}
     with pytest.raises(TransientError, match="try again in 3600 seconds"):
-        sync._retry(_onedrive)
+        sync._retry(_onedrive, sync._Patience())
     server.answers = {"/first": (503, {"Retry-After": "Fri, 31 Dec 2027 23:59:59 GMT"}, {})}
     with pytest.raises(TransientError):
-        sync._retry(_onedrive)
+        sync._retry(_onedrive, sync._Patience())
     assert waited == [5]
 
 
@@ -206,7 +206,7 @@ def test_a_long_name_and_a_google_doc(tmp_path):
     assert all(name.endswith(".md") and len(name.encode()) <= 200 for name in seen)
     assert len(set(seen)) == 2
     (doc,) = report.not_processed
-    assert (doc.name, doc.reason_code) == ("Plan", "unsupported")
+    assert (doc.name, doc.reason_code) == ("Plan", "online_only")
     assert "only in Google Drive" in doc.message
 
 
@@ -248,6 +248,70 @@ def test_an_old_sign_in_in_the_environment_is_named(tmp_path, monkeypatch):
             sign_in=never,
             non_interactive=False,
         )
+
+
+def test_an_old_sign_in_from_the_env_file_opens_the_browser(tmp_path, monkeypatch):
+    """The CLI has loaded the file into the environment by then."""
+    kb = make_kb(tmp_path)
+    (kb / ".env").write_text(f"{ONEDRIVE_REFRESH_TOKEN}=old\n", encoding="utf-8")
+    monkeypatch.setenv(ONEDRIVE_REFRESH_TOKEN, "old")
+
+    def refresh(token):
+        if token == "old":
+            raise oauth.AuthRejected("no")
+        return "access", None
+
+    token = oauth.token_from_sign_in(
+        kb,
+        token_key=ONEDRIVE_REFRESH_TOKEN,
+        refresh=refresh,
+        sign_in=lambda: "new",
+        non_interactive=False,
+    )
+    assert token == "access"
+    assert f"{ONEDRIVE_REFRESH_TOKEN}=new" in (kb / ".env").read_text(encoding="utf-8")
+
+
+def test_a_wrong_client_secret_does_not_ask_for_a_new_sign_in(tmp_path, monkeypatch):
+    monkeypatch.setenv(ONEDRIVE_REFRESH_TOKEN, "good")
+
+    def refuse(_token):
+        oauth._raise_oauth_error({"error": "invalid_client"}, 401)
+
+    with pytest.raises(ProviderError, match="client secret was refused"):
+        oauth.token_from_sign_in(
+            make_kb(tmp_path),
+            token_key=ONEDRIVE_REFRESH_TOKEN,
+            refresh=refuse,
+            sign_in=lambda: pytest.fail("the browser cannot help"),
+            non_interactive=False,
+        )
+
+
+def test_one_source_waits_five_minutes_at_most(monkeypatch):
+    waited: list[int] = []
+    monkeypatch.setattr(sync.time, "sleep", waited.append)
+
+    def busy():
+        raise TransientError("busy", wait="50")
+
+    patience = sync._Patience()
+    for _file in range(100):
+        with pytest.raises(TransientError):
+            sync._retry(busy, patience)
+    assert sum(waited) == sync.MAX_WAIT_PER_SOURCE
+
+
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [("accessNotConfigured", "API is not switched on"), ("dailyLimitExceeded", "is used up")],
+)
+def test_google_refuses_for_another_reason_than_the_file(reason, text):
+    error = Exception()
+    error.resp = SimpleNamespace(status=403)  # type: ignore[attr-defined]
+    error.content = f'{{"errors": [{{"reason": "{reason}"}}]}}'.encode()  # type: ignore[attr-defined]
+    with pytest.raises(ProviderError, match=text):
+        gdrive._translate(error)
 
 
 def test_drive_tries_a_cut_off_answer_again():

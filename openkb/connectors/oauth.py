@@ -12,7 +12,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import secrets
 import threading
 import time
@@ -27,7 +26,7 @@ from typing import Any
 import portalocker
 
 from openkb.connectors.backend import ProviderError, TransientError
-from openkb.connectors.credentials import resolve_connector_credential
+from openkb.connectors.credentials import resolve_connector_credential, set_outside_env_files
 from openkb.connectors.state import BUSY_MESSAGE, LOCK_TIMEOUT_SECONDS, KbBusyError
 from openkb.connectors.sync import SignInFn, recover_auth
 from openkb.envfile import merge_env_file
@@ -47,6 +46,10 @@ RefreshFn = Callable[[str], tuple[str, str | None]]
 
 class AuthRejected(ProviderError):
     """The token endpoint rejected the refresh token or the client."""
+
+
+class ClientRejected(AuthRejected):
+    """The client id or its secret is wrong, not the sign-in."""
 
 
 class _CallbackResult:
@@ -133,7 +136,11 @@ def _raise_oauth_error(body: dict[str, Any], status: int) -> None:
     if not error:
         return
     code = str(error)
-    if code in {"invalid_grant", "invalid_client", "interaction_required", "consent_required"}:
+    if code == "invalid_client":
+        raise ClientRejected(
+            "The client id or the client secret was refused (invalid_client). Check both."
+        )
+    if code in {"invalid_grant", "interaction_required", "consent_required"}:
         raise AuthRejected(f"Sign-in was rejected ({code}).")
     raise ProviderError(f"Token endpoint returned {code} (HTTP {status}).")
 
@@ -320,8 +327,10 @@ def token_from_sign_in(
     if stored:
         try:
             return use(stored)
+        except ClientRejected:
+            raise  # a new sign-in would be refused as well
         except AuthRejected:
-            if os.environ.get(token_key):
+            if set_outside_env_files(kb_dir, token_key):
                 # It comes before the .env file, so a new sign-in would change nothing.
                 raise ProviderError(
                     f"The sign-in in the environment variable {token_key} is no longer valid. "

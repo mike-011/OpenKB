@@ -47,6 +47,7 @@ from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
 MAX_WAIT_SECONDS = 60
+MAX_WAIT_PER_SOURCE = 300
 _MAX_NAME_BYTES = 200  # the copy in raw/ gets a suffix
 logger = logging.getLogger(__name__)
 # Provider → module and class. Loaded on use, so one provider never pulls in the other.
@@ -160,7 +161,14 @@ def _safe_error(action: str, exc: BaseException) -> str:
     return error_text(action, exc)
 
 
-def _retry(action: Callable[[], object]) -> object:
+class _Patience:
+    """How long one sync of a source may still wait, all files together."""
+
+    def __init__(self) -> None:
+        self.left = MAX_WAIT_PER_SOURCE
+
+
+def _retry(action: Callable[[], object], patience: _Patience) -> object:
     last: TransientError | None = None
     for attempt in range(RETRY_ATTEMPTS):
         try:
@@ -168,9 +176,10 @@ def _retry(action: Callable[[], object]) -> object:
         except TransientError as exc:
             last = exc
             if attempt + 1 < RETRY_ATTEMPTS and exc.wait:
-                if exc.wait > MAX_WAIT_SECONDS:
+                if exc.wait > min(MAX_WAIT_SECONDS, patience.left):
                     raise TransientError(f"{exc}; try again in {exc.wait} seconds") from exc
                 logger.warning("%s; waiting %d seconds as the server asks", exc, exc.wait)
+                patience.left -= exc.wait
                 time.sleep(exc.wait)
     assert last is not None
     raise last
@@ -306,13 +315,14 @@ def _sync_one(
 ) -> BindingReport:
     added = skipped = updated = failed = removed = 0
     error: str | None = None
+    patience = _Patience()
     previous = _previous_versions(kb_dir, binding)
     previous_reasons = _previous_reasons(kb_dir, binding)
     reasons: dict[str, str] = {}
     not_processed: list[NotProcessed] = []
     warnings: list[FileWarning] = []
     try:
-        objects = _retry(backend.list_objects)
+        objects = _retry(backend.list_objects, patience)
     except (TransientError, ProviderError) as exc:
         _record(
             kb_dir,
@@ -343,8 +353,8 @@ def _sync_one(
         remote_ids.add(obj.identity)
         suffix = Path(obj.name).suffix.lower()
         if obj.online_only:
-            text = f"Not processed: {obj.name}: it is only in Google Drive; save it as a file there"
-            not_processed.append(NotProcessed(obj.name, "unsupported", text))
+            text = skip_message(obj.name, "online_only")
+            not_processed.append(NotProcessed(obj.name, "online_only", text))
         if obj.online_only or suffix not in allowed:
             skipped += 1
             continue
@@ -370,7 +380,7 @@ def _sync_one(
                 def download(obj: RemoteObject = obj, dest: Path = dest) -> None:
                     backend.download(obj, dest)
 
-                _retry(download)
+                _retry(download, patience)
                 forget_failure()
                 status = add(dest, kb_dir, identity=obj.identity)
                 # The add leaves out content that another document has at the moment, also when
