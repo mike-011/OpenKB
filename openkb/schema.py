@@ -1,10 +1,74 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # The compiled page-type subdirectories under wiki/. Shared source of truth
 # for surfaces that enumerate page content (list, lint, status, skill gate).
 PAGE_CONTENT_DIRS = ("summaries", "concepts", "entities")
+
+
+_named: set[Path] = set()  # the search looks at every page each time
+
+
+def is_inside(path: Path, root: Path) -> bool:
+    """Whether the file ``path`` exists and really is in ``root``.
+
+    A link in a knowledge base from somebody else can lead to any file of the user.
+    Its text must not get into a request to the model or into the search index.
+    """
+    try:
+        if not path.exists():
+            return False
+        if path.resolve().is_relative_to(root.resolve()):
+            return True
+    except OSError:  # a link into a folder that this user may not open
+        pass
+    if path not in _named:
+        _named.add(path)
+        logger.warning("%s is a link to a place outside %s. It is not read.", path, root)
+    return False
+
+
+def pages_inside(folder: Path, root: Path, pattern: str = "*.md") -> list[Path]:
+    """The files of ``folder`` that match, in order, without links that lead out of ``root``."""
+    return [path for path in sorted(folder.glob(pattern)) if is_inside(path, root)]
+
+
+class LinkOutsideError(ValueError):
+    """A page of the wiki is a link to a place outside it."""
+
+
+def refuse_links_outside(wiki_dir: Path) -> None:
+    """Stop before a compile when a page is a link that leads out of the wiki.
+
+    A compile sends pages to the model, and it writes them again: that would put a
+    copy with the text of the other file in place of the link. To leave such a page
+    out is no way either, because its text would be replaced unread.
+    """
+    folders = [wiki_dir / name for name in (*PAGE_CONTENT_DIRS, "sources")]
+    files = [wiki_dir / "index.md", wiki_dir / "AGENTS.md"]
+    for folder in folders:
+        files += sorted(folder.glob("*.md")) + sorted(folder.glob("*.json"))
+    # Only a link can lead out, and to ask for that is quick with many pages.
+    for path in folders + [file for file in files if file.is_symlink()]:
+        if not _is_missing(path) and not is_inside(path, wiki_dir):
+            raise LinkOutsideError(
+                f"{path.relative_to(wiki_dir.parent)} is a link to a place outside the wiki. "
+                "Nothing was sent to the model. Replace the link with a copy of what it leads "
+                "to, or delete it."
+            )
+
+
+def _is_missing(path: Path) -> bool:
+    """Whether nothing is there; a place that may not be opened is not missing."""
+    try:
+        return not path.exists()
+    except OSError:
+        return False
+
 
 # Canonical empty index.md seed. Used by `openkb init` and the compiler's
 # lazy-create path so they never drift.
@@ -74,6 +138,6 @@ def get_agents_md(wiki_dir: Path) -> str:
         AGENTS_MD default.
     """
     agents_file = wiki_dir / "AGENTS.md"
-    if agents_file.exists():
+    if is_inside(agents_file, wiki_dir):
         return agents_file.read_text(encoding="utf-8")
     return AGENTS_MD
