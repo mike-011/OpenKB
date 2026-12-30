@@ -135,7 +135,8 @@ def strip_ghost_wikilinks(
             return m.group(0)
 
         # Fuzzy normalized hit → rewrite to canonical
-        canonical = norm_index.get(_normalize_target(page))
+        bare = page.strip("/")
+        canonical = norm_index.get(_normalize_target(bare))
         if canonical is not None:
             shown = f"{sep}{alias}" if alias else ""
             return f"{m.group(1)}[[{canonical}{heading}{shown}]]"
@@ -144,7 +145,7 @@ def strip_ghost_wikilinks(
         ghosts.append(page)
         if alias:
             return alias
-        stem = page.rsplit("/", 1)[-1]
+        stem = bare.rsplit("/", 1)[-1] or page
         return stem.replace("-", " ").replace("_", " ")
 
     cleaned = _WIKILINK_RE.sub(_repl, content)
@@ -219,10 +220,14 @@ class WikiLinks:
     Upper and lower case, ``_`` and ``-``, and the Unicode form do not matter.
 
     ``planned`` are pages that are not on disk yet but count as existing.
+    ``deleted`` are pages that were just deleted: a short link to one of them does
+    not pass to a file in ``sources/`` or ``reports/`` with the same name (#877).
     The object is a snapshot: build a new one after pages were added or removed.
     """
 
-    def __init__(self, wiki: Path, planned: Iterable[str] = ()) -> None:
+    def __init__(
+        self, wiki: Path, planned: Iterable[str] = (), deleted: Iterable[str] = ()
+    ) -> None:
         on_disk = (md.relative_to(wiki).with_suffix("").as_posix() for md in wiki.rglob("*.md"))
         self._pages = {*on_disk, *planned}
         # Normalized file name -> pages that have it. Generated files in the
@@ -232,9 +237,12 @@ class WikiLinks:
             if f"{page}.md" not in _EXCLUDED_FILES:
                 name = _normalize_target(page.rsplit("/", 1)[-1])
                 self._names.setdefault(name, []).append(page)
-        for name, found in self._names.items():
+        gone = {_normalize_target(page.rsplit("/", 1)[-1]) for page in deleted}
+        for name, found in list(self._names.items()):
             wiki_pages = [page for page in found if not page.startswith(_GENERATED_DIRS)]
             self._names[name] = wiki_pages or found
+            if name in gone and not wiki_pages:
+                del self._names[name]
         # Normalized link -> the one page it is written out as.
         self._canonical = {name: found[0] for name, found in self._names.items() if len(found) == 1}
         self._canonical.update(
@@ -247,7 +255,8 @@ class WikiLinks:
         return bare if bare in self._pages else self._canonical.get(_normalize_target(bare))
 
     def _is_rewritten(self, target: str) -> bool:
-        return target not in self._pages and _normalize_target(target) in self._canonical
+        bare = target.strip("/")
+        return bare not in self._pages and _normalize_target(bare) in self._canonical
 
     def _is_kept(self, target: str) -> bool:
         """True for a link that stays as it is: it works, or several pages have the name."""
@@ -273,6 +282,7 @@ def fix_broken_links(
     wiki: Path,
     *,
     restrict_to: list[Path] | None = None,
+    deleted: Iterable[str] = (),
 ) -> tuple[int, int]:
     """Rewrite or strip broken [[wikilinks]] across the wiki in place.
 
@@ -298,11 +308,12 @@ def fix_broken_links(
             the pages it actually touched instead of sweeping the
             whole wiki and stripping pre-existing dangling links the
             user may want to keep.
+        deleted: Pages that were just deleted, see :class:`WikiLinks`.
 
     Returns:
         Tuple of ``(files_changed, ghosts_stripped)``.
     """
-    files_changed, removed, _ = repair_links(wiki, restrict_to=restrict_to)
+    files_changed, removed, _ = repair_links(wiki, restrict_to=restrict_to, deleted=deleted)
     return files_changed, removed
 
 
@@ -310,13 +321,14 @@ def repair_links(
     wiki: Path,
     *,
     restrict_to: list[Path] | None = None,
+    deleted: Iterable[str] = (),
 ) -> tuple[int, int, int]:
     """:func:`fix_broken_links` that also counts the links it rewrote.
 
     Returns:
         Tuple of ``(files_changed, links_removed, links_rewritten)``.
     """
-    links = WikiLinks(wiki)
+    links = WikiLinks(wiki, deleted=deleted)
     if restrict_to is None:
         candidates: list[Path] = [
             md
