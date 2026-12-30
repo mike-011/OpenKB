@@ -45,6 +45,8 @@ import sqlite3
 import unicodedata
 from pathlib import Path
 
+from openkb.schema import pages_inside
+
 # CJK Unified Ideographs (+ ext A, compat). Runs of these get bigram-ised.
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff〇]+")
 
@@ -217,7 +219,7 @@ def _iter_targets(wiki_root: Path):
         d = wiki_root / sub
         if not d.is_dir():
             continue
-        for f in sorted(d.glob("*.md")):
+        for f in pages_inside(d, wiki_root):
             try:
                 text = f.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -228,7 +230,7 @@ def _iter_targets(wiki_root: Path):
             yield (f"{sub}/{f.name}", _KIND[sub], None, text)
     src = wiki_root / "sources"
     if src.is_dir():
-        for j in sorted(src.glob("*.json")):
+        for j in pages_inside(src, wiki_root, "*.json"):
             try:
                 data = json.loads(j.read_text(encoding="utf-8", errors="replace"))
             except (OSError, ValueError):
