@@ -10,6 +10,7 @@ import warnings
 warnings.filterwarnings("ignore")
 
 import asyncio
+import copy
 import json
 import logging
 from dataclasses import dataclass, field
@@ -106,6 +107,7 @@ from openkb.indexer import (
 )
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
+from openkb.logger_notice import forget_loggers
 from openkb.mutation import publish_staged_tree
 from openkb.raw_guard import RawEditedError, is_edited, overwriting_raw, refuse_if_edited
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
@@ -184,13 +186,20 @@ def _extract_provider(model: str) -> str | None:
     return "openai"
 
 
+# What LiteLLM had before the config set it, by key.
+_litellm_before: dict[str, object] = {}
+
+
 def _apply_litellm_settings(settings: dict) -> None:
     """Set each ``litellm:`` key verbatim onto the litellm module (process-wide
     globals, so they reach every LiteLLM call). Skips with a warning a key the
     installed litellm doesn't define, or one that is a litellm function (e.g.
-    ``completion``) since overwriting it would break later calls. Applied, never
-    reset — the values persist for the life of the process.
+    ``completion``) since overwriting it would break later calls. A key that an
+    earlier call set and that is gone now gets its old value back.
     """
+    forget_loggers(settings)
+    for key in _litellm_before.keys() - settings.keys():
+        setattr(litellm, key, _litellm_before.pop(key))
     for key, value in settings.items():
         if not hasattr(litellm, key):
             logger.warning(
@@ -206,6 +215,8 @@ def _apply_litellm_settings(settings: dict) -> None:
                 key,
             )
             continue
+        # A copy: LiteLLM adds to its lists.
+        _litellm_before.setdefault(key, copy.copy(getattr(litellm, key)))
         setattr(litellm, key, value)
 
 
@@ -222,7 +233,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
-    from openkb.block_address import process_address, use_block_address
+    from openkb.block_address import process_address, use_block_address, warn_unused_variable
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
         configured_gateway_api_base,
@@ -324,6 +335,8 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
     if kb_dir is not None:
         use_block_address(None if gateway else config)
+        if not gateway:
+            warn_unused_variable(kb_dir, str(model))
     if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
         warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
@@ -437,18 +450,39 @@ def _init_refusal(folder: Path) -> str | None:
     return None
 
 
+class InitRefusedError(FileExistsError):
+    """``initialize_kb`` changed nothing; ``reason`` holds no path of the server."""
+
+    def __init__(self, reason: str, folder: Path) -> None:
+        super().__init__(f"{reason}: {folder}")
+        self.reason = reason
+
+
+def _warn_lost_settings(folder: Path) -> None:
+    """Say, once in a command, why ``folder`` with a document list is passed over (#877)."""
+    if not (folder / ".openkb" / "hashes.json").is_file():
+        return
+    ctx = click.get_current_context(silent=True)
+    told = ctx.meta.setdefault("openkb.lost_settings", set()) if ctx else set()
+    if folder not in told:
+        told.add(folder)
+        click.echo(f"[WARN] {folder} is not used: {_init_refusal(folder)}.", err=True)
+
+
 def _find_kb_dir(override: Path | None = None) -> Path | None:
     """Find the KB root: explicit override → walk up from cwd → global default_kb."""
     # 0. Explicit override (--kb-dir or OPENKB_DIR)
     if override is not None:
         if _has_kb_settings(override):
             return override
+        _warn_lost_settings(override)
         return None
     # 1. Walk up from cwd
     current = Path.cwd().resolve()
     while True:
         if _has_kb_settings(current):
             return current
+        _warn_lost_settings(current)
         parent = current.parent
         if parent == current:
             break
@@ -460,6 +494,7 @@ def _find_kb_dir(override: Path | None = None) -> Path | None:
         p = Path(default)
         if _has_kb_settings(p):
             return p
+        _warn_lost_settings(p)
     return None
 
 
@@ -2271,10 +2306,15 @@ def query(ctx, question, save):
 
 
 def _pageindex_files(openkb_dir: Path, doc_id: str | None) -> list[Path]:
-    """The copy of the PDF and its images that an older OpenKB CE kept."""
-    from glob import escape
+    """The copy of the PDF and its images that an older OpenKB CE kept.
 
-    return list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*")) if doc_id else []
+    The names are compared: ``doc_id`` can come from somebody else, and as a part of a
+    pattern a path or a short id would find files of other documents (#1111).
+    """
+    if not doc_id:
+        return []
+    kept = (openkb_dir / "files").glob("*/*")
+    return [path for path in kept if path.name.split(".")[0] == doc_id]
 
 
 def _cleanup_pageindex(
@@ -2538,7 +2578,13 @@ def _build_remove_plan(
     # path that no longer exists must NOT fall through, or it could
     # delete a same-named raw file belonging to another document.
     raw_path = None
-    if not keep_raw:
+    others_files = doc_names.files_of_others(kb_dir, file_hash, doc_name)
+    # An old entry can have an absolute path; outside of the KB it is not ours.
+    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
+    if foreign and Path(meta["raw_path"]).exists():
+        note = f"{meta['raw_path']}  (outside of the knowledge base)"
+        actions.append(RemoveAction("KEEP", note))
+    if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
             candidate = kb_dir / meta["raw_path"]
@@ -2546,7 +2592,9 @@ def _build_remove_plan(
             candidate = raw_dir / name
         if candidate.exists():
             shown = str(candidate.relative_to(kb_dir))
-            if is_edited(candidate, file_hash, meta.get("original_hash")):
+            if doc_names.is_in(others_files, candidate):
+                actions.append(RemoveAction("KEEP", f"{shown}  (belongs to another document)"))
+            elif is_edited(candidate, file_hash, meta.get("original_hash")):
                 # The text of the user is nowhere else (#877).
                 actions.append(RemoveAction("KEEP", f"{shown}  (edited by hand, not added yet)"))
             else:
@@ -2559,7 +2607,9 @@ def _build_remove_plan(
     original = None if keep_raw else HashRegistry.original_in_raw(meta)
     if original and (kb_dir / original).is_file():
         known_hashes = (file_hash, meta.get("original_hash"))
-        if HashRegistry.hash_file(kb_dir / original) in known_hashes:
+        if doc_names.is_in(others_files, kb_dir / original):
+            actions.append(RemoveAction("KEEP", f"{original}  (belongs to another document)"))
+        elif HashRegistry.hash_file(kb_dir / original) in known_hashes:
             other_raw_files.append(kb_dir / original)
             actions.append(RemoveAction("DELETE", original))
         else:
@@ -2571,7 +2621,9 @@ def _build_remove_plan(
             ):
                 if not (kb_dir / other).is_file():
                     continue
-                if HashRegistry.hash_file(kb_dir / other) == file_hash:
+                if doc_names.is_in(others_files, kb_dir / other):
+                    actions.append(RemoveAction("KEEP", f"{other}  (belongs to another document)"))
+                elif HashRegistry.hash_file(kb_dir / other) == file_hash:
                     other_raw_files.append(kb_dir / other)
                     actions.append(RemoveAction("DELETE", other))
                 else:
@@ -2622,6 +2674,7 @@ def _execute_remove_plan(
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
     removed_text.refuse_other_places(kb_dir, name, deleted)
+    removed_text.refuse_other_places(kb_dir, name, raw_files, ("raw",))
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
@@ -2636,8 +2689,11 @@ def _execute_remove_plan(
 
     uploaded_before = uploaded_documents(kb_dir)
     try:
-        with removed_text.all_or_nothing(kb_dir, name, [*backup, *rewritten]):
+        paths = [*backup, *rewritten]
+        with removed_text.all_or_nothing(kb_dir, name, paths, late) as snapshot:
             result = remove_files(registry)
+            if result.status == "removed":
+                removed_text.note_finish(snapshot, kb_dir, late)
     except removed_text.RemovalFailedError as exc:
         if not exc.no_space:
             raise
@@ -2648,12 +2704,9 @@ def _execute_remove_plan(
         except Exception as cause:
             state = "It is removed in part; run the command again to finish."
             raise removed_text.RemovalFailedError(name, cause, state) from cause
+        if result.status == "removed":
+            removed_text.finish_removal(kb_dir, name, late)
     if result.status == "removed":
-        removed_text.delete_after_removal(late)
-        try:
-            append_log(wiki_dir, "remove", name)
-        except OSError as exc:
-            click.echo(f"  [WARN] The document is removed, but wiki/log.md has no entry: {exc}")
         release_cloud_documents(kb_dir, uploaded_before)
     return result
 
@@ -2889,6 +2942,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
     Concept and entity pages whose only source was this doc are deleted by
     default; use --keep-empty to retain them.
     """
+    from openkb.removed_text import RemovalFailedError
     from openkb.state import HashRegistry
 
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
@@ -2927,7 +2981,10 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         elif not yes and not click.confirm("\nProceed?", default=False):
             click.echo("Aborted.")
         else:
-            message = doc_names.remove_name(kb_dir, one_name, registry)
+            try:
+                message = doc_names.remove_name(kb_dir, one_name, registry)
+            except RemovalFailedError as exc:
+                raise click.ClickException(shown_error(exc)) from exc
             click.echo(f"\n  [OK] {message}")
         return
     plan = _build_remove_plan(
@@ -2976,8 +3033,6 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
                 "Nothing was removed; run the command again."
             )
             ctx.exit(1)
-
-    from openkb.removed_text import RemovalFailedError
 
     try:
         result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
@@ -4859,7 +4914,7 @@ def initialize_kb(
     openkb_dir = kb_dir / ".openkb"
     refusal = _init_refusal(kb_dir)
     if refusal:
-        raise FileExistsError(f"{refusal}: {kb_dir}")
+        raise InitRefusedError(refusal, kb_dir)
 
     for key, value in (("LLM_API_KEY", api_key), ("OPENAI_API_BASE", openai_api_base)):
         check_env_value(key, value or "")

@@ -40,7 +40,7 @@ from openkb.api_config_router import config_router
 from openkb.api_connectors_router import connectors_router
 from openkb.api_deck_skill import _stream_deck, _stream_skill
 from openkb.api_documents_router import documents_router
-from openkb.api_errors import init_refusal, relative_path, server_error
+from openkb.api_errors import chat_error, init_refusal, relative_path, server_error
 from openkb.api_graph import graph_router
 from openkb.api_helpers import (
     MAX_UPLOAD_REQUEST_BYTES,
@@ -132,6 +132,7 @@ from openkb.host_notice import announce_start_folder
 from openkb.kb_queue import run_for_kb
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
+from openkb.removed_text import RemovalFailedError
 from openkb.watch_service import WatchRegistry
 
 logger = logging.getLogger(__name__)
@@ -367,7 +368,7 @@ def create_app() -> FastAPI:
                 if event["event"] == "final":
                     answer = event["data"]["answer"]
         except Exception as exc:
-            raise server_error("Chat", exc) from exc
+            return chat_error(exc, session)
         return ChatResponse(
             session_id=session.id,
             answer=answer,
@@ -474,14 +475,19 @@ def create_app() -> FastAPI:
         kb_dir = _resolve_kb(request.kb)
         if request.stream:
             return event_stream(_stream_remove(request, kb_dir))
-        result = await run_for_kb(
-            run_remove_for_api,
-            kb_dir,
-            request.identifier,
-            keep_raw=request.keep_raw,
-            keep_empty=request.keep_empty,
-            dry_run=request.dry_run,
-        )
+        try:
+            result = await run_for_kb(
+                run_remove_for_api,
+                kb_dir,
+                request.identifier,
+                keep_raw=request.keep_raw,
+                keep_empty=request.keep_empty,
+                dry_run=request.dry_run,
+            )
+        except RemovalFailedError as exc:
+            if not exc.is_refusal:
+                raise
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         status_value = result.get("status")
         if status_value == "not_found":
             detail = result.get("message", "Document not found.")

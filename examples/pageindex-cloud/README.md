@@ -46,6 +46,12 @@ export PAGEINDEX_API_KEY="pi-..."
 openkb add ../docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf
 ```
 
+The command line also reads the key from `<kb>/.env` and `~/.config/openkb/.env`.
+The API server and the web interface do not: there the key must be in the
+environment of the server, or in the `.env` of the folder it starts in, and it
+holds for every knowledge base of that server. Without it, long PDFs are
+indexed locally.
+
 Either way the result is the same wiki artifacts (`wiki/sources/<doc>.json` +
 `wiki/summaries/<doc>.md` + concept/entity pages) and the document shows up as
 type `pageindex` in `openkb list`.
