@@ -42,7 +42,7 @@ _TITLE = (
 # ends with the quote. A backtick after a single backslash starts no code.
 _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
-    r"|^[ \t]*>[ \t>]*(?P<quoted>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n[ \t]*>[^\n]*)*?"
+    r"|^[ \t]*>[ \t>]*(?P<quoted>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)"
     r"(?:\n[ \t]*>[ \t>]*(?P=quoted)|(?=\n(?![ \t]*>)|\Z))"
     r"|(?<!`)(?<!(?<!\\)\\)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 )
