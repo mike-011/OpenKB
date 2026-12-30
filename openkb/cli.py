@@ -2282,10 +2282,15 @@ def query(ctx, question, save):
 
 
 def _pageindex_files(openkb_dir: Path, doc_id: str | None) -> list[Path]:
-    """The copy of the PDF and its images that an older OpenKB CE kept."""
-    from glob import escape
+    """The copy of the PDF and its images that an older OpenKB CE kept.
 
-    return list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*")) if doc_id else []
+    The names are compared: ``doc_id`` can come from somebody else, and as a part of a
+    pattern a path or a short id would find files of other documents (#1111).
+    """
+    if not doc_id:
+        return []
+    kept = (openkb_dir / "files").glob("*/*")
+    return [path for path in kept if path.name.split(".")[0] == doc_id]
 
 
 def _cleanup_pageindex(
@@ -2549,7 +2554,12 @@ def _build_remove_plan(
     # path that no longer exists must NOT fall through, or it could
     # delete a same-named raw file belonging to another document.
     raw_path = None
-    if not keep_raw:
+    # An old entry can have an absolute path; outside of the KB it is not ours.
+    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
+    if foreign and Path(meta["raw_path"]).exists():
+        note = f"{meta['raw_path']}  (outside of the knowledge base)"
+        actions.append(RemoveAction("KEEP", note))
+    if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
             candidate = kb_dir / meta["raw_path"]
@@ -2900,6 +2910,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
     Concept and entity pages whose only source was this doc are deleted by
     default; use --keep-empty to retain them.
     """
+    from openkb.removed_text import RemovalFailedError
     from openkb.state import HashRegistry
 
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
@@ -2938,7 +2949,10 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
         elif not yes and not click.confirm("\nProceed?", default=False):
             click.echo("Aborted.")
         else:
-            message = doc_names.remove_name(kb_dir, one_name, registry)
+            try:
+                message = doc_names.remove_name(kb_dir, one_name, registry)
+            except RemovalFailedError as exc:
+                raise click.ClickException(shown_error(exc)) from exc
             click.echo(f"\n  [OK] {message}")
         return
     plan = _build_remove_plan(
@@ -2987,8 +3001,6 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
                 "Nothing was removed; run the command again."
             )
             ctx.exit(1)
-
-    from openkb.removed_text import RemovalFailedError
 
     try:
         result = _execute_remove_plan(kb_dir, plan, registry, keep_empty=keep_empty)
