@@ -394,7 +394,7 @@ def convert_document(
        save to ``wiki/sources/``.
     7. Register hash in the registry.
     """
-    from openkb.schema import refuse_links_outside
+    from openkb.schema import refuse_linked_raw, refuse_links_outside
 
     with kb_ingest_lock(kb_dir / ".openkb"):
         # ------------------------------------------------------------------
@@ -402,6 +402,7 @@ def convert_document(
         # ------------------------------------------------------------------
         openkb_dir = kb_dir / ".openkb"
         refuse_links_outside(kb_dir / "wiki")
+        refuse_linked_raw(kb_dir)
         config = resolve_effective_config(kb_dir)[0]
         threshold: int = config.get("pageindex_threshold", 20)
         artifact_root = staging_dir if staging_dir is not None else kb_dir

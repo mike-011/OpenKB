@@ -272,7 +272,9 @@ def test_remove_deletes_nothing_behind_a_linked_pageindex_folder(kb: Path, tmp_p
 
     run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
 
-    assert run.exit_code != 0 and f"{link} is a link to another place" in run.output, run.output
+    assert (
+        run.exit_code != 0 and f"{link.relative_to(kb)} is a link to another place" in run.output
+    ), run.output
     assert (documents / "thesis.md").exists()
 
 
@@ -342,3 +344,51 @@ def test_a_wiki_that_is_a_link_is_read(kb: Path, tmp_path: Path):
     (kb / "wiki").symlink_to(tmp_path / "vault")
     assert fts.search(kb, "zebra")
     schema.refuse_links_outside(kb / "wiki")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_refused_removal_over_rest_gives_the_reason(kb, outside, monkeypatch, stream):
+    """And no path of the server (#1126)."""
+    fastapi_testclient = pytest.importorskip("fastapi.testclient")
+    from openkb.api import create_app
+    from openkb.config import register_kb_alias
+
+    monkeypatch.setenv("OPENKB_API_TOKEN", "t")
+    content = HashRegistry.hash_file(outside)
+    _registry_with(kb, {"raw_path": "home/notes.md", "original_hash": content})
+    register_kb_alias("linked", kb)
+    client = fastapi_testclient.TestClient(
+        create_app(), base_url="http://localhost", raise_server_exceptions=False
+    )
+    body = {"kb": "linked", "identifier": "own", "stream": stream}
+    answer = client.post("/api/v1/remove", json=body, headers={"Authorization": "Bearer t"})
+
+    assert answer.status_code == (200 if stream else 409), answer.text
+    assert "home/notes.md is in none of the folders" in answer.text
+    assert str(kb) not in answer.text
+    assert outside.exists()
+
+
+def test_an_add_names_raw_as_a_link_before_it_converts(kb, tmp_path, monkeypatch):
+    place, file = tmp_path / "disk", tmp_path / "a.md"
+    place.mkdir()
+    file.write_text("# A\n\ntext", encoding="utf-8")
+    _registry_with(kb, {})
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(file)])
+
+    assert run.exit_code == 1 and "raw/ is a link to a place outside" in run.output, run.output
+    assert isinstance(run.exception, SystemExit)
+    assert add_failure.failure_code() == "link_outside"
+    assert not list(place.iterdir())
+    assert not list((kb / ".openkb").glob("journal/*.json"))
+
+
+def test_raw_as_a_link_inside_the_knowledge_base_is_fine(kb):
+    (kb / "files").mkdir()
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to("files")
+    schema.refuse_linked_raw(kb)

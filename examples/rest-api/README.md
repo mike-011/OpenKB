@@ -162,6 +162,7 @@ Common status codes across all endpoints:
   [Cross-site request forgery](#cross-site-request-forgery-origin-check)).
 - `404` — referenced document/watcher not found (remove/recompile/watch-stop).
 - `409` — ambiguous identifier (remove/recompile) with `candidates` in `detail`;
+  a removal that stops because of a link to another place, with the reason in `detail`;
   for `POST /api/v1/deck` and `POST /api/v1/skill`: the name exists already, or another
   run is writing it. Send `"overwrite": true` to replace an existing deck or skill; its
   current version is saved in `output/<decks|skills>/<name>-workspace/iteration-N/` first.
@@ -401,7 +402,7 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
-`link_outside` (a page of the wiki is a link to a place outside it),
+`link_outside` (a page of the wiki or the folder `raw/` is a link to a place outside),
 `xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
 `document_too_long`, `answer_cut_off`, `model_error`, `storage`, `partial`,

@@ -71,6 +71,7 @@ from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
 from openkb.raw_guard import overwriting_raw
+from openkb.removed_text import RemovalFailedError
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -574,7 +575,10 @@ async def _stream_remove(
                 yield _sse("progress", {"stage": "wiki_cleanup"})
                 yield _sse("final", {"status": status_value, **result})
     except Exception as exc:
-        yield _sse("error", {"message": error_text("Remove", exc)})
+        if isinstance(exc, RemovalFailedError) and exc.is_refusal:
+            yield _sse("error", {"code": 409, "message": str(exc)})
+        else:
+            yield _sse("error", {"message": error_text("Remove", exc)})
     yield _sse("done", {})
 
 

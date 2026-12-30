@@ -49,8 +49,8 @@ REASONS = {
     "model_error": "the model provider returned an error; see the server log",
     "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
     "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
-    "link_outside": "a page of the wiki is a link to a place outside it; replace the link with "
-    "a copy of what it leads to, or delete it",
+    "link_outside": "a page of the wiki or the folder raw/ is a link to a place outside; replace "
+    "the link with a copy of what it leads to",
     "storage": "the server could not read or write its files; see the server log",
     "partial": "an earlier add is incomplete; remove the document and add it again",
     "internal": "see server logs",

@@ -38,7 +38,16 @@ def pages_inside(folder: Path, root: Path, pattern: str = "*.md") -> list[Path]:
 
 
 class LinkOutsideError(ValueError):
-    """A page of the wiki is a link to a place outside it."""
+    """A page of the wiki or the folder ``raw/`` is a link to a place outside."""
+
+
+def refuse_linked_raw(kb_dir: Path) -> None:
+    """Stop before an add when ``raw/`` leads out of *kb_dir*: it could not be undone (#1126)."""
+    if not (kb_dir / "raw").resolve().is_relative_to(kb_dir.resolve()):
+        raise LinkOutsideError(
+            "raw/ is a link to a place outside of the knowledge base. Nothing was added. Replace "
+            "the link with a folder. To use another disk, move the whole knowledge base there."
+        )
 
 
 def refuse_links_outside(wiki_dir: Path) -> None:
