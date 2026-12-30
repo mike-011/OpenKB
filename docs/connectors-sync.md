@@ -22,6 +22,12 @@ removed` counters.
    so it cannot remove documents. Not covered: a wrong answer that looks
    complete, for example `IsTruncated` written as `True` with neither a token
    nor a `KeyCount`, or another S3 document type with `IsTruncated` false.
+   Google Drive and OneDrive follow the same rule: an answer that is no list of
+   files, or a link to a next page that cannot be used, fails the row. For every
+   provider a listing that comes back to a page it had, or goes on for more than
+   10,000 pages, fails too. When a server says how long to wait (`Retry-After`),
+   sync waits up to 60 seconds and tries again; a longer wait fails the row and
+   names the time. All waits of one source together take 5 minutes at most.
 2. **Compile what changed.** For every object with a supported extension:
    - *unchanged* — the provider version matches the one recorded by the last
      completed sync **and** the document is still in the registry — is
@@ -38,7 +44,9 @@ removed` counters.
    - a failed or *partial* compile is counted `failed` and is retried on the
      next sync — it is recorded without a version, so a remote deletion before
      that still removes its document;
-   - objects with unsupported extensions are counted `skipped`.
+   - objects with unsupported extensions are counted `skipped`. A file that
+     exists only in Google Drive (a Google Doc, Sheet or Form) is also listed as
+     not processed, with the reason `online_only`;
    - a document that does not fit `context_length` is counted `skipped` and
      listed as not processed, with its size and the limit. Its version is not
      pinned, so the next sync tries it again; an older version that is
@@ -162,7 +170,7 @@ The counters are exposed by `openkb source sync`, `GET /api/v1/connectors`
 and `POST /api/v1/connectors/sync`. The files that were not processed are
 printed by `openkb source sync` and returned by `POST /api/v1/connectors/sync`
 as `not_processed`: `{name, reason_code, message}`, where `reason_code` is
-`empty`, `no_text` or `document_too_long` (then with the numbers in
+`empty`, `no_text`, `online_only` or `document_too_long` (then with the numbers in
 `reason_details`). Files that were added but should be checked are returned as
 `warnings`: `{name, warning_code, message}`, with the codes of `POST /api/v1/add`
 and, for `cloud_pages_missing`, the pages in `warning_details`. Covered by `tests/test_connectors.py`,
