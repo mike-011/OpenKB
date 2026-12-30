@@ -36,8 +36,11 @@ class _Connected:
         return False
 
 
-def _stop(kb_dir, session: ChatSession, message: str) -> None:
-    """Run a streamed turn and end the request, as the server does on Stop."""
+def _stop(kb_dir, session: ChatSession, message: str, silent: asyncio.Event) -> None:
+    """Run a streamed turn and end the request, as the server does on Stop.
+
+    The stop comes when *silent* is set: the model has sent all it will send.
+    """
 
     async def run() -> None:
         stream = _stream_chat(
@@ -49,10 +52,13 @@ def _stop(kb_dir, session: ChatSession, message: str) -> None:
                 pass
 
         task = asyncio.create_task(read())
-        await asyncio.sleep(0.2)
+        waiting = asyncio.create_task(silent.wait())
+        await asyncio.wait({task, waiting}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+        waiting.cancel()
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        assert silent.is_set(), "the turn ended or hung before the model had sent its events"
 
     asyncio.run(run())
 
@@ -60,17 +66,20 @@ def _stop(kb_dir, session: ChatSession, message: str) -> None:
 @pytest.mark.parametrize("turns", [0, 1])
 @pytest.mark.parametrize("text", ["Half an", ""])
 def test_a_stopped_turn_is_saved(monkeypatch, kb_dir, turns, text):
+    silent = asyncio.Event()
+
     async def hang(agent, input_data, **kwargs):
         yield {"event": "tool_call", "data": _READ}
         if text:
             yield {"event": "delta", "data": {"text": text}}
+        silent.set()
         await asyncio.sleep(3600)
 
     _fake_agent(monkeypatch, hang)
     session = _new_session(kb_dir, turns)
     before = list(session.history)
 
-    _stop(kb_dir, session, "Question")
+    _stop(kb_dir, session, "Question", silent)
 
     saved = load_session(kb_dir, session.id)
     assert saved.turn_count == turns + 1

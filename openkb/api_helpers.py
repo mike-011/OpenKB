@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -48,6 +49,7 @@ from openkb.api_uploads import (
     uploads_released,
     uploads_released_after_stream,
 )
+from openkb.api_values import check_credential, shown
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     _add_for_api,
@@ -65,6 +67,7 @@ from openkb.config import (
     resolve_kb_alias,
     validate_kb_name,
 )
+from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
 from openkb.raw_guard import overwriting_raw
@@ -76,6 +79,20 @@ MAX_UPLOAD_FILE_BYTES = int(os.environ.get("OPENKB_MAX_UPLOAD_FILE_BYTES", str(1
 MAX_UPLOAD_REQUEST_BYTES = int(
     os.environ.get("OPENKB_MAX_UPLOAD_REQUEST_BYTES", str(500 * 1024 * 1024))
 )
+
+
+def _configure_http(app: FastAPI) -> None:
+    """App-wide HTTP behaviour: CORS and error handlers."""
+    _configure_cors(app)
+    _configure_error_handlers(app)
+
+
+def _configure_error_handlers(app: FastAPI) -> None:
+    """Report a KB's unusable ``gateway_api_base`` as the client-visible reason."""
+
+    @app.exception_handler(GatewayConfigError)
+    async def gateway_config_error(request: Request, exc: GatewayConfigError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": exc.message})
 
 
 def _configure_cors(app: FastAPI) -> None:
@@ -143,7 +160,7 @@ def _resolve_kb(value: str) -> Path:
     if not _is_kb_dir(kb_dir):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Not a knowledge base: {value}",
+            detail=f"Not a knowledge base: {shown(value)}",
         )
     return kb_dir
 
@@ -157,10 +174,9 @@ def _init_kb_for_api(
     openai_api_base: str | None,
 ) -> dict:
     """Run ``initialize_kb`` + ``register_kb_alias``; not on the event loop (file locks)."""
-    # Each value becomes one line of ``.env``; a line break would add more lines.
     for name, value in (("api_key", api_key), ("openai_api_base", openai_api_base)):
-        if value is not None and "".join(value.splitlines()) != value:
-            raise ValueError(f"{name} must not contain newline characters")
+        if value is not None:
+            check_credential(name, value)
     if model is not None:  # the rule of the settings; its error is a ValueError
         from openkb.api_models import _KbConfigWritable
 
@@ -418,7 +434,7 @@ def _load_or_create_session(kb_dir: Path, session_id: str | None) -> ChatSession
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session not found: {session_id}",
+                detail=f"Chat session not found: {shown(session_id)}",
             ) from exc
 
     config = resolve_effective_config(kb_dir)[0]
@@ -632,9 +648,9 @@ async def _iter_deck(
     this directly. Mirrors ``iter_recompile``'s split so the SSE formatting
     lives only in the thin ``_stream_deck`` wrapper, never here.
     """
+    from openkb.api_errors import generation_error
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
-    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "deck"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -654,11 +670,12 @@ async def _iter_deck(
     )
     try:
         await gen.run()
-    except OutputConflictError as exc:
-        yield {"event": "error", "code": 409, "message": str(exc)}
-        return
+        gen.require_good_deck()
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": error_text("Deck generation", exc)}
+        event = generation_error("Deck generation", exc)
+        # An existing or busy output is named in the text.
+        event["message"] = event["message"].replace(request.name, shown(request.name))
+        yield event
         return
     yield {
         "event": "final",
@@ -675,9 +692,9 @@ async def _iter_skill(
     bundle=None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Raw event generator for skill generation — same shape as ``_iter_deck``."""
+    from openkb.api_errors import generation_error
     from openkb.cli import _preflight_skill_new
     from openkb.skill.generator import Generator
-    from openkb.skill.workspace import OutputConflictError
 
     yield {"event": "start", "endpoint": "skill"}
     err = _preflight_skill_new(kb_dir, request.name)
@@ -697,11 +714,11 @@ async def _iter_skill(
     )
     try:
         await gen.run()
-    except OutputConflictError as exc:
-        yield {"event": "error", "code": 409, "message": str(exc)}
-        return
     except Exception as exc:
-        yield {"event": "error", "code": 500, "message": error_text("Skill generation", exc)}
+        event = generation_error("Skill generation", exc)
+        # An existing or busy output is named in the text.
+        event["message"] = event["message"].replace(request.name, shown(request.name))
+        yield event
         return
     yield {
         "event": "final",
@@ -732,7 +749,7 @@ async def _stream_watch_events(
     state = await run_in_threadpool(registry.get, kb)  # a start may hold its lock
     yield _sse("start", {"endpoint": "watch", "kb": kb, "active": state is not None})
     if state is None:
-        yield _sse("error", {"message": f"No active watcher for KB: {kb}"})
+        yield _sse("error", {"message": f"No active watcher for KB: {shown(kb)}"})
         yield _sse("done", {})
         return
     if timeout_seconds is None:

@@ -40,7 +40,8 @@ event name, and a range with an empty side is treated as "no range" here, so
 a push or workflow_dispatch run skips instead of running `git log ..`).
 Local runs fall back to `origin/dev..HEAD`.
 Merge commits are exempt (`--no-merges`): a `Merge branch ...` subject is
-not a change description.
+not a change description. Commits already on `origin/main` are exempt too, as
+in the CI step (`--ignore-reachable origin/main`, #815).
 """
 
 from __future__ import annotations
@@ -71,6 +72,10 @@ assert _spec is not None and _spec.loader is not None
 _commit_lint = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_commit_lint)
 _TYPES: frozenset[str] = _commit_lint.ALLOWED_TYPES
+
+# The branch whose commits are not linted again (#815). The same value as in the
+# commit lint step of ci.yml (tests/test_commit_lint_ignore_reachable.py).
+_IGNORE_REACHABLE = "origin/main"
 
 
 # Trailer lines that carry a person's name: a name is spelled the way its
@@ -209,10 +214,19 @@ def _lint_git_range(
     *,
     require_ticket: bool = True,
     ticketless_author: str | None = None,
+    ignore_reachable: str | None = None,
     repo: Path = _REPO_ROOT,
 ) -> list[tuple[str, list[str]]]:
-    """Lint every non-merge commit of the range; returns (subject, problems)."""
-    proc = _git("log", "--no-merges", "--format=%an%x00%s%x00%b%x00%x1e", rng, repo=repo)
+    """Lint every non-merge commit of the range; returns (subject, problems).
+
+    Commits on the remote branch `ignore_reachable` are left out; ValueError if
+    that branch does not exist. An empty range needs no such branch: a shallow
+    checkout of a push to dev has origin/dev == HEAD and no origin/main.
+    """
+    exclude: list[str] = []
+    if ignore_reachable is not None and _git("rev-list", "-n1", rng, repo=repo).stdout.strip():
+        exclude = ["--not", _commit_lint.remote_branch_sha(ignore_reachable, repo)]
+    proc = _git("log", "--no-merges", "--format=%an%x00%s%x00%b%x00%x1e", rng, *exclude, repo=repo)
     if proc.returncode != 0:
         raise AssertionError(f"git log {rng} failed: {proc.stderr.strip()}")
     violations: list[tuple[str, list[str]]] = []
@@ -513,6 +527,7 @@ def test_commits_in_the_range_follow_the_message_rules():
         rng,
         require_ticket=_require_ticket(),
         ticketless_author=os.environ.get("TICKETLESS_AUTHOR") or None,
+        ignore_reachable=_IGNORE_REACHABLE,
     )
     if violations:
         lines = "\n".join(

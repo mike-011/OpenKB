@@ -25,6 +25,7 @@ from openkb.api_models import (
     PageRequest,
     PageResponse,
 )
+from openkb.api_values import shown
 from openkb.page_ops import delete_wiki_page, edit_wiki_page, page_link_context, page_version
 
 pages_router = APIRouter()
@@ -51,7 +52,7 @@ async def page_endpoint(
     if not target.is_relative_to(wiki_dir):
         raise HTTPException(status_code=400, detail="Invalid page path.")
     if not target.is_file():
-        raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
+        raise HTTPException(status_code=404, detail=f"Page not found: {shown(request.path)}")
     content = await run_in_threadpool(target.read_text, encoding="utf-8")
     return PageResponse(path=request.path, content=content, version=page_version(content))
 
@@ -69,7 +70,7 @@ async def delete_page_endpoint(
     except ValueError as exc:  # invalid/traversal-unsafe page ref
         raise _page_refused("Page delete", exc, request.path, page_ops.DELETABLE_SECTIONS) from exc
     if result["status"] == "not_found":
-        raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
+        raise HTTPException(status_code=404, detail=f"Page not found: {shown(request.path)}")
     return PageDeleteResponse(**result)
 
 
@@ -84,7 +85,7 @@ async def page_links_endpoint(
     except ValueError as exc:
         raise _page_refused("Page links", exc, request.path) from exc
     if result["status"] == "not_found":
-        raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
+        raise HTTPException(status_code=404, detail=f"Page not found: {shown(request.path)}")
     return PageLinksResponse(**result)
 
 
@@ -101,7 +102,7 @@ async def edit_page_endpoint(
     except ValueError as exc:  # invalid/traversal-unsafe page ref
         raise _page_refused("Page save", exc, request.path) from exc
     if result["status"] == "not_found":
-        raise HTTPException(status_code=404, detail=f"Page not found: {request.path}")
+        raise HTTPException(status_code=404, detail=f"Page not found: {shown(request.path)}")
     if result["status"] == "changed":
         raise HTTPException(status_code=409, detail="The page has changed since it was opened.")
     return PageEditResponse(**result)

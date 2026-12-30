@@ -22,7 +22,7 @@
 
 The idea is based on a [concept](https://x.com/karpathy/status/2039805659525644595) described by Andrej Karpathy: LLMs generate summaries, concept pages, and cross-references, all maintained automatically. Knowledge compounds over time instead of being re-derived on every query.
 
-This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
+This repository is **OpenKB CE** — the edition built by systems administrators, continued here after [upstream](https://github.com/VectifyAI/OpenKB) stopped moving on 22 July 2026 — thank you to its authors for the origin of this project; everything added since lives here, and the package is not on PyPI. How the fork is organized — branch model, hard rules, change discipline — is in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go per [SECURITY.md](SECURITY.md).
 
 ### Why not traditional RAG?
 
@@ -44,24 +44,37 @@ OpenKB has two layers: a **wiki foundation** that compiles and maintains your kn
 
 # 🚀 Getting Started
 
+<a id="install"></a>
+
 ### Install
 
-This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). Install from this repository (needs Python 3.11–3.13):
+This fork is not published to PyPI — the `openkb` name there belongs to the [upstream project](https://github.com/VectifyAI/OpenKB). It needs Python 3.11–3.13. Pick a way by whether you want the [Knowledge Workbench](#knowledge-workbench-web-ui), the web interface:
+
+**1. The release file — with the web interface.** The `.whl` file on the [release page](https://github.com/mike-011/OpenKB/releases) has it built in:
+
+```bash
+pip install "openkb[web] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
+openkb-web                       # http://127.0.0.1:7566/
+```
+
+**2. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
 
 ```bash
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
+**3. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
+
 <details>
 <summary><b><i>Other install options:</i></b></summary>
 
-- **Pin a release tag:**
+- **Pin a release tag** (by the repository address, so **no web interface**):
 
   ```bash
-  pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.5.1"
+  pip install "openkb @ git+https://github.com/mike-011/OpenKB.git@v0.7.0"
   ```
 
-- **Install from source** (editable, for development):
+- **Install from source** (editable, for development; no web interface until you [build it](#knowledge-workbench-web-ui)):
 
   ```bash
   git clone https://github.com/mike-011/OpenKB.git
@@ -103,7 +116,7 @@ OpenKB supports [multiple LLM providers](https://docs.litellm.ai/docs/providers)
 
 Set your model during `openkb init` or in [`.openkb/config.yaml`](#configuration) using the `provider/model` LiteLLM format (e.g. `anthropic/claude-sonnet-4-6`). OpenAI models can omit the prefix (e.g. `gpt-5.4`).
 
-Create a `.env` file with your LLM API key:
+Create a `.env` file with your LLM API key in the knowledge base folder, or in `~/.config/openkb/` for all knowledge bases:
 
 ```bash
 LLM_API_KEY=your_llm_api_key
@@ -111,9 +124,13 @@ LLM_API_KEY=your_llm_api_key
 
 Subscription-based providers that authenticate via OAuth device flow (e.g. `chatgpt/*`, `github_copilot/*`) need no API key; OpenKB skips the missing-key warning for them.
 
+**Where your data goes.** The settings of a knowledge base decide which host gets your documents, your questions and your key: `gateway_api_base` and the `litellm:` block in `.openkb/config.yaml`, and the addresses in its `.env`. This is by design, because a gateway such as LiteLLM or OmniRoute is a proxy for model requests. So **open only knowledge bases you trust**, and read these two files first when you got the folder from someone else. When the requests go to a host that the knowledge base itself names, OpenKB CE says so once per run, on the command line and in the server log. On the command line it also names a proxy and a switched-off certificate check from these files (together they let the proxy read everything), and a logger of LiteLLM, such as `success_callback: [langsmith]`, that gets copies of requests and answers even when a gateway is set. It does not ask and does not stop. More in [SECURITY.md](SECURITY.md#a-knowledge-base-decides-where-your-data-goes).
+
+<a id="knowledge-workbench-web-ui"></a>
+
 ### Knowledge Workbench (Web UI)
 
-OpenKB ships a web UI, served by the REST API at `/`. The built UI is not stored in git, so build it once from a checkout (needs Node.js 22.22+), then start the server — no configuration needed:
+OpenKB CE ships a web UI, served by the REST API at `/`. The [release file](#install) has it built in. The built UI is not stored in git, so with a checkout build it once (needs Node.js 22.22+), then start the server — no configuration needed:
 
 ```bash
 git clone https://github.com/mike-011/OpenKB.git && cd OpenKB
@@ -124,16 +141,27 @@ openkb-web                       # serves the API + Workbench at http://127.0.0.
 
 Open `http://127.0.0.1:7566/` for the Workbench. Auth is off by default (local-first); set `OPENKB_API_TOKEN` to require a bearer token before exposing the server. Requests are checked against a Host allow-list (loopback names by default — `OPENKB_ALLOWED_HOSTS` widens it), and `openkb-api` refuses to bind a non-loopback host without a token. See the [full Web UI guide](examples/rest-api/README.md#knowledge-workbench-web-ui).
 
+If the interface is missing from your install, the server still starts and the REST API answers, but `http://127.0.0.1:7566/` shows only `{"detail":"Not Found"}`. To add the interface to an existing install, force the reinstall — without it pip keeps the files of an install of the same version:
+
+```bash
+pip install --force-reinstall "openkb[web] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
+```
+
 The Workbench UI speaks English and Russian — switch languages with the globe button in the top-right chrome (the cycle order is en → ru). A label missing from a translation falls back to English. UI strings live in `frontend/src/locales/{en,ru}/`, and `npm run i18n:check` (part of `npm run build`) keeps the bundles in sync: base keys are identical across the two locales, and every plural group carries exactly the forms its language needs (en `one/other`, ru `one/few/many/other`), so a count never falls back to English.
 
 > Working on the UI itself? Run the Vite dev server with `cd frontend && npm install && npm run dev` (it proxies `/api` to a running `openkb-web`), or `npm run build` to regenerate the bundled `openkb/web/`.
 
 ### S3 and S3-compatible storage
 
-Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 works out of the box; any S3-compatible service — Cloudflare R2, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi and others — is reached through its endpoint with `--endpoint-url`. The SDK is an optional extra. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`. Keys are read only from those variables and never written to the binding or the sync status.
+Bind a bucket prefix and compile those objects into the local wiki. Amazon S3 needs no extra setting; any S3-compatible service — Cloudflare R2, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi and others — is reached through its endpoint with `--endpoint-url`. The SDK, `boto3`, is installed anyway with `litellm`; the `s3` extra pins the tested version. Credentials use the CLI order: process environment, then `<kb>/.env`, then `~/.config/openkb/.env`. Keys are read only from those variables and never written to the binding or the sync status.
+
+**Status:** tested live against Cloudflare R2 (read-only); not run against Amazon S3 itself (#1014). Reports are welcome.
 
 ```bash
-pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
+# release file: use the address of the version you have installed
+pip install "openkb[web,s3] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
+# NO web interface: this git+https line can replace the package and remove it
+# pip install "openkb[s3] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env
 # OPENKB_S3_ACCESS_KEY_ID=...
 # OPENKB_S3_SECRET_ACCESS_KEY=...
@@ -175,8 +203,13 @@ An empty `--prefix` is the bucket root. `openkb source remove` deletes the bindi
 
 Bind a folder in the user's own Drive and compile those files into the local wiki. The client library is an optional extra. Create an OAuth client of type **Desktop app** in Google Cloud. Google's installed-app flow accepts the loopback redirect `http://127.0.0.1:7567/callback` (the [desktop-app guide](https://developers.google.com/identity/protocols/oauth2/native-app) documents `http://127.0.0.1:<port>`, and a Desktop client has no redirect-URI field to fill in). OpenKB listens on `127.0.0.1` only.
 
+**Status:** not verified against a real Google account (#976, set-up guide #1015); tested with stand-ins only. Shared drives are not supported, and Google Docs are not exported. Reports are welcome.
+
 ```bash
-pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"
+# release file: use the address of the version you have installed
+pip install "openkb[web,gdrive] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
+# NO web interface: this git+https line can replace the package and remove it
+# pip install "openkb[gdrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_GDRIVE_CLIENT_ID=...
 # OPENKB_GDRIVE_CLIENT_SECRET=...
@@ -191,8 +224,13 @@ Scope is read-only access to that user's Drive. `openkb source add gdrive --non-
 
 Bind a path in the user's own OneDrive (personal or work/school) and compile those files into the local wiki. Register an app on the Microsoft identity platform with the **Web** platform — a confidential client, because OpenKB refreshes tokens through `msal.ConfidentialClientApplication` and sends a **client secret** (create one under *Certificates & secrets*). Under *Web* → *Redirect URIs*, register the exact reply URL OpenKB sends: `http://localhost:7567/callback`. The portal's Redirect URIs box cannot add `http://127.0.0.1`; `http://localhost` is the accepted loopback form, and Microsoft's reply-URL rules ignore the port for that host while the path must match. OpenKB listens on `127.0.0.1` only. Scope is `Files.Read` plus `offline_access`. The common endpoint covers personal and work or school accounts.
 
+**Status:** not verified against a real Microsoft account (#370, #174, set-up guide #1016); tested with stand-ins only. SharePoint is not supported. Reports are welcome.
+
 ```bash
-pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"
+# release file: use the address of the version you have installed
+pip install "openkb[web,onedrive] @ https://github.com/mike-011/OpenKB/releases/download/v0.7.0/openkb-0.7.0-py3-none-any.whl"
+# NO web interface: this git+https line can replace the package and remove it
+# pip install "openkb[onedrive] @ git+https://github.com/mike-011/OpenKB.git"
 # <kb>/.env — the refresh token is written by source add, not by hand
 # OPENKB_ONEDRIVE_CLIENT_ID=...
 # OPENKB_ONEDRIVE_CLIENT_SECRET=...
@@ -228,7 +266,7 @@ What the cloud connectors read, where tokens and copies are kept, what is sent t
 
 Short documents are read in full by the LLM. Long PDFs are processed by [PageIndex](https://github.com/VectifyAI/PageIndex) into a hierarchical tree index. The LLM reads the tree instead of the full text, enabling accurate and scalable retrieval for long documents.
 
-**Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
+**Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. A function written inside a comment, a string or a here-document is not counted as one. A `#` line inside a string or a here-document is not listed as a comment. If the quotes of a shell script cannot be read for certain, nothing in it is left out. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
 
 A script of more than 60,000 characters is split into pages at its functions. The LLM reads an outline of functions and comments and opens the pages it needs, as with a long PDF; PageIndex is not used for this.
 
@@ -260,7 +298,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | <code>openkb&nbsp;add&nbsp;[file_or_dir_or_URL]</code>       | Add files, directories, or URLs and compile to wiki (URL content type is auto-detected); omit the argument to process `raw/` recursively with a summary |
 | `openkb list`                                                | List indexed documents and concepts                                                     |
 | `openkb status`                                              | Show knowledge base stats                                                               |
-| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start also the files in `raw/` that were never added; hidden files and folders are skipped |
+| `openkb watch`                                               | Watch `raw/` and auto-compile new files; at the start, and when the system lost file events, also the files in `raw/` that were never added; hidden files and folders are skipped |
 | `openkb lint`                                                | Run structural and knowledge health checks                                              |
 
 <details>
@@ -271,7 +309,7 @@ OpenKB commands fall into two layers: the **wiki foundation** (compile + manage 
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <code>openkb&nbsp;remove&nbsp;&lt;doc&gt;</code>                   | Remove a document and clean up its wiki pages, images, registry, files in `raw/`, and PageIndex state (`--dry-run` to preview, `--keep-raw` / `--keep-empty` to retain artifacts)                                                                     |
 | <code>openkb&nbsp;recompile&nbsp;[&lt;doc&gt;]&nbsp;[--all]</code> | Re-run the compile pipeline on already-indexed docs without re-indexing. Regenerates summaries and rewrites concept pages; manual edits are overwritten (`--dry-run` to preview, `--refresh-schema` to also update `wiki/AGENTS.md`) |
-| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to tag it)                                                                                                                                          |
+| <code>openkb&nbsp;feedback&nbsp;["msg"]</code>                     | File feedback by opening a prefilled GitHub issue (`--type bug/feature/question` to mark it)                                                                                                                                          |
 
 </details>
 
@@ -283,6 +321,12 @@ other document, and a targeted retry — re-adding the file, re-running the
 import, or `openkb recompile <doc>` — re-runs just the document's compile (no
 re-conversion, no re-indexing) until a pass completes. The registry entry
 records which concept/entity updates are still missing along the way.
+
+**Exit codes.** A command ends with 0 when it did what you asked for, when there
+was nothing to do, or when you answered "no" to its question. Otherwise it ends
+with another code (1, or 2 for a wrong option), so a script or a scheduled job
+can notice the failure. Problems that `openkb lint` finds in the wiki are its
+result, not a failure: the code stays 0.
 
 → **Example:** the everyday loop walked through end to end — [`examples/commands/`](examples/commands/).
 
@@ -313,7 +357,7 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/help`: list available commands
 - `/status`: show knowledge base status
 - `/list`: list all documents
-- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/` are left out, and a summary is printed at the end
+- `/add <path>`: add a document or directory without leaving the chat (the agent's catalog is refreshed immediately). A directory is added as with `openkb add`: the knowledge base's own `wiki/` and `output/`, hidden files and hidden folders are left out, and a summary is printed at the end
 - `/skill new <skill-name> "<intent>"`: compile a skill from this chat (see below)
 - `/deck new <name> "<intent>"`: generate an HTML slide deck from the wiki
 - `/critique <path>`: run the HTML critic over an existing deck
