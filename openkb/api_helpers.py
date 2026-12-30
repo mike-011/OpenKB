@@ -72,6 +72,7 @@ from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
 from openkb.raw_guard import overwriting_raw
+from openkb.removed_text import RemovalFailedError
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -184,8 +185,9 @@ def _init_kb_for_api(
         model = _KbConfigWritable(model=model).model
     # Before any file is made: this also stops at a global.yaml that cannot be read (#877).
     owner = resolve_kb_alias(kb_name)
-    # A folder of this name in the root folder gets the name in any case.
-    elsewhere = kb_dir != resolve_init_kb_dir(kb_name)
+    # A folder of this name in the root folder gets the name, unless that hides the other
+    # one from the list: without an alias it is listed by the name of its folder (#1115).
+    elsewhere = kb_dir != resolve_init_kb_dir(kb_name) or owner.name == kb_name
     if elsewhere and owner != kb_dir and _is_kb_dir(owner):
         raise ValueError(f"Another knowledge base has the name {kb_name}. Choose another name.")
     result = initialize_kb(
@@ -581,7 +583,10 @@ async def _stream_remove(
                 yield _sse("progress", {"stage": "wiki_cleanup"})
                 yield _sse("final", {"status": status_value, **result})
     except Exception as exc:
-        yield _sse("error", {"message": error_text("Remove", exc)})
+        if isinstance(exc, RemovalFailedError) and exc.is_refusal:
+            yield _sse("error", {"code": 409, "message": str(exc)})
+        else:
+            yield _sse("error", {"message": error_text("Remove", exc)})
     yield _sse("done", {})
 
 
