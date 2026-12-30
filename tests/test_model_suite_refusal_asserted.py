@@ -89,7 +89,7 @@ class TestAssertedValueIsNotARefusal:
 
     def test_stored_unanswerable_answers_keep_their_dev_verdicts(self):
         rows = _stored_unanswerable()
-        assert len(rows) == 24
+        assert len(rows) == 28  # seven stored runs, four languages each
         changed = [
             (run, lang)
             for run, lang, answer in rows
