@@ -40,6 +40,8 @@ def _fix(wiki: Path, note: str, *pages: str) -> str:
         ("concepts/внимание", "[[Внимание|фокус]]", "[[concepts/внимание|фокус]]"),
         ("entities/Київ", "[[Київ]]", "[[entities/Київ]]"),
         ("entities/Київ", "[[київ|столиця]]", "[[entities/Київ|столиця]]"),
+        ("concepts/їжак", "[[Їжак/]]", "[[concepts/їжак]]"),
+        ("concepts/їжак", "[[/Concepts/Їжак|вона]]", "[[concepts/їжак|вона]]"),
     ],
 )
 def test_one_page_with_the_name_gives_the_full_path(tmp_path, page, link, expected):
@@ -93,6 +95,8 @@ def test_a_link_that_the_report_accepts_is_not_changed(tmp_path, link, pages):
         ("[[нет-страницы]]", "нет страницы"),
         ("[[summaries/внимание]]", "внимание"),
         ("[[agents]]", "agents"),
+        ("[[/увага/]]", "увага"),
+        ("[[concepts/gone/]]", "gone"),
     ],
 )
 def test_a_link_without_a_page_still_becomes_text(tmp_path, link, expected):
@@ -123,6 +127,7 @@ def test_remove_keeps_short_links_to_the_pages_that_stay(kb_dir):
             "summaries/alpha": "# Alpha\n",
             "summaries/beta": "# Beta\n",
             "concepts/only-alpha": "---\nsources: [summaries/alpha.md]\n---\n# Only alpha\n",
+            "sources/only-alpha": "text of another document",  # not what the link means (#877)
             "concepts/внимание": both + links,
             "concepts/mask": "# Mask\n",
             "entities/mask": "# Mask\n",
