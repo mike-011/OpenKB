@@ -230,11 +230,13 @@ def _doc_id_for(registry: HashRegistry, identity: str) -> str | None:
     return None
 
 
-def _has_content(kb_dir: Path, identity: str, path: Path) -> bool:
-    """Whether the document of the object ``identity`` was made from the file ``path``."""
+def _is_elsewhere(kb_dir: Path, identity: str, path: Path) -> bool:
+    """Whether the content of ``path`` is the one of another object or file."""
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-    meta = registry.get(HashRegistry.hash_file(path)) or {}
-    return any(record.get("path") == identity for record in (meta, *meta.get("names", ())))
+    meta = registry.get(HashRegistry.hash_file(path))
+    if meta is None:
+        return False
+    return all(record.get("path") != identity for record in (meta, *meta.get("names", ())))
 
 
 def _record(
@@ -371,9 +373,10 @@ def _sync_one(
                 _retry(download)
                 forget_failure()
                 status = add(dest, kb_dir, identity=obj.identity)
-                # The add leaves out content that another document has at the moment. That
-                # one can lose it later, so the object is tried again (#1095).
-                elsewhere = status == "skipped" and not _has_content(kb_dir, obj.identity, dest)
+                # The add leaves out content that another document has at the moment, also when
+                # it finishes that one ("added"). The other can lose it later, so the object
+                # is tried again (#1095).
+                elsewhere = _is_elsewhere(kb_dir, obj.identity, dest)
         except TransientError as exc:
             failed += 1
             error = str(exc)

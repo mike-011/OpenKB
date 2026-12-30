@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 from s3_test_server import S3TestServer, make_kb, registry
 
+from openkb import cli
+from openkb.agent.compiler import CompileOutcome
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import sync_bindings
@@ -72,6 +74,21 @@ def test_files_that_are_rotated(kb, server):
     server.requests.clear()
     assert _sync(kb).skipped == 2
     assert not [line for line in server.requests if ".md" in line]  # nothing is loaded again
+
+
+def test_the_other_document_was_not_finished(kb, server, monkeypatch):
+    server.objects = {"a.md": b"ONE", "z.md": b"TWO"}
+    _sync(kb)
+    real = cli._run_compile_with_retry
+    partial = CompileOutcome(False, ["c"], [])
+    with monkeypatch.context() as broken:
+        broken.setattr(cli, "_run_compile_with_retry", lambda *a, **k: (real(*a, **k), partial)[1])
+        server.objects["z.md"] = b"X1"
+        sync_bindings(kb, bundle=None)
+    server.objects = {"a.md": b"X1", "z.md": b"X2"}
+    for _ in range(3):
+        _sync(kb)
+    assert _texts(kb) == {"a.md": "X1", "z.md": "X2"}
 
 
 def test_a_text_whose_first_document_goes_away(kb, server):
