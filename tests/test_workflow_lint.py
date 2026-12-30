@@ -277,6 +277,16 @@ def test_the_board_watcher_holds_no_runner_between_ticks():
     assert {"workflow_dispatch", "schedule"} <= set(watcher.triggers)
 
 
+def test_a_long_tick_of_the_board_watcher_still_saves_its_state():
+    """The step must end before the job does, or the next tick repeats its messages (#1000)."""
+    job = _WORKFLOWS["board-watch.yml"].jobs["watch"]
+    [notify] = [step for step in job["steps"] if "task_events.py watch" in step.get("run", "")]
+    [save] = [step for step in job["steps"] if "state_repo.py save" in step.get("run", "")]
+    assert notify["timeout-minutes"] <= job["timeout-minutes"] - 2
+    assert "!cancelled()" in save["if"]
+    assert job["steps"].index(save) > job["steps"].index(notify)
+
+
 def test_a_run_of_the_board_watcher_is_never_cancelled():
     """A cancelled run would lose moved cards."""
     concurrency = _WORKFLOWS["board-watch.yml"].doc["concurrency"]
