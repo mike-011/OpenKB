@@ -33,6 +33,7 @@ from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import (
     KbBusyError,
     SecretInStateError,
+    describes,
     fresh_entry,
     is_stale,
     read_state,
@@ -164,10 +165,26 @@ def _retry(action: Callable[[], object]) -> object:
     raise last
 
 
-def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
-    """The identity → version map the last completed sync recorded."""
+def _previous_entry(kb_dir: Path, binding: Binding) -> dict[str, object]:
+    """The saved row, or nothing when the source had another place then.
+
+    Sync removes what the last one had and the listing does not show. With the row of
+    another prefix that would be every document of the old place (#1096).
+    """
     entry = read_state(kb_dir).get(binding.name)
-    versions = entry.get("versions") if isinstance(entry, dict) else None
+    if isinstance(entry, dict) and describes(entry, binding.provider, binding.location()):
+        return entry
+    return {}
+
+
+def _still_bound(kb_dir: Path, binding: Binding) -> bool:
+    """Whether the source is as it was at the start of the sync."""
+    return binding in load_bindings(kb_dir)
+
+
+def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
+    """The identity → version map the last completed sync recorded for this place."""
+    versions = _previous_entry(kb_dir, binding).get("versions")
     if not isinstance(versions, dict):
         return {}
     return {str(key): str(value) for key, value in versions.items()}
@@ -175,8 +192,7 @@ def _previous_versions(kb_dir: Path, binding: Binding) -> dict[str, str]:
 
 def _previous_reasons(kb_dir: Path, binding: Binding) -> dict[str, str]:
     """The identity → reason map of objects the last sync did not process (#680)."""
-    entry = read_state(kb_dir).get(binding.name)
-    reasons = entry.get("not_processed") if isinstance(entry, dict) else None
+    reasons = _previous_entry(kb_dir, binding).get("not_processed")
     if not isinstance(reasons, dict):
         return {}
     return {str(key): str(value) for key, value in reasons.items() if value in REASONS}
@@ -211,8 +227,13 @@ def _record(
     Returns a note when the row could not be written, so the caller can
     keep the work's report and say why it was not saved. ``versions is
     None`` preserves the previously recorded versions — a run without a
-    full listing must not erase them.
+    full listing must not erase them, also not those of the place that the source
+    had before: a mistyped address can be corrected again. Nothing is written for
+    a source that was changed or removed during the sync.
     """
+    if versions is None and read_state(kb_dir).get(binding.name):
+        if not _previous_entry(kb_dir, binding):
+            return None  # the row stays, and `source list` shows it as stale
     entry = fresh_entry(binding.provider, binding.location())
     entry["added"] = added
     entry["skipped"] = skipped
@@ -226,13 +247,20 @@ def _record(
     reasons = not_processed if versions is not None else _previous_reasons(kb_dir, binding)
     if reasons:
         entry["not_processed"] = reasons
-    secrets = resolved_secrets(kb_dir)
+    save = partial(
+        update_state,
+        kb_dir,
+        binding.name,
+        entry,
+        secrets=resolved_secrets(kb_dir),
+        still_valid=partial(_still_bound, kb_dir, binding),
+    )
     try:
         try:
-            update_state(kb_dir, binding.name, entry, secrets=secrets)
+            save()
         except SecretInStateError:
             entry["error"] = "sync failed"
-            update_state(kb_dir, binding.name, entry, secrets=secrets)
+            save()
     except KbBusyError as exc:
         return str(exc)
     return None
