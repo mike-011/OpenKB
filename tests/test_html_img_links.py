@@ -8,7 +8,7 @@ import time
 import pytest
 
 from openkb.converter import convert_document
-from openkb.images import copy_relative_images
+from openkb.images import copy_relative_images, extract_base64_images
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(90))
 
@@ -96,3 +96,45 @@ def test_unfinished_tags_do_not_make_it_slow(folder, part):
     start = time.perf_counter()
     assert _copy(folder, text) == text
     assert time.perf_counter() - start < 5
+
+
+_AFTER = "\n![b](my%20pic.png)\n> Увага: вимкніть живлення."
+_UNCLOSED = [
+    '<img src="{}" alt="схема"\n\nТиск не більше 5 бар.\n' + _AFTER,
+    '<img src="{}" alt="схема"\nТиск не більше 5 бар.' + _AFTER,
+    '<img src="{}" alt="plan"\nKeep the pressure low.' + _AFTER,
+    '<img src="{}" alt="plan>\nKeep the "red" pressure low.' + _AFTER,
+    '<img src="{}" alt="plan>\n\nKeep the pressure low.\n\nSay "' + _AFTER,
+    '<img src="{}"' + _AFTER,
+]
+
+
+@pytest.mark.parametrize("text", _UNCLOSED)
+def test_a_tag_that_is_not_closed_takes_no_text(folder, text):
+    text = text.format("a.png")
+    assert _copy(folder, text) == text.replace("my%20pic.png", "images/doc/my_pic.png")
+    assert [p.name for p in (folder.parent / "out").iterdir()] == ["my_pic.png"]
+
+
+@pytest.mark.parametrize("text", _UNCLOSED)
+def test_an_embedded_picture_that_is_not_closed_takes_no_text(folder, text):
+    uri = "data:image/png;base64,iVBORw0KGgo="
+    text = text.format(uri).replace("my%20pic.png", uri)
+    first, second = text.split("![b](")
+    result = extract_base64_images(text, "doc", folder.parent / "out")
+    assert result == f"{first}![b]({second.replace(uri, 'images/doc/img_001.png')}"
+
+
+def test_many_links_after_a_tag_that_is_not_closed(folder):
+    result = _copy(folder, '<img src="a.png"\n' + "![b](a.png)\n" * 300 + ">")
+    assert result.count("](images/doc/a.png)") == 300
+
+
+@pytest.mark.parametrize("alt", ["a | b", "a &#124; b", r"a \| b"])
+def test_a_line_in_the_alt_does_not_end_a_table_cell(folder, alt):
+    assert _copy(folder, f'<img src="a.png" alt="{alt}">') == r"![a \| b](images/doc/a.png)"
+
+
+def test_a_quote_in_the_file_name_is_replaced(folder):
+    (folder / 'q"x.png').write_bytes(PNG)
+    assert _copy(folder, "<img src='q\"x.png'>") == "![](images/doc/q_x.png)"

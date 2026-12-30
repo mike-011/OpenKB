@@ -7,7 +7,7 @@ import itertools
 import logging
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -61,6 +61,12 @@ _IMG_TAG = (
     + re.sub(r"\?P<\w+>", "?:", _ATTR)
     + r"){0,100}[\s/]*>"
 )
+# The attributes of a picture that may stand without a value. Other words without one are
+# the text after a tag whose ">" is missing.
+_BARE_NAMES = frozenset(
+    "alt autofocus controls crossorigin height hidden inert ismap itemscope src title width".split()
+)
+_NAME_RE = re.compile(r"[a-z_:@][\w:.@-]*", re.IGNORECASE | re.ASCII)
 # The ``src`` of a tag that holds an embedded picture.
 _DATA_URI_RE = re.compile(_DATA_HEAD.format("type") + "(?P<data>.*)", re.IGNORECASE | re.DOTALL)
 # Matches code, ![alt](data:...), <img src="data:..."> and ``[label]: <data:...>``.
@@ -235,9 +241,38 @@ def _tag_link_parts(tag: str) -> tuple[str, str, str]:
         value = match["double"] or match["single"] or match["plain"] or ""
         values.setdefault(match["name"].lower(), unescape(value))
     alt, title = (" ".join(values.get(name, "").split()) for name in ("alt", "title"))
-    alt = alt.replace("\\", "\\\\").replace("[", "(").replace("]", ")")
+    alt = alt.replace("\\|", "|").replace("\\", "\\\\").replace("[", "(").replace("]", ")")
+    alt = alt.replace("|", "\\|")  # it would end the cell of a table
     title = title.replace("\\", "\\\\").replace('"', '\\"')
     return values.get("src", "").strip(), alt, f' "{title}"' if title else ""
+
+
+def _is_whole_tag(tag: str) -> bool:
+    """False if ``tag`` was not closed and runs into the text after it (#1166)."""
+    if re.search(r"\n[ \t\r]*\n", tag):
+        return False
+    for match in _ATTR_RE.finditer(tag.rstrip("/>"), len("<img")):
+        name = match["name"].lower()
+        bare = match[0] == match["name"]
+        if not _NAME_RE.fullmatch(name):
+            return False
+        if bare and name not in _BARE_NAMES and not name.startswith("data-"):
+            return False
+    return True
+
+
+def _replace(pattern: re.Pattern[str], rewrite: Callable[[re.Match[str]], str], text: str) -> str:
+    """``pattern.sub``, but the search goes on inside of a tag that is not closed."""
+    parts: list[str] = []
+    done = pos = 0
+    while match := pattern.search(text, pos):
+        pos = match.end()
+        if match["img"] is not None and not _is_whole_tag(match["img"]):
+            pos = match.start() + len("<img")
+            continue
+        parts += (text[done : match.start()], rewrite(match))
+        done = pos
+    return "".join((*parts, text[done:]))
 
 
 def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str:
@@ -296,7 +331,7 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
         link = f"images/{doc_name}/{filename}"
         return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
-    result = _BASE64_RE.sub(rewrite, markdown)
+    result = _replace(_BASE64_RE, rewrite, markdown)
     if not removed:
         return result
 
@@ -380,7 +415,7 @@ def copy_relative_images(
         filename = assigned.get(src)
         if filename is None:
             # These characters would break the new link.
-            name = Path(re.sub(r"[\s()<>\[\]%#?\\]+", "_", src.name))
+            name = Path(re.sub(r"[\s()<>\[\]%#?\"\\]+", "_", src.name))
             # ``img_NNN`` belongs to the embedded images, see extract_base64_images.
             stem = re.sub(r"^(?=img_\d+$)", "file_", name.stem)
             filename = f"{stem}{name.suffix}"
@@ -399,4 +434,4 @@ def copy_relative_images(
 
         return md_image_ref(alt, doc_name, filename)[:-1] + f"{title})"
 
-    return _RELATIVE_RE.sub(rewrite, markdown)
+    return _replace(_RELATIVE_RE, rewrite, markdown)
