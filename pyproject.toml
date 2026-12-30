@@ -152,6 +152,7 @@ artifacts = ["openkb/web/**", "openkb/_build_stamp", "openkb/_build_channel"]
 # The files of `artifacts` above ship as well.
 [tool.hatch.build.targets.sdist]
 include = [
+    "/.dockerignore",
     "/.env.example",
     "/.gitattributes",
     "/.gitignore",
@@ -159,16 +160,19 @@ include = [
     "/CHANGELOG.md",
     "/CLAUDE.md",
     "/CONTRIBUTING.md",
+    "/Dockerfile",
     "/LICENSE",
     "/PRIVACY.md",
     "/README.md",
     "/SECURITY.md",
+    "/compose.yaml",
     "/config.yaml.example",
     "/pyproject.toml",
     "/uv.lock",
     "/.claude-plugin/marketplace.json",
     "/.github/**/*.md",
     "/.github/**/*.py",
+    "/.github/**/*.sh",
     "/.github/**/*.yml",
     "/assets/*.webp",
     "/benchmarks/*.md",
@@ -179,6 +183,7 @@ include = [
     # The documents by name, like docs/.gitignore does.
     "/docs/.gitignore",
     "/docs/connectors-sync.md",
+    "/docs/container.md",
     "/docs/contract-tests.md",
     "/docs/dependency-pins.md",
     "/docs/e2e-functional.md",
@@ -221,6 +226,7 @@ include = [
     "/openkb/**/*.py",
     "/openkb/prompts/*.md",
     "/openkb/templates/*.html",
+    "/scripts/*.json",
     "/scripts/*.py",
     "/skills/**/*.md",
     "/tests/**/*.py",
