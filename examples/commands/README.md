@@ -130,7 +130,9 @@ every concept/entity page's `sources:` (deleting pages whose **only** source was
 this doc, unless `--keep-empty`); prunes `index.md` and the hash registry; and
 runs a scoped `lint --fix` to clean any dangling `[[wikilinks]]`. For long local
 PDFs it also clears the PageIndex state, and deletes the document that `add`
-uploaded to PageIndex Cloud. Use `--dry-run` first when unsure.
+uploaded to PageIndex Cloud. A file in `raw/` that you edited since the last `add`
+stays, and the plan says so: delete it yourself, or `add` it as a new document
+(`openkb watch` does that at its next start). Use `--dry-run` first when unsure.
 
 A removal is all or nothing: when a step fails, the files are put back, and the
 message says why. If `remove` was killed, the next command puts them back. The
@@ -139,7 +141,9 @@ without a backup; if it fails then, run it again to finish. A file in `raw/` tha
 is a link, or is in a linked folder, is deleted last, after everything else worked.
 
 `remove` stops, as `add` does, when `index.md` or a folder of `wiki/` is a link to
-a place outside of the knowledge base. `log.md` may be such a link.
+a place outside of the knowledge base. `log.md` may be such a link. When
+`raw/` is one, `add` takes only files that are in that folder already: it puts no
+copy there.
 
 ---
 

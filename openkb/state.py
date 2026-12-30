@@ -2,10 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import unicodedata
 from pathlib import Path, PurePosixPath
 
 from openkb.locks import atomic_write_json
+
+logger = logging.getLogger(__name__)
+
+
+def _is_file_name(metadata: dict) -> bool:
+    """Whether the document name is one name, and no path that can lead out of the wiki.
+
+    The registry can come with a knowledge base from somebody else, and the commands build
+    the paths of the pages from this name (#1093).
+    """
+    name = str(metadata.get("doc_name") or Path(str(metadata.get("name") or "")).stem)
+    return not name or (Path(name).name == name and name != "..")
 
 
 class HashRegistry:
@@ -15,9 +28,18 @@ class HashRegistry:
         self._path = path
         if path.exists():
             with path.open("r", encoding="utf-8") as fh:
-                self._data: dict[str, dict] = json.load(fh)
+                stored: dict[str, dict] = json.load(fh)
         else:
-            self._data = {}
+            stored = {}
+        self._data = {key: meta for key, meta in stored.items() if _is_file_name(meta)}
+        # Not used by any command, but it stays in the file.
+        self._unused = {key: meta for key, meta in stored.items() if key not in self._data}
+        for file_hash in self._unused:
+            logger.warning(
+                "%s: the entry %s is not used, because its document name is a path.",
+                path,
+                file_hash[:12],
+            )
 
     # ------------------------------------------------------------------
     # Query helpers
@@ -58,6 +80,8 @@ class HashRegistry:
         """
         path, raw_path = metadata.get("path"), metadata.get("raw_path")
         if not path or not raw_path or path == raw_path:
+            return None
+        if ".." in PurePosixPath(path).parts:
             return None
         in_raw = PurePosixPath(path).is_relative_to(PurePosixPath(raw_path).parent)
         return path if in_raw else None
@@ -157,7 +181,7 @@ class HashRegistry:
     # ------------------------------------------------------------------
 
     def _persist(self) -> None:
-        atomic_write_json(self._path, self._data)
+        atomic_write_json(self._path, {**self._unused, **self._data})
 
     # ------------------------------------------------------------------
     # Static utility

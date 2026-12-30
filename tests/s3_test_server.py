@@ -115,11 +115,14 @@ def add_document(path: Path, kb_dir: Path, identity: str) -> str:
         if meta.get("path") == identity:
             store.remove_by_doc_name(str(meta["doc_name"]))
     digest = hashlib.sha256(identity.encode() + data).hexdigest()
-    row = {"path": identity, "doc_name": identity, "name": path.name}
+    row = {"path": identity, "doc_name": quote(identity, safe=""), "name": path.name}
     store.add(digest, {**row, "text": data.decode("utf-8")})
     return "added"
 
 
 def remove_document(kb_dir: Path, doc_id: str) -> str:
-    registry(kb_dir).remove_by_doc_name(doc_id)
+    store = registry(kb_dir)
+    for meta in store.all_entries().values():
+        if doc_id in (meta["doc_name"], meta["path"]):
+            store.remove_by_doc_name(str(meta["doc_name"]))
     return "removed"
