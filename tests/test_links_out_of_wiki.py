@@ -211,7 +211,9 @@ def test_other_entries_are_used(tmp_path: Path):
     "raw_path", ["home/notes.md", "raw/../home/notes.md", "raw", "raw/f/notes.md"]
 )
 def test_remove_deletes_nothing_elsewhere(kb: Path, outside: Path, raw_path):
-    _registry_with(kb, {"raw_path": raw_path})
+    # The entry knows the content, so the file does not count as edited by hand (#908).
+    content = HashRegistry.hash_file(outside)
+    _registry_with(kb, {"raw_path": raw_path, "original_hash": content})
     (kb / "raw").mkdir(exist_ok=True)
     (kb / "raw" / "other.md").write_text("other", encoding="utf-8")
     (kb / "raw" / "f").symlink_to(outside.parent)
