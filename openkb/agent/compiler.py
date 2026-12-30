@@ -39,6 +39,7 @@ from openkb.agent.page_names import (
     MAX_NAME_BYTES,
     fold,
     keep_old_pages,
+    keep_pages_without_marks,
     refuse_shared_files,
     with_digest,
 )
@@ -59,7 +60,7 @@ from openkb.lint import list_existing_wiki_targets, strip_ghost_wikilinks
 from openkb.llm_endpoint import LlmRoute, llm_route
 from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
-from openkb.safe_names import blank_unsafe, keep_old_page_names
+from openkb.safe_names import blank_unsafe
 from openkb.schema import INDEX_SEED, get_agents_md
 
 logger = logging.getLogger(__name__)
@@ -1481,17 +1482,28 @@ _SIGN_AFTER_WORD_RE = re.compile(r"(?<=\w)(?:\+\+|\+|#)(?![\w+#])")
 _SIGN_WORDS = {"++": "pp", "+": "plus", "#": "sharp"}
 
 
-def _sanitize_concept_name(name: str) -> str:
-    """Sanitize a concept name for safe use as a filename."""
+def _sanitize_concept_name(name: str, *, marks: bool = True) -> str:
+    """Sanitize a concept name for safe use as a filename.
+
+    ``marks=False`` gives the name it had before #642, without vowel signs.
+    """
     name = unicodedata.normalize("NFKC", name)
     # Names that differ only in these signs must not share a file (#612):
     # "C++" -> "Cpp", "C#" -> "Csharp", "Google+" -> "Googleplus".
     name = _SIGN_AFTER_WORD_RE.sub(lambda m: _SIGN_WORDS[m.group()], name)
-    sanitized = blank_unsafe(name, european_as_before=True).replace(" ", "-").strip("-")
+    if marks:
+        safe = blank_unsafe(name, european_as_before=True).replace(" ", "-")
+    else:
+        safe = re.sub(r"[^\w\-]", "-", name)
+    sanitized = safe.strip("-")
     if len(sanitized.encode("utf-8")) > MAX_NAME_BYTES:
         # Two long names with the same start must not share a file (#612).
         sanitized = with_digest(sanitized, sanitized)
     return sanitized or "unnamed-concept"
+
+
+def _name_without_marks(name: str) -> str:
+    return _sanitize_concept_name(name, marks=False)
 
 
 def _concept_page_exists(wiki_dir: Path, name: str) -> bool:
@@ -2322,7 +2334,9 @@ async def _compile_concepts(
 
     for group, folder in ((plan, "concepts"), (entities_plan, "entities")):
         items, related = group["update"] + group["create"], group["related"]
-        keep_old_page_names(wiki_dir / folder, items, related)
+        keep_pages_without_marks(
+            wiki_dir / folder, items, related, _sanitize_concept_name, _name_without_marks
+        )
         keep_old_pages(wiki_dir / folder, items, related, _sanitize_concept_name)
     _distinct_file_names([plan["update"], plan["create"]])
     _distinct_file_names([entities_plan["update"], entities_plan["create"]])

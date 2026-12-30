@@ -14,8 +14,8 @@ import pytest
 import openkb.agent.compiler as compiler
 from openkb.agent.chat import _save_transcript
 from openkb.agent.chat_session import ChatSession
+from openkb.agent.page_names import keep_pages_without_marks, with_digest
 from openkb.converter import _sanitize_stem
-from openkb.safe_names import keep_old_page_names
 
 HINDI = "हिन्दी भाषा"
 HINDI_PAGE = "हिन्दी-भाषा"
@@ -180,6 +180,48 @@ def test_a_readable_sign_name_does_not_fall_back_to_an_old_page(tmp_path, monkey
 def test_a_very_long_name_with_marks_is_no_error(tmp_path, name):
     items, related = [{"name": name}], [name]
 
-    keep_old_page_names(tmp_path, items, related)
+    keep_pages_without_marks(
+        tmp_path, items, related, compiler._sanitize_concept_name, compiler._name_without_marks
+    )
 
     assert items == [{"name": name}] and related == [name]
+
+
+def _two(first, second):
+    items = [{"name": n, "title": n, "type": "other"} for n in (first, second)]
+    empty = {"create": [], "update": [], "related": []}
+    return {"concepts": {**empty, "create": items}, "entities": empty}
+
+
+HAIR, SPEECH = "बाल", "बोल"  # both had the file name "ब-ल"
+
+
+@pytest.mark.parametrize("about", [None, HAIR, SPEECH])
+def test_two_names_with_one_old_page_get_two_pages(tmp_path, monkeypatch, about):
+    page = _old_page(tmp_path, "concepts", "ब-ल")
+    if about:
+        page.write_text(page.read_text(encoding="utf-8") + f"\n\n# {about}\n", encoding="utf-8")
+    _compile(tmp_path, monkeypatch, _two(HAIR, SPEECH))
+    other = HAIR if about == SPEECH else SPEECH
+    assert _pages(tmp_path, "concepts") == sorted(["ब-ल", other])
+
+
+def test_both_old_pages_of_two_names_are_updated(tmp_path, monkeypatch):
+    second = with_digest("ब-ल", SPEECH)
+    pages = [_old_page(tmp_path, "concepts", name) for name in ("ब-ल", second)]
+    _compile(tmp_path, monkeypatch, _two(HAIR, SPEECH))
+    assert _pages(tmp_path, "concepts") == sorted(["ब-ल", second])
+    assert all("summaries/doc" in page.read_text(encoding="utf-8") for page in pages)
+
+
+def test_a_name_with_a_joiner_and_one_with_a_space_get_two_pages(tmp_path, monkeypatch):
+    _old_page(tmp_path, "concepts", "می-شود")
+    _compile(tmp_path, monkeypatch, _two(PERSIAN, "می شود"))
+    assert _pages(tmp_path, "concepts") == sorted(["می-شود", PERSIAN])
+
+
+@pytest.mark.parametrize("name", [f"{HINDI} C++", "हिन्दी " * 30])
+def test_an_old_page_with_a_sign_or_a_digest_is_used(tmp_path, monkeypatch, name):
+    old = _old_page(tmp_path, "concepts", compiler._name_without_marks(name))
+    _compile(tmp_path, monkeypatch, _plan("create", name)[0])
+    assert _pages(tmp_path, "concepts") == [old.stem]

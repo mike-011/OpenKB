@@ -54,6 +54,50 @@ def _is_about(page: str, name: str) -> bool:
     return re.search(rf"(?<!\w){wanted}(?![\w+#])", text) is not None
 
 
+def keep_pages_without_marks(
+    pages_dir: Path,
+    items: list[dict],
+    related: list[str],
+    new_name: Callable[[str], str],
+    old_name: Callable[[str], str],
+) -> None:
+    """Point the names of a plan at the pages that exist under their file names before #642.
+
+    Those names had no vowel signs. Without this a second page would be made for the
+    same concept. A page under the new name comes first. Several names can have one old
+    file name: the page stays with the name in its heading, or else with the first one,
+    and the others get pages of their own.
+    """
+
+    def exists(stem: str) -> bool:
+        try:
+            return (pages_dir / f"{stem}.md").exists()
+        except OSError:  # the name is too long for a file
+            return False
+
+    names = {new_name(name): name for name in reversed([*(i["name"] for i in items), *related])}
+    found: dict[str, str] = {}
+    shared: dict[str, list[str]] = {}
+    for new, name in reversed(names.items()):
+        old = old_name(name)
+        if old == new or exists(new):
+            continue
+        own = with_digest(old, fold(name))  # the second page of a shared name
+        if own not in names and exists(own):
+            found[new] = own
+        elif old not in names and exists(old):
+            shared.setdefault(old, []).append(new)
+    for old, candidates in shared.items():
+        page = _read(pages_dir / f"{old}.md") or ""
+        found[next((c for c in candidates if _is_about(page, names[c])), candidates[0])] = old
+
+    for item in items:
+        if old := found.get(new_name(item["name"]), ""):
+            item.setdefault("title", item["name"])
+            item["name"] = old
+    related[:] = [found.get(new_name(name), name) for name in related]
+
+
 def keep_old_pages(
     pages_dir: Path, items: list[dict], related: list[str], file_name: Callable[[str], str]
 ) -> None:
