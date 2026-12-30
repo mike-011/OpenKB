@@ -146,3 +146,21 @@ def test_the_document_stays_with_a_copy_in_another_folder(kb, server):
     del server.objects["x/a.md"]
     assert _sync(kb).removed == 0
     assert _only_entry(kb)["path"] == "s3://docs/y/a.md"
+
+
+def test_each_of_several_names_moves_to_its_own_file(kb, server):
+    server.objects = {"x/a.md": b"ONE", "x/b.md": b"ONE"}
+    _sync(kb)
+    server.objects = {"y/b.md": b"ONE"}  # a.md is deleted, b.md moves
+    _sync(kb)
+    entry = _only_entry(kb)
+    assert (entry["name"], entry["path"]) == ("b.md", "s3://docs/y/b.md")
+    assert (kb / "raw" / "b.md").exists() and not (kb / "raw" / "a.md").exists()
+
+    server.objects = {"y/c.md": b"ONE", "y/b.md": b"ONE"}
+    _sync(kb)
+    server.objects = {"z/b.md": b"ONE", "z/c.md": b"ONE"}
+    _sync(kb)
+    entry = _only_entry(kb)
+    names = {record["name"]: record["path"] for record in [entry, *entry["names"]]}
+    assert names == {"b.md": "s3://docs/z/b.md", "c.md": "s3://docs/z/c.md"}
