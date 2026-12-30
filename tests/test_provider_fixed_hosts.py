@@ -62,19 +62,14 @@ CONTROL = [
 # The litellm: block of the configuration: name, model, credentials, host that gets the text.
 BLOCK = [
     ("openai", "openai/test-model", "key", GATEWAY),
-    ("groq", "groq/x", "key", "api.groq.com"),
-    ("deepseek", "deepseek/deepseek-chat", "key", "api.deepseek.com"),
-    ("gigachat", "gigachat/GigaChat", "key", "gigachat.devices.sberbank.ru"),
+    ("groq", "groq/x", "key", GATEWAY),
+    ("deepseek", "deepseek/deepseek-chat", "key", GATEWAY),
+    ("gigachat", "gigachat/GigaChat", "key", GATEWAY),
     ("github-copilot", "github_copilot/gpt-4o", "copilot", "api.githubcopilot.com"),
     ("chatgpt", "chatgpt/gpt-4o", "chatgpt-saved", "chatgpt.com"),
     ("chatgpt-key", "chatgpt/gpt-4o", "key", "chatgpt.com"),
-    (
-        "bedrock",
-        "bedrock/anthropic.claude-3-haiku-20240307-v1:0",
-        "key",
-        "bedrock-runtime.us-east-1.amazonaws.com",
-    ),
-    ("watsonx", "watsonx/ibm/granite-3-8b-instruct", "key", None),
+    ("bedrock", "bedrock/anthropic.claude-3-haiku-20240307-v1:0", "key", GATEWAY),
+    ("watsonx", "watsonx/ibm/granite-3-8b-instruct", "key", GATEWAY),
     ("replicate", "replicate/some/model", "key", "api.replicate.com"),
 ]
 
