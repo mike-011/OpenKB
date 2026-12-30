@@ -593,7 +593,8 @@ def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict
     Missing pages do not stop the add. The text of the other pages is worth having,
     and a second try gives the same answer. A warning names them.
     """
-    expected = page_count if isinstance(page_count, int) else 0
+    # A count above the limit is a wrong one, the same as no count (#1067).
+    expected = page_count if isinstance(page_count, int) and page_count <= _CLOUD_PAGE_MAX else 0
     answer = client.get_ocr(doc_id, format="page")
     result = answer["result"]
     if result is None:
