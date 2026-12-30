@@ -22,6 +22,12 @@ removed` counters.
    so it cannot remove documents. Not covered: a wrong answer that looks
    complete, for example `IsTruncated` written as `True` with neither a token
    nor a `KeyCount`, or another S3 document type with `IsTruncated` false.
+   Google Drive and OneDrive follow the same rule: an answer that is no list of
+   files, or a link to a next page that cannot be used, fails the row. For every
+   provider a listing that comes back to a page it had, or goes on for more than
+   10,000 pages, fails too. When a server says how long to wait (`Retry-After`),
+   sync waits up to 60 seconds and tries again; a longer wait fails the row and
+   names the time. All waits of one source together take 5 minutes at most.
 2. **Compile what changed.** For every object with a supported extension:
    - *unchanged* — the provider version matches the one recorded by the last
      completed sync **and** the document is still in the registry — is
@@ -38,7 +44,9 @@ removed` counters.
    - a failed or *partial* compile is counted `failed` and is retried on the
      next sync — it is recorded without a version, so a remote deletion before
      that still removes its document;
-   - objects with unsupported extensions are counted `skipped`.
+   - objects with unsupported extensions are counted `skipped`. A file that
+     exists only in Google Drive (a Google Doc, Sheet or Form) is also listed as
+     not processed, with the reason `online_only`;
    - a document that does not fit `context_length` is counted `skipped` and
      listed as not processed, with its size and the limit. Its version is not
      pinned, so the next sync tries it again; an older version that is
@@ -60,6 +68,10 @@ Cloudflare R2 both report, is just as stable), the Google Drive `modifiedTime`, 
 Sync records them in `<kb>/.openkb/connector-state.json` under the binding's
 `versions` map (identity → token), rewritten only by a completed sync. An
 object whose token is empty/unknown is always downloaded and compiled.
+
+The recorded state counts for one place. After the prefix, region or endpoint was changed by
+hand in `config.yaml`, the next sync loads all files once and removes nothing: the documents
+of the old place stay, and what was deleted there meanwhile is not noticed.
 
 ## Identity rules
 

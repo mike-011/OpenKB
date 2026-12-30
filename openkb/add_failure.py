@@ -32,6 +32,8 @@ class TooLong:
 #: own texts for the same codes (``kb:upload.failReason``).
 REASONS = {
     "unsupported": "the file type is not supported",
+    "online_only": "it is only in Google Drive, such as a Google Doc; save it as a file there, "
+    "for example as .docx",
     "empty": "the file is empty",
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "password": "the file is protected by a password; remove the password and add it again",

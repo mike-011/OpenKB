@@ -164,6 +164,14 @@ def _count_remote_pages(kb_dir: Path, binding: Binding) -> int:
     return count
 
 
+def _until_replaced(old: Binding, new: Binding) -> str:
+    """The endpoint is no part of the page identity, so equal names meet there."""
+    if isinstance(old, S3Binding) and isinstance(new, S3Binding) and old.bucket == new.bucket:
+        if old.endpoint_url != new.endpoint_url:
+            return "; the next sync replaces those whose object has the same name"
+    return ""
+
+
 def upsert_binding(kb_dir: Path, binding: Binding) -> str:
     """Insert or replace ``binding``. Returns ``created`` or ``replaced``.
 
@@ -205,7 +213,8 @@ def upsert_binding(kb_dir: Path, binding: Binding) -> str:
                 count = _count_remote_pages(kb_dir, previous)
                 message = (
                     f"Binding `{binding.name}` now points to {binding.describe()}. "
-                    f"{count} documents compiled from the previous location remain in the wiki."
+                    f"{count} documents compiled from the previous location remain in the wiki"
+                    f"{_until_replaced(previous, binding)}."
                 )
             else:
                 message = f"Binding `{binding.name}` saved ({binding.describe()})."
