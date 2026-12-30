@@ -45,6 +45,8 @@ REASONS = {
     "model_unreachable": "the model provider did not answer; try again later",
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
     "answer_cut_off": "the answer of the model was cut off at its length limit",
+    "no_summaries": "the model gave no summary for most sections of the document; choose "
+    "another model in the settings and add the file again",
     "model_error": "the model provider returned an error; see the server log",
     "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
     "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
@@ -208,6 +210,8 @@ def _model_code(error: BaseException) -> str | None:
     name = type(error).__name__
     if name == "TruncatedResponseError":
         return "answer_cut_off"
+    if name == "NoSummariesError":
+        return "no_summaries"
     if name == "TransientStreamError":
         return "model_unreachable"
     if name == "ContextWindowExceededError":
