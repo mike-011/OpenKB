@@ -27,7 +27,7 @@ removed` counters.
    provider a listing that comes back to a page it had, or goes on for more than
    10,000 pages, fails too. When a server says how long to wait (`Retry-After`),
    sync waits up to 60 seconds and tries again; a longer wait fails the row and
-   names the time.
+   names the time. All waits of one source together take 5 minutes at most.
 2. **Compile what changed.** For every object with a supported extension:
    - *unchanged* — the provider version matches the one recorded by the last
      completed sync **and** the document is still in the registry — is
@@ -46,7 +46,7 @@ removed` counters.
      that still removes its document;
    - objects with unsupported extensions are counted `skipped`. A file that
      exists only in Google Drive (a Google Doc, Sheet or Form) is also listed as
-     not processed;
+     not processed, with the reason `online_only`;
    - a document that does not fit `context_length` is counted `skipped` and
      listed as not processed, with its size and the limit. Its version is not
      pinned, so the next sync tries it again; an older version that is
