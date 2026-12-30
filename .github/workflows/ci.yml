@@ -32,9 +32,11 @@ jobs:
   # start, and the pull request would wait for its required checks forever.
   # The jobs below use `!cancelled()`: without it a failure of this job would
   # skip them, and the pull request would look green. With it an empty output
-  # means "run everything". That is also the way of a push and a manual run.
+  # means "run everything". That is also the way of a push, a manual run, and a
+  # pull request into any other branch: its base can be changed to `dev` later,
+  # GitHub starts no new run for that, and the old checks would still count.
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && contains(fromJSON('["dev", "main"]'), github.base_ref)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

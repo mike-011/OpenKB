@@ -56,6 +56,8 @@ def _answer(repo: Path) -> str:
         (["docs/results.json"], "false"),
         ([".github/pull_request_template.md"], "false"),
         (["pyproject.toml"], "false"),
+        (["README.md.py"], "false"),
+        (["docs/a.md.py"], "false"),
         ([], "false"),
     ],
 )
@@ -72,6 +74,16 @@ def test_code_moved_to_the_documents_is_a_change_of_code(repo):
     assert _answer(repo) == "docs_only=false\n"
 
 
+def test_a_file_name_cannot_start_a_line_of_the_log(repo):
+    (repo / "a\n::set-output name=docs_only::true").write_text("text\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "second")
+    command = [sys.executable, str(_SCRIPT), "HEAD^1", "HEAD"]
+    result = subprocess.run(command, cwd=repo, check=True, capture_output=True, text=True)
+    assert "set-output" in result.stderr
+    assert not any(line.startswith("::") for line in result.stderr.splitlines())
+
+
 def test_an_unknown_revision_is_an_error_and_gives_no_answer(repo):
     result = subprocess.run(
         [sys.executable, str(_SCRIPT), "no-such-revision", "HEAD"],
@@ -86,6 +98,32 @@ def test_an_unknown_revision_is_an_error_and_gives_no_answer(repo):
 def test_the_workflow_starts_for_every_pull_request():
     """With a filter on the trigger the required checks would never report."""
     assert _CI[True]["pull_request"] is None  # YAML 1.1 reads a bare `on` as true
+
+
+def test_only_a_pull_request_into_dev_or_main_can_take_the_short_way():
+    """Checks belong to the head commit, and a new base starts no new run.
+
+    From any other base, code could reach `dev` with the checks of a short run.
+    """
+    job = _CI["jobs"]["changes"]
+    assert job["if"] == (
+        "github.event_name == 'pull_request' "
+        '&& contains(fromJSON(\'["dev", "main"]\'), github.base_ref)'
+    )
+
+
+def test_the_answer_comes_from_the_script_alone():
+    """An error must leave the answer empty, so the line has no fallback."""
+    job = _CI["jobs"]["changes"]
+    assert job["outputs"] == {"docs_only": "${{ steps.files.outputs.docs_only }}"}
+    checkout, files = job["steps"]
+    # The merge commit against its first parent, the target branch.
+    assert checkout["with"]["fetch-depth"] == 2
+    assert "ref" not in checkout["with"]
+    assert files == {
+        "id": "files",
+        "run": 'python3 scripts/ci_changes.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"',
+    }
 
 
 def test_without_an_answer_every_job_runs():

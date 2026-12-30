@@ -39,5 +39,7 @@ def changed_files(base: str, head: str) -> list[str]:
 
 if __name__ == "__main__":
     paths = changed_files(*sys.argv[1:3])
-    print(f"{len(paths)} changed files", *paths[:200], sep="\n  ", file=sys.stderr)
+    # `repr`: a name with a line break must not start a line of the log, where the
+    # runner would read it as a command.
+    print(f"{len(paths)} changed files", *map(repr, paths[:200]), sep="\n  ", file=sys.stderr)
     print(f"docs_only={str(docs_only(paths)).lower()}")
