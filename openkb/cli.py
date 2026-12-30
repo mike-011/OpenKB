@@ -949,7 +949,8 @@ def _files_to_add(folder: Path, kb_dir: Path) -> tuple[list[Path], list[Path]]:
 def _hidden_note(hidden: list[Path], names: bool = False) -> str:
     """Say how many hidden files a folder add skipped, with their ``names`` if asked."""
     note = f"Skipped {len(hidden)} hidden file(s): the name of the file or its folder starts with a dot."
-    return note + "".join(f"\n  - {path}" for path in hidden) if names else note
+    # A name need not be valid text, and then it cannot be printed as it is (#877).
+    return note + "".join(f"\n  - {click.format_filename(p)}" for p in hidden) if names else note
 
 
 @dataclass
@@ -4343,7 +4344,13 @@ def skill_history(ctx, name):
         click.echo(f"[ERROR] {err}", err=True)
         ctx.exit(1)
 
+    from openkb.skill import skill_dir
+
+    current = skill_dir(kb_dir, name)
     iters = list_iterations(kb_dir, name)
+    if not iters and not current.is_dir():
+        click.echo(f"[ERROR] Skill '{name}' not found.", err=True)
+        ctx.exit(1)
     if not iters:
         click.echo(f"No previous iterations for '{name}'.")
         return
@@ -4361,9 +4368,6 @@ def skill_history(ctx, name):
             stamp = "-"
         click.echo(f"  {n}  {rel}  {stamp}")
 
-    from openkb.skill import skill_dir
-
-    current = skill_dir(kb_dir, name)
     if current.is_dir():
         rel_curr = current.relative_to(kb_dir)
         click.echo(f"\n  Current: {rel_curr}/")
