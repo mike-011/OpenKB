@@ -39,6 +39,7 @@
       "answer_cut_off": "The model's answer was cut off at its length limit.",
       "model_error": "The model provider returned an error. See the server log.",
       "xls_unreadable": "The .xls file could not be read. It may be damaged or protected by a password. Open it in Excel or LibreOffice, save it as .xlsx and add that file.",
+      "link_outside": "A page of the wiki is a link to a place outside it. Replace the link with a copy of the file, or delete it. The server log names the page.",
       "storage": "The server could not read or write its files. See the server log.",
       "partial": "An earlier upload is incomplete and cannot continue. Delete the document and add it again.",
       "internal": "Internal error. See the server log."

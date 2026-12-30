@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import openai
 
 from openkb.login_links import traceback_without_logins
+from openkb.schema import LinkOutsideError
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,8 @@ REASONS = {
     "model_error": "the model provider returned an error; see the server log",
     "xls_unreadable": "the .xls file could not be read; it may be damaged or protected by a "
     "password; open it in Excel or LibreOffice, save it as .xlsx and add that file",
+    "link_outside": "a page of the wiki is a link to a place outside it; replace the link with "
+    "a copy of what it leads to, or delete it",
     "storage": "the server could not read or write its files; see the server log",
     "partial": "an earlier add is incomplete; remove the document and add it again",
     "internal": "see server logs",
@@ -185,6 +188,8 @@ def _classify(exc: BaseException, reading: bool) -> str:
         # By name, as in ``_model_code``: the converter is costly to import.
         if type(error).__name__ == "PdfPasswordError":
             return "password"
+        if isinstance(error, LinkOutsideError):
+            return "link_outside"
         if code := _model_code(error):
             return code
         if isinstance(error, OSError) and error.errno is not None:

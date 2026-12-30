@@ -105,7 +105,7 @@ from openkb.indexer import (
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
 from openkb.mutation import publish_staged_tree
-from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
+from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS, is_inside
 from openkb.script_pages import index_long_script
 from openkb.script_text import SCRIPT_LANGUAGES
 from openkb.stored_settings import check_text
@@ -2898,17 +2898,17 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     file is missing or already identical. Returns True if it overwrote.
     """
     agents_file = wiki_dir / "AGENTS.md"
-    if not agents_file.exists():
-        # No-op when missing: get_agents_md() already falls back to the
+    if not is_inside(agents_file, wiki_dir):
+        # No-op when missing or a link to elsewhere: get_agents_md() already falls back to the
         # bundled AGENTS_MD default at runtime, so there is nothing to refresh.
         return False
     current = agents_file.read_text(encoding="utf-8")
     if current == AGENTS_MD:
         return False
     backup = wiki_dir / "AGENTS.md.bak"
-    backup.write_text(current, encoding="utf-8")
+    atomic_write_text(backup, current)  # takes the place of a link, never writes through it
     click.echo(f"  Backed up existing schema to {backup.relative_to(wiki_dir.parent)}")
-    agents_file.write_text(AGENTS_MD, encoding="utf-8")
+    atomic_write_text(agents_file, AGENTS_MD)
     click.echo("  Refreshed wiki/AGENTS.md to the current schema.")
     return True
 

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from openkb import fts, schema
+from openkb import add_failure, cli, fts, lint, page_ops, schema, visualize
 from openkb.agent import compiler, query
 from openkb.skill import evaluator
 
@@ -59,20 +62,110 @@ def test_an_index_from_before_loses_the_text(kb: Path, outside: Path, monkeypatc
 
 def test_the_prompts_leave_out_links_to_other_places(kb: Path, outside: Path):
     wiki = kb / "wiki"
-    for name in ("index.md", "AGENTS.md", "concepts/link.md", "entities/link.md"):
+    for name in ("index.md", "AGENTS.md"):
         (wiki / name).unlink(missing_ok=True)
         (wiki / name).symlink_to(outside)
 
-    assert "own" in compiler._read_concept_briefs(wiki)
-    texts = [
-        compiler._read_concept_briefs(wiki),
-        compiler._read_entity_briefs(wiki),
-        compiler._read_wiki_context(wiki)[0],
-        query._read_wiki_section(str(wiki), "index.md"),
-        schema.get_agents_md(wiki),
-    ]
-    assert SECRET not in "".join(texts)
-    assert texts[-1] == schema.AGENTS_MD
+    assert "not found" in query._read_wiki_section(str(wiki), "index.md")
+    assert schema.get_agents_md(wiki) == schema.AGENTS_MD
+
+
+LINKS = ["index.md", "AGENTS.md", "concepts/a.md", "entities/a.md", "summaries/d.md"]
+LINKS += ["sources/d.md", "concepts", "entities"]
+
+
+@pytest.mark.parametrize("name", LINKS)
+@pytest.mark.parametrize("long", [False, True])
+def test_a_compile_stops_before_the_first_request(kb: Path, outside: Path, name, long):
+    link = kb / "wiki" / name
+    if link.is_dir():
+        link.rename(outside.with_name("folder"))
+        link.symlink_to(outside.with_name("folder"))
+    else:
+        link.unlink(missing_ok=True)
+        link.symlink_to(outside)
+    source = kb / "wiki" / "sources" / "own.md"
+
+    with (
+        patch("litellm.completion", side_effect=AssertionError) as asked,
+        patch("litellm.acompletion", side_effect=AssertionError),
+        pytest.raises(schema.LinkOutsideError, match=f"wiki/{name} is a link"),
+    ):
+        if long:
+            asyncio.run(compiler.compile_long_doc("own", source, "id", kb, "gpt-4o"))
+        else:
+            asyncio.run(compiler.compile_short_doc("own", source, kb, "gpt-4o"))
+
+    assert not asked.called and link.is_symlink()
+    assert SECRET in outside.read_text(encoding="utf-8")
+
+
+def test_add_names_the_link_and_keeps_nothing(kb: Path, outside: Path, tmp_path, capsys):
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    (kb / "wiki" / "concepts" / "link.md").symlink_to(outside)
+    document = tmp_path / "new.md"
+    document.write_text("words", encoding="utf-8")
+
+    assert cli.add_single_file(document, kb) == "failed"
+
+    assert "wiki/concepts/link.md is a link to a place outside" in capsys.readouterr().out
+    assert add_failure.failure_code() == "link_outside"
+    assert not (kb / "wiki" / "sources" / "new.md").exists()
+
+
+def test_other_commands_leave_the_link_alone(kb: Path, outside: Path):
+    text = "---\nsources: [summaries/d.md]\n---\n\n[[concepts/gone]]"
+    outside.write_text(text, encoding="utf-8")
+    wiki = kb / "wiki"
+    links = [wiki / name for name in ("index.md", "AGENTS.md", "concepts/link.md")]
+    for link in links:
+        link.unlink(missing_ok=True)
+        link.symlink_to(outside)
+
+    assert cli._refresh_schema(wiki) is False
+    lint.fix_broken_links(wiki)
+    assert compiler.scan_affected_pages(wiki / "concepts", "summaries/d.md") == []
+    compiler.remove_doc_from_concept_pages(wiki, "d")
+    compiler.remove_doc_from_index(wiki, "d", [])
+    assert page_ops.edit_wiki_page(kb, "concepts/link", "new")["status"] == "not_found"
+    assert "concepts/link" not in str(visualize.build_graph(wiki)["nodes"])
+
+    assert all(link.is_symlink() for link in links)
+    assert outside.read_text(encoding="utf-8") == text
+    assert page_ops.delete_wiki_page(kb, "concepts/link")["status"] == "deleted"
+    assert outside.exists()  # only the link goes
+
+
+def test_the_backup_of_the_schema_goes_through_no_link(kb: Path, outside: Path):
+    wiki = kb / "wiki"
+    before = outside.read_text(encoding="utf-8")
+    (wiki / "AGENTS.md").write_text("from somebody else", encoding="utf-8")
+    (wiki / "AGENTS.md.bak").symlink_to(outside)
+
+    assert cli._refresh_schema(wiki) is True
+
+    assert outside.read_text(encoding="utf-8") == before
+    assert (wiki / "AGENTS.md.bak").read_text(encoding="utf-8") == "from somebody else"
+    assert (wiki / "AGENTS.md").read_text(encoding="utf-8") == schema.AGENTS_MD
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root opens all")
+def test_a_link_into_a_closed_folder(kb: Path, outside: Path):
+    (kb / "wiki" / "concepts" / "link.md").symlink_to(outside)
+    outside.parent.chmod(0)
+    try:
+        assert fts.search(kb, "zebra")
+        with pytest.raises(schema.LinkOutsideError):
+            schema.refuse_links_outside(kb / "wiki")
+    finally:
+        outside.parent.chmod(0o700)
+
+
+def test_links_that_stay_in_the_wiki_or_lead_nowhere(kb: Path, tmp_path: Path):
+    (kb / "wiki" / "concepts" / "inner.md").symlink_to(kb / "wiki" / "entities" / "own.md")
+    (kb / "wiki" / "concepts" / "dead.md").symlink_to(tmp_path / "gone.md")
+    schema.refuse_links_outside(kb / "wiki")
 
 
 def test_the_grader_of_a_skill_gets_only_its_own_references(tmp_path: Path, outside: Path):
@@ -91,3 +184,4 @@ def test_a_wiki_that_is_a_link_is_read(kb: Path, tmp_path: Path):
     (kb / "wiki").rename(tmp_path / "vault")
     (kb / "wiki").symlink_to(tmp_path / "vault")
     assert fts.search(kb, "zebra")
+    schema.refuse_links_outside(kb / "wiki")

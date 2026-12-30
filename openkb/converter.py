@@ -20,6 +20,7 @@ from openkb.images import convert_pdf_with_images, copy_relative_images, extract
 from openkb.library_lock import uses_pymupdf
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.mutation import publish_new_file
+from openkb.schema import refuse_links_outside
 from openkb.script_pages import is_long_script
 from openkb.script_text import SCRIPT_LANGUAGES, decode_if_cyrillic, script_to_markdown
 from openkb.state import HashRegistry
@@ -379,6 +380,7 @@ def convert_document(
         # Load config & state
         # ------------------------------------------------------------------
         openkb_dir = kb_dir / ".openkb"
+        refuse_links_outside(kb_dir / "wiki")
         config = resolve_effective_config(kb_dir)[0]
         threshold: int = config.get("pageindex_threshold", 20)
         artifact_root = staging_dir if staging_dir is not None else kb_dir

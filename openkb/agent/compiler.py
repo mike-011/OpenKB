@@ -1199,9 +1199,7 @@ def _distinct_file_names(groups: list[list[dict]]) -> None:
 def _read_wiki_context(wiki_dir: Path) -> tuple[str, list[str]]:
     """Read current index.md content and list of existing concept slugs."""
     index_path = wiki_dir / "index.md"
-    index_content = (
-        index_path.read_text(encoding="utf-8") if schema.is_inside(index_path, wiki_dir) else ""
-    )
+    index_content = index_path.read_text(encoding="utf-8") if index_path.exists() else ""
 
     concepts_dir = wiki_dir / "concepts"
     existing = sorted(p.stem for p in concepts_dir.glob("*.md")) if concepts_dir.exists() else []
@@ -1236,7 +1234,7 @@ def _read_concept_briefs(wiki_dir: Path) -> str:
     if not concepts_dir.exists():
         return "(none yet)"
 
-    md_files = schema.pages_inside(concepts_dir, wiki_dir)
+    md_files = sorted(concepts_dir.glob("*.md"))
     if not md_files:
         return "(none yet)"
 
@@ -1266,7 +1264,7 @@ def _read_entity_briefs(wiki_dir: Path) -> str:
     if not entities_dir.exists():
         return "(none yet)"
 
-    md_files = schema.pages_inside(entities_dir, wiki_dir)
+    md_files = sorted(entities_dir.glob("*.md"))
     if not md_files:
         return "(none yet)"
 
@@ -1868,7 +1866,7 @@ def _remove_doc_from_pages(
     modified: list[str] = []
     deleted: list[str] = []
 
-    for path in sorted(pages_dir.glob("*.md")):
+    for path in schema.pages_inside(pages_dir, wiki_dir):
         text = path.read_text(encoding="utf-8")
         # Cheap filter: skip pages that don't reference the doc at all.
         if source_file not in text and bare_source not in text:
@@ -1927,7 +1925,7 @@ def scan_affected_pages(pages_dir: Path, source_file_marker: str) -> list[tuple[
     affected: list[tuple[str, int]] = []
     if not pages_dir.is_dir():
         return affected
-    for path in sorted(pages_dir.glob("*.md")):
+    for path in schema.pages_inside(pages_dir, pages_dir.parent):
         parts = frontmatter.split(path.read_text(encoding="utf-8"))
         found = parts and frontmatter.find_list(_frontmatter_lines(parts[0])[0], "sources")
         if found and source_file_marker in found[2]:
@@ -1942,7 +1940,7 @@ def pages_with_unread_sources(pages_dir: Path, source_file_marker: str) -> list[
     cost the rest, #611), so the preview says that they need a look.
     """
     unread: list[str] = []
-    for path in sorted(pages_dir.glob("*.md")) if pages_dir.is_dir() else []:
+    for path in schema.pages_inside(pages_dir, pages_dir.parent):
         parts = frontmatter.split(path.read_text(encoding="utf-8"))
         if parts is None or not re.search(r"""^\s*["']?sources["']?\s*:""", parts[0], re.MULTILINE):
             continue
@@ -2009,7 +2007,7 @@ def remove_doc_from_index(
     them.
     """
     index_path = wiki_dir / "index.md"
-    if not index_path.exists():
+    if not schema.is_inside(index_path, wiki_dir):
         return
 
     lines = index_path.read_text(encoding="utf-8").split("\n")
@@ -2484,7 +2482,7 @@ async def _compile_concepts(
         name = concept["name"]
         title = concept.get("title", name)
         concept_path = wiki_dir / "concepts" / f"{_sanitize_concept_name(name)}.md"
-        if schema.is_inside(concept_path, wiki_dir):
+        if concept_path.exists():
             raw_text = concept_path.read_text(encoding="utf-8")
             ex_parts = frontmatter.split(raw_text)
             existing_content = ex_parts[1].strip() if ex_parts is not None else raw_text
@@ -2550,7 +2548,7 @@ async def _compile_concepts(
         title = ent.get("title", name)
         etype = ent.get("type", "other")
         epath = wiki_dir / "entities" / f"{_sanitize_concept_name(name)}.md"
-        if schema.is_inside(epath, wiki_dir):
+        if epath.exists():
             raw_text = epath.read_text(encoding="utf-8")
             ex_parts = frontmatter.split(raw_text)
             existing_content = ex_parts[1].strip() if ex_parts is not None else raw_text
@@ -2994,6 +2992,7 @@ async def compile_short_doc(
     entity_types = resolve_entity_types(config)
 
     wiki_dir = kb_dir / "wiki"
+    schema.refuse_links_outside(wiki_dir)
     schema_md = get_agents_md(wiki_dir)
     content = source_path.read_text(encoding="utf-8")
 
@@ -3123,6 +3122,7 @@ async def compile_long_doc(
     entity_types = resolve_entity_types(config)
 
     wiki_dir = kb_dir / "wiki"
+    schema.refuse_links_outside(wiki_dir)
     schema_md = get_agents_md(wiki_dir)
     summary_content = summary_path.read_text(encoding="utf-8")
 
