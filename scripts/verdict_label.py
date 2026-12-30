@@ -72,9 +72,14 @@ def main(argv: list[str]) -> int:
         numbers = [entry["number"] for entry in json.loads(listed)]
     else:
         numbers = [int(number) for number in argv]
+    failed = False
     for number in numbers:
-        print(update(number, repository))
-    return 0
+        try:
+            print(update(number, repository))
+        except subprocess.CalledProcessError as exc:  # the others have their turn
+            print(f"#{number}: {exc.stderr.strip()}")
+            failed = True
+    return int(failed)
 
 
 if __name__ == "__main__":

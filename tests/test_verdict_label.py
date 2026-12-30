@@ -90,3 +90,15 @@ def test_only_the_label_of_the_verdict_stays(monkeypatch, body, present, changes
     monkeypatch.setattr(verdict_label.subprocess, "run", run)
     assert verdict_label.main(["7"]) == 0
     assert made == changes
+
+
+def test_one_failure_stops_no_other_pull_request(monkeypatch, capsys):
+    def update(number, repository):
+        if number == 7:
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+        return f"#{number}: fine"
+
+    monkeypatch.setattr(verdict_label, "gh", lambda *args: "")
+    monkeypatch.setattr(verdict_label, "update", update)
+    assert verdict_label.main(["7", "8"]) == 1
+    assert capsys.readouterr().out == "#7: HTTP 502\n#8: fine\n"

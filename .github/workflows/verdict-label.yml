@@ -1,9 +1,9 @@
 name: Verdict label
 
 # Shows the verdict of a review as a label of the pull request (#1140). The rules are in
-# scripts/verdict_label.py. GitHub starts a workflow for a comment only when its file is on
-# the default branch, so a verdict in a comment counts here after the next release; a
-# verdict in a review counts at once.
+# scripts/verdict_label.py. GitHub starts a workflow for a comment, or by hand, only when
+# its file is on the default branch, so a verdict in a comment counts here after the next
+# release; a verdict in a review counts at once.
 
 on:
   pull_request_review:
@@ -15,10 +15,10 @@ on:
 permissions:
   contents: read
 
-# The later run sees everything that the earlier one would have seen.
+# One after the other; a waiting run sees everything that the one before it would have seen.
 concurrency:
   group: verdict-label-${{ github.event.pull_request.number || github.event.issue.number || 'all' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   label:
