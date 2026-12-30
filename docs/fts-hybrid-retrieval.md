@@ -201,8 +201,8 @@ for files of a type that cannot be added) that no running request owns (#794,
 #836): a request holds a lock on `<folder>.lock` while it uses one, and the
 operating system frees it when the server is killed. A lock file without a folder,
 left by a server killed just before it made the folder, is removed as well. So are the
-files `.openkb-write-*.tmp` of a killed write in `wiki/`, `raw/`, `.openkb/` and
-`.openkb/journal/`, once they are older than a minute (#1085).
+files `.openkb-write-*.tmp` of a killed write in the knowledge base, `wiki/`, `raw/`,
+`.openkb/` and `.openkb/journal/`, once they are older than a minute (#1085).
 
 ## Rollback
 

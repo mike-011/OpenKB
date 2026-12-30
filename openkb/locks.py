@@ -314,15 +314,17 @@ def _remove_unfinished_writes(kb_dir: Path) -> None:
     A file that was written to in the last minute stays: a writer without the lock could
     still need it. A folder behind a link is not searched.
     """
-    folders = [kb_dir / ".openkb", kb_dir / ".openkb" / "journal"]
+    folders = [kb_dir, kb_dir / ".openkb", kb_dir / ".openkb" / "journal"]  # .env is in the first
     for top in (kb_dir / "wiki", kb_dir / "raw"):
         if not top.is_symlink():
             folders += [Path(folder) for folder, _, _ in os.walk(top)]
     for folder in folders:
-        for path in folder.glob(f"{_UNFINISHED}*.tmp"):
-            with contextlib.suppress(OSError):
-                if time.time() - path.stat().st_mtime > _UNFINISHED_SECONDS:
-                    path.unlink()
+        # Python 3.11 raises for a folder that is gone meanwhile.
+        with contextlib.suppress(OSError):
+            for path in list(folder.glob(f"{_UNFINISHED}*.tmp")):
+                with contextlib.suppress(OSError):
+                    if time.time() - path.stat().st_mtime > _UNFINISHED_SECONDS:
+                        path.unlink()
 
 
 def atomic_write_bytes(path: Path, content: bytes) -> None:

@@ -314,7 +314,9 @@ def test_a_long_page_name_on_a_mount_is_restored(kb_dir, mounted):
     assert page.read_text(encoding="utf-8") == "old"
 
 
-@pytest.mark.parametrize("place", ["wiki/concepts", "wiki", "raw", ".openkb", ".openkb/journal"])
+@pytest.mark.parametrize(
+    "place", ["wiki/concepts", "wiki", "raw", ".openkb", ".openkb/journal", "."]
+)
 def test_next_command_removes_the_file_of_a_killed_write(kb_dir, monkeypatch, place):
     """Not one of the last minute, not a file of the user, and nothing behind a link."""
     folder = kb_dir / place
@@ -332,6 +334,14 @@ def test_next_command_removes_the_file_of_a_killed_write(kb_dir, monkeypatch, pl
     _next_command(kb_dir)
     assert not left.exists()
     assert all(path.exists() for path in others)
+
+
+def test_a_folder_that_goes_meanwhile_stops_no_command(kb_dir, monkeypatch):
+    def gone(*_args):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(Path, "glob", gone)
+    locks._remove_unfinished_writes(kb_dir)
 
 
 def test_a_folder_behind_a_link_is_not_searched(kb_dir, tmp_path_factory):
