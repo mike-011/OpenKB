@@ -277,8 +277,8 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
             return block
     target = _env_target(kb_dir, names) or _Target(default)
     if provider == "github_copilot" and target.source:
-        # LiteLLM asks GitHub for the address first, and only then the variable (#1156).
-        source = f"{target.source}, if GitHub names no address for your account"
+        # LiteLLM asks GitHub for the address, but not before the first sign-in (#1156).
+        source = f"{target.source}, used at the first sign-in, or if GitHub names no address"
         target = target._replace(source=source)
     return target
 

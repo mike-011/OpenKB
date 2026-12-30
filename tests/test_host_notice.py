@@ -61,7 +61,7 @@ def _notices(caplog) -> list[str]:
             "github_copilot/x",
             "",
             f"GITHUB_COPILOT_API_BASE={URL}",
-            "GITHUB_COPILOT_API_BASE in .env, if GitHub names no address for your account",
+            "GITHUB_COPILOT_API_BASE in .env, used at the first sign-in, or if GitHub names no address",
         ),
         # LiteLLM does not read litellm.api_base for these (#1075).
         ("groq/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
