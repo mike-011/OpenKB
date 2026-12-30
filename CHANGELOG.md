@@ -9,12 +9,6 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
-### Added
-
-- A `Dockerfile` and a `compose.yaml` that build and start OpenKB CE with the web interface
-  and all connectors by one command. The server asks for a token, only this computer reaches
-  it, and the data is in a volume. How: `docs/container.md` (#1005).
-
 ### Fixed
 
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked

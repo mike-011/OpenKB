@@ -41,9 +41,7 @@ def test_every_base_image_is_pinned_and_python_is_one_image():
     node, *python = images
     assert len(set(python)) == 1, "the environment is copied, so both need the same Python"
     [tested] = _ci_versions("setup-", "python-version")
-    assert re.match(r"python:(\d+\.\d+)\.", python[0]).group(1) == main, (
-        "the version of the job check"
-    )
+    assert re.match(r"python:(\d+\.\d+)\.", python[0]).group(1) == tested
     assert _ci_versions("setup-node", "node-version") == {re.match(r"node:(\d+)\.", node).group(1)}
 
 
