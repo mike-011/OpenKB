@@ -497,7 +497,7 @@ def _index_in_cloud(
     try:
         pages = _fetch_cloud_pages(client, doc_id, _get_pdf_page_count(pdf_path))
     except Exception as exc:
-        logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
+        logger.warning("Cloud get_ocr failed for %s: %s", pdf_path.name, exc)
         pages = []
     if not pages:
         logger.warning(
@@ -554,12 +554,8 @@ def _store_index(
     return IndexResult(doc_id=doc_id, description=description, tree=tree)
 
 
-# The PageIndex client refuses a request for more pages than this. Every request
-# downloads the whole document and picks the pages on this machine, so a smaller
-# window would only download it more often (#945).
-_CLOUD_PAGE_WINDOW = 10_000
-# Safety bound on the windowed fetch (in pages) in case a backend never stops
-# giving pages — caps the loop at _CLOUD_PAGE_MAX / _CLOUD_PAGE_WINDOW calls.
+# Pages with a number outside 1.._CLOUD_PAGE_MAX are left out, so a wrong number in
+# the answer of the cloud cannot make the search for missing pages use all memory.
 _CLOUD_PAGE_MAX = 1_000_000
 
 
@@ -588,33 +584,28 @@ def _ranges(numbers: set[int]) -> str:
 
 
 def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict[str, Any]]:
-    """Fetch all OCR pages of a cloud doc, in windows of ``_CLOUD_PAGE_WINDOW``.
+    """Fetch all OCR pages of a cloud doc with one download.
 
-    A page can be missing in the answer, so a window with fewer pages than it asked
-    for is not always the last one (#958). ``page_count`` is the length of the
-    document as the PDF or the cloud gives it. The loop goes on up to it, and past it
-    while the last page of a window is there: the count can be too low, as the tree
-    of a real paper was. Without a count only a window without new pages ends it.
+    Every request downloads the whole document, so one request reads them all (#965).
+    All pages of the answer are kept: page_count, the length of the document as
+    the PDF or the cloud gives it, can be too low or unknown.
 
     Missing pages do not stop the add. The text of the other pages is worth having,
     and a second try gives the same answer. A warning names them.
     """
     expected = page_count if isinstance(page_count, int) else 0
-    pages: list[dict[str, Any]] = []
-    found: set[int] = set()
-    start = 1
-    while start <= _CLOUD_PAGE_MAX:
-        end = start + _CLOUD_PAGE_WINDOW - 1
-        window = client.get_page_content(doc_id, f"{start}-{end}")
-        numbers = _page_numbers(window)
-        if start == 1 or numbers - found:
-            pages.extend(_normalize_page_content(window))
-            found |= numbers
-        elif start > expected:
-            break
-        if 0 < expected <= end and end not in numbers:
-            break
-        start = end + 1
+    answer = client.get_ocr(doc_id, format="page")
+    result = answer["result"]
+    if result is None:
+        status = answer.get("status", "unknown")
+        raise PageIndexAPIError(f"Document '{doc_id}' is not ready (status: {status})")
+    raw = []
+    for item in result:
+        number = item["page"]
+        if isinstance(number, int) and 1 <= number <= _CLOUD_PAGE_MAX:
+            raw.append(item)
+    pages = _normalize_page_content(raw)
+    found = _page_numbers(raw)
     missing = set(range(1, max(found | {expected}) + 1)) - found if found else set()
     if missing:
         logger.warning(
