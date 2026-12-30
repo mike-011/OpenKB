@@ -18,6 +18,8 @@ from openkb.add_failure import (
     REASONS,
     add_warning,
     error_text,
+    failure_code,
+    failure_message,
     forget_failure,
     reason_details,
     skip_code,
@@ -38,6 +40,7 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
+from openkb.doc_names import all_names
 from openkb.state import HashRegistry
 
 RETRY_ATTEMPTS = 3
@@ -196,14 +199,10 @@ def _previous_reasons(kb_dir: Path, binding: Binding) -> dict[str, str]:
     return {str(key): str(value) for key, value in reasons.items() if value in REASONS}
 
 
-def _doc_id_for(registry: HashRegistry, identity: str) -> str | None:
-    """The remove identifier (doc_name, else filename) compiled from ``identity``."""
-    for meta in registry.all_entries().values():
-        if meta.get("path") != identity:
-            continue
-        name = meta.get("doc_name") or meta.get("name")
-        return str(name) if isinstance(name, str) and name else None
-    return None
+def _is_added(registry: HashRegistry, identity: str) -> bool:
+    """Whether a document came from the object ``identity``."""
+    entries = registry.all_entries().values()
+    return any(identity == record.get("path") for meta in entries for record in all_names(meta))
 
 
 def _record(
@@ -354,6 +353,8 @@ def _sync_one(
         elif status == "failed":
             failed += 1
             error = f"Failed to compile {obj.name}."
+            if failure_code() == "raw_edited":
+                error = failure_message(obj.name)
             continue
         elif prior is not None:
             updated += 1
@@ -374,11 +375,14 @@ def _sync_one(
     for identity in previous:
         if identity in remote_ids:
             continue
-        doc_id = _doc_id_for(registry, identity)
-        if doc_id is None:
+        # Read again: a renamed object has just given its document a further name.
+        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
+        if not _is_added(registry, identity):
             continue
         try:
-            outcome = remove(kb_dir, doc_id)
+            # By the object and not by the document: a file of the user with the same
+            # content keeps the document (#874).
+            outcome = remove(kb_dir, identity)
         except Exception as exc:
             failed += 1
             error = _safe_error(f"Removal of {identity}", exc)
