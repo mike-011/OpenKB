@@ -247,7 +247,7 @@ reads some `.xls` files wrong without an error. So `xlrd` stays the reader and
 | Case | `xlrd` 2.0.2 | `python-calamine` 0.11.0 and 0.12.0 |
 | --- | --- | --- |
 | Plain number in an Excel 95 file that names the format `General` | the number | **a date** (`45000` becomes `2023-03-15`) |
-| Formula stored with the record number `0x0406` | the result | **the cell is missing** |
+| Formula stored with the record number `0x0406` | the result | **the cell is missing**; a text result can land in another cell and overwrite its value |
 | Excel 2 file, or an Excel 95 file without the OLE container | read | refused |
 | Some damaged files | an ordinary exception | also `PanicException`, which `except Exception` does not catch |
 | One used cell in the last corner of a sheet (#588) | 7 s, 424 MB | 8.5 s, 1.4 GB |
@@ -260,7 +260,8 @@ reads some `.xls` files wrong without an error. So `xlrd` stays the reader and
 - **When to look again:** both versions are built on the Rust crate `calamine` 0.40.0.
   The date fault is fixed in crate 0.41.0. The formula fault is still open there
   (tafia/calamine#901). A new reader has to pass `tests/test_xls_formats.py`, and the
-  code has to catch `PanicException` by name.
+  code has to catch `BaseException` and compare the name of its type with
+  `PanicException`: the class cannot be imported.
 - The lowest version that pandas 3.1.2 accepts is 0.4.0.
 
 ## Python: lock entries raised by hand
