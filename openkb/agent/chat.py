@@ -27,7 +27,7 @@ from prompt_toolkit.shortcuts import CompleteStyle, print_formatted_text
 from prompt_toolkit.styles import Style
 
 from openkb import frontmatter
-from openkb.agent.chat_session import ChatSession
+from openkb.agent.chat_session import ChatSession, keep_unfinished_turn
 from openkb.agent.query import (
     MAX_TURNS,
     STREAM_RETRY_NOTICE,
@@ -395,13 +395,17 @@ async def _run_turn(
     """Run one agent turn with streaming output and persist the new history.
 
     Takes the same way to the model as the web chat, which knows how to deal
-    with Ollama (#558).
+    with Ollama (#558), and like it keeps a turn that is stopped or fails (#865).
     """
     print()
     last_was_text = False
     need_blank_before_text = False
+
+    def turn() -> AsyncIterator[dict[str, Any]]:
+        return iter_chat_turn_events(agent, session, user_input, config=config)
+
     try:
-        async for event in iter_chat_turn_events(agent, session, user_input, config=config):
+        async for event in keep_unfinished_turn(turn, session, user_input):
             kind, data = event["event"], event["data"]
             if kind == "delta":
                 text = data["text"]
