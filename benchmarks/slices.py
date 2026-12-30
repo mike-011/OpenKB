@@ -151,14 +151,21 @@ class Steps:
         """Open the steps again that ended with an error of the connection (#1044).
 
         With an ``add`` all steps of its pass that build on it are opened too.
-        The stored errors stay, and the count of attempts begins anew.
+        The stored errors stay, and the count of attempts begins anew. It does no
+        step: a command that is given again and again would never end.
         """
         names = {
             name
             for name, entry in self.state["retries"].items()
-            if self.done(name) and self.keeps(name) and not entry["answered"]
+            if self.done(name)
+            and self.keeps(name)
+            and self._selected(name)
+            and not entry["answered"]
         }
         passes = {name.split("/")[1] for name in names if name.endswith("/add")}
+        for number in passes:
+            if self.folder is not None and not (self.folder / f"pass-{number}" / "kb").is_dir():
+                raise SystemExit(f"the knowledge base of pass {number} is gone: nothing is changed")
         for name in self.state["rows"]:
             group, number, step = name.split("/")
             if number in passes and group != "tools" and step != "init":
@@ -166,9 +173,14 @@ class Steps:
         for name in names:
             del self.state["rows"][name]
             if entry := self.state["retries"].get(name):
-                entry["before"] = len(entry["errors"])
+                entry["answered"], entry["used"] = False, 0
         self._save()
         return sorted(names)
+
+    def set_base(self, number: int, base: str | None) -> None:
+        """Remember what the wiki of a pass is; ``None`` while an ``add`` changes it."""
+        self.state["bases"][str(number)] = base
+        self._save()
 
     def wants(self, names: Iterable[str]) -> bool:
         """Whether this start still has to do one of *names*."""
@@ -249,16 +261,18 @@ class Steps:
                 if name in self.state["retries"]:
                     self.state["retries"][name]["answered"] = error is None
                 return row, error
-            kept = self.state["retries"].setdefault(name, {"errors": [], "answered": False})
+            kept = self.state["retries"].setdefault(name, {"errors": [], "used": 0})
             kept["errors"].append(mask_stored(error[:300]))
+            kept["answered"] = False
+            # An outage uses up no attempt of a step that others build on.
+            outage = others_build_on_it and OUTAGE_RE.search(error) is not None
+            kept["used"] += not outage
             self._save()
             # Nobody was asked: no error of the model, so the step waits for the next start.
             wait = self.stop_when_unreachable and UNREACHABLE_RE.search(error) is not None
-            used_up = len(kept["errors"]) - kept.get("before", 0) >= attempts * (2 if wait else 1)
-            if others_build_on_it and OUTAGE_RE.search(error):
-                wait, used_up = True, False
+            used_up = not outage and kept["used"] >= attempts * (2 if wait else 1)
             # A server that is down costs the pauses once, not at every step.
-            if used_up or (self._server_down and not wait):
+            if used_up or (self._server_down and not wait and not others_build_on_it):
                 self._server_down = True
                 return row, error
             if pause is None:
@@ -286,7 +300,7 @@ class Steps:
     def history(self) -> dict[str, Any]:
         """Keys for ``results.json``; empty for a run without incidents."""
         retries = {
-            name: entry
+            name: {"errors": entry["errors"], "answered": entry["answered"]}
             for name, entry in self.state["retries"].items()
             if self.done(name)
             and self.keeps(name)
@@ -338,6 +352,12 @@ def _load(folder: Path, settings: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(empty, (dict, list)) and not isinstance(state[key], type(empty)):
                     raise TypeError(key)
                 state[key]  # a KeyError when it is missing
+            if not all(isinstance(row, dict) for row in state["rows"].values()):
+                raise TypeError("rows")
+            for entry in state["retries"].values():
+                if not (isinstance(entry["errors"], list) and isinstance(entry["used"], int)):
+                    raise TypeError("retries")
+                entry["answered"]
     except (ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"{path} cannot be read ({exc!r}): use another --work folder") from exc
     if version != VERSION:

@@ -372,32 +372,79 @@ def test_a_model_that_is_too_slow_for_a_document_still_gets_a_result(suite, back
     assert "stopped" not in results
 
 
-def test_redo_errors_repeats_the_steps_with_an_error_and_no_other(suite, backend):
-    question = ms.PIPELINE_QUESTIONS[0]["q"]
+@pytest.mark.parametrize("faults", [[REFUSED] * 3 + [SLOW], [HALF, HALF, SLOW], [SLOW, HALF, HALF]])
+def test_an_outage_uses_up_no_attempt_of_an_add(suite, backend, faults):
+    backend.faults["add"] = list(faults)
+    with pytest.raises(SystemExit):
+        suite("--groups", "pipeline")
+    results = suite("--groups", "pipeline")
+    assert results["groups"]["pipeline"]["add_ok_runs"] == 3
+    assert results["retries"]["pipeline/1/add"].keys() == {"errors", "answered"}
+
+
+def test_an_outage_that_only_the_log_names_is_seen(tmp_path, monkeypatch):
+    """A document can be half written with a warning, next to one with another error."""
+    out = "[ERROR] onboarding.md: HTTP 400\n[WARN] 3 pages planned but only 0 written\n"
+    log = "x\nlitellm.APIError: Server disconnected\ny\n"
+    monkeypatch.setattr(ms, "_run_cli", lambda *_: (1, out + HALF.split("\n")[1], log))
+    error = ms._add_fixtures(tmp_path, {})[1]
+    assert "HTTP 400" in error and slices.OUTAGE_RE.search(error)
+
+
+def test_redo_errors_opens_the_steps_with_an_error_and_no_other(suite, backend, capsys):
+    question, step = ms.PIPELINE_QUESTIONS[0]["q"], "pipeline/1/en-disk-15"
     backend.faults[question] = [GATEWAY] * 3
-    assert suite("--groups", "pipeline")["groups"]["pipeline"]["errors"] == 1
+    before = suite("--groups", "pipeline")
+    assert before["groups"]["pipeline"]["errors"] == 1
     backend.commands.clear()
+    capsys.readouterr()
+    assert suite("--groups", "pipeline", "--redo-errors", "--only", "pipeline/2") == before
+    assert "open again: nothing" in capsys.readouterr().out
+    assert suite("--groups", "pipeline", "--redo-errors") == before  # no step, no report
+    assert f"open again: {step}\n" in capsys.readouterr().out
+    assert backend.commands == []
     backend.faults[question] = [GATEWAY]  # the count of attempts begins anew
-    results = suite("--groups", "pipeline", "--redo-errors")
+    results = suite("--groups", "pipeline")
     assert backend.commands == [f"pass-1 {question}"] * 2
     assert results["groups"]["pipeline"]["errors"] == 0
-    entry = results["retries"]["pipeline/1/en-disk-15"]
-    assert len(entry["errors"]) == 4 and entry["answered"]
-    backend.commands.clear()
-    suite("--groups", "pipeline", "--redo-errors")
-    assert backend.commands == []
+    assert len(results["retries"][step]["errors"]) == 4 and results["retries"][step]["answered"]
 
 
-def test_redo_errors_repeats_the_questions_that_build_on_an_add(suite, backend):
+def test_redo_errors_opens_the_questions_that_build_on_an_add(suite, backend):
+    """A question that fails now is no longer counted as answered."""
+    item = ms.PIPELINE_QUESTIONS[1]
+    question, step = item["q"], ms._question_name(1, item)
     backend.faults["add"] = [SLOW] * 3
+    backend.faults[question] = [GATEWAY]
     whole = suite()
-    assert whole["groups"]["pipeline"]["add_ok_runs"] == 2
+    assert whole["groups"]["pipeline"]["add_ok_runs"] == 2 and whole["retries"][step]["answered"]
+    suite("--redo-errors")
     backend.commands.clear()
-    results = suite("--redo-errors")
+    backend.faults[question] = [GATEWAY] * 3
+    results = suite()
     assert results["groups"]["pipeline"]["add_ok_runs"] == 3
     assert backend.commands[0] == "pass-1 add"
-    assert len(backend.commands) == 1 + len(ms.PIPELINE_QUESTIONS) + len(ms.CANARY_QUESTIONS)
+    assert len(backend.commands) == 3 + len(ms.PIPELINE_QUESTIONS) + len(ms.CANARY_QUESTIONS)
     assert all(command.startswith("pass-1 ") for command in backend.commands)
+    assert results["retries"][step]["answered"] is False
+    suite("--redo-errors")
+    assert suite()["groups"]["pipeline"]["errors"] == 0
+
+
+def test_redo_errors_does_not_hide_a_changed_or_missing_knowledge_base(suite, backend, tmp_path):
+    backend.faults["add"] = [SLOW] * 3
+    suite("--groups", "pipeline")
+    kb, state = tmp_path / "work" / "pass-1" / "kb", tmp_path / "work" / "state.json"
+    before = json.loads(state.read_text(encoding="utf-8"))["rows"]
+    kb.rename(tmp_path / "moved")
+    with pytest.raises(SystemExit, match="pass 1 is gone: nothing is changed"):
+        suite("--groups", "pipeline", "--redo-errors")
+    assert json.loads(state.read_text(encoding="utf-8"))["rows"] == before
+    (tmp_path / "moved").rename(kb)
+    suite("--groups", "pipeline", "--redo-errors")
+    (kb / "wiki" / "summaries" / "server-setup.md").unlink()
+    with pytest.raises(SystemExit, match="pass 1 was changed"):
+        suite("--groups", "pipeline")
 
 
 def test_redo_errors_needs_the_folder_of_the_run(suite, backend, capsys):
@@ -426,7 +473,17 @@ def test_a_knowledge_base_changed_between_two_slices_stops_the_run(
     assert not any(command.startswith("pass-") for command in backend.commands)
 
 
-@pytest.mark.parametrize("damage", [{"rows": None}, {"rows": []}, {"retries": 3}, {"bases": ""}])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"rows": None},
+        {"rows": []},
+        {"retries": 3},
+        {"bases": ""},
+        {"rows": {"a/1/b": 3}},
+        {"retries": {"a/1/b": {}}},
+    ],
+)
 def test_a_damaged_state_gives_a_message(suite, backend, tmp_path, damage):
     suite("--only", "tools")
     path = tmp_path / "work" / "state.json"

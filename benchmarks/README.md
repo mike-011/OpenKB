@@ -252,9 +252,10 @@ The slices add up to the `results.json` and `report.md` of one uninterrupted run
 - **`--drop LIST`** leaves a test out of the run from now on, in every pass:
   `pipeline/en-disk-15`, `tools/t06-list`. All other results stay, and the report
   names what was left out.
-- **`--redo-errors`** does the steps again that ended with an error of the connection or
-  a timeout. With an `add` it also repeats the questions of that pass. Every earlier
-  error stays in the report. It needs `--work`.
+- **`--redo-errors`** opens the steps again that ended with an error of the connection or
+  a timeout, and stops. The next start without it does them. With an `add` the questions
+  of that pass are opened too. Every earlier error stays in the report. It needs `--work`,
+  and `--only` limits it. A command that ran into the limit of an hour is not opened.
 
 The groups `pipeline`, `context-recall` and `canary` share the knowledge base of a
 pass. Its steps are `pipeline/N/init`, `pipeline/N/add` and `context-recall/N/facts`.
