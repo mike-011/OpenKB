@@ -2556,6 +2556,7 @@ def _build_remove_plan(
     # path that no longer exists must NOT fall through, or it could
     # delete a same-named raw file belonging to another document.
     raw_path = None
+    others_files = doc_names.files_of_others(kb_dir, file_hash, doc_name)
     # An old entry can have an absolute path; outside of the KB it is not ours.
     foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
     if foreign and Path(meta["raw_path"]).exists():
@@ -2569,7 +2570,9 @@ def _build_remove_plan(
             candidate = raw_dir / name
         if candidate.exists():
             shown = str(candidate.relative_to(kb_dir))
-            if is_edited(candidate, file_hash, meta.get("original_hash")):
+            if doc_names.is_in(others_files, candidate):
+                actions.append(RemoveAction("KEEP", f"{shown}  (belongs to another document)"))
+            elif is_edited(candidate, file_hash, meta.get("original_hash")):
                 # The text of the user is nowhere else (#877).
                 actions.append(RemoveAction("KEEP", f"{shown}  (edited by hand, not added yet)"))
             else:
@@ -2582,7 +2585,9 @@ def _build_remove_plan(
     original = None if keep_raw else HashRegistry.original_in_raw(meta)
     if original and (kb_dir / original).is_file():
         known_hashes = (file_hash, meta.get("original_hash"))
-        if HashRegistry.hash_file(kb_dir / original) in known_hashes:
+        if doc_names.is_in(others_files, kb_dir / original):
+            actions.append(RemoveAction("KEEP", f"{original}  (belongs to another document)"))
+        elif HashRegistry.hash_file(kb_dir / original) in known_hashes:
             other_raw_files.append(kb_dir / original)
             actions.append(RemoveAction("DELETE", original))
         else:
@@ -2594,7 +2599,9 @@ def _build_remove_plan(
             ):
                 if not (kb_dir / other).is_file():
                     continue
-                if HashRegistry.hash_file(kb_dir / other) == file_hash:
+                if doc_names.is_in(others_files, kb_dir / other):
+                    actions.append(RemoveAction("KEEP", f"{other}  (belongs to another document)"))
+                elif HashRegistry.hash_file(kb_dir / other) == file_hash:
                     other_raw_files.append(kb_dir / other)
                     actions.append(RemoveAction("DELETE", other))
                 else:
@@ -2645,6 +2652,7 @@ def _execute_remove_plan(
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
     removed_text.refuse_other_places(kb_dir, name, deleted)
+    removed_text.refuse_other_places(kb_dir, name, raw_files, ("raw",))
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
