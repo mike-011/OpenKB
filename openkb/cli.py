@@ -2548,8 +2548,11 @@ def _build_remove_plan(
             actions.append(RemoveAction("KEEP", f"{original}  (changed, not added yet)"))
     if not keep_raw:
         for record in meta.get("names", []):
-            other = record.get("raw_path")
-            if other and (kb_dir / other).is_file():
+            for other in filter(
+                None, (record.get("raw_path"), HashRegistry.original_in_raw(record))
+            ):
+                if not (kb_dir / other).is_file():
+                    continue
                 if HashRegistry.hash_file(kb_dir / other) == file_hash:
                     other_raw_files.append(kb_dir / other)
                     actions.append(RemoveAction("DELETE", other))

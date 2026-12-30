@@ -105,10 +105,10 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
     raw_dir = kb_dir / "raw"
     in_place = src.resolve().is_relative_to(raw_dir.resolve()) and not src.is_symlink()
     record: Record = {"name": src.name, "path": key}
-    # An entry of an older release: the fields say now what was implied before.
+    # An entry of an older release: the fields say now what was implied before. It does
+    # not say where the file came from, so ``path`` stays open, see ``_find_name``.
     main_name = meta.get("name", "")
-    implied = {"path": f"raw/{main_name}", "raw_path": f"raw/{main_name}"}
-    updated = {"doc_name": Path(main_name).stem, **implied, **meta}
+    updated = {"doc_name": Path(main_name).stem, "raw_path": f"raw/{main_name}", **meta}
 
     def body(snapshot) -> None:
         if in_place:
@@ -151,17 +151,30 @@ def _say(text: str) -> None:
 # --- update -----------------------------------------------------------------
 
 
+def _find_name(registry: HashRegistry, key: str) -> tuple[str, Record] | None:
+    """Checksum and name record of ``key``.
+
+    Releases up to 0.3.0 did not note where a file came from: then the file name
+    counts, as in ``HashRegistry.find_legacy_by_stem``.
+    """
+    entries = [(h, r) for h, meta in registry.all_entries().items() for r in all_names(meta)]
+    for file_hash, record in entries:
+        if key in (record.get("path"), record.get("raw_path")):
+            return file_hash, record
+    if registry.get_by_path(key) is None:
+        for file_hash, record in reversed(entries):  # the newest version comes last
+            if not record.get("path") and _same_name(record.get("name", ""), Path(key).name):
+                return file_hash, record
+    return None
+
+
 def shared_name(registry: HashRegistry, key: str) -> tuple[str, Record] | None:
     """Checksum and name record of ``key`` when its document has other names too.
 
     An update through this name must leave the document to the others.
     """
-    for file_hash, meta in registry.all_entries().items():
-        if meta.get("names"):
-            for record in all_names(meta):
-                if key in (record.get("path"), record.get("raw_path")):
-                    return file_hash, record
-    return None
+    found = _find_name(registry, key)
+    return found if found and (registry.get(found[0]) or {}).get("names") else None
 
 
 def free_doc_name(stem: str, key: str, registry: HashRegistry) -> str:
@@ -183,11 +196,21 @@ def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | Non
 
 def release_name(registry: HashRegistry, key: str, new_hash: str) -> None:
     """Take the name ``key`` from the document it shared; its content is ``new_hash`` now."""
-    for file_hash, meta in registry.all_entries().items():
-        records = all_names(meta)
-        left = [r for r in records if key not in (r.get("path"), r.get("raw_path"))]
-        if file_hash != new_hash and left and len(left) < len(records):
-            registry.add(file_hash, _with_names(meta, left))
+    found = shared_name(registry, key)
+    if found is None or found[0] == new_hash:
+        return
+    file_hash, gone = found
+    meta = registry.get(file_hash) or {}
+    left = [r for r in all_names(meta) if r != gone]
+    if not left:
+        return
+    registry.add(file_hash, _with_names(meta, left))
+    if not gone.get("path"):
+        # Up to 0.3.0 each update left the entry of the older version behind.
+        for old_hash, old in registry.all_entries().items():
+            if old_hash != file_hash and not old.get("path") and not old.get("names"):
+                if _same_name(old.get("name", ""), gone["name"]):
+                    registry.remove_by_hash(old_hash)
 
 
 # --- remove -----------------------------------------------------------------
@@ -268,7 +291,7 @@ def plan_name_removal(
         entry=_with_names({"doc_name": doc_name, **meta}, left),
         files=files,
         actions=actions,
-        message=f"The name {name} was removed. The document stays as {others}.",
+        message=f"Only the name {name} goes. The document stays as {others}.",
     )
 
 
@@ -276,5 +299,9 @@ def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> None
     """Carry out ``plan``. The registry comes first, so a file never goes too early."""
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            text = f"raw/{path.name} could not be deleted ({exc.strerror}). Delete it by hand, "
+            _say(text + "or the next add records the name again.")
     append_log(kb_dir / "wiki", "remove", plan.name)

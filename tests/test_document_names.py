@@ -421,3 +421,70 @@ def test_cloud_objects_share_one_document(kb_dir, compiled):
     remote.clear()
     assert sync().removed == 2
     assert _entries(kb_dir) == {} and _raw(kb_dir) == {}
+
+
+def test_a_deleted_object_leaves_the_file_of_the_user(kb_dir):
+    """``raw/b.md`` has the same text, and no add recorded it."""
+    remote = {"a.md": "same"}
+
+    class Backend:
+        def list_objects(self):
+            return [RemoteObject(f"s3://bucket/{n}", n, version=text) for n, text in remote.items()]
+
+        def download(self, obj, dest):
+            dest.write_text(remote[obj.name], encoding="utf-8")
+
+    binding = S3Binding(name="docs", region="", bucket="bucket", prefix="")
+    assert _sync_one(kb_dir, binding, Backend(), _add_file, _remove_file).added == 1
+    _write(kb_dir / "raw/b.md", "same")
+    remote.clear()
+    assert _sync_one(kb_dir, binding, Backend(), _add_file, _remove_file).removed == 1
+    assert _names(kb_dir) == {"a": ["b.md"]} and _raw(kb_dir) == {"b.md": "same"}
+
+
+@pytest.mark.parametrize("doc_name", [{}, {"doc_name": "notes"}], ids=["bare", "doc_name"])
+@pytest.mark.parametrize("versions", [1, 2])
+def test_the_original_of_an_older_release_is_updated(kb_dir, docs, versions, doc_name):
+    """Up to 0.3.0 no entry says where the file came from, and an update left the old one."""
+    texts = ["old", "same"][-versions:]
+    raw = _write(kb_dir / "raw/notes.md", "same")
+    old = {
+        HashRegistry.hash_file(_write(docs / "x", text)): {
+            "name": "notes.md",
+            "type": "md",
+            **doc_name,
+        }
+        for text in texts
+    }
+    (kb_dir / ".openkb/hashes.json").write_text(json.dumps(old))
+    _write(kb_dir / "wiki/sources/notes.md", "same")
+    add_single_file(_write(docs / "копія.md", "same"), kb_dir)
+
+    for text in ("new", "newer"):
+        assert add_single_file(_write(docs / "notes.md", text), kb_dir) == "added"
+        names = _names(kb_dir)
+        assert sorted(names.values()) == [["notes.md"], ["копія.md"]]
+        assert names["notes"] == ["копія.md"]
+        assert raw.read_text() == text and _raw(kb_dir)["копія.md"] == "same"
+    _run(kb_dir, "remove", "notes.md", "--yes")
+    assert _names(kb_dir) == {"notes": ["копія.md"]}
+
+
+def test_a_link_in_raw_goes_with_the_document(kb_dir, docs):
+    add_single_file(_write(docs / "a.md", "same"), kb_dir)
+    (kb_dir / "raw/l.md").symlink_to(_write(docs / "original.md", "same"))
+    _run(kb_dir, "add")
+    assert _names(kb_dir) == {"a": ["a.md", "l.md"]}
+    _run(kb_dir, "remove", "a", "--yes")
+    assert _raw(kb_dir) == {} and (docs / "original.md").exists()
+
+
+def test_a_file_that_cannot_be_deleted_is_named(kb_dir, two, monkeypatch):
+    def refuse(self, missing_ok=False):
+        if self.name == "b.md":
+            raise PermissionError(13, "Permission denied")
+        unlink(self, missing_ok=missing_ok)
+
+    unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert "raw/b.md could not be deleted" in _run(kb_dir, "remove", "b.md", "--yes")
