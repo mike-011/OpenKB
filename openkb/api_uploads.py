@@ -14,7 +14,13 @@ from typing import ParamSpec, TypeVar, cast
 
 from fastapi import HTTPException
 
-from openkb.add_failure import skip_message
+from openkb.add_failure import (
+    failure_code,
+    failure_message,
+    forget_failure,
+    note_failure,
+    skip_message,
+)
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     AddFileResult,
@@ -23,6 +29,7 @@ from openkb.cli import (
 )
 from openkb.converter import _registry_path
 from openkb.locks import kb_ingest_lock
+from openkb.raw_guard import RawEditedError, is_edited, refuse_if_edited
 from openkb.removed_text import own_upload_folder, release_upload_folder
 from openkb.state import HashRegistry
 
@@ -230,13 +237,23 @@ def _replace_locked(saved_path: Path, kb_dir: Path, bundle) -> AddFileResult:
         doc_name = meta.get("doc_name") or Path(name).stem
         registry.add(old_hash, {**meta, "doc_name": doc_name, "path": identity})
 
+    # "My paper.md" is kept as uploaded and as raw/My-paper.md; the add checks and
+    # writes only the second one.
+    uploaded = kb_dir / identity
+    known = (old_hash, meta.get("original_hash"), HashRegistry.hash_file(saved_path))
+    if identity.startswith("raw/"):
+        forget_failure()
+        try:
+            refuse_if_edited(uploaded, kb_dir, *known)
+        except RawEditedError as exc:
+            note_failure(exc)
+            return AddFileResult(name, None, "failed", failure_message(name), failure_code())
+
     result = _add_for_api(saved_path, kb_dir, bundle=bundle, identity=identity)
     if result.status in ("added", "added_partial"):
         raw_path = (_registry(kb_dir).get_by_path(identity) or {}).get("raw_path")
         result.saved_path = str(kb_dir / raw_path) if raw_path else None
-        # "My paper.md" is kept as uploaded and as raw/My-paper.md. The add has
-        # written only the second one.
-        uploaded = kb_dir / identity
         if identity.startswith("raw/") and identity != raw_path and uploaded.is_file():
-            os.replace(saved_path, uploaded)
+            if not is_edited(uploaded, *known):
+                os.replace(saved_path, uploaded)
     return result
