@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
 from openkb.api_helpers import _resolve_kb, require_bearer_token
+from openkb.api_values import shown
 
 output_router = APIRouter()
 
@@ -104,5 +105,5 @@ async def output_file_endpoint(
     if rel.suffix.lower() not in _VIEWABLE_SUFFIXES:
         raise HTTPException(status_code=400, detail="Only viewable HTML artifacts are served.")
     if not full.is_file():
-        raise HTTPException(status_code=404, detail=f"Artifact not found: {path}")
+        raise HTTPException(status_code=404, detail=f"Artifact not found: {shown(path)}")
     return await artifact_file(full, request)

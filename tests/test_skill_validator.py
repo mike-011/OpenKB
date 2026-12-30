@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from openkb.skill.validator import (
     DESCRIPTION_MAX_CHARS,
     REFERENCE_MAX_BYTES,
@@ -69,21 +71,42 @@ def _write_skill(
     return skill_dir
 
 
+GOOD_DESCRIPTION = "description: A nice long description here."
+
+
 # ---------------------------------------------------------------------------
-# happy path
+# skills without a fault
 # ---------------------------------------------------------------------------
 
 
-def test_minimal_valid_skill_passes(tmp_path):
-    sd = _write_skill(tmp_path, "demo-skill")
-    result = validate_skill(sd)
-    assert result.passed, result.errors
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param({}, id="minimal"),
+        pytest.param(
+            {"body": "See [[references/topic.md]].\n", "refs": {"topic.md": "# topic\n"}},
+            id="link-to-a-reference",
+        ),
+        pytest.param(
+            {"body": "See [[references/topic]].\n", "refs": {"topic.md": "# topic\n"}},
+            id="link-without-md",
+        ),
+        # Path.suffix would take ".v2" for the suffix and not add the ".md".
+        pytest.param(
+            {"body": "See [[references/api.v2]].\n", "refs": {"api.v2.md": "# api v2\n"}},
+            id="link-without-md-to-a-name-with-a-dot",
+        ),
+    ],
+)
+def test_valid_skill_passes(tmp_path, content):
+    result = validate_skill(_write_skill(tmp_path, "demo-skill", **content))
+    assert result.passed
     assert result.errors == []
     assert result.warnings == []
 
 
 # ---------------------------------------------------------------------------
-# missing/structural errors
+# errors
 # ---------------------------------------------------------------------------
 
 
@@ -101,206 +124,128 @@ def test_missing_skill_md(tmp_path):
     assert any("SKILL.md" in e for e in result.errors)
 
 
-def test_no_frontmatter(tmp_path):
-    sd = _write_skill(tmp_path, "no-fm", frontmatter=None, body="# just a body\n")
-    result = validate_skill(sd)
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        # frontmatter
+        pytest.param("demo", {"frontmatter": None}, "no YAML frontmatter", id="no-frontmatter"),
+        pytest.param(
+            "demo",
+            {"frontmatter": "name: : : bad\n  - oops\n["},
+            "not valid YAML",
+            id="malformed-yaml",
+        ),
+        pytest.param("demo", {"frontmatter": "- one\n- two"}, "mapping", id="yaml-list"),
+        # name
+        pytest.param(
+            "demo", {"frontmatter": GOOD_DESCRIPTION}, "required field 'name:'", id="no-name"
+        ),
+        pytest.param(
+            "demo",
+            {"frontmatter": f"name: other-name\n{GOOD_DESCRIPTION}"},
+            "doesn't match directory",
+            id="name-of-another-directory",
+        ),
+        pytest.param("BadName", {}, "kebab-case", id="upper-case-name"),
+        pytest.param("bad_name", {}, "kebab-case", id="underscore-in-name"),
+        # description
+        pytest.param(
+            "demo", {"frontmatter": "name: demo"}, "required field 'description:'", id="no-desc"
+        ),
+        pytest.param(
+            "demo",
+            {"frontmatter": f"name: demo\ndescription: {'x' * (DESCRIPTION_MAX_CHARS + 1)}"},
+            f"max is {DESCRIPTION_MAX_CHARS} chars",
+            id="description-too-long",
+        ),
+        # The activation parser breaks on < and >.
+        pytest.param(
+            "demo",
+            {"frontmatter": "name: demo\ndescription: Reason about <transformers> here."},
+            "'<' or '>'",
+            id="angle-brackets-in-description",
+        ),
+        # file sizes
+        pytest.param(
+            "demo",
+            {"skill_md_bytes": SKILL_MD_MAX_BYTES + 1},
+            f"max is {SKILL_MD_MAX_BYTES} bytes",
+            id="skill-md-too-big",
+        ),
+        pytest.param(
+            "demo",
+            {"refs": {"huge.md": "y" * (REFERENCE_MAX_BYTES + 1)}},
+            f"huge.md is {REFERENCE_MAX_BYTES + 1} bytes",
+            id="reference-too-big",
+        ),
+        # links
+        pytest.param(
+            "demo",
+            {"body": "See [[references/missing.md]].\n"},
+            "missing.md doesn't exist",
+            id="link-to-a-missing-reference",
+        ),
+        # SKILL.md exists, but it is not below references/.
+        pytest.param(
+            "demo",
+            {"body": "See [[references/../SKILL]].\n", "refs": {"topic.md": "# topic\n"}},
+            "outside the references/",
+            id="link-out-of-references",
+        ),
+        # The producer's wiki does not ship with the skill: such links are dead
+        # on the consumer's machine.
+        pytest.param(
+            "demo",
+            {"body": "See [[concepts/attention]].\n"},
+            "foreign wikilinks (concepts)",
+            id="link-to-concepts",
+        ),
+        pytest.param(
+            "demo",
+            {"body": "See [[summaries/paper]].\n"},
+            "foreign wikilinks (summaries)",
+            id="link-to-summaries",
+        ),
+        pytest.param(
+            "demo",
+            {"body": "Quote from [[sources/book#page-12]].\n"},
+            "foreign wikilinks (sources)",
+            id="link-to-sources",
+        ),
+        pytest.param(
+            "demo",
+            {"refs": {"depth.md": "Link to [[concepts/foo]].\n"}},
+            "depth.md contains foreign wikilinks",
+            id="foreign-link-in-a-reference",
+        ),
+    ],
+)
+def test_fault_is_an_error(tmp_path, name, content, message):
+    result = validate_skill(_write_skill(tmp_path, name, **content))
     assert not result.passed
-    assert any("frontmatter" in e.lower() for e in result.errors)
-
-
-def test_malformed_yaml(tmp_path):
-    sd = _write_skill(tmp_path, "bad-yaml", frontmatter="name: : : bad\n  - oops\n[")
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("YAML" in e or "yaml" in e for e in result.errors)
-
-
-def test_frontmatter_not_mapping(tmp_path):
-    sd = _write_skill(tmp_path, "list-fm", frontmatter="- one\n- two")
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("mapping" in e for e in result.errors)
+    assert any(message in e for e in result.errors), result.errors
 
 
 # ---------------------------------------------------------------------------
-# name field
+# warnings: the skill passes, but not under --strict
 # ---------------------------------------------------------------------------
 
 
-def test_name_mismatch_with_directory(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "dir-name",
-        frontmatter="name: other-name\ndescription: A nice long description here.",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("doesn't match directory" in e for e in result.errors)
-
-
-def test_name_invalid_uppercase(tmp_path):
-    sd = tmp_path / "BadName"
-    sd.mkdir()
-    (sd / "SKILL.md").write_text(
-        "---\nname: BadName\ndescription: A nice long description here.\n---\n"
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("kebab-case" in e for e in result.errors)
-
-
-def test_name_invalid_underscore(tmp_path):
-    sd = tmp_path / "bad_name"
-    sd.mkdir()
-    (sd / "SKILL.md").write_text(
-        "---\nname: bad_name\ndescription: A nice long description here.\n---\n"
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("kebab-case" in e for e in result.errors)
-
-
-def test_name_missing(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "no-name-field",
-        frontmatter="description: A nice long description here.",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("name" in e for e in result.errors)
-
-
-# ---------------------------------------------------------------------------
-# description field
-# ---------------------------------------------------------------------------
-
-
-def test_description_missing(tmp_path):
-    sd = _write_skill(tmp_path, "no-desc", frontmatter="name: no-desc")
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("description" in e for e in result.errors)
-
-
-def test_description_too_long(tmp_path):
-    long_desc = "x" * (DESCRIPTION_MAX_CHARS + 1)
-    sd = _write_skill(
-        tmp_path,
-        "long-desc",
-        frontmatter=f"name: long-desc\ndescription: {long_desc}",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("description" in e and "chars" in e for e in result.errors)
-
-
-def test_description_too_short_is_warning_not_error(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "short-desc",
-        frontmatter="name: short-desc\ndescription: too short",
-    )
-    result = validate_skill(sd)
-    # Errors should be empty — short desc is a warning, not blocking.
+@pytest.mark.parametrize(
+    ("frontmatter", "message"),
+    [
+        pytest.param("name: demo\ndescription: too short", "too short", id="short-description"),
+        pytest.param(
+            f"name: demo\n{GOOD_DESCRIPTION}\nrandom_key: foo", "unknown keys", id="unknown-key"
+        ),
+    ],
+)
+def test_small_fault_is_only_a_warning(tmp_path, frontmatter, message):
+    result = validate_skill(_write_skill(tmp_path, "demo", frontmatter=frontmatter))
     assert result.errors == []
-    assert result.passed  # passes default semantics
-    assert any("too short" in w for w in result.warnings)
-    assert not result.passed_strict  # but fails under --strict
-
-
-# ---------------------------------------------------------------------------
-# file sizes
-# ---------------------------------------------------------------------------
-
-
-def test_skill_md_too_big(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "big-skill",
-        skill_md_bytes=SKILL_MD_MAX_BYTES + 1,
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("SKILL.md" in e and "bytes" in e for e in result.errors)
-
-
-def test_reference_too_big(tmp_path):
-    big = "y" * (REFERENCE_MAX_BYTES + 1)
-    sd = _write_skill(
-        tmp_path,
-        "big-ref",
-        refs={"huge.md": big},
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("huge.md" in e and "bytes" in e for e in result.errors)
-
-
-# ---------------------------------------------------------------------------
-# wikilinks
-# ---------------------------------------------------------------------------
-
-
-def test_wikilink_resolves(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "with-ref",
-        body="See [[references/topic.md]] for details.\n",
-        refs={"topic.md": "# topic\n"},
-    )
-    result = validate_skill(sd)
-    assert result.passed, result.errors
-
-
-def test_wikilink_missing_target(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "broken-ref",
-        body="See [[references/missing.md]] for details.\n",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("missing.md" in e for e in result.errors)
-
-
-def test_wikilink_without_md_suffix_resolves(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "ref-no-suffix",
-        body="See [[references/topic]] for details.\n",
-        refs={"topic.md": "# topic\n"},
-    )
-    result = validate_skill(sd)
-    assert result.passed, result.errors
-
-
-def test_wikilink_dotted_stem_without_md_suffix_resolves(tmp_path):
-    # A reference name whose stem contains a dot (e.g. "api.v2") must still get
-    # the implicit ".md". Path.suffix would treat ".v2" as the suffix and skip
-    # appending ".md", falsely reporting the existing api.v2.md as missing.
-    sd = _write_skill(
-        tmp_path,
-        "ref-dotted-stem",
-        body="See [[references/api.v2]] for details.\n",
-        refs={"api.v2.md": "# api v2\n"},
-    )
-    result = validate_skill(sd)
-    assert result.passed, result.errors
-
-
-def test_wikilink_escaping_references_dir_is_rejected(tmp_path):
-    # A link that resolves outside references/ (e.g. "../SKILL") must error —
-    # not be accepted just because the resolved target (here SKILL.md) exists.
-    sd = _write_skill(
-        tmp_path,
-        "ref-escape",
-        body="See [[references/../SKILL]] for details.\n",
-        refs={"topic.md": "# topic\n"},
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("outside the references/" in e for e in result.errors)
+    assert result.passed
+    assert not result.passed_strict
+    assert any(message in w for w in result.warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -335,132 +280,3 @@ def test_scripts_non_stdlib_warning_only_in_strict(tmp_path):
     assert result.passed  # no errors
     assert not result.passed_strict
     assert any("requests" in w for w in result.warnings)
-
-
-# ---------------------------------------------------------------------------
-# passed vs passed_strict semantics
-# ---------------------------------------------------------------------------
-
-
-def test_passed_vs_passed_strict_semantics(tmp_path):
-    # Skill that has a warning (short desc) but no errors.
-    sd = _write_skill(
-        tmp_path,
-        "warn-only",
-        frontmatter="name: warn-only\ndescription: short",
-    )
-    result = validate_skill(sd)
-    assert result.passed is True
-    assert result.passed_strict is False
-
-
-# ---------------------------------------------------------------------------
-# foreign wikilinks — links to the producer's wiki (concepts/, summaries/,
-# sources/) are dead on the consumer's machine and waste context tokens.
-# Only [[references/...]] is valid in shipped artifacts.
-# ---------------------------------------------------------------------------
-
-
-def test_validator_errors_on_concepts_wikilink_in_body(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "leaks-concepts",
-        body="# body\n\nSee [[concepts/attention]] for details.\n",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("foreign wikilinks" in e and "concepts" in e for e in result.errors)
-
-
-def test_validator_errors_on_summaries_wikilink_in_body(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "leaks-summaries",
-        body="# body\n\nSee [[summaries/paper]] for the framing.\n",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("foreign wikilinks" in e and "summaries" in e for e in result.errors)
-
-
-def test_validator_errors_on_sources_wikilink_in_body(tmp_path):
-    sd = _write_skill(
-        tmp_path,
-        "leaks-sources",
-        body="# body\n\nQuote from [[sources/book#page-12]].\n",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("foreign wikilinks" in e and "sources" in e for e in result.errors)
-
-
-def test_validator_errors_on_foreign_wikilink_in_reference(tmp_path):
-    """References ship with the skill — they must also be self-contained."""
-    sd = _write_skill(
-        tmp_path,
-        "leaky-ref",
-        body="See [[references/depth]] for more.\n",
-        refs={"depth.md": "# depth\n\nLink to [[concepts/foo]] here.\n"},
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("depth.md" in e and "foreign wikilinks" in e for e in result.errors)
-
-
-def test_validator_accepts_references_only_links(tmp_path):
-    """`[[references/...]]` ships with the skill so it's valid."""
-    sd = _write_skill(
-        tmp_path,
-        "refs-only",
-        body="See [[references/depth]] for the worked example.\n",
-        refs={"depth.md": "# depth\n\nA self-contained reference page.\n"},
-    )
-    result = validate_skill(sd)
-    assert result.passed, result.errors
-
-
-def test_validator_accepts_plain_body_with_no_wikilinks(tmp_path):
-    """A skill with prose and zero wikilinks is fine — provenance lives
-    on the producer's side, not in the shipped artifact."""
-    sd = _write_skill(
-        tmp_path,
-        "plain",
-        body="# body\n\n- Rule 1: when X, prefer Y.\n- Rule 2: avoid Z.\n",
-    )
-    result = validate_skill(sd)
-    assert result.passed, result.errors
-
-
-# ---------------------------------------------------------------------------
-# new round-2 checks: angle brackets in description + unknown frontmatter keys
-# ---------------------------------------------------------------------------
-
-
-def test_validator_rejects_angle_brackets_in_description(tmp_path):
-    """Anthropic's activation parser breaks on < or > in description."""
-    sd = _write_skill(
-        tmp_path,
-        "demo",
-        frontmatter="name: demo\ndescription: Reason about <transformers> here.",
-    )
-    result = validate_skill(sd)
-    assert not result.passed
-    assert any("'<' or '>'" in e for e in result.errors)
-
-
-def test_validator_warns_on_unknown_frontmatter_keys(tmp_path):
-    """Anthropic spec only allows a fixed set of frontmatter keys."""
-    sd = _write_skill(
-        tmp_path,
-        "demo",
-        frontmatter=(
-            "name: demo\ndescription: A valid description string here.\n"
-            "random_key: foo\nanother_one: bar"
-        ),
-    )
-    result = validate_skill(sd)
-    # Passes in default (warnings only)
-    assert result.passed
-    # But strict mode catches it
-    assert not result.passed_strict
-    assert any("unknown keys" in w for w in result.warnings)

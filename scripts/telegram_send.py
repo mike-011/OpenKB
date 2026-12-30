@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import socket
 import time
@@ -33,6 +34,11 @@ RETRY_AFTER_CAP = 120.0
 # these. Transient, same bounded policy as a network error. ``socket.timeout``
 # is ``TimeoutError`` itself on Python 3.10+; listed for the reader.
 TRANSIENT_ERRORS = (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException)
+
+
+def in_github_actions() -> bool:
+    """True in a workflow run, whose log is public (#250)."""
+    return os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true"
 
 
 def _parse_retry_after(raw: str) -> float | None:
@@ -110,9 +116,13 @@ def send_message(token: str, payload: Mapping, dry_run: bool = False, *, opener=
     records the message as delivered, only after Telegram answered
     ``ok: true``.
 
-    Dry run: print the payload, send nothing, return ``None``. The request URL
-    carries the bot token -- never echo it on failure.
+    Dry run: print the payload, send nothing, return ``None``. In GitHub Actions
+    the log is public, so the payload is not printed there (#250). The request
+    URL carries the bot token -- never echo it on failure.
     """
+    if dry_run and in_github_actions():
+        print("dry-run: message text not shown in GitHub Actions")
+        return None
     if dry_run:
         print("dry-run payload:")
         print(json.dumps(payload, ensure_ascii=False, indent=2))
