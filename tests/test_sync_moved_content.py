@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from openkb.agent.compiler import CompileOutcome
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import sync_bindings
+from openkb.locks import kb_ingest_lock
 
 pytest.importorskip("boto3")
 
@@ -171,3 +174,41 @@ def test_a_stopped_sync_at_the_wrong_server_leaves_no_text(kb, server, monkeypat
     config.write_text(right, encoding="utf-8")
     _sync(kb)
     assert _texts(kb) == {"a.md": "RIGHT", "b.md": "SAME"}
+
+
+def test_each_of_several_names_moves_to_its_own_file(kb, server):
+    server.objects = {"x/a.md": b"ONE", "x/b.md": b"ONE"}
+    _sync(kb)
+    server.objects = {"y/b.md": b"ONE"}  # a.md is deleted, b.md moves
+    _sync(kb)
+    entry = _only_entry(kb)
+    assert (entry["name"], entry["path"]) == ("b.md", "s3://docs/y/b.md")
+    assert (kb / "raw" / "b.md").exists() and not (kb / "raw" / "a.md").exists()
+
+    server.objects = {"y/c.md": b"ONE", "y/b.md": b"ONE"}
+    _sync(kb)
+    server.objects = {"z/b.md": b"ONE", "z/c.md": b"ONE"}
+    _sync(kb)
+    entry = _only_entry(kb)
+    names = {record["name"]: record["path"] for record in [entry, *entry["names"]]}
+    assert names == {"b.md": "s3://docs/z/b.md", "c.md": "s3://docs/z/c.md"}
+
+
+def test_a_changed_file_waits_for_another_add(kb, server, monkeypatch):
+    """An add holds the lock during its requests to the model, often for minutes."""
+    server.objects = {"a.md": b"ONE"}
+    _sync(kb)
+    server.objects = {"a.md": b"TWO"}
+    monkeypatch.setattr("openkb.connectors.state.LOCK_TIMEOUT_SECONDS", 0.1)
+    locked = threading.Event()
+
+    def other_add():
+        with kb_ingest_lock(kb / ".openkb"):
+            locked.set()
+            time.sleep(1)
+
+    worker = threading.Thread(target=other_add)
+    worker.start()
+    locked.wait()
+    assert _sync(kb).updated == 1
+    worker.join()

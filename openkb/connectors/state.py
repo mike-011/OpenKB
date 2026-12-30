@@ -138,7 +138,9 @@ def forget_version(kb_dir: Path, name: str, identity: str) -> None:
             versions[identity] = ""
 
     if version(read_state(kb_dir)):
-        _mutate(kb_dir, mutate, timeout=None)
+        # Without a limit, as the add that follows: another one can hold the lock for long.
+        with kb_lock(kb_dir / ".openkb", exclusive=True):
+            _mutate(kb_dir, mutate, timeout=None)
 
 
 def _mutate(
