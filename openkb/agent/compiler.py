@@ -30,7 +30,7 @@ from typing import Any, NamedTuple
 
 import litellm
 
-from openkb import frontmatter
+from openkb import frontmatter, schema
 from openkb.agent import retry_policy
 from openkb.agent.answer_form import read_answer
 from openkb.agent.llm_clients import close_clients_of_this_loop, closed_after_use
@@ -1866,12 +1866,10 @@ def _remove_doc_from_pages(
     modified: list[str] = []
     deleted: list[str] = []
 
-    for path in sorted(pages_dir.glob("*.md")):
+    for path in schema.pages_inside(pages_dir, wiki_dir):
         text = path.read_text(encoding="utf-8")
-        # Cheap filter: skip pages that don't reference the doc at all.
-        if source_file not in text and bare_source not in text:
-            continue
-
+        # Every list is read, as the preview does it: the name may be written with
+        # an escape such as "\\u005f", so a search in the text can miss it (#877).
         new_text, sources_empty = _remove_source_from_frontmatter(text, source_file)
 
         # Drop the doc's entry from the "## Related Documents" section.
@@ -1925,7 +1923,7 @@ def scan_affected_pages(pages_dir: Path, source_file_marker: str) -> list[tuple[
     affected: list[tuple[str, int]] = []
     if not pages_dir.is_dir():
         return affected
-    for path in sorted(pages_dir.glob("*.md")):
+    for path in schema.pages_inside(pages_dir, pages_dir.parent):
         parts = frontmatter.split(path.read_text(encoding="utf-8"))
         found = parts and frontmatter.find_list(_frontmatter_lines(parts[0])[0], "sources")
         if found and source_file_marker in found[2]:
@@ -1940,7 +1938,7 @@ def pages_with_unread_sources(pages_dir: Path, source_file_marker: str) -> list[
     cost the rest, #611), so the preview says that they need a look.
     """
     unread: list[str] = []
-    for path in sorted(pages_dir.glob("*.md")) if pages_dir.is_dir() else []:
+    for path in schema.pages_inside(pages_dir, pages_dir.parent):
         parts = frontmatter.split(path.read_text(encoding="utf-8"))
         if parts is None or not re.search(r"""^\s*["']?sources["']?\s*:""", parts[0], re.MULTILINE):
             continue
@@ -2007,7 +2005,7 @@ def remove_doc_from_index(
     them.
     """
     index_path = wiki_dir / "index.md"
-    if not index_path.exists():
+    if not schema.is_inside(index_path, wiki_dir):
         return
 
     lines = index_path.read_text(encoding="utf-8").split("\n")
@@ -2992,6 +2990,7 @@ async def compile_short_doc(
     entity_types = resolve_entity_types(config)
 
     wiki_dir = kb_dir / "wiki"
+    schema.refuse_links_outside(wiki_dir)
     schema_md = get_agents_md(wiki_dir)
     content = source_path.read_text(encoding="utf-8")
 
@@ -3121,6 +3120,7 @@ async def compile_long_doc(
     entity_types = resolve_entity_types(config)
 
     wiki_dir = kb_dir / "wiki"
+    schema.refuse_links_outside(wiki_dir)
     schema_md = get_agents_md(wiki_dir)
     summary_content = summary_path.read_text(encoding="utf-8")
 

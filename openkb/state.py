@@ -2,10 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import unicodedata
 from pathlib import Path, PurePosixPath
 
 from openkb.locks import atomic_write_json
+
+logger = logging.getLogger(__name__)
+
+
+def _is_file_name(metadata: dict) -> bool:
+    """Whether the document name is one name, and no path that can lead out of the wiki.
+
+    The registry can come with a knowledge base from somebody else, and the commands build
+    the paths of the pages from this name (#1093).
+    """
+    name = str(metadata.get("doc_name") or Path(str(metadata.get("name") or "")).stem)
+    return not name or (Path(name).name == name and name != "..")
 
 
 class HashRegistry:
@@ -15,9 +28,18 @@ class HashRegistry:
         self._path = path
         if path.exists():
             with path.open("r", encoding="utf-8") as fh:
-                self._data: dict[str, dict] = json.load(fh)
+                stored: dict[str, dict] = json.load(fh)
         else:
-            self._data = {}
+            stored = {}
+        self._data = {key: meta for key, meta in stored.items() if _is_file_name(meta)}
+        # Not used by any command, but it stays in the file.
+        self._unused = {key: meta for key, meta in stored.items() if key not in self._data}
+        for file_hash in self._unused:
+            logger.warning(
+                "%s: the entry %s is not used, because its document name is a path.",
+                path,
+                file_hash[:12],
+            )
 
     # ------------------------------------------------------------------
     # Query helpers
@@ -44,12 +66,9 @@ class HashRegistry:
         never match.
         """
         for metadata in self._data.values():
-            if path in (
-                metadata.get("path"),
-                metadata.get("raw_path"),
-                metadata.get("source_path"),
-            ):
-                return metadata
+            for record in (metadata, *metadata.get("names", ())):  # further names (#874)
+                if path in (record.get("path"), record.get("raw_path"), record.get("source_path")):
+                    return metadata
         return None
 
     @staticmethod
@@ -61,6 +80,8 @@ class HashRegistry:
         """
         path, raw_path = metadata.get("path"), metadata.get("raw_path")
         if not path or not raw_path or path == raw_path:
+            return None
+        if ".." in PurePosixPath(path).parts:
             return None
         in_raw = PurePosixPath(path).is_relative_to(PurePosixPath(raw_path).parent)
         return path if in_raw else None
@@ -86,6 +107,18 @@ class HashRegistry:
             for metadata in self._data.values()
         )
 
+    def is_leftover(self, file_hash: str) -> bool:
+        """True for an older version of a document, which is on no page any more.
+
+        Releases up to 0.3.0 left its entry behind at each update.
+        """
+        old = self._data.get(file_hash) or {}
+        if not old or old.get("path") or old.get("names"):
+            return False
+        later = list(self._data)[list(self._data).index(file_hash) + 1 :]
+        same = (self._data[other] for other in later)
+        return any(m.get("name") == old.get("name") and not m.get("path") for m in same)
+
     def find_legacy_by_stem(self, stem: str) -> tuple[str, dict] | None:
         """Find a pre-path-index entry matching ``stem``.
 
@@ -101,8 +134,8 @@ class HashRegistry:
         filenames match their NFC registry entries.
         """
         for file_hash, metadata in self._data.items():
-            if metadata.get("path"):
-                continue
+            if metadata.get("path") or metadata.get("names"):
+                continue  # one with further names is left to doc_names.shared_name (#874)
             entry_name = metadata.get("doc_name") or Path(metadata.get("name", "")).stem
             if unicodedata.normalize("NFKC", entry_name) == unicodedata.normalize("NFKC", stem):
                 return file_hash, metadata
@@ -118,9 +151,12 @@ class HashRegistry:
         self._persist()
 
     def remove_by_doc_name(self, doc_name: str) -> bool:
-        """Remove the entry whose metadata['doc_name'] matches. Returns True if removed."""
+        """Remove the entry whose metadata['doc_name'] matches. Returns True if removed.
+
+        One with further names stays: the other names would be lost (#874).
+        """
         for file_hash, meta in list(self._data.items()):
-            if meta.get("doc_name") == doc_name:
+            if meta.get("doc_name") == doc_name and not meta.get("names"):
                 del self._data[file_hash]
                 self._persist()
                 return True
@@ -145,7 +181,7 @@ class HashRegistry:
     # ------------------------------------------------------------------
 
     def _persist(self) -> None:
-        atomic_write_json(self._path, self._data)
+        atomic_write_json(self._path, {**self._unused, **self._data})
 
     # ------------------------------------------------------------------
     # Static utility
