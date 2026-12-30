@@ -64,6 +64,12 @@ assert not missing, f"a connector is missing: {missing}"
 print("ok: not root,", version_info())
 PY
 
+# Behind a proxy: only its name is allowed, and the health check passes all the same.
+echo "OPENKB_ALLOWED_HOSTS=kb.example.org" >> .env
+"${compose[@]}" up -d --wait --wait-timeout 120
+status 200 "${api[@]}" -H "Host: kb.example.org" "$url/api/v1/kbs"
+status 400 "${api[@]}" "$url/api/v1/kbs"
+
 # Any user id can run it with a folder of its own (`docker run --user`).
 mkdir "$work/data"
 docker run --rm --user "$(id -u):$(id -g)" -v "$work/data:/data" openkb-ce \

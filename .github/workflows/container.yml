@@ -14,8 +14,11 @@ on:
       - "uv.lock"
       - "frontend/package*.json"
       - "frontend/vite.config.ts"
+      - "frontend/index.html"
       - "openkb/api.py"
       - "openkb/api_security.py"
+      - "openkb/config.py"
+      - "openkb/version.py"
       - "scripts/stamp_build.py"
       - ".github/scripts/container_check.sh"
       - ".github/workflows/container.yml"
@@ -28,7 +31,7 @@ permissions:
 
 concurrency:
   group: container-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   image:

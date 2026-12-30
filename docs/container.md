@@ -41,6 +41,9 @@ docker compose cp ~/papers openkb:/data/papers
 docker compose exec openkb openkb --kb-dir /data/kbs/my-kb add /data/papers
 ```
 
+Copied files keep their permissions, and the container is not root: a file that only you
+can read must be opened first (`chmod -R a+rX ~/papers`).
+
 ## A model on your own computer
 
 Inside the container `127.0.0.1` is the container itself. A model server on the
@@ -63,11 +66,11 @@ change run `docker compose up -d` again. Three are special here:
 | --- | --- |
 | `OPENKB_API_TOKEN` | Required. The server listens on all addresses inside the container, and it refuses to do that without a token. |
 | `OPENKB_PORT` | The port on your computer, 7566 without it. |
-| `OPENKB_ALLOWED_HOSTS` | The names under which the server may be reached, when it is not `127.0.0.1` or `localhost`. |
+| `OPENKB_ALLOWED_HOSTS` | The names under which the server may be reached, separated by commas. It replaces the built-in list, so name `127.0.0.1` too if you still open the page on this computer: `kb.example.org,127.0.0.1`. |
 
 **Other computers.** The port is open to this computer only. To reach it from
 elsewhere, put a proxy with HTTPS in front, set `OPENKB_ALLOWED_HOSTS` to its
-name, and leave `ports` as it is. The token travels with each request, so do not
+name (see the table), and leave `ports` as it is. The token travels with each request, so do not
 publish the port without HTTPS.
 
 ## Update

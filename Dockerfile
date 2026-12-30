@@ -37,7 +37,8 @@ ENV PATH=/opt/openkb/bin:$PATH HOME=/data OPENKB_KB_ROOT=/data/kbs PYTHONUNBUFFE
 USER openkb
 WORKDIR /data
 EXPOSE 7566
+# An answer below 500 is enough: with OPENKB_ALLOWED_HOSTS set, 127.0.0.1 gets a 400.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
-    CMD ["python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:7566/', timeout=4)"]
+    CMD ["python", "-c", "import http.client as h, sys; c = h.HTTPConnection('127.0.0.1', 7566, timeout=4); c.request('GET', '/'); sys.exit(c.getresponse().status >= 500)"]
 # Without OPENKB_API_TOKEN the server refuses this address and says so.
 CMD ["openkb-web", "--host", "0.0.0.0"]
