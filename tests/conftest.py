@@ -1,9 +1,20 @@
 import json
 import os
 import urllib.request
+from pathlib import Path
 
 import network_guard
 import pytest
+from document_tests import READS_DOCUMENTS
+
+
+# Before the selection by `-m`, which pytest does in the same hook.
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    marked = {Path(__file__).parent / name for name in READS_DOCUMENTS}
+    for item in items:
+        if item.path in marked:
+            item.add_marker("docs")
 
 
 def pytest_configure(config):
