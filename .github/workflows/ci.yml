@@ -226,7 +226,9 @@ jobs:
   # Packaging smoke: install the built wheel with ALL extras in a clean
   # python:3.11-slim container, check the CLI entry point and boot the
   # REST app (no LLM calls, no network beyond PyPI). Catches broken
-  # wheels, missing deps and missing extras (#46 class).
+  # wheels, missing deps and missing extras (#46 class). The wheel is installed
+  # by its path, here and in `web-e2e`, so no line depends on the name of the
+  # package (#995).
   container-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -253,8 +255,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/.github/scripts:/smoke:ro" python:3.11-slim sh -c '
             set -e
-            WHL=$(ls /dist/openkb-*.whl)
-            pip install -q httpx==0.29.0 "openkb[web,api,s3,gdrive,onedrive] @ file://${WHL}"
+            WHL=$(ls /dist/*.whl)
+            pip install -q httpx==0.29.0 "${WHL}[web,api,s3,gdrive,onedrive]"
             openkb --help > /dev/null
             python /smoke/boot_smoke.py
           '
@@ -294,7 +296,8 @@ jobs:
         run: |
           (cd frontend && npm ci && npm run build)
           uv build --wheel
-          python3 -m pip install -q uvicorn==0.58.0 httpx==0.29.0 "openkb[web,api] @ file://$(ls $PWD/dist/openkb-*.whl)"
+          WHL=$(ls "$PWD"/dist/*.whl)
+          python3 -m pip install -q uvicorn==0.58.0 httpx==0.29.0 "${WHL}[web,api]"
 
       - name: Install Playwright chromium
         working-directory: frontend
