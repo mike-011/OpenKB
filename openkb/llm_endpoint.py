@@ -430,15 +430,14 @@ def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute
         return LlmRoute(model, _process_gateway)
 
     from openkb.agent.ollama_adapter import is_ollama_backend
+    from openkb.block_address import process_address
 
+    if address := process_address():
+        return LlmRoute(model, address)
     if not is_ollama_backend(model):
         return LlmRoute(model)
     # The ollama_chat provider of LiteLLM does not read OPENAI_API_BASE, so the
     # endpoint is passed explicitly, for Ollama models only: another provider
     # would be sent to the wrong host (#243). The order is the one of the CLI,
     # over the environment that ``cli._setup_llm_key`` has filled (#389).
-    # The ``litellm:`` block comes first, as for the agents, which LiteLLM routes (#1075).
-    import litellm
-
-    block = litellm.api_base
-    return LlmRoute(model, block or resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST))
+    return LlmRoute(model, resolve_llm_endpoint(model=model, precedence=PROCESS_FIRST))

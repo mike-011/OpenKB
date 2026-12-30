@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import logging
-import os
 
 import litellm
 import pytest
+import yaml
 
 from openkb import block_address
-from openkb.block_address import use_block_address
-from openkb.config import resolve_credential_bundle
+from openkb.block_address import process_address, use_block_address
+from openkb.cli import _setup_llm_key
+from openkb.config import resolve_credential_bundle, resolve_model_settings
+from openkb.indexer import _index_backend
 from openkb.llm_endpoint import llm_route
 
 URL = "http://models.example.com/v1"
@@ -18,61 +20,63 @@ URL = "http://models.example.com/v1"
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
-    saved = dict(os.environ)
-    for name in saved:
-        if name.endswith(("_API_BASE", "_BASE_URL")):
-            del os.environ[name]
-    monkeypatch.setattr(block_address, "_set_here", {})
-    yield
-    os.environ.clear()
-    os.environ.update(saved)
+    monkeypatch.setattr(block_address, "_process_address", None)
+    monkeypatch.setattr(litellm, "api_base", None)
+    for name in ("OLLAMA_API_BASE", "OPENAI_API_BASE", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
 
 
-def _address(model: str) -> str | None:
-    return litellm.get_llm_provider(model)[3]
+def _config(model: str, url: str | None = URL) -> dict:
+    return {"model": model, "litellm": {"api_base": url} if url else {}}
+
+
+def _addresses(model: str) -> set[str | None]:
+    """Where compiling, the agents and PageIndex send their requests."""
+    agents = resolve_model_settings()["extra_args"] or {}
+    index = _index_backend(None) or {}
+    return {llm_route(model).api_base, agents.get("api_base"), index.get("api_base")}
 
 
 @pytest.mark.parametrize(
-    "provider", ["mistral", "deepseek", "groq", "xai", "together_ai", "zai", "fireworks_ai"]
+    "model", ["mistral/x", "bedrock/x", "huggingface/x", "groq/x", "openai/x", "ollama_chat/x", "x"]
 )
-def test_the_request_goes_to_the_block_until_it_is_gone(provider):
-    before = _address(f"{provider}/x")
-    assert before is not None and "models.example.com" not in before
-    use_block_address(f"{provider}/x", URL)
-    assert _address(f"{provider}/x") == URL
-    use_block_address("deepseek/y", "http://other.example.com/v1")  # a running watch
-    assert _address("deepseek/y") == "http://other.example.com/v1"
-    use_block_address("deepseek/y", None)
-    assert _address(f"{provider}/x") == before
+def test_each_request_carries_the_address(model, monkeypatch):
+    monkeypatch.setenv("GROQ_API_BASE", "http://other.example.com/v1")
+    monkeypatch.setenv("OLLAMA_API_BASE", "http://127.0.0.1:11434")
+    use_block_address(_config(model))
+    assert _addresses(model) == {URL}
 
 
-@pytest.mark.parametrize("model", ["openai/x", "anthropic/x", "gemini/x", "ollama_chat/x", "?"])
-def test_nothing_is_set_where_litellm_reads_the_block(model, caplog):
-    before = dict(os.environ)
-    use_block_address(model, URL)
-    assert dict(os.environ) == before and caplog.text == ""
+def test_a_running_watch_follows_the_config(tmp_path):
+    folder = tmp_path / ".openkb"
+    folder.mkdir()
+    (tmp_path / ".env").write_text("LLM_API_KEY=fake-key\n", encoding="utf-8")
+
+    def after(text: str) -> set[str | None]:
+        (folder / "config.yaml").write_text(text, encoding="utf-8")
+        _setup_llm_key(tmp_path)
+        return _addresses(yaml.safe_load(text)["model"])
+
+    assert after(f"model: mistral/x\nlitellm: {{api_base: {URL}}}\n") == {URL}
+    other = "http://other.example.com/v1"
+    assert after(f"model: ollama/x\nlitellm: {{api_base: {other}}}\n") == {other}
+    assert after("model: ollama/x\n") == {None}
+    assert litellm.api_base is None
 
 
-def test_an_address_that_cannot_be_used_is_named(caplog):
-    use_block_address("poe/x", URL)
+def test_a_gateway_gets_all_requests():
+    use_block_address(_config("mistral/x"))
+    use_block_address(None)
+    assert process_address() is None
+
+
+@pytest.mark.parametrize("provider", block_address._FIXED_PROVIDERS)
+def test_a_provider_with_a_fixed_host_is_named(provider, caplog):
+    use_block_address(_config(f"{provider}/x"))
     (record,) = caplog.records
     assert record.levelno == logging.WARNING
-    assert "not used for poe models. The requests go to api.poe.com." in record.getMessage()
-    assert not block_address._set_here
-
-
-def test_the_variable_of_the_provider_stays(caplog, monkeypatch):
-    monkeypatch.setenv("GROQ_API_BASE", "http://mine.example.com/v1")
-    use_block_address("groq/x", URL)
-    assert _address("groq/x") == "http://mine.example.com/v1"
-    assert "The requests go to mine.example.com." in caplog.text
-
-
-def test_ollama_compiles_where_it_answers(monkeypatch):
-    """The questions went to the block and the documents to the variable."""
-    monkeypatch.setenv("OLLAMA_API_BASE", "http://127.0.0.1:11434")
-    monkeypatch.setattr(litellm, "api_base", URL)
-    assert llm_route("ollama_chat/x").api_base == URL
+    assert f"{provider} models have a fixed address" in record.getMessage()
+    assert process_address() is None
 
 
 @pytest.mark.parametrize("model", ["github_copilot/x", "chatgpt/x"])
@@ -86,7 +90,5 @@ def test_a_provider_with_a_sign_in_keeps_its_own_address(tmp_path, model):
 
 @pytest.mark.parametrize("block", ["[]", "{api_base: }", "{api_base: 5}", "{api_base: ' '}"])
 def test_an_empty_or_damaged_block_names_no_address(block):
-    import yaml
-
     config = {"model": "openai/x", "litellm": yaml.safe_load(block)}
     assert block_address.block_address(config) is None

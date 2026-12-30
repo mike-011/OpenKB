@@ -197,16 +197,18 @@ def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Tar
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
-    from openkb.block_address import provider_vars
+    from openkb.block_address import process_address
     from openkb.llm_endpoint import address_vars
 
+    if address := process_address():
+        return [_Target(address, "litellm: api_base in config.yaml")]
     if not litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default():
         return [_direct_target(kb_dir, model)]
     switched = (
         _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
         # Without it LiteLLM goes on as for an OpenAI model.
         or _block_target("api_base")
-        or _env_target(kb_dir, provider_vars("openai"))
+        or _env_target(kb_dir, _provider_vars("openai"))
         or _Target("")
     )
     given = _env_target(kb_dir, address_vars(model)) if is_ollama_backend(model) else None
@@ -243,7 +245,7 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
-    from openkb.block_address import SIGN_IN_PROVIDERS, is_in_variable, provider_vars
+    from openkb.block_address import SIGN_IN_PROVIDERS
     from openkb.llm_endpoint import address_vars
 
     provider, picked, default = model.split("/")[0].lower(), None, ""
@@ -256,18 +258,15 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
             _, provider, _, picked = litellm.get_llm_provider(model)
         except Exception:  # an unknown model name: the request itself reports it
             return _Target("")
-        names = provider_vars(provider)
+        names = _provider_vars(provider)
         default = "https://api.openai.com/v1" if provider == "openai" else ""
 
     if picked:
         # For some providers (Mistral, Groq) LiteLLM has picked the address by now, from
-        # a variable or its own default, and ``litellm.api_base`` is not used. The variable
-        # may hold the address of the block.
+        # a variable or its own default, and ``litellm.api_base`` is not used.
         host, prefix, default = upstream_host(picked), f"{provider.upper()}_", picked
         same = [n for n in sorted(os.environ) if n.startswith(prefix)]
         same = [n for n in same if host and upstream_host(os.environ[n]) == host]
-        if is_in_variable(host) and (block := _block_target("api_base")):
-            return block
         names = sorted(same, key=lambda name: is_own(kb_dir, name))
     elif provider not in SIGN_IN_PROVIDERS:
         block = _block_target(f"{provider}_api_base", "api_base")
@@ -345,6 +344,14 @@ def is_own(kb_dir: Path, name: str) -> bool:
     """Whether the variable has its value from the ``.env`` of *kb_dir*."""
     value = os.environ.get(name)
     return value is not None and _from_kb_env.get((kb_dir, name)) == value
+
+
+def _provider_vars(provider: str) -> list[str]:
+    """The variables LiteLLM reads the address of *provider* from, the first one wins."""
+    name = provider.upper()
+    if provider == "openai":
+        return ["OPENAI_BASE_URL", "OPENAI_API_BASE"]
+    return [f"{name}_API_BASE", f"{name.replace('_', '')}_API_BASE", f"{name}_BASE_URL"]
 
 
 def announce_request_host(kb_dir: Path) -> None:

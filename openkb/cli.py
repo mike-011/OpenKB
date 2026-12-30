@@ -219,7 +219,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
-    from openkb.block_address import block_address, use_block_address
+    from openkb.block_address import process_address, use_block_address
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
         configured_gateway_api_base,
@@ -320,12 +320,13 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # after the .env loading above. An explicit OLLAMA_API_BASE always wins.
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
     if kb_dir is not None:
-        use_block_address(str(model), None if gateway else block_address(config))
+        use_block_address(None if gateway else config)
     if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
         warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
     endpoint = resolve_llm_endpoint(kb_dir, precedence=PROCESS_FIRST)
-    if endpoint:
+    # The address of the ``litellm:`` block goes with each request; a variable would outlive it.
+    if endpoint and not process_address():
         # Ollama-scoped only: a process-global ``litellm.api_base`` would
         # reroute every provider's requests, so it is never written (#243).
         if not os.environ.get("OLLAMA_API_BASE"):

@@ -41,6 +41,11 @@ SOURCES = {
         "",
         "litellm: api_base in config.yaml",
     ),
+    "litellm block, CompactifAI": (  # LiteLLM asks no variable and goes to its public host
+        "model: compactifai/x\nlitellm:\n  api_base: {url}/v1\n",
+        "",
+        "litellm: api_base in config.yaml",
+    ),
     "env file": ("model: openai/x\n", "OPENAI_API_BASE={url}/v1\n", "OPENAI_API_BASE in .env"),
     "env file, Ollama": ("model: ollama/x\n", "OLLAMA_API_BASE={url}\n", "OLLAMA_API_BASE in .env"),
 }

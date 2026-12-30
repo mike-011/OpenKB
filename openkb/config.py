@@ -314,11 +314,14 @@ def get_timeout() -> float | None:
     return _runtime_timeout
 
 
-def get_timeout_extra_args() -> dict[str, float] | None:
-    """Timeout as Agents-SDK ``ModelSettings.extra_args`` (it has no ``timeout``
-    field), or ``None``. The LiteLLM provider forwards it to the completion call.
+def get_request_extra_args() -> dict[str, Any] | None:
+    """Timeout and address as Agents-SDK ``ModelSettings.extra_args`` (it has no field
+    for them), or ``None``. The LiteLLM provider forwards them to the completion call.
     """
-    return {"timeout": _runtime_timeout} if _runtime_timeout is not None else None
+    from openkb.block_address import process_address
+
+    values = {"timeout": _runtime_timeout, "api_base": process_address()}
+    return {key: value for key, value in values.items() if value is not None} or None
 
 
 # Process-wide agent ``parallel_tool_calls`` as ``(value, was_explicit)``, set
@@ -352,7 +355,7 @@ def resolve_model_settings(*, default_parallel_tool_calls: bool | None = False) 
     parallel_tool_calls = value if was_explicit else default_parallel_tool_calls
     return {
         "extra_headers": get_extra_headers() or None,
-        "extra_args": get_timeout_extra_args(),
+        "extra_args": get_request_extra_args(),
         "parallel_tool_calls": parallel_tool_calls,
     }
 
