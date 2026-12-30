@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
@@ -309,6 +310,12 @@ def token_from_sign_in(
     ``non_interactive`` never calls ``sign_in``.
     """
 
+    def save(token: str, old: str | None) -> None:
+        save_refresh_token(kb_dir, token_key, token)
+        if old and os.environ.get(token_key) == old:
+            # The CLI has loaded the .env file there, and the environment comes first.
+            os.environ[token_key] = token
+
     def use(token: str) -> str:
         last: TransientError | None = None
         for _attempt in range(3):
@@ -318,7 +325,7 @@ def token_from_sign_in(
                 last = exc
                 continue
             if rotated and rotated != token:
-                save_refresh_token(kb_dir, token_key, rotated)
+                save(rotated, token)
             return access
         assert last is not None
         raise ProviderError(str(last)) from last
@@ -343,5 +350,5 @@ def token_from_sign_in(
     token = recover_auth(non_interactive=non_interactive, sign_in=sign_in)
     if not isinstance(token, str) or not token:
         raise ProviderError("Sign-in did not return a refresh token.")
-    save_refresh_token(kb_dir, token_key, token)
+    save(token, stored)
     return use(token)

@@ -18,7 +18,7 @@ from openkb.connectors.backend import (
     TransientError,
     check_next_page,
 )
-from openkb.connectors.credentials import ONEDRIVE_REFRESH_TOKEN
+from openkb.connectors.credentials import ONEDRIVE_REFRESH_TOKEN, resolve_connector_credential
 from openkb.connectors.model import GDriveBinding, S3Binding
 from openkb.connectors.state import read_state, state_path
 from openkb.connectors.store import upsert_binding
@@ -269,6 +269,7 @@ def test_an_old_sign_in_from_the_env_file_opens_the_browser(tmp_path, monkeypatc
         non_interactive=False,
     )
     assert token == "access"
+    assert resolve_connector_credential(kb, ONEDRIVE_REFRESH_TOKEN) == "new"
     assert f"{ONEDRIVE_REFRESH_TOKEN}=new" in (kb / ".env").read_text(encoding="utf-8")
 
 
