@@ -73,14 +73,10 @@ def describes(entry: dict[str, Any], provider: str, location: dict[str, str]) ->
     return entry.get("provider") == provider and entry.get("location") == location
 
 
-def _reject_secrets(document: dict[str, Any], secrets: list[str]) -> None:
+def _reject_secrets(row: dict[str, Any], secrets: list[str]) -> None:
     # Only the error is free text. A short key such as "minio" can also be a part of
-    # the names of the bucket and the objects, and those are no secret (#1099).
-    document = {
-        name: {key: value for key, value in row.items() if key not in _NAMES}
-        for name, row in document.items()
-        if isinstance(row, dict)
-    }
+    # the names of the source, the bucket and the objects, and those are no secret (#1099).
+    document = [value for key, value in row.items() if key not in _NAMES]
     # json.dumps escapes quotes and non-ASCII characters, so scan both the
     # default (ascii) serialization and the readable one, and look for each
     # secret in raw AND JSON-escaped form (#246).
@@ -120,14 +116,15 @@ def update_state(
         else:
             data[name] = entry
 
-    _mutate(kb_dir, mutate, secrets=secrets or [], timeout=timeout)
+    if entry is not None:
+        _reject_secrets(entry, secrets or [])
+    _mutate(kb_dir, mutate, timeout=timeout)
 
 
 def _mutate(
     kb_dir: Path,
     mutate,
     *,
-    secrets: list[str],
     timeout: float | None,
 ) -> None:
     wait = LOCK_TIMEOUT_SECONDS if timeout is None else timeout
@@ -135,7 +132,6 @@ def _mutate(
         with kb_lock(kb_dir / ".openkb", exclusive=True, timeout=wait):
             data = read_state(kb_dir)
             mutate(data)
-            _reject_secrets(data, secrets)
             atomic_write_json(state_path(kb_dir), data)
     except TimeoutError as exc:
         raise KbBusyError(BUSY_MESSAGE) from exc

@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from functools import partial
 from importlib import import_module
 from pathlib import Path
-from typing import Any
 
 from openkb.add_failure import (
     REASONS,
@@ -164,7 +163,7 @@ def _retry(action: Callable[[], object]) -> object:
     raise last
 
 
-def _previous_entry(kb_dir: Path, binding: Binding) -> dict[str, Any]:
+def _previous_entry(kb_dir: Path, binding: Binding) -> dict[str, object]:
     """The saved row, or nothing when the source had another place then.
 
     Sync removes what the last one had and the listing does not show. With the row of
@@ -226,9 +225,13 @@ def _record(
     Returns a note when the row could not be written, so the caller can
     keep the work's report and say why it was not saved. ``versions is
     None`` preserves the previously recorded versions — a run without a
-    full listing must not erase them. Nothing is written for a source that was
-    changed or removed during the sync.
+    full listing must not erase them, also not those of the place that the source
+    had before: a mistyped address can be corrected again. Nothing is written for
+    a source that was changed or removed during the sync.
     """
+    if versions is None and read_state(kb_dir).get(binding.name):
+        if not _previous_entry(kb_dir, binding):
+            return None  # the row stays, and `source list` shows it as stale
     entry = fresh_entry(binding.provider, binding.location())
     entry["added"] = added
     entry["skipped"] = skipped

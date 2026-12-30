@@ -10,7 +10,7 @@ from s3_test_server import S3TestServer, add_document, documents, make_kb, remov
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.state import SecretInStateError, read_state, update_state
 from openkb.connectors.store import config_path, remove_binding, upsert_binding
-from openkb.connectors.sync import sync_bindings
+from openkb.connectors.sync import binding_views, sync_bindings
 
 pytest.importorskip("boto3")
 
@@ -35,8 +35,8 @@ def kb(tmp_path):
     return make_kb(tmp_path)
 
 
-def _bind(kb, server, prefix="", bucket="docs"):
-    fields = {"name": "n", "region": "", "bucket": bucket, "prefix": prefix}
+def _bind(kb, server, prefix="", bucket="docs", name="n"):
+    fields = {"name": name, "region": "", "bucket": bucket, "prefix": prefix}
     return upsert_binding(kb, parse_s3_binding(**fields, endpoint_url=server.url))
 
 
@@ -88,12 +88,14 @@ def test_a_source_changed_during_its_sync(kb, server, change):
     assert _names(kb) == ["x/a.md", "x/c.md", "y/b.md"]
 
 
-@pytest.mark.parametrize(("key", "bucket"), [("minio", "minio-docs"), ("admin", "docs")])
+@pytest.mark.parametrize(
+    ("key", "bucket"), [("minio", "minio-docs"), ("admin", "docs"), ("source-a", "docs")]
+)
 def test_a_short_key_in_a_name_does_not_stop_the_sync(kb, server, key, bucket):
     text = f"OPENKB_S3_ACCESS_KEY_ID={key}\nOPENKB_S3_SECRET_ACCESS_KEY=long-secret\n"
     (kb / ".env").write_text(text, encoding="utf-8")
     server.objects = {"how-to-admin.md": b"ONE", "other.md": b"TWO"}
-    _bind(kb, server, bucket=bucket)
+    _bind(kb, server, bucket=bucket, name="source-a")
 
     report = _sync(kb)
     assert (report.ok, report.added, report.error) == (True, 2, None)
@@ -110,3 +112,22 @@ def test_a_key_in_an_error_is_still_refused(kb):
     with pytest.raises(SecretInStateError):
         update_state(kb, "n", {**row, "error": "wrong key minio"}, secrets=["minio"])
     assert read_state(kb) == {"n": row}
+
+
+def test_an_old_error_of_one_source_does_not_stop_the_others(kb):
+    update_state(kb, "old", {"error": "wrong key minio"})
+    update_state(kb, "n", {"error": None}, secrets=["minio"])
+    assert set(read_state(kb)) == {"old", "n"}
+
+
+def test_a_mistyped_address_does_not_lose_the_state(kb, server):
+    _bind(kb, server)
+    _sync(kb)
+    right = config_path(kb).read_text(encoding="utf-8")
+    config_path(kb).write_text(right.replace(str(server.port), "1"), encoding="utf-8")
+    assert not _sync(kb).ok
+    assert binding_views(kb)[0]["stale"] is True
+
+    config_path(kb).write_text(right, encoding="utf-8")
+    del server.objects["y/b.md"]
+    assert _sync(kb).removed == 1
