@@ -2617,6 +2617,7 @@ def _execute_remove_plan(
     deleted = [*wiki_files, *raw_files]
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
+    removed_text.refuse_other_places(kb_dir, name, deleted)
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
@@ -3003,18 +3004,20 @@ def _refresh_schema(wiki_dir: Path) -> bool:
     ``wiki/AGENTS.md.bak`` then overwrite with ``AGENTS_MD``. No-op when the
     file is missing or already identical. Returns True if it overwrote.
     """
+    from openkb.schema import is_inside
+
     agents_file = wiki_dir / "AGENTS.md"
-    if not agents_file.exists():
-        # No-op when missing: get_agents_md() already falls back to the
+    if not is_inside(agents_file, wiki_dir):
+        # No-op when missing or a link to elsewhere: get_agents_md() already falls back to the
         # bundled AGENTS_MD default at runtime, so there is nothing to refresh.
         return False
     current = agents_file.read_text(encoding="utf-8")
     if current == AGENTS_MD:
         return False
     backup = wiki_dir / "AGENTS.md.bak"
-    backup.write_text(current, encoding="utf-8")
+    atomic_write_text(backup, current)  # takes the place of a link, never writes through it
     click.echo(f"  Backed up existing schema to {backup.relative_to(wiki_dir.parent)}")
-    agents_file.write_text(AGENTS_MD, encoding="utf-8")
+    atomic_write_text(agents_file, AGENTS_MD)
     click.echo("  Refreshed wiki/AGENTS.md to the current schema.")
     return True
 

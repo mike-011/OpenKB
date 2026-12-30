@@ -401,6 +401,7 @@ Response (`AddResponse`, `200`): `kb`, `files` (each
 
 A file with status `failed` says why in `message`, and names the reason in
 `reason_code`: `password` (a PDF that needs a password to open), `unreadable`,
+`link_outside` (a page of the wiki is a link to a place outside it),
 `xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
 `document_too_long`, `answer_cut_off`, `no_summaries` (the model gave no summary for
