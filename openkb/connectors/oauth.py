@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
@@ -320,6 +321,12 @@ def token_from_sign_in(
         try:
             return use(stored)
         except AuthRejected:
+            if os.environ.get(token_key):
+                # It comes before the .env file, so a new sign-in would change nothing.
+                raise ProviderError(
+                    f"The sign-in in the environment variable {token_key} is no longer valid. "
+                    "Remove the variable and run the command again."
+                ) from None
             if non_interactive:
                 raise ProviderError(
                     "Sign-in is required. Re-run without --non-interactive to open a browser."

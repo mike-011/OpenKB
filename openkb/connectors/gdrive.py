@@ -18,6 +18,7 @@ from openkb.connectors.backend import (
     RemoteObject,
     TransientError,
     call_renewing_once,
+    check_next_page,
     missing_library,
 )
 from openkb.connectors.credentials import GDRIVE_REFRESH_TOKEN, gdrive_client
@@ -37,7 +38,8 @@ GDRIVE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GDRIVE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _LIST_KIND = "drive#fileList"
-_FOLDER_MIME = "application/vnd.google-apps.folder"
+_GOOGLE_MIME = "application/vnd.google-apps."  # Docs, Sheets, Forms: made in the browser
+_FOLDER_MIME = f"{_GOOGLE_MIME}folder"
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 
 
@@ -62,15 +64,31 @@ def _load_google():
 
 
 def _translate(exc: Exception) -> NoReturn:
-    status = getattr(getattr(exc, "resp", None), "status", None)
+    answer = getattr(exc, "resp", None)
+    status = getattr(answer, "status", None)
+    # Google answers 403 also when there were too many requests.
+    if status in _TRANSIENT_STATUS or (status == 403 and "ateLimitExceeded" in _reasons(exc)):
+        wait = answer.get("retry-after") if isinstance(answer, dict) else None
+        raise TransientError(f"Drive transient error (HTTP {status})", wait=wait) from exc
     if status == 401:
         raise AuthExpired("Drive access token expired (HTTP 401)") from exc
-    if status in _TRANSIENT_STATUS:
-        raise TransientError(f"Drive transient error (HTTP {status})") from exc
+    if status == 404:
+        raise ProviderError(
+            "Drive has no such folder or file, or the account may not see it. Check the folder id."
+        ) from exc
+    if status == 403:
+        raise ProviderError("Drive refused access: the account may not read this.") from exc
     name = type(exc).__name__
-    if "Timeout" in name or "Connection" in name:
+    if "Timeout" in name or "Connection" in name or name == "IncompleteRead":
         raise TransientError(f"Drive transient error ({name})") from exc
-    raise ProviderError(f"Drive error ({name})") from exc
+    detail = f"HTTP {status}" if isinstance(status, int) else name
+    raise ProviderError(f"Drive error ({detail})") from exc
+
+
+def _reasons(exc: Exception) -> str:
+    """The body of an error answer; the reason stands in its JSON."""
+    content = getattr(exc, "content", b"")
+    return content.decode("utf-8", "replace") if isinstance(content, bytes) else ""
 
 
 class _CappedWriter:
@@ -98,6 +116,7 @@ class _GoogleClient:
     def list_folder(self, folder_id: str) -> list[dict[str, object]]:
         found: list[dict[str, object]] = []
         page_token: str | None = None
+        seen: set[str] = set()
         while True:
             try:
                 response = (
@@ -125,19 +144,23 @@ class _GoogleClient:
                 name = item.get("name") if isinstance(item, dict) else None
                 file_id = item.get("id") if isinstance(item, dict) else None
                 if not (isinstance(name, str) and isinstance(file_id, str) and name and file_id):
-                    raise ProviderError(f"Drive {NO_LISTING}")
+                    entry = file_id or name or "without an id"
+                    raise ProviderError(f"Drive {NO_LISTING} The entry: {entry}")
                 modified = item.get("modifiedTime")
+                mime = str(item.get("mimeType"))
                 found.append(
                     {
                         "id": file_id,
                         "name": name,
-                        "folder": item.get("mimeType") == _FOLDER_MIME,
+                        "folder": mime == _FOLDER_MIME,
+                        **({"online_only": True} if mime.startswith(_GOOGLE_MIME) else {}),
                         "version": modified if isinstance(modified, str) else "",
                     }
                 )
             page_token = response.get("nextPageToken")
             if not page_token:
                 return found
+            check_next_page("Drive", page_token, seen)
 
     def download(self, file_id: str, dest: Path) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -175,6 +198,7 @@ def _walk(client: DriveClient, root_id: str, folder_id: str) -> list[RemoteObjec
                 name=name,
                 locator=file_id,
                 version=version if isinstance(version, str) else "",
+                online_only=item.get("online_only") is True,
             )
         )
     return found
