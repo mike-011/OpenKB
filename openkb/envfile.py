@@ -1,13 +1,14 @@
 """Read a ``.env`` file into the environment, and merge values into one.
 
 One implementation of the mode ``0600`` write. :mod:`openkb.api_config` calls
-it for the REST config patch. Connector sign-in calls it too, so the CLI does
-not import FastAPI.
+it for the REST config patch. ``openkb init``, its REST counterpart and the
+sign-in of a connector call it too, so the CLI does not import FastAPI.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 from dotenv.main import DotEnv
@@ -81,7 +82,25 @@ def _assignment_key(raw: str) -> str | None:
     return key.strip() or None
 
 
-def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
+def check_env_value(key: str, value: str) -> None:
+    """Refuse with ``ValueError`` what a reader of ``.env`` would not get back.
+
+    The text never holds the value. Call it before anything else is written.
+    """
+    if _has_line_separator(value):
+        raise ValueError(f"env value for {key} must not contain a line separator")
+    if _has_expansion(value):
+        # python-dotenv expands ${NAME} in every value, quoted or not.
+        raise ValueError(f"env value for {key} must not contain ${{...}}")
+    if "\0" in value:  # the environment of a process cannot hold it
+        raise ValueError(f"env value for {key} must not contain a null character")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # its text shows the value
+        raise ValueError(f"env value for {key} must be valid text") from None
+
+
+def merge_env_file(env_path: Path, updates: Mapping[str, str | None]) -> None:
     """Merge ``updates`` into ``env_path`` and leave the file at mode ``0600``.
 
     A ``None`` value removes the key. A leading ``export `` is stripped so the
@@ -99,8 +118,8 @@ def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
     would inject extra ``KEY=VALUE`` lines.
 
     A value is written so that python-dotenv reads back exactly what was
-    given (see :func:`_assignment`). A value with ``${...}`` cannot be written
-    that way and is refused too.
+    given (see :func:`_assignment`). A value that cannot be written that way is
+    refused too (see :func:`check_env_value`).
 
     The file is tightened to ``0o600`` before the replace. ``atomic_write_text``
     copies the target's current mode onto its temp file, so the renamed result
@@ -109,11 +128,8 @@ def merge_env_file(env_path: Path, updates: dict[str, str | None]) -> None:
     for key, value in updates.items():
         if not _KEY_RE.fullmatch(key):
             raise ValueError(f"invalid .env key: {key!r}")
-        if value is not None and _has_line_separator(value):
-            raise ValueError(f"env value for {key} must not contain a line separator")
-        if value is not None and _has_expansion(value):
-            # python-dotenv expands ${NAME} in every value, quoted or not.
-            raise ValueError(f"env value for {key} must not contain ${{...}}")
+        if value is not None:
+            check_env_value(key, value)
     lines: list[str] = []
     if env_path.exists():
         lines = env_path.read_text(encoding="utf-8").splitlines()

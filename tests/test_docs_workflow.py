@@ -34,8 +34,8 @@ _JOBS = yaml.safe_load((_WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["job
             ],
         ),
         ("web", ["npm run build"]),  # with `check` the second required job
-        ("web-e2e", ["playwright test", "dist/openkb-*.whl"]),  # the full set is left to CI
-        ("container-smoke", ["dist/openkb-*.whl"]),  # both install the built wheel
+        ("web-e2e", ["playwright test", "dist/*.whl"]),  # the full set is left to CI
+        ("container-smoke", ["dist/*.whl"]),  # both install the built wheel
     ],
 )
 def test_the_job_runs_what_the_documents_promise(job, commands):

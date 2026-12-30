@@ -118,8 +118,9 @@ def is_ollama_backend(model: str) -> bool:
     """
     if not model:
         return False
-    lower = model.lower()
-    return "ollama/" in lower or "ollama_chat/" in lower
+    # The provider is the leading segment: ``openai/ollama/x`` is a routing
+    # name on an OpenAI-compatible gateway, not an Ollama server (#423).
+    return model.lower().removeprefix("litellm/").startswith(("ollama/", "ollama_chat/"))
 
 
 def rewrite_ollama_model(model: str) -> str:
@@ -526,33 +527,28 @@ def run_streamed_with_retry(
     _ensure_ollama_settings(agent, timeout)
     available_tools = _extract_tool_names(agent)
     current_input: str | list[dict[str, Any]] = input_data
-    last_error: ModelBehaviorError | None = None
 
-    for attempt in range(1, max_retries + 2):
-        if run_config:
-            result = Runner.run_streamed(
-                agent,
-                current_input,
-                max_turns=max_turns,
-                run_config=run_config,
-            )
-        else:
-            result = Runner.run_streamed(agent, current_input, max_turns=max_turns)
-
-        return _RetryableStreamResult(
-            result,
-            agent=agent,
-            available_tools=available_tools,
-            current_input=current_input,
+    if run_config:
+        result = Runner.run_streamed(
+            agent,
+            current_input,
             max_turns=max_turns,
             run_config=run_config,
-            max_retries=max_retries,
-            attempt=attempt,
         )
+    else:
+        result = Runner.run_streamed(agent, current_input, max_turns=max_turns)
 
-    if last_error:
-        raise last_error
-    return result  # type: ignore[possibly-undefined]
+    # The retries happen while the events are read, in the wrapper.
+    return _RetryableStreamResult(
+        result,
+        agent=agent,
+        available_tools=available_tools,
+        current_input=current_input,
+        max_turns=max_turns,
+        run_config=run_config,
+        max_retries=max_retries,
+        attempt=1,
+    )
 
 
 @dataclass(frozen=True)
