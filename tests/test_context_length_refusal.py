@@ -30,6 +30,7 @@ from openkb.config import LlmCredentialBundle, resolve_credential_bundle
 from openkb.connectors.backend import RemoteObject
 from openkb.connectors.model import S3Binding
 from openkb.connectors.state import read_state
+from openkb.connectors.store import upsert_binding
 from openkb.connectors.sync import _sync_one
 from openkb.indexer import IndexResult, index_long_document
 from openkb.skill.creator import build_skill_create_agent
@@ -200,6 +201,7 @@ class _Bucket:
 
 def test_a_sync_names_the_file_and_tries_again_after_the_limit_is_raised(kb, model):
     binding = S3Binding(name="docs", bucket="b", region="r", prefix="")
+    upsert_binding(kb, binding)
     removed = []
 
     def sync(bucket):

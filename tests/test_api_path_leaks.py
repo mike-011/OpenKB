@@ -124,6 +124,18 @@ def test_init_of_an_existing_kb(client, monkeypatch, tmp_path):
     _clean(response.text, tmp_path)
 
 
+def test_init_of_a_kb_that_lost_its_settings_says_so(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENKB_KB_ROOT", str(tmp_path / "root"))
+    state = tmp_path / "root" / "lost" / ".openkb"
+    state.mkdir(parents=True)
+    (state / "hashes.json").write_text("{}", encoding="utf-8")
+    response = client.post("/api/v1/init", json={"kb": "lost"})
+    assert response.status_code == 400
+    assert ".openkb/config.yaml is missing" in response.json()["detail"]
+    assert response.json()["detail"].endswith(": lost")
+    _clean(response.text, tmp_path)
+
+
 @pytest.mark.parametrize(
     "error",
     [
