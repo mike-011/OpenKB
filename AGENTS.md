@@ -49,6 +49,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **REST API (surfaces):** `api_documents_router.py`/`documents.py` — document source text; `api_pages_router.py` — wiki-page read/delete; `api_connectors_router.py` — REST mirror of `openkb source`; `api_graph.py` — knowledge-graph endpoints; `api_output.py` — path-validated `output/**.html` for the Workbench.
 - `api_stream.py` — event-stream responses that send a sign of life to proxies.
 - `api_telemetry.py` — the OpenTelemetry hook of `fastapi`, off unless `OPENKB_API_TELEMETRY` is set.
+- `summary_pictures.py` — which pictures of a long PDF its summary page shows.
 - `api_unwritable.py` — a refusal can name a value that an answer cannot hold, such as NaN.
 - `api_values.py` — checks of request values that a file or an answer cannot hold (keys, paths, names), and how a refusal names a value.
 - **agent/ (LLM agents):** `agent/retry_policy.py` — the one LLM retry policy (classifier, backoff, attempt cap); `agent/compiler.py` — LLM wiki compiler *(large; see tech-debt)*; `agent/linter.py` — semantic (LLM) wiki lint (contradictions, gaps, staleness); `agent/chat.py`/`agent/chat_session.py` — chat over the wiki + session persistence *(chat.py large)*; `agent/query.py` — one-off query generator; `agent/picture_messages.py` — sends pictures from tools in a user message.
