@@ -46,10 +46,11 @@ from agents import Agent, Runner
 from agents.exceptions import MaxTurnsExceeded
 from agents.model_settings import ModelSettings
 
-from openkb.config import get_extra_headers, get_timeout_extra_args
+from openkb.config import get_extra_headers, get_request_extra_args
 from openkb.context_length import context_guard
 from openkb.error_logins import shown_error
 from openkb.llm_endpoint import request_model
+from openkb.schema import pages_inside
 from openkb.skill import extract_body, extract_frontmatter, load_frontmatter
 
 EVAL_DEFAULT_COUNT = 10  # 10 trigger + 10 no-trigger = 20 prompts
@@ -182,7 +183,7 @@ def _read_references_preview(skill_dir: Path) -> str:
     if not refs_dir.is_dir():
         return ""
     chunks: list[str] = []
-    for ref in sorted(refs_dir.rglob("*.md")):
+    for ref in pages_inside(refs_dir, skill_dir, "**/*.md"):
         rel = ref.relative_to(skill_dir)
         text = ref.read_text(encoding="utf-8", errors="replace")
         if len(text) > REFERENCES_PREVIEW_BYTES:
@@ -296,7 +297,7 @@ async def generate_eval_set(
         model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
-            extra_args=get_timeout_extra_args(),
+            extra_args=get_request_extra_args(),
         ),
     )
     try:
@@ -358,7 +359,7 @@ async def grade_one(
         model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
-            extra_args=get_timeout_extra_args(),
+            extra_args=get_request_extra_args(),
         ),
     )
     try:
@@ -408,7 +409,7 @@ async def grade_coverage(
         model=f"litellm/{request_model(model)}",
         model_settings=ModelSettings(
             extra_headers=get_extra_headers() or None,
-            extra_args=get_timeout_extra_args(),
+            extra_args=get_request_extra_args(),
         ),
     )
     try:
