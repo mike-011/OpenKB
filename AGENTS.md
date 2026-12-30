@@ -62,6 +62,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `agent/page_names.py` — keeps two concepts or entities of one plan out of one page file.
 - `block_address.py` — `api_base` of the `litellm:` block, for every request.
 - `add_failure.py` — why an add failed, as a text that is safe to show to a web user; `api_errors.py` — no raw errors or full server paths in API answers.
+- `raw_guard.py` — an update stops when the copy in `raw/` was edited by hand.
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
 ## Hard invariants

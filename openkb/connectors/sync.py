@@ -18,6 +18,8 @@ from openkb.add_failure import (
     REASONS,
     add_warning,
     error_text,
+    failure_code,
+    failure_message,
     forget_failure,
     reason_details,
     skip_code,
@@ -326,6 +328,8 @@ def _sync_one(
         elif status == "failed":
             failed += 1
             error = f"Failed to compile {obj.name}."
+            if failure_code() == "raw_edited":
+                error = failure_message(obj.name)
             continue
         elif prior is not None:
             updated += 1

@@ -105,6 +105,7 @@ from openkb.indexer import (
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
 from openkb.mutation import publish_staged_tree
+from openkb.raw_guard import RawEditedError, overwriting_raw, refuse_if_edited
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
 from openkb.script_pages import index_long_script
 from openkb.script_text import SCRIPT_LANGUAGES
@@ -1137,6 +1138,11 @@ def _add_single_file_locked_impl(
         note_failure("no_text")
         _cleanup_staging_dirs([staging_dir])
         return "skipped"
+    except RawEditedError as exc:
+        click.echo(f"  [ERROR] {file_path.name} was not updated: {exc}")
+        note_failure(exc)
+        _cleanup_staging_dirs([staging_dir])
+        return "failed"
     except Exception as exc:
         click.echo(f"  [ERROR] Conversion failed: {shown_error(exc)}")
         note_failure(exc, reading=True)
@@ -1208,6 +1214,8 @@ def _add_single_file_locked_impl(
             )
         if created or result.replaces_raw:  # a new version is written by publish_staged_tree
             snapshot.note_written(final_raw, raw_hash)
+        if result.replaces_raw:  # the conversion can take minutes: look again
+            refuse_if_edited(final_raw, kb_dir, *result.old_raw_hashes, raw_hash)
 
     is_script = file_path.suffix.lower() in SCRIPT_LANGUAGES
 
@@ -1966,9 +1974,15 @@ def init(ctx, model, language):
     help="Import an already-indexed PageIndex Cloud document by its doc-id "
     "(no local file). Mutually exclusive with PATH.",
 )
+@click.option(
+    "--overwrite-raw",
+    is_flag=True,
+    default=False,
+    help="Replace the copy in raw/ also when it was edited by hand since the last add.",
+)
 @click.pass_context
 @_with_kb_lock(exclusive=True)
-def add(ctx, path, from_pageindex_cloud):
+def add(ctx, path, from_pageindex_cloud, overwrite_raw):
     """Add a document or directory of documents at PATH to the knowledge base.
 
     PATH may be a local file, a local directory (which is walked
@@ -2001,11 +2015,15 @@ def add(ctx, path, from_pageindex_cloud):
     failed or was left ``added_partial`` (both count under "Failed:" in the
     batch summary) — and when a URL could not be fetched, PATH does not exist
     or a named file has an unsupported type.
+
+    An update stops when the document's copy in ``raw/`` was edited by hand
+    since the last add; ``--overwrite-raw`` replaces it.
     """
     # Keep the batch console quiet even under `-v`: DEBUG detail goes to the
     # per-file `logs/<file>.log` instead (see `_per_file_debug_log`), and the
     # LLM request/response dump per file would drown the status lines.
     _configure_console_logging()
+    ctx.with_resource(overwriting_raw(overwrite_raw))
     kb_dir = _find_kb_dir(ctx.obj.get("kb_dir_override"))
     if kb_dir is None:
         click.echo("No knowledge base found. Run `openkb init` first.")
