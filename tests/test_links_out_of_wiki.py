@@ -387,6 +387,29 @@ def test_an_add_names_raw_as_a_link_before_it_converts(kb, tmp_path_factory, mon
     assert not list((kb / ".openkb").glob("journal/*.json"))
 
 
+def test_an_add_of_a_file_in_a_linked_raw_works(kb, tmp_path_factory, monkeypatch):
+    """Nothing is copied then, so there is nothing to undo."""
+    place = tmp_path_factory.mktemp("disk")
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    (kb / ".openkb" / "hashes.json").write_text("{}", encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    monkeypatch.setenv("LLM_API_KEY", "fake")
+
+    async def compiled(doc_name, source_path, kb_dir, *args, **kwargs):
+        (kb / "wiki" / "summaries" / f"{doc_name}.md").write_text("page", encoding="utf-8")
+
+    monkeypatch.setattr("openkb.agent.compiler.compile_short_doc", compiled)
+    for text in ("first", "second"):
+        (place / "a.md").write_text(text, encoding="utf-8")
+        run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(kb / "raw" / "a.md")])
+        assert run.exit_code == 0, run.output
+        (entry,) = HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values()
+        page = kb / entry["source_path"]
+        assert page.read_text(encoding="utf-8").strip() == text
+
+
 def test_raw_as_a_link_inside_the_knowledge_base_is_fine(kb):
     (kb / "files").mkdir()
     (kb / "raw").rmdir() if (kb / "raw").exists() else None
