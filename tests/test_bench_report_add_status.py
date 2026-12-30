@@ -35,7 +35,7 @@ def test_there_are_reports_to_check():
 @pytest.mark.parametrize("run", _REPORTS, ids=lambda run: run.name)
 def test_add_status_matches_the_log(run):
     stored = json.loads((run / "results.json").read_text(encoding="utf-8"))
-    report = (run / "report.md").read_text(encoding="utf-8")
+    report = (run / "report.md").read_text(encoding="utf-8").lower()
     failed = sum(summary["failed"] for summary in _summaries(stored))
 
     if failed:
