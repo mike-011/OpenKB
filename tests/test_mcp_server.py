@@ -107,20 +107,32 @@ def test_the_entry_for_the_settings_starts_the_server(kb, monkeypatch, tmp_path)
     }
 
 
+def test_no_names_from_a_folder_that_is_a_link_to_another_place(kb, tmp_path):
+    (kb / "wiki" / "sources").rename(tmp_path / "private")
+    (kb / "wiki" / "sources").symlink_to(tmp_path / "private")
+    for answer in _talk(kb, *(("list_pages", {"folder": f}) for f in ("sources", "./sources/")))[2]:
+        assert answer.content[0].text == "Access denied: path escapes wiki root."
+
+
 def test_what_cannot_be_read_is_said(kb):
     (kb / "wiki" / "concepts" / "old.md").write_bytes(b"\xff\xfe\x00")
     (kb / "wiki" / "sources" / "bad.json").write_text("[{", encoding="utf-8")
-    folder, no_text, damaged, sources = _talk(
+    (kb / "wiki" / "sources" / "odd.json").write_text('{"a": 1}', encoding="utf-8")
+    folder, no_text, damaged, odd, zero, sources = _talk(
         kb,
         ("read_page", {"path": "concepts"}),
         ("read_page", {"path": "concepts/old.md"}),
         ("read_document_pages", {"document": "bad", "pages": "1"}),
-        ("list_pages", {"folder": "sources"}),
+        ("read_document_pages", {"document": "odd", "pages": "1"}),
+        ("read_page", {"path": "a\0b"}),
+        ("list_pages", {"folder": "./sources"}),
     )[2]
+    for answer in (odd, zero):
+        assert not answer.is_error and answer.content[0].text
     assert "could not be read" in folder.content[0].text
     assert "not text in UTF-8" in no_text.content[0].text
     assert "damaged" in damaged.content[0].text
-    assert sources.content[0].text.splitlines() == ["bad.json", "heat.json"]
+    assert sources.content[0].text.splitlines() == ["bad.json", "heat.json", "odd.json"]
 
 
 def test_without_a_knowledge_base_stdout_stays_empty(tmp_path):

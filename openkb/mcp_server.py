@@ -50,6 +50,8 @@ def _answer(read: Callable[[], str]) -> str:
         return "This file is not text in UTF-8."
     except json.JSONDecodeError:
         return "The text of this document is damaged. Add the document again."
+    except (AttributeError, KeyError, TypeError, ValueError):  # JSON of another shape, a zero byte
+        return "This could not be read: the path or the content is not valid."
     except (OSError, sqlite3.Error) as exc:
         reason = exc.strerror if isinstance(exc, OSError) else str(exc)
         return f"This could not be read: {reason or type(exc).__name__}."
@@ -84,7 +86,7 @@ def build_server(kb_dir: Path) -> MCPServer:
         In sources, a name with .json is a long document for read_document_pages.
         """
         listed = _answer(lambda: tools.list_wiki_files(folder, wiki))
-        if folder.strip("/") != "sources":
+        if Path(folder) != Path("sources") or listed.startswith("Access denied"):
             return listed
         long_documents = sorted(path.name for path in (Path(wiki) / "sources").glob("*.json"))
         pages = [] if listed == "No files found." else [listed]
