@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from openkb import __version__
+
 T = TypeVar("T")
 
 # Largest remote file a connector writes to disk; a bigger one is rejected.
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+_REPO = "https://github.com/mike-011/OpenKB"
 
 
 class TransientError(Exception):
@@ -27,6 +31,27 @@ class AuthExpired(ProviderError):
     Backends renew the token once and retry the request; a second
     :class:`AuthExpired` is a provider failure like any other.
     """
+
+
+def missing_library(service: str, extra: str) -> ProviderError:
+    """The error for a connector whose libraries (the extra ``extra``) are missing.
+
+    Only a release file holds the built web interface; an installation from git
+    replaces the package and removes it (#1008). The address of the file follows
+    from a final version alone: the tag of ``0.7.0rc1`` is ``v0.7.0-rc1``.
+    """
+    if re.fullmatch(r"\d+\.\d+\.\d+", __version__):
+        wheel = f"{_REPO}/releases/download/v{__version__}/openkb-{__version__}-py3-none-any.whl"
+        how = f'Install it with: pip install "openkb[{extra}] @ {wheel}"'
+    else:
+        how = (
+            f'In a source checkout, install it with: pip install -e ".[{extra}]". '
+            f"If you installed a release file, install the same file again with the extra "
+            f"{extra}: {_REPO}#install. "
+            f'Or from git, WITHOUT the web interface: pip install "openkb[{extra}] @ '
+            f'git+{_REPO}.git"'
+        )
+    return ProviderError(f"{service} support is not installed. {how}")
 
 
 @dataclass(frozen=True)

@@ -8,17 +8,17 @@ The repository is public, which means every commit is visible to the entire inte
 
 The repository has three kinds of branches. `main` is stable: it moves only at a release, when we decide that what has accumulated in `dev` is ready to ship. `dev` is the integration branch: all work lands here and meets other work here. Short-lived branches cover a single task and are prefixed with its [commit type](docs/golden-principles.md#commit-types) — `feat/`, `fix/`, `docs/`, `chore/` and so on. They live exactly until the merge and are deleted automatically; there is nothing to clean up by hand.
 
-The direction is always the same: a task branches off `dev` and returns to `dev`. Nothing reaches `main` directly — only through `dev` at release time.
+The direction is always the same: a task branches off `dev` and returns to `dev`. Work does not go to `main` directly — it gets there through `dev`, at release time ([Release and hotfix](#release-and-hotfix)).
 
 # Hard rules
 
-Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request.
+Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request. The one exception is the release push to `main`, for which the owner opens the protection and closes it again.
 
-A pull request can be merged only when three conditions hold at once. The `check` and `web` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear.
+A pull request can be merged only when three conditions hold at once. The `check`, `web`, `container-smoke` and `web-e2e` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
 
-The merge result is checked once more after the merge: every squash commit on `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
+The merge result is checked once more after the merge: every push to `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
 
-There is exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server.
+A pull request has exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server. The only exception to squash is a merge that brings `main` into `dev` — the alignment for 0.7.0 and the merge back after a hotfix: that takes a true merge commit ([Release and hotfix](#release-and-hotfix)).
 
 And the main rule: **who merges depends on the class of the change** ([golden principles](docs/golden-principles.md#autonomy-classes)). Tests, documentation, CI infrastructure and UI fixes against the design contract may be merged by their author once the conditions of that class are met. Everything else waits for the repository owner: there, green checks are not permission, only a precondition. An outside contributor always prepares the pull request and waits. Auto-merge is disabled — a pull request never merges itself.
 
@@ -32,7 +32,7 @@ The body records the current state and every decision settled in the comments. I
 
 Every change brings evidence. Not "done" but "done, here is the proof": which tests were added and how they failed before the fix, what the linter said, which commit had green CI. When tests are impossible, say so explicitly and explain why.
 
-Commits are conventional, one meaning per commit: the subject reads `type(scope)?: description` and the message body carries `Refs #N` (the ticket stays open) or `Fixes #N` (it closes). The allowed types and where the reference must land are defined once, in [golden principles](docs/golden-principles.md#commit-types). Both rules are checked mechanically in CI on every pull request (`scripts/commit_lint.py`): a non-conventional subject cannot land anywhere, and a missing ticket reference cannot land anywhere except the dependency pull requests — the one exception from [Dependency updates](#dependency-updates), where the pull request itself is the record. The same script runs again on every push to `dev` and `main`, against the commit that actually landed: the squash message is editable in the merge dialog, so keep the `Refs #N` / `Fixes #N` lines in it. A pull request into `main` (a release) carries the squashed dependency commits of `dev`; there, as on push, a commit authored by `dependabot[bot]` needs no ticket reference, while every other commit still does.
+Commits are conventional, one meaning per commit: the subject reads `type(scope)?: description` and the message body carries `Refs #N` (the ticket stays open) or `Fixes #N` (it closes). The allowed types and where the reference must land are defined once, in [golden principles](docs/golden-principles.md#commit-types). Both rules are checked mechanically in CI on every pull request (`scripts/commit_lint.py`): a non-conventional subject cannot land anywhere, and a missing ticket reference cannot land anywhere except the dependency pull requests — the one exception from [Dependency updates](#dependency-updates), where the pull request itself is the record. The same script runs again on every push to `dev` and `main`, against the commit that actually landed: the squash message is editable in the merge dialog, so keep the `Refs #N` / `Fixes #N` lines in it. A pull request into `main` (a release) carries the squashed dependency commits of `dev`; there, as on push, a commit authored by `dependabot[bot]` needs no ticket reference, while every other commit still does. Commits that are already on `main` are not checked again in a pull request (`--ignore-reachable origin/main`): a true merge of `main` into `dev` brings them along, and their messages cannot be rewritten.
 This applies to every file, README and docs included: a README edit is a change like any other — ticket first, then a branch and a pull request through the usual review. There is no edit small enough to skip the flow; two ticketless README commits with free-form subjects are exactly why the rule is now enforced (see #164).
 
 The pull request names its ticket as well: either as a `(#N)` suffix of the title — `fix(bench): report the scope honestly (#219)` — or as `Refs #N` / `Fixes #N` in the description. The title follows the same `type(scope)?: description` shape as a commit subject, a `!` before the colon marks a breaking change, and `refs` / `fixes` are accepted in any letter case. Two gates check all of this and share one rule set: `scripts/commit_lint.py` runs first and defines the rules, `tests/test_message_lint.py` imports them — it restates none — and adds the pull request's ticket and the language check from [Language and pace](#language-and-pace). A `(#N)` at the end of a commit subject is not a ticket reference: after a squash it is the pull request number, so a commit carries its ticket in the body.
@@ -53,7 +53,7 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 Everything installs with one command: `uv sync --extra dev --extra api --python 3.12`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 
-Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite.
+Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD --ignore-reachable origin/main` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite. The whole suite is much faster in four processes, as CI runs it: `pytest -n 4`.
 
 Mutation testing runs weekly on `dev` (`.github/workflows/mutation.yml`) and only reports: a surviving mutant is a line that no test would miss. Locally: `uv sync --extra dev --extra api --extra mutation`, then `mutmut run "openkb.locks*"` for one module and `mutmut browse` for the results. A full run takes over an hour.
 
@@ -61,7 +61,7 @@ The browser end-to-end tests live in `frontend` and run through Playwright. They
 
 ## Runs with a real model
 
-The unit tests need no model and no key, and it stays that way: they use fakes. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests (`-m live`) are left alone. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
 
 The default is the Gemma 4 family on Ollama ([model page](https://ollama.com/library/gemma4)):
 
@@ -82,11 +82,11 @@ Rules:
 
 The frontend pins every npm dependency to an exact version in `frontend/package.json` — the same supply-chain rule as the Python side, enforced by `tests/test_dependency_policy.py` (a range specifier like `^` or `~` fails the test). Bump a pin only for a vetted reason, run `npm install` in `frontend` to refresh `package-lock.json`, and keep `npm run audit:prod` at zero production advisories — CI enforces the same command. One `overrides` entry keeps mermaid's nested katex on the app's vetted version, because mermaid 11.x declares a katex range whose line is itself vulnerable. Every pin, override or lock entry raised by hand — rather than by a resolver or a Dependabot pull request — is recorded with its advisory in [`docs/dependency-pins.md`](docs/dependency-pins.md); the same test fails on an override that is not named there.
 
-Upstream stopped moving in July 2026, so dependency fixes no longer arrive on their own. Dependabot fills that gap. Everything it opens targets `dev`, never `main`: work lands on `dev`, and only a release pull request promotes it.
+Upstream stopped moving in July 2026, so dependency fixes no longer arrive on their own. Dependabot fills that gap. Everything it opens targets `dev`, never `main`: work lands on `dev`, and only a release promotes it.
 
 The configuration is `.github/dependabot.yml` and it is commented line by line — each block says why it looks the way it does. If you change a group there, change this section too, otherwise the two drift apart.
 
-Dependabot reads that file from `main`, the default branch: a change to it has no effect until it is there, so it goes into `main` and, as with a hotfix, into `dev` as the same change.
+Dependabot reads that file from `main`, the default branch: a change to it has no effect until it is there. It gets there with the next release; a change that cannot wait is a [hotfix](#release-and-hotfix).
 
 Some packages cannot move one at a time, because an exact pin on a neighbour forbids it:
 
@@ -117,7 +117,15 @@ An approval means "I looked and I stand behind what I saw". If you did not check
 
 # Release and hotfix
 
-A release is the moment `dev` moves to `main`. First a pull request from `dev` to `main` — the only kind of pull request that moves the stable branch. After it merges, an annotated tag goes onto the head of `main`, and that tag is pushed to the server.
+A release is the moment `dev` moves to `main`. There is no release pull request: the repository owner moves `main` to the head of `dev` by a fast-forward push. No new commit is created, so both branches stay on one history.
+
+1. CI is green on the exact commit of `dev` that is going to be released.
+2. The owner opens the protection, so that `main` accepts a direct push.
+3. The owner fetches, checks that `origin/dev` is still that commit, and runs `git push origin origin/dev:main`.
+4. An annotated tag goes onto that commit, and the tag is pushed to the server. A pushed tag is not moved.
+5. The owner closes the protection again.
+
+**Never squash `dev` into `main`.** A squash creates a commit on `main` that `dev` does not have, and the two branches part: before 0.7.0 this had grown into 12 conflicting files. The history was aligned once for 0.7.0, by a true merge of `main` into `dev` (#999).
 
 The version is read from the tag, not from a file. In `pyproject.toml` the version is declared dynamic, and the build tool derives it from the tag name. The tag is therefore not decoration — it is the version number of the built package.
 
@@ -127,7 +135,7 @@ A published release cannot be edited afterwards — release immutability is enab
 
 And about the release itself: its notes are not a dump of every commit, but a short coherent description of what changed for the user. The full list is already in the history and in the pull requests.
 
-A hotfix is the single exception to "nothing reaches `main` except through `dev`". When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag — and must be brought back into `dev` as the same change. Otherwise the branches drift apart and the next release drags the already-fixed bug back in.
+A hotfix is the one change that reaches `main` without coming from `dev`. When the stable branch breaks, a branch is cut from `main`, fixed, merged into `main` with a tag. Afterwards `main` is merged back into `dev` once, with a true merge commit: a branch is cut from `dev`, `origin/main` is merged into it, and its pull request into `dev` is merged with **Create a merge commit**. For that moment the owner allows merge commits and switches the linear history rule off on `dev`, then switches both back. Do not bring the fix over as the same change by a squash: `dev` would still not have the commit of `main`, and the next fast-forward would be refused. The next release push carries that merge commit, so for that push the owner switches the linear history rule off on `main`, then on again.
 
 # Project name
 
