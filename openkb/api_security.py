@@ -92,6 +92,10 @@ def is_loopback_bind(host: str) -> bool:
     return value in LOOPBACK_BIND_HOSTS or value.startswith("127.")
 
 
+# See ``llm_endpoint.resolve_env_value``.
+_MODEL_VARS = ("LLM_API_KEY", "OPENKB_LOCAL_AUTODETECT")
+
+
 def _unread_settings() -> dict[Path, list[str]]:
     """``.env`` files that the server does not read, with the names of its settings in them.
 
@@ -110,10 +114,12 @@ def _unread_settings() -> dict[Path, list[str]]:
             values = dotenv_values(path)
         except (OSError, UnicodeDecodeError):
             continue  # not a file that could have been loaded before
-        names = [name for name, value in values.items() if value and name.startswith("OPENKB_")]
-        # The key of the models is read from the global file, but from no other one here.
-        if values.get("LLM_API_KEY") and path.parent != config.GLOBAL_CONFIG_DIR:
-            names.append("LLM_API_KEY")
+        names = [
+            n for n, v in values.items() if v and (n.startswith("OPENKB_") or n in _MODEL_VARS)
+        ]
+        # Read for the models from the global file and from the one of a knowledge base.
+        if path.parent == config.GLOBAL_CONFIG_DIR or (path.parent / ".openkb").is_dir():
+            names = [name for name in names if name not in _MODEL_VARS]
         if names:
             found[path] = names
     return found

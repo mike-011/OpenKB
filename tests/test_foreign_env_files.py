@@ -203,7 +203,8 @@ def test_the_server_names_other_settings_that_it_does_not_read(tmp_path, monkeyp
     text = "OPENKB_KB_ROOT=/made-up\nLLM_API_KEY=made-up-key\nOPENKB_API_TOKEN=t\nOTHER=x\n"
     (tmp_path / ".env").write_text(text, encoding="utf-8")
     config.GLOBAL_CONFIG_DIR.mkdir(parents=True)
-    (config.GLOBAL_CONFIG_DIR / ".env").write_text("LLM_API_KEY=k\n", encoding="utf-8")
+    models = "LLM_API_KEY=k\nOPENKB_LOCAL_AUTODETECT=0\n"
+    (config.GLOBAL_CONFIG_DIR / ".env").write_text(models, encoding="utf-8")
     (tmp_path / "sub").mkdir()
     monkeypatch.chdir(tmp_path / "sub")
     monkeypatch.delenv("OPENKB_KB_ROOT", raising=False)
@@ -214,8 +215,14 @@ def test_the_server_names_other_settings_that_it_does_not_read(tmp_path, monkeyp
     (line,) = [r.getMessage() for r in caplog.records if str(tmp_path / ".env") in r.getMessage()]
     assert line.startswith(f"{tmp_path / '.env'} has OPENKB_KB_ROOT, LLM_API_KEY, but")
     assert "made-up" not in line
-    # The key in the global file is read, so that file is not named.
+    # The settings for the models in the global file are read, so that file is not named.
     assert str(config.GLOBAL_CONFIG_DIR / ".env") not in caplog.text
+
+    caplog.clear()
+    (tmp_path / ".openkb").mkdir()  # a knowledge base: its own requests use the key
+    warn_unread_settings()
+    (line,) = [r.getMessage() for r in caplog.records if str(tmp_path / ".env") in r.getMessage()]
+    assert line.startswith(f"{tmp_path / '.env'} has OPENKB_KB_ROOT, but")
 
     caplog.clear()
     monkeypatch.setenv("OPENKB_KB_ROOT", "/used")
