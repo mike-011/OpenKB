@@ -444,6 +444,17 @@ The wiki is a directory of Markdown files with `[[wikilinks]]`. Obsidian renders
 3. Use graph view to see knowledge connections
 4. Use Obsidian Web Clipper to add web articles to `raw/`
 
+### Read the wiki from Claude Desktop, Cursor and others (MCP)
+
+`openkb mcp` lets another AI program search and read a knowledge base while you talk to it. It only reads, opens no network port and calls no model itself.
+
+```bash
+openkb --kb-dir ~/my-kb mcp --show-config   # prints the entry for the settings of your program
+claude mcp add my-kb -- openkb --kb-dir ~/my-kb mcp   # Claude Code
+```
+
+The pages it reads go to the model of that program. More in [`examples/commands/`](examples/commands/README.md#mcp--let-another-ai-program-read-the-wiki).
+
 ### Using with Claude Code / Codex / Gemini CLI
 
 OpenKB ships a `SKILL.md` so any agent can read your compiled wiki. No extra runtime, no MCP setup, just install the skill once.

@@ -4979,11 +4979,13 @@ async def run_lint_report(
     }
 
 
-def _register_source_command() -> None:
-    """Attach ``openkb source`` without importing it while this module loads."""
+def _register_commands() -> None:
+    """Attach the commands of other modules, which import from this one."""
+    from openkb.mcp_server import mcp_command
     from openkb.source_cmd import source as source_command
 
     cli.add_command(source_command)
+    cli.add_command(mcp_command)
 
 
-_register_source_command()
+_register_commands()

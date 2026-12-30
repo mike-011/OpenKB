@@ -39,6 +39,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
 - `removed_text.py` — overwrites what `openkb remove` leaves in the SQLite files.
 - **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
+- **MCP:** `mcp_server.py` — `openkb mcp`, other AI programs read the wiki (read only, stdio).
 - **Sources:** `source_cmd.py` — `openkb source` bindings & sync (S3, Google Drive, OneDrive).
 - **Stored settings:** `stored_settings.py` — leaves out values of `config.yaml` and `global.yaml` that are empty or cannot be used; the text check for writing them.
 - **Markdown reading:** `markdown_code.py` — where the indented code blocks are.

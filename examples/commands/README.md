@@ -210,6 +210,35 @@ add failed before is tried again then, as at the next start.
 
 ---
 
+## `mcp` — let another AI program read the wiki
+
+```bash
+openkb --kb-dir ~/my-kb mcp --show-config
+```
+
+prints an entry like this one. Put it into the settings of your program, for example
+`claude_desktop_config.json` of Claude Desktop or `~/.cursor/mcp.json` of Cursor, and start the
+program again:
+
+```json
+{
+  "mcpServers": {
+    "openkb-my-kb": {
+      "command": "/home/me/.local/bin/openkb",
+      "args": ["--kb-dir", "/home/me/my-kb", "mcp"]
+    }
+  }
+}
+```
+
+The program starts `openkb mcp` itself when it needs it; you do not run it by hand. It gets five
+tools: `search`, `list_pages`, `read_page`, `read_document_pages` (long PDFs) and `view_picture`.
+All of them only read the folder `wiki/`. Nothing listens on the network.
+
+**Where your data goes:** the pages that are read become a part of the talk with that program,
+so they go to its model provider, not to the one in `config.yaml`. Use one entry for each
+knowledge base you want to share, and leave out the others.
+
 ## `feedback` — report an issue
 
 ```bash

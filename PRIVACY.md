@@ -47,6 +47,7 @@ Your documents and questions go only to services that **you** configure. Their o
   - other commands that use the model, such as `openkb lint`, `openkb skill` and `openkb deck`, send wiki content in the same way, sometimes with images.
 - **PageIndex Cloud** (`api.pageindex.ai`), only if `PAGEINDEX_API_KEY` is set: a long PDF (at least `pageindex_threshold` pages, 20 by default) is uploaded **as a whole file** to that third-party service for indexing. `openkb remove` and `openkb delete-kb` do not delete that cloud copy. Delete it in your PageIndex account if needed.
 - **Google, Microsoft or Amazon**: the requests needed to sign in, to list and download the bound files and to renew tokens.
+- **The model provider of another AI program**, only if you connect that program with `openkb mcp`: the wiki pages, pages of documents and images that it reads.
 - **A website**, when you give its address to `openkb add`: the software downloads the page from it.
 - **Google Fonts**: when you open the web interface, your browser loads its fonts from `fonts.googleapis.com`. No documents or questions are sent with that request.
 - **GitHub**, when you run `openkb feedback`: it opens a new-issue page in your browser, filled with your message, the software and Python versions and the operating system.
