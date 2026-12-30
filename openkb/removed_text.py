@@ -181,6 +181,11 @@ def refuse_other_places(kb_dir: Path, name: str, paths: list[Path]) -> None:
             own = any(parent.is_relative_to(root) for root in roots)
         if path.name in ("", "..") or not own:
             cause = f"{path} is in none of the folders with files of documents"
+            if path.is_relative_to(stored):
+                cause = (
+                    f"{path.parent} is a link to another place. Delete the link, its target "
+                    "stays, and remove the document again"
+                )
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 
 

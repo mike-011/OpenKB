@@ -2247,10 +2247,15 @@ def query(ctx, question, save):
 
 
 def _pageindex_files(openkb_dir: Path, doc_id: str | None) -> list[Path]:
-    """The copy of the PDF and its images that an older OpenKB CE kept."""
-    from glob import escape
+    """The copy of the PDF and its images that an older OpenKB CE kept.
 
-    return list((openkb_dir / "files").glob(f"*/{escape(doc_id)}*")) if doc_id else []
+    The names are compared: ``doc_id`` can come from somebody else, and as a part of a
+    pattern a path or a short id would find files of other documents (#1111).
+    """
+    if not doc_id:
+        return []
+    kept = (openkb_dir / "files").glob("*/*")
+    return [path for path in kept if path.name.split(".")[0] == doc_id]
 
 
 def _cleanup_pageindex(

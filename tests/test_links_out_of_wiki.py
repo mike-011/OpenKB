@@ -236,7 +236,7 @@ def test_remove_follows_no_pageindex_id_to_another_place(kb: Path, outside: Path
 
 @pytest.mark.parametrize("linked", ["files", "files/default"])
 def test_remove_deletes_nothing_behind_a_linked_pageindex_folder(kb: Path, tmp_path: Path, linked):
-    _registry_with(kb, {"type": "long_pdf", "doc_id": "the"})
+    _registry_with(kb, {"type": "long_pdf", "doc_id": "thesis"})
     documents = tmp_path / "home" / "default"
     documents.mkdir(parents=True)
     (documents / "thesis.md").write_text("mine", encoding="utf-8")
@@ -247,13 +247,19 @@ def test_remove_deletes_nothing_behind_a_linked_pageindex_folder(kb: Path, tmp_p
 
     run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
 
-    assert run.exit_code != 0 and "in none of the folders" in run.output, run.output
+    assert run.exit_code != 0 and "is a link to another place" in run.output, run.output
     assert (documents / "thesis.md").exists()
 
 
-def test_remove_deletes_no_other_document_by_a_pageindex_id(kb: Path):
-    _registry_with(kb, {"type": "long_pdf", "doc_id": "../../../raw/ot"})
-    (kb / ".openkb" / "files" / "default").mkdir(parents=True)
+@pytest.mark.parametrize(
+    "doc_id",
+    ["../../../raw/ot", "/", "../default/0f", "../../files/default/0f", "0", "*", "0f9e.pdf"],
+)
+def test_remove_deletes_no_other_document_by_a_pageindex_id(kb: Path, doc_id):
+    _registry_with(kb, {"type": "long_pdf", "doc_id": doc_id})
+    stored = kb / ".openkb" / "files" / "default"
+    (stored / "0f9e").mkdir(parents=True)
+    (stored / "0f9e.pdf").touch()
     (kb / ".openkb" / "pageindex.db").touch()
     (kb / "raw").mkdir(exist_ok=True)
     (kb / "raw" / "other.md").write_text("other", encoding="utf-8")
@@ -261,6 +267,7 @@ def test_remove_deletes_no_other_document_by_a_pageindex_id(kb: Path):
     CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
 
     assert (kb / "raw" / "other.md").exists()
+    assert sorted(p.name for p in stored.iterdir()) == ["0f9e", "0f9e.pdf"]
 
 
 def test_an_absolute_raw_path_does_not_stop_a_removal(kb: Path, tmp_path_factory):
