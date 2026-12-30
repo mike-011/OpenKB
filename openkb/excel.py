@@ -71,7 +71,7 @@ def _xls_sheets(path: Path) -> Generator[tuple[str, Iterable[Iterable[object]]]]
     # pandas 3.1 deprecates this engine. The console hides that warning (``cli.py``);
     # ``tests/test_xls_reader.py`` fails when the engine is gone (#947, #948).
     import pandas as pd
-    from openpyxl.styles.numbers import is_timedelta_format
+    from openpyxl.styles.numbers import is_date_format, is_timedelta_format
 
     with ExitStack() as stack:
         excel = stack.enter_context(pd.ExcelFile(path, engine="xlrd"))
@@ -83,6 +83,7 @@ def _xls_sheets(path: Path) -> Generator[tuple[str, Iterable[Iterable[object]]]]
             i
             for i, xf in enumerate(book.xf_list)
             if (fmt := book.format_map.get(xf.format_key)) is not None
+            and is_date_format(fmt.format_str)
             and is_timedelta_format(fmt.format_str)
         ]
         durations = None

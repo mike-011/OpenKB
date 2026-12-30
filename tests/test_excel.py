@@ -272,3 +272,25 @@ def test_durations_are_written_as_hours(tmp_path, suffix):
         "| --- | --- | --- | --- |\n"
         "| 2026-01-02 | 12:00:00 | 1.25 | 30:00:00 |\n"
     )
+
+
+@pytest.mark.parametrize(
+    "unit_format",
+    ['0.00" [m]"', '0" [s]"', '0.0" [h]"'],
+)
+def test_a_unit_in_brackets_does_not_make_a_duration(tmp_path, monkeypatch, unit_format):
+    """Quoted text is only a label of a plain number."""
+    monkeypatch.setitem(FORMATS, 169, unit_format)
+    unit = len(FORMATS)
+    book = _Book()
+    book.add("Sheet", book.number(0, 0, 12.5, unit), book.number(0, 1, 12.5, HOURS))
+    new = openpyxl.Workbook()
+    new.active["A1"] = 12.5
+    new.active["A1"].number_format = unit_format
+    new.active["B1"] = datetime.timedelta(days=12.5)
+    new.active["B1"].number_format = "[h]:mm:ss"
+    new.save(tmp_path / "t.xlsx")
+
+    expected = "## Sheet\n\n| 12.5 | 300:00:00 |\n| --- | --- |\n"
+    assert excel_to_markdown(book.save(tmp_path / "t.xls")) == expected
+    assert excel_to_markdown(tmp_path / "t.xlsx") == expected
