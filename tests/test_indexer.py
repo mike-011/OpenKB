@@ -298,9 +298,7 @@ class TestIndexLongDocumentLocally:
 
         kwargs = client_cls.call_args.kwargs
         assert kwargs["model"] == "openai/kb-model"
-        backend = dict(kwargs["index_backend"])
-        assert callable(backend.pop("logger_fn"))  # frees PDFium, see test_library_lock.py
-        assert backend == {"api_key": "sk-kb", "api_base": "https://gw/v1"}
+        assert kwargs["index_backend"] == {"api_key": "sk-kb", "api_base": "https://gw/v1"}
 
 
 class TestLocalModes:
