@@ -32,7 +32,9 @@ def _xlsx_sheets(path: Path) -> Iterator[tuple[str, Iterable[Iterable[object]]]]
 
 def _xls_sheets(path: Path) -> Iterator[tuple[str, Iterable[Iterable[object]]]]:
     # pandas 3.1 deprecates this engine. The console hides that warning (``cli.py``);
-    # ``tests/test_xls_reader.py`` fails when the engine is gone (#947, #948).
+    # ``tests/test_xls_reader.py`` fails when the engine is gone (#947). calamine, the
+    # replacement that pandas names, reads some files wrong without an error, so it is
+    # not used (#948, docs/dependency-pins.md).
     import pandas as pd
 
     sheets = pd.read_excel(

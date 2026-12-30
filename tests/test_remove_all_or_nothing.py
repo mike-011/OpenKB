@@ -9,6 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from openkb import cli as cli_module
+from openkb import removed_text
 from openkb.agent import compiler
 from openkb.frontmatter import kv_line, list_line, load_yaml
 from openkb.locks import kb_ingest_lock
@@ -223,7 +224,7 @@ def test_linked_log_is_written_through_the_link(kb, outside_kb):
 
 
 def test_failed_log_does_not_undo_a_finished_removal(kb, monkeypatch):
-    monkeypatch.setattr(cli_module, "append_log", _raiser(OSError(28, "No space left on device")))
+    monkeypatch.setattr(removed_text, "append_log", _raiser(OSError(28, "No space left on device")))
     result = _remove(kb)
     assert result.exit_code == 0
     assert "wiki/log.md has no entry" in result.output
