@@ -16,17 +16,18 @@ from openkb.version import is_release_stamp, version_info
 # has one expected status. `GET /` is not here: this wheel has no web bundle, the
 # web-e2e job checks it.
 HOST = "127.0.0.1:8000"
-client = TestClient(create_app())
-for path, host, expected in (
-    ("/api/v1/kbs", HOST, 200),
-    ("/openapi.json", HOST, 200),
-    ("/api/v1/kbs", "other.example", 400),
-):
-    resp = client.get(path, headers={"host": host})
-    assert resp.status_code == expected, (
-        f"GET {path} for {host}: expected {expected}, got {resp.status_code}: {resp.text[:500]}"
-    )
-    print(f"GET {path} for {host}: {resp.status_code}")
+# Only the context manager makes the test client run startup and shutdown (#1069).
+with TestClient(create_app()) as client:
+    for path, host, expected in (
+        ("/api/v1/kbs", HOST, 200),
+        ("/openapi.json", HOST, 200),
+        ("/api/v1/kbs", "other.example", 400),
+    ):
+        resp = client.get(path, headers={"host": host})
+        assert resp.status_code == expected, (
+            f"GET {path} for {host}: expected {expected}, got {resp.status_code}: {resp.text[:500]}"
+        )
+        print(f"GET {path} for {host}: {resp.status_code}")
 
 # The wheel must carry the baked build stamp (#202): without it every wheel
 # reports the `dev` fallback, silently losing build identity in production.

@@ -24,6 +24,7 @@ from openkb.connectors.backend import (
     RemoteObject,
     TransientError,
     call_renewing_once,
+    check_next_page,
     missing_library,
 )
 from openkb.connectors.credentials import (
@@ -78,14 +79,20 @@ def _load_msal() -> Any:
 
 def _translate(exc: Exception) -> NoReturn:
     status = getattr(exc, "code", None)
+    wait = getattr(getattr(exc, "headers", None), "get", lambda _: None)("Retry-After")
     if status == 401:
         raise AuthExpired("OneDrive access token expired (HTTP 401)") from exc
     if status in _TRANSIENT_STATUS:
-        raise TransientError(f"OneDrive transient error (HTTP {status})") from exc
+        raise TransientError(f"OneDrive transient error (HTTP {status})", wait=wait) from exc
+    if status == 404:
+        raise ProviderError("OneDrive has no such folder or file. Check the path.") from exc
+    if status == 403:
+        raise ProviderError("OneDrive refused access: the account may not read this.") from exc
     name = type(exc).__name__
     if "Timeout" in name or "URLError" in name or "Connection" in name:
         raise TransientError(f"OneDrive transient error ({name})") from exc
-    raise ProviderError(f"OneDrive error ({name})") from exc
+    detail = f"HTTP {status}" if isinstance(status, int) else name
+    raise ProviderError(f"OneDrive error ({detail})") from exc
 
 
 # A connection that breaks while the answer is read; urllib does not put it into a URLError.
@@ -128,7 +135,8 @@ def _content_url(file_path: str) -> str:
 
 
 def _request_json(url: str, token: str) -> dict[str, Any]:
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    request = urllib.request.Request(url)
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             body = json.loads(response.read().decode("utf-8"))
@@ -200,7 +208,10 @@ class _GraphClient:
 
     def list_children(self, folder_path: str) -> list[dict[str, object]]:
         found: list[dict[str, object]] = []
-        url: str | None = _children_url(folder_path) + "?$select=id,name,folder,file,eTag"
+        first = _children_url(folder_path) + "?$select=id,name,folder,file,eTag"
+        host = first.split("/")[:3]
+        seen = {first}
+        url: str | None = first
         while url:
             payload = _request_json(url, self._token)
             # Sync removes what the listing does not show, so half an answer must fail (#1098).
@@ -220,7 +231,12 @@ class _GraphClient:
                     }
                 )
             next_link = payload.get("@odata.nextLink")
-            url = next_link if isinstance(next_link, str) and next_link else None
+            if next_link is not None:
+                # The token goes with each page, so only to the host of the first one.
+                if not isinstance(next_link, str) or next_link.split("/")[:3] != host:
+                    raise ProviderError(f"OneDrive {NO_LISTING}")
+                check_next_page("OneDrive", next_link, seen)
+            url = next_link
         return found
 
     def download(self, file_path: str, dest: Path) -> None:

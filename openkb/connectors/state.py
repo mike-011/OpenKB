@@ -54,7 +54,7 @@ def read_state(kb_dir: Path) -> dict[str, Any]:
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # also bytes that are no text
         return {}
     if not isinstance(data, dict):
         return {}

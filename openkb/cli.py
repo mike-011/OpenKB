@@ -10,6 +10,7 @@ import warnings
 warnings.filterwarnings("ignore")
 
 import asyncio
+import copy
 import json
 import logging
 from dataclasses import dataclass, field
@@ -106,6 +107,7 @@ from openkb.indexer import (
 )
 from openkb.locks import atomic_write_json, atomic_write_text, kb_ingest_lock, kb_read_lock
 from openkb.log import append_log
+from openkb.logger_notice import forget_loggers
 from openkb.mutation import publish_staged_tree
 from openkb.raw_guard import RawEditedError, is_edited, overwriting_raw, refuse_if_edited
 from openkb.schema import AGENTS_MD, INDEX_SEED, PAGE_CONTENT_DIRS
@@ -184,13 +186,20 @@ def _extract_provider(model: str) -> str | None:
     return "openai"
 
 
+# What LiteLLM had before the config set it, by key.
+_litellm_before: dict[str, object] = {}
+
+
 def _apply_litellm_settings(settings: dict) -> None:
     """Set each ``litellm:`` key verbatim onto the litellm module (process-wide
     globals, so they reach every LiteLLM call). Skips with a warning a key the
     installed litellm doesn't define, or one that is a litellm function (e.g.
-    ``completion``) since overwriting it would break later calls. Applied, never
-    reset — the values persist for the life of the process.
+    ``completion``) since overwriting it would break later calls. A key that an
+    earlier call set and that is gone now gets its old value back.
     """
+    forget_loggers(settings)
+    for key in _litellm_before.keys() - settings.keys():
+        setattr(litellm, key, _litellm_before.pop(key))
     for key, value in settings.items():
         if not hasattr(litellm, key):
             logger.warning(
@@ -206,6 +215,8 @@ def _apply_litellm_settings(settings: dict) -> None:
                 key,
             )
             continue
+        # A copy: LiteLLM adds to its lists.
+        _litellm_before.setdefault(key, copy.copy(getattr(litellm, key)))
         setattr(litellm, key, value)
 
 
