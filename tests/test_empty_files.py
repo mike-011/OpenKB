@@ -287,7 +287,7 @@ def synced(kb_dir, compiled, monkeypatch):
     )
 
     def run(backend: _Backend):
-        return sync_bindings(kb_dir, backend_for=lambda *args: backend)
+        return sync_bindings(kb_dir, backend_for=lambda *args: backend, bundle=None)
 
     return run
 

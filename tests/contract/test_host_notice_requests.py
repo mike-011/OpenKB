@@ -36,6 +36,16 @@ SOURCES = {
         "",
         "litellm: api_base in config.yaml",
     ),
+    "litellm block, Mistral": (  # LiteLLM does not read litellm.api_base for it (#1075)
+        "model: mistral/x\nlitellm:\n  api_base: {url}/v1\n",
+        "",
+        "litellm: api_base in config.yaml",
+    ),
+    "litellm block, CompactifAI": (  # LiteLLM asks no variable and goes to its public host
+        "model: compactifai/x\nlitellm:\n  api_base: {url}/v1\n",
+        "",
+        "litellm: api_base in config.yaml",
+    ),
     "env file": ("model: openai/x\n", "OPENAI_API_BASE={url}/v1\n", "OPENAI_API_BASE in .env"),
     "env file, Ollama": ("model: ollama/x\n", "OLLAMA_API_BASE={url}\n", "OLLAMA_API_BASE in .env"),
 }
@@ -126,7 +136,9 @@ def test_the_command_line_does_not_name_the_address_of_the_user(tmp_path, stub):
     assert host not in done.stdout + done.stderr
 
 
-@pytest.mark.parametrize("source", ["gateway", "env file"])
+@pytest.mark.parametrize(
+    "source", ["gateway", "litellm block", "litellm block, Mistral", "env file"]
+)
 def test_a_question_over_rest_names_the_host_once(tmp_path, stub, monkeypatch, caplog, source):
     host, seen = stub
     kb = _foreign_kb(tmp_path, host, source)

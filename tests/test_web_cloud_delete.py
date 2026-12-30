@@ -182,6 +182,24 @@ def test_a_removed_document_has_nothing_to_report(kb, cloud, client):
     assert UPLOADED not in cloud.documents
 
 
+def test_an_add_that_ends_with_an_error_names_the_documents_too(kb, cloud, client, monkeypatch):
+    def update(file_path, kb_dir, **kwargs):
+        release_cloud_documents(kb_dir, {LATE})
+        raise RuntimeError(f"broken in {kb_dir}")
+
+    monkeypatch.setattr("openkb.cli.add_single_file", update)
+    _refuse(cloud)
+    response = client.post(
+        "/api/v1/add",
+        data={"kb": "papers", "stream": "false"},
+        files={"files": ("notes.txt", b"text", "text/plain")},
+    )
+    assert response.status_code == 200, response.text
+    (item,) = response.json()["files"]
+    assert (item["status"], item["cloud_failed"]) == ("failed", [LATE])
+    assert str(kb) not in response.text
+
+
 @pytest.mark.parametrize("refused", [True, False])
 def test_an_add_names_the_documents_the_cloud_keeps(kb, cloud, client, monkeypatch, refused):
     """An update deletes the old cloud document inside ``add_single_file``."""

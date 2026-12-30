@@ -30,6 +30,7 @@ from openkb.lint import (
 )
 from openkb.locks import atomic_write_text, kb_ingest_lock
 from openkb.removed_text import sync_search_index
+from openkb.schema import is_inside
 
 # Compiled page types the user may EDIT (a recompile can still regenerate them):
 # concept/entity synthesis PLUS per-document summaries. index/log/reports are
@@ -158,7 +159,9 @@ def delete_wiki_page(kb_dir: Path, path: str, *, dry_run: bool = False) -> dict:
         # the page's own entry line was already removed above). Surgical restrict
         # leaves pre-existing dangling links elsewhere untouched (like remove).
         restrict = [wiki / f"{ref}.md" for ref in backlinks] + [wiki / "index.md"]
-        files_changed, ghosts_stripped = fix_broken_links(wiki, restrict_to=restrict)
+        files_changed, ghosts_stripped = fix_broken_links(
+            wiki, restrict_to=restrict, deleted=[f"{section}/{real_stem}"]
+        )
         sync_search_index(kb_dir)
 
     return {
@@ -182,7 +185,7 @@ def page_link_context(kb_dir: Path, path: str) -> dict:
     wiki = kb_dir / "wiki"
     page = wiki / section / f"{stem}.md"
     target = f"{section}/{stem}"
-    if not page.is_file():
+    if not is_inside(page, wiki):
         return {"status": "not_found", "target": target, "outlinks": [], "backlinks": []}
 
     target_norm = _normalize_target(target)
@@ -220,7 +223,7 @@ def edit_wiki_page(kb_dir: Path, path: str, content: str, *, version: str | None
     wiki = kb_dir / "wiki"
     page = wiki / section / f"{stem}.md"
     target = f"{section}/{stem}"
-    if not page.is_file():
+    if not is_inside(page, wiki):
         return {"status": "not_found", "target": target, "ghosts_stripped": []}
 
     with kb_ingest_lock(kb_dir / ".openkb"):
@@ -228,7 +231,7 @@ def edit_wiki_page(kb_dir: Path, path: str, content: str, *, version: str | None
         # delete/recompile removed in the pre-lock window (atomic_write would
         # otherwise recreate the file). Read + demote + write all run here so
         # the op is atomic against its own inputs (no lost-update).
-        if not page.is_file():
+        if not is_inside(page, wiki):
             return {"status": "not_found", "target": target, "ghosts_stripped": []}
         current = _read_md(page)
         if version is not None and version != page_version(current):

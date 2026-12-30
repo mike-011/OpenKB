@@ -66,6 +66,19 @@ test("Back does not open the side bar again", async ({ page }) => {
   await expect(bar).toHaveCount(0);
 });
 
+test("Back between two addresses typed by hand closes the side bar", async ({ page }) => {
+  await open(page, `/#/kb/${KB_ALPHA}`);
+  await expect(page.getByRole("heading", { name: KB_ALPHA, exact: true })).toBeVisible();
+  await page.goto(`/#/kb/${KB_BRAVO}`); // only the part after "#" changes: no reload
+  await expect(page.getByRole("heading", { name: KB_BRAVO, exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Menu" }).click();
+  await expect(page.locator("aside")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("aside")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: KB_ALPHA, exact: true })).toBeVisible();
+});
+
 test("a knowledge base can be created from the opened side bar", async ({ page }) => {
   await open(page, "/#/");
   await page.getByRole("button", { name: "Menu" }).click();
