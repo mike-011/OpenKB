@@ -537,3 +537,32 @@ def test_raw_as_a_link_inside_the_knowledge_base_is_fine(kb):
     (kb / "raw").rmdir() if (kb / "raw").exists() else None
     (kb / "raw").symlink_to("files")
     schema.refuse_linked_raw(kb)
+
+
+@pytest.mark.parametrize("which", ["x.md", "x.md --keep-raw", "n"])
+def test_the_file_of_a_further_name_behind_a_linked_raw_is_kept(kb, tmp_path_factory, which):
+    """Also a third file that no add recorded, and when the whole document goes (#1138)."""
+    place = tmp_path_factory.mktemp("disk")
+    for name in ("n.md", "x.md", "third.md"):
+        (place / name).write_text("the same text", encoding="utf-8")
+    (kb / "raw").rmdir() if (kb / "raw").exists() else None
+    (kb / "raw").symlink_to(place)
+    content = HashRegistry.hash_file(place / "n.md")
+    main, further = (
+        {"name": name, "path": f"{place}/{name}", "raw_path": f"{place}/{name}"}
+        for name in ("n.md", "x.md")
+    )
+    _registry_with(kb, {})
+    entries = {content: {**main, "doc_name": "n", "type": "md", "names": [further]}}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    args = ["--kb-dir", str(kb), "remove", *which.split(), "--yes"]
+    run = CliRunner().invoke(cli.cli, args)
+
+    assert run.exit_code == 0, run.output
+    assert sorted(path.name for path in place.iterdir()) == ["n.md", "third.md", "x.md"]
+    noted = [line for line in run.output.splitlines() if "outside of the knowledge base" in line]
+    assert len(noted) == {"x.md": 1, "x.md --keep-raw": 0, "n": 3}[which], run.output
+    left = list(HashRegistry(kb / ".openkb" / "hashes.json").all_entries().values())
+    assert [entry.get("name") for entry in left] == ([] if which == "n" else ["n.md"])
+    assert all("x.md" not in json.dumps(entry) for entry in left)
