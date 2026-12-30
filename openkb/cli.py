@@ -949,7 +949,8 @@ def _files_to_add(folder: Path, kb_dir: Path) -> tuple[list[Path], list[Path]]:
 def _hidden_note(hidden: list[Path], names: bool = False) -> str:
     """Say how many hidden files a folder add skipped, with their ``names`` if asked."""
     note = f"Skipped {len(hidden)} hidden file(s): the name of the file or its folder starts with a dot."
-    return note + "".join(f"\n  - {path}" for path in hidden) if names else note
+    # A name need not be valid text, and then it cannot be printed as it is (#877).
+    return note + "".join(f"\n  - {click.format_filename(p)}" for p in hidden) if names else note
 
 
 @dataclass
