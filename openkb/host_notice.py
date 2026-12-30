@@ -275,7 +275,12 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
         # count for this model, see ``block_address``.
         if block := _block_target(f"{provider}_api_base"):
             return block
-    return _env_target(kb_dir, names) or _Target(default)
+    target = _env_target(kb_dir, names) or _Target(default)
+    if provider == "github_copilot" and target.source:
+        # LiteLLM asks GitHub for the address first, and only then the variable (#1156).
+        source = f"{target.source}, if GitHub names no address for your account"
+        target = target._replace(source=source)
+    return target
 
 
 def _way(kb_dir: Path, address: str) -> _Way:
