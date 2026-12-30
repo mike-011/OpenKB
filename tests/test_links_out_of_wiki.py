@@ -9,10 +9,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 
 from openkb import add_failure, cli, fts, lint, page_ops, schema, visualize
 from openkb.agent import compiler, query
 from openkb.skill import evaluator
+from openkb.state import HashRegistry
 
 SECRET = "zebra secret"
 
@@ -165,6 +167,58 @@ def test_a_link_into_a_closed_folder(kb: Path, outside: Path):
 def test_links_that_stay_in_the_wiki_or_lead_nowhere(kb: Path, tmp_path: Path):
     (kb / "wiki" / "concepts" / "inner.md").symlink_to(kb / "wiki" / "entities" / "own.md")
     (kb / "wiki" / "concepts" / "dead.md").symlink_to(tmp_path / "gone.md")
+    schema.refuse_links_outside(kb / "wiki")
+
+
+OUT = [
+    {"name": "x.md", "doc_name": "images/x"},
+    {"name": "x.md", "doc_name": "../../../home/notes"},
+    {"name": "x.md", "doc_name": ".."},
+    {"name": ".."},
+    {"name": "../../home/notes.md"},
+    {"name": "x.md", "doc_name": "x", "raw_path": "raw/../../home/notes.md"},
+    {"name": "x.md", "doc_name": "x", "raw_path": "/home/notes.md"},
+    {"name": "x.md", "doc_name": "x", "names": [{"raw_path": "../home/notes.md"}]},
+]
+
+
+@pytest.mark.parametrize("entry", OUT)
+def test_an_entry_that_leads_out_is_not_used(kb: Path, outside: Path, entry, caplog):
+    good = {"name": "own.md", "doc_name": "own", "type": "md", "raw_path": "raw/own.md"}
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    registry = kb / ".openkb" / "hashes.json"
+    registry.write_text(json.dumps({"a": {"type": "md", **entry}, "b": good}), encoding="utf-8")
+    text = outside.read_text(encoding="utf-8")
+
+    assert set(HashRegistry(registry).all_entries()) == {"b"}
+    assert "the entry a is not used" in caplog.text
+    with patch("openkb.agent.compiler.compile_short_doc") as compiled:
+        run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "recompile", "--all", "--yes"])
+        assert run.exit_code == 0, run.output
+    assert [call.args[0] for call in compiled.call_args_list] == ["own"]
+    for name in {str(value) for value in entry.values() if isinstance(value, str)}:
+        CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", name, "--yes"])
+    assert outside.read_text(encoding="utf-8") == text
+
+
+def test_ordinary_names_are_used(tmp_path: Path):
+    names = ["a..b", "...", "отчёт 2.0", "Q&A: x"]
+    entries = {n: {"name": f"{n}.md", "doc_name": n, "path": "s3://b/../x"} for n in names}
+    entries["cloud"] = {"name": "Report 1/2", "doc_name": "Report-1-2", "path": "/old/place.pdf"}
+    (tmp_path / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
+    assert HashRegistry(tmp_path / "hashes.json").all_entries() == entries
+
+
+def test_the_original_next_to_a_copy_is_in_raw():
+    meta = {"path": "raw/../../home/notes.md", "raw_path": "raw/notes.md"}
+    assert HashRegistry.original_in_raw(meta) is None
+    assert HashRegistry.original_in_raw({**meta, "path": "raw/my notes.md"}) == "raw/my notes.md"
+
+
+def test_a_picture_or_a_linked_folder_does_not_stop_a_compile(kb: Path, tmp_path: Path):
+    for name in ("sources/a.pdf", "concepts/a.png", "concepts/.obsidian"):
+        (kb / "wiki" / name).symlink_to(tmp_path)
     schema.refuse_links_outside(kb / "wiki")
 
 

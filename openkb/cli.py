@@ -1574,7 +1574,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                 # entry unregistered on a partial compile).
                 registry = HashRegistry(openkb_dir / "hashes.json")
                 meta = {
-                    "name": cloud.cloud_name,
+                    "name": cloud.cloud_name.lstrip("/"),  # a title, not a path
                     "doc_name": doc_name,
                     "type": "pageindex_cloud",
                     "origin": "cloud",

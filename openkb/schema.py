@@ -51,7 +51,7 @@ def refuse_links_outside(wiki_dir: Path) -> None:
     folders = [wiki_dir / name for name in (*PAGE_CONTENT_DIRS, "sources")]
     files = [wiki_dir / "index.md", wiki_dir / "AGENTS.md"]
     for folder in folders:
-        files += sorted(folder.glob("*.*"))
+        files += sorted(folder.glob("*.md")) + sorted(folder.glob("*.json"))
     # Only a link can lead out, and to ask for that is quick with many pages.
     for path in folders + [file for file in files if file.is_symlink()]:
         if not _is_missing(path) and not is_inside(path, wiki_dir):

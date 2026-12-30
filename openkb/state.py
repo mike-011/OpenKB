@@ -2,10 +2,41 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import unicodedata
 from pathlib import Path, PurePosixPath
 
 from openkb.locks import atomic_write_json
+
+logger = logging.getLogger(__name__)
+
+
+def _leads_out(metadata: dict) -> bool:
+    """Whether a name or a path of the entry can lead to a file outside of the wiki or raw/."""
+    doc_name = str(metadata.get("doc_name") or "")
+    if doc_name and (Path(doc_name).name != doc_name or doc_name == ".."):
+        return True
+    records = (metadata, *metadata.get("names", ()))  # further names of the file (#874)
+    keys = ("name", "raw_path", "source_path")
+    paths = [Path(str(record.get(key) or "")) for record in records for key in keys]
+    return any(path.is_absolute() or ".." in path.parts for path in paths)
+
+
+def _only_safe(data: dict[str, dict], path: Path) -> dict[str, dict]:
+    """The entries without those that lead out (#1093).
+
+    The file can come with a knowledge base from somebody else. The commands build
+    paths from its names to read, to write and to delete.
+    """
+    for file_hash in [key for key, metadata in data.items() if _leads_out(metadata)]:
+        logger.warning(
+            "%s: the entry %s is not used, because its name or path leads out of the "
+            "knowledge base.",
+            path,
+            file_hash[:12],
+        )
+        del data[file_hash]
+    return data
 
 
 class HashRegistry:
@@ -15,7 +46,7 @@ class HashRegistry:
         self._path = path
         if path.exists():
             with path.open("r", encoding="utf-8") as fh:
-                self._data: dict[str, dict] = json.load(fh)
+                self._data: dict[str, dict] = _only_safe(json.load(fh), path)
         else:
             self._data = {}
 
@@ -61,6 +92,8 @@ class HashRegistry:
         """
         path, raw_path = metadata.get("path"), metadata.get("raw_path")
         if not path or not raw_path or path == raw_path:
+            return None
+        if ".." in PurePosixPath(path).parts:
             return None
         in_raw = PurePosixPath(path).is_relative_to(PurePosixPath(raw_path).parent)
         return path if in_raw else None
