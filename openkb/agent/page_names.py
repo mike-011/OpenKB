@@ -51,7 +51,9 @@ def _is_about(page: str, name: str) -> bool:
     heading = re.search(r"^#{1,6}[ \t]+(.+)$", page, re.M)
     text = unicodedata.normalize("NFKC", heading[1] if heading else page).casefold()
     wanted = re.escape(unicodedata.normalize("NFKC", name).strip().casefold())
-    return re.search(rf"(?<!\w){wanted}(?![\w+#])", text) is not None
+    ends = [match.end() for match in re.finditer(rf"(?<!\w){wanted}(?![\w+#])", text)]
+    # ``\w`` has no vowel signs: "योगी" is another word than "योग".
+    return any(not unicodedata.category(text[end : end + 1] or " ").startswith("M") for end in ends)
 
 
 def keep_pages_without_marks(
@@ -75,27 +77,29 @@ def keep_pages_without_marks(
         except OSError:  # the name is too long for a file
             return False
 
-    names = {new_name(name): name for name in reversed([*(i["name"] for i in items), *related])}
-    found: dict[str, str] = {}
+    names = [*(item["name"] for item in items), *related]
+    taken = {new_name(name) for name in names}
+    found: dict[str, str] = {}  # by ``fold``: other spaces or hyphens are the same concept
     shared: dict[str, list[str]] = {}
-    for new, name in reversed(names.items()):
-        old = old_name(name)
+    for name in names:
+        old, new = old_name(name), new_name(name)
         if old == new or exists(new):
             continue
         own = with_digest(old, fold(name))  # the second page of a shared name
-        if own not in names and exists(own):
-            found[new] = own
-        elif old not in names and exists(old):
-            shared.setdefault(old, []).append(new)
+        if own not in taken and exists(own):
+            found[fold(name)] = own
+        elif old not in taken and exists(old):
+            shared.setdefault(old, []).append(name)
     for old, candidates in shared.items():
         page = _read(pages_dir / f"{old}.md") or ""
-        found[next((c for c in candidates if _is_about(page, names[c])), candidates[0])] = old
+        chosen = next((name for name in candidates if _is_about(page, name)), candidates[0])
+        found[fold(chosen)] = old
 
     for item in items:
-        if old := found.get(new_name(item["name"]), ""):
+        if old_page := found.get(fold(item["name"])):
             item.setdefault("title", item["name"])
-            item["name"] = old
-    related[:] = [found.get(new_name(name), name) for name in related]
+            item["name"] = old_page
+    related[:] = [found.get(fold(name), name) for name in related]
 
 
 def keep_old_pages(

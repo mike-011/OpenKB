@@ -12,6 +12,7 @@ import json
 import pytest
 
 import openkb.agent.compiler as compiler
+from openkb.agent import page_names
 from openkb.agent.chat import _save_transcript
 from openkb.agent.chat_session import ChatSession
 from openkb.agent.page_names import keep_pages_without_marks, with_digest
@@ -204,6 +205,23 @@ def test_two_names_with_one_old_page_get_two_pages(tmp_path, monkeypatch, about)
     _compile(tmp_path, monkeypatch, _two(HAIR, SPEECH))
     other = HAIR if about == SPEECH else SPEECH
     assert _pages(tmp_path, "concepts") == sorted(["ब-ल", other])
+
+
+def test_two_names_with_one_new_file_name_get_two_pages(tmp_path, monkeypatch):
+    first, second = "बाल/विकास", "बाल विकास"
+    old = _old_page(tmp_path, "concepts", compiler._name_without_marks(first))
+    _compile(tmp_path, monkeypatch, _two(first, second))
+    assert _pages(tmp_path, "concepts") == sorted([old.stem, "बाल-विकास"])
+
+    text = with_digest(old.stem, second)
+    (tmp_path / "wiki/concepts/बाल-विकास.md").rename(tmp_path / f"wiki/concepts/{text}.md")
+    _compile(tmp_path, monkeypatch, _two(first, second))
+    assert _pages(tmp_path, "concepts") == sorted([old.stem, text])
+
+
+def test_a_longer_word_in_the_heading_is_another_word():
+    assert not page_names._is_about("# भारती", "भारत")
+    assert page_names._is_about("# भारत और", "भारत")
 
 
 def test_both_old_pages_of_two_names_are_updated(tmp_path, monkeypatch):
