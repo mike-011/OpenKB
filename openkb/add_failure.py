@@ -37,6 +37,9 @@ REASONS = {
     "no_text": "the file has no text; if it is a scan, run text recognition (OCR) on it first",
     "password": "the file is protected by a password; remove the password and add it again",
     "unreadable": "the file could not be read; it may be damaged or protected by a password",
+    "raw_edited": "the copy of the document in raw/ was edited by hand, so nothing was changed; "
+    "move that file out of raw/ to keep the edit, or replace it with overwrite_raw "
+    "(openkb add --overwrite-raw)",
     "model_key": "the model provider refused the API key; check the key in the settings",
     "model_not_found": "the model was not found; check the model name in the settings",
     "model_rate_limit": "the model provider is over its request limit; try again later",
@@ -188,6 +191,8 @@ def _classify(exc: BaseException, reading: bool) -> str:
         # By name, as in ``_model_code``: the converter is costly to import.
         if type(error).__name__ == "PdfPasswordError":
             return "password"
+        if type(error).__name__ == "RawEditedError":
+            return "raw_edited"
         if code := _model_code(error):
             return code
         if isinstance(error, LinkOutsideError):
