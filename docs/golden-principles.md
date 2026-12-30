@@ -223,6 +223,12 @@ the work of every DevTeam role, so every change has a reviewer who did not
 write it. An `APPROVED` review from the repository owner counts as well. A
 review without one of these lines is a comment, not a verdict.
 
+Post the verdict as a review (`gh pr review <n> --comment --body-file …`), not as a plain
+comment. The label `verdict: ready to merge` or `verdict: needs changes` then follows the
+latest verdict by itself (`.github/workflows/verdict-label.yml`). It says nothing about the
+checks or about commits after the review. `python3 scripts/verdict_label.py --all` brings
+the labels of all open pull requests up to date.
+
 <a id="integration"></a>
 **Integration** is the merge of a ready pull request into `dev`; a merged
 ticket is integrated. The integrator role (`devteam-integrator`) runs it:
