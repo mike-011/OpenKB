@@ -89,7 +89,8 @@ from one in a folder above, from the one of a checkout when you start the server
 another folder, from `~/.config/openkb/.env`, or from the `.env` of a knowledge base.
 If it starts without a token and finds one in a folder above, near the installed
 package or in `~/.config/openkb/.env`, the start message names that file and says
-where to put the token.
+where to put the token. In the same way it names the other `OPENKB_*` settings and
+`LLM_API_KEY` in such a file, when the environment does not have them.
 
 Start the server in a folder of its own, not in the folder of a knowledge base. The whole
 `.env` of the start folder becomes the environment of the server. The key and the model

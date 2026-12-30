@@ -172,6 +172,8 @@ def resolve_llm_endpoint(
     A KB with ``gateway_api_base`` in its config uses exactly that (see
     :func:`configured_gateway_api_base`). Otherwise:
 
+    ``api_base`` in the ``litellm:`` block of the KB comes next (#1075).
+
     ``model`` defaults to the KB's effective model. For an Ollama model
     ``OLLAMA_API_BASE`` wins over ``OPENAI_API_BASE``; for every other model
     only ``OPENAI_API_BASE`` counts (#243: ``OLLAMA_API_BASE`` must never
@@ -185,6 +187,7 @@ def resolve_llm_endpoint(
     Returns ``None`` when no endpoint is configured and no local server
     answers — the caller then leaves the decision to LiteLLM's defaults.
     """
+    from openkb.block_address import block_address
     from openkb.config import resolve_effective_config
     from openkb.local_server import detect_local_api_base_if_allowed
 
@@ -192,8 +195,11 @@ def resolve_llm_endpoint(
     if configured:
         return configured
 
-    if model is None and kb_dir is not None:
-        model = str(resolve_effective_config(kb_dir)[0].get("model") or "")
+    if kb_dir is not None:
+        config = resolve_effective_config(kb_dir)[0]
+        if address := block_address(config):
+            return address
+        model = model or str(config.get("model") or "")
 
     for var in address_vars(model or ""):
         value = resolve_env_value(var, kb_dir, precedence=precedence)
@@ -424,7 +430,10 @@ def llm_route(model: str, bundle: LlmCredentialBundle | None = None) -> LlmRoute
         return LlmRoute(model, _process_gateway)
 
     from openkb.agent.ollama_adapter import is_ollama_backend
+    from openkb.block_address import process_address
 
+    if address := process_address():
+        return LlmRoute(model, address)
     if not is_ollama_backend(model):
         return LlmRoute(model)
     # The ollama_chat provider of LiteLLM does not read OPENAI_API_BASE, so the

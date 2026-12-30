@@ -60,6 +60,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **deck/, templates/, prompts/:** `deck/creator.py` — CLI/Generator wrapper around deck skills; `deck/validator.py` — deck structural validation; `templates/`, `prompts/` — template and prompt assets.
 - `deck/external_refs.py` — what a deck loads from the network.
 - `agent/page_names.py` — keeps two concepts or entities of one plan out of one page file.
+- `block_address.py` — `api_base` of the `litellm:` block, for every request.
 - `add_failure.py` — why an add failed, as a text that is safe to show to a web user; `api_errors.py` — no raw errors or full server paths in API answers.
 - `doc_names.py` — several names for one document (exact copies).
 - `raw_guard.py` — an update stops when the copy in `raw/` was edited by hand.

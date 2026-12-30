@@ -61,6 +61,10 @@ Sync records them in `<kb>/.openkb/connector-state.json` under the binding's
 `versions` map (identity → token), rewritten only by a completed sync. An
 object whose token is empty/unknown is always downloaded and compiled.
 
+The recorded state counts for one place. After the prefix, region or endpoint was changed by
+hand in `config.yaml`, the next sync loads all files once and removes nothing: the documents
+of the old place stay, and what was deleted there meanwhile is not noticed.
+
 ## Identity rules
 
 | Provider | Identity | Consequence |
