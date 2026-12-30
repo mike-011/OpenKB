@@ -265,6 +265,43 @@ def test_name_with_brackets_survives_a_kill_and_a_failed_copy(tmp_path, monkeypa
     assert [p.name for p in folder.parent.iterdir()] == [BRACKETS]
 
 
+@pytest.mark.parametrize("name", ["я" * 117, "x" * 255], ids=["234 bytes", "255 bytes"])
+def test_a_long_folder_name_is_rolled_back(name, tmp_path, monkeypatch):
+    """The folders built next to it must not need a name the file system refuses (#877)."""
+    folder = _kb_with_interrupted_concept_change(tmp_path, name)
+    _kill_rollback(tmp_path, monkeypatch, "after the first rename")
+
+    recover_pending_journals(tmp_path)
+
+    assert (folder / "a.md").read_text(encoding="utf-8") == "before"
+    assert [p.name for p in folder.parent.iterdir()] == [name]
+
+
+def test_a_long_folder_name_is_rolled_back_by_the_running_process(tmp_path):
+    folder = tmp_path / "wiki" / ("я" * 117)
+    folder.mkdir(parents=True)
+    (folder / "a.md").write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(tmp_path, [folder], operation="add", hardlink_dirs={folder})
+    (folder / "a.md").unlink()
+
+    snapshot.rollback()
+
+    assert (folder / "a.md").read_text(encoding="utf-8") == "before"
+
+
+def test_a_long_page_name_is_restored_where_a_folder_stands(tmp_path):
+    page = tmp_path / "wiki" / ("я" * 118 + ".md")
+    page.parent.mkdir()
+    page.write_text("before", encoding="utf-8")
+    snapshot = snapshot_paths(tmp_path, [page], operation="add")
+    page.unlink()
+    page.mkdir()
+
+    snapshot.rollback()
+
+    assert page.read_text(encoding="utf-8") == "before"
+
+
 def test_page_restored_first_does_not_hide_the_moved_folder(tmp_path, monkeypatch):
     """The journal names a page and its folder; the page is restored first."""
     import shutil
