@@ -25,9 +25,8 @@ from typing import TextIO
 import click
 import portalocker
 
-from openkb import fts
+from openkb import fts, page_languages
 from openkb.mutation import snapshot_paths
-from openkb.page_languages import drop_stale_translations
 from openkb.state import HashRegistry
 
 logger = logging.getLogger(__name__)
@@ -121,7 +120,7 @@ def _warn(name: str) -> None:
 
 def purge_search_index(kb_dir: Path) -> None:
     """Take removed pages out of the search index, also out of its bytes."""
-    drop_stale_translations(kb_dir)
+    page_languages.drop_stale_translations(kb_dir)
     db_path = fts.fts_db_path(kb_dir)
     if not db_path.exists():
         return
@@ -247,7 +246,7 @@ def sync_search_index(kb_dir: Path) -> None:
     Call it after a change of the wiki, with the KB lock held. It never raises:
     the change is done, and the next search syncs the index again.
     """
-    drop_stale_translations(kb_dir)
+    page_languages.drop_stale_translations(kb_dir)
     if not fts.fts_db_path(kb_dir).exists():
         return
     try:
