@@ -168,13 +168,18 @@ def refuse_other_places(kb_dir: Path, name: str, paths: list[Path]) -> None:
     """Stop when a file to delete is none of the document.
 
     The paths come from the registry, and that can come from somebody else (#1093). A link
-    in ``raw/`` is fine: only the link is deleted. ``raw/`` itself can be a link too.
+    in ``raw/`` is fine: only the link is deleted. ``raw/`` itself can be a link too, but
+    not a folder in ``.openkb``: no user puts one there (#1111).
     """
-    folders = ["raw", "wiki/summaries", "wiki/sources", ".openkb/files"]
-    roots = [(kb_dir / folder).resolve() for folder in folders]
+    roots = [(kb_dir / folder).resolve() for folder in ["raw", "wiki/summaries", "wiki/sources"]]
+    stored = kb_dir / ".openkb" / "files"
     for path in paths:
         parent = path.parent.resolve()
-        if path.name in ("", "..") or not any(parent.is_relative_to(root) for root in roots):
+        if path.is_relative_to(stored):
+            own = parent.parent == kb_dir.resolve() / ".openkb" / "files"
+        else:
+            own = any(parent.is_relative_to(root) for root in roots)
+        if path.name in ("", "..") or not own:
             cause = f"{path} is in none of the folders with files of documents"
             raise RemovalFailedError(name, cause, NOTHING_REMOVED)
 

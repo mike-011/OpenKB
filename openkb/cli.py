@@ -2503,7 +2503,11 @@ def _build_remove_plan(
             candidate = kb_dir / meta["raw_path"]
         else:
             candidate = raw_dir / name
-        if candidate.exists():
+        if not candidate.is_relative_to(kb_dir):  # an absolute path of an old entry
+            if candidate.exists():
+                note = "outside of the knowledge base"
+                actions.append(RemoveAction("KEEP", f"{candidate}  ({note})"))
+        elif candidate.exists():
             raw_path = candidate
             actions.append(RemoveAction("DELETE", str(candidate.relative_to(kb_dir))))
 
