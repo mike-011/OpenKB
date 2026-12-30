@@ -1574,7 +1574,7 @@ def import_from_pageindex_cloud(doc_id: str, kb_dir: Path) -> AddStatus:
                 # entry unregistered on a partial compile).
                 registry = HashRegistry(openkb_dir / "hashes.json")
                 meta = {
-                    "name": cloud.cloud_name.lstrip("/"),  # a title, not a path
+                    "name": cloud.cloud_name,
                     "doc_name": doc_name,
                     "type": "pageindex_cloud",
                     "origin": "cloud",
@@ -2564,6 +2564,7 @@ def _execute_remove_plan(
     deleted = [*wiki_files, *raw_files]
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
+    removed_text.refuse_other_places(kb_dir, name, deleted)
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]

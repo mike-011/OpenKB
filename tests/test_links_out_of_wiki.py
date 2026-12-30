@@ -170,44 +170,75 @@ def test_links_that_stay_in_the_wiki_or_lead_nowhere(kb: Path, tmp_path: Path):
     schema.refuse_links_outside(kb / "wiki")
 
 
-OUT = [
+PATHS = [
     {"name": "x.md", "doc_name": "images/x"},
     {"name": "x.md", "doc_name": "../../../home/notes"},
     {"name": "x.md", "doc_name": ".."},
     {"name": ".."},
-    {"name": "../../home/notes.md"},
-    {"name": "x.md", "doc_name": "x", "raw_path": "raw/../../home/notes.md"},
-    {"name": "x.md", "doc_name": "x", "raw_path": "/home/notes.md"},
-    {"name": "x.md", "doc_name": "x", "names": [{"raw_path": "../home/notes.md"}]},
 ]
 
 
-@pytest.mark.parametrize("entry", OUT)
-def test_an_entry_that_leads_out_is_not_used(kb: Path, outside: Path, entry, caplog):
+@pytest.mark.parametrize("entry", PATHS)
+def test_an_entry_whose_document_name_is_a_path_is_not_used(kb: Path, entry, caplog):
     good = {"name": "own.md", "doc_name": "own", "type": "md", "raw_path": "raw/own.md"}
     (kb / ".openkb").mkdir(exist_ok=True)
     (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
-    registry = kb / ".openkb" / "hashes.json"
-    registry.write_text(json.dumps({"a": {"type": "md", **entry}, "b": good}), encoding="utf-8")
-    text = outside.read_text(encoding="utf-8")
+    path = kb / ".openkb" / "hashes.json"
+    path.write_text(json.dumps({"a": {"type": "md", **entry}, "b": good}), encoding="utf-8")
 
-    assert set(HashRegistry(registry).all_entries()) == {"b"}
+    registry = HashRegistry(path)
+    assert set(registry.all_entries()) == {"b"}
     assert "the entry a is not used" in caplog.text
     with patch("openkb.agent.compiler.compile_short_doc") as compiled:
         run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "recompile", "--all", "--yes"])
         assert run.exit_code == 0, run.output
     assert [call.args[0] for call in compiled.call_args_list] == ["own"]
-    for name in {str(value) for value in entry.values() if isinstance(value, str)}:
-        CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", name, "--yes"])
-    assert outside.read_text(encoding="utf-8") == text
+
+    registry.add("c", good)
+    assert set(json.loads(path.read_text(encoding="utf-8"))) == {"a", "b", "c"}
 
 
-def test_ordinary_names_are_used(tmp_path: Path):
+def test_other_entries_are_used(tmp_path: Path):
     names = ["a..b", "...", "отчёт 2.0", "Q&A: x"]
     entries = {n: {"name": f"{n}.md", "doc_name": n, "path": "s3://b/../x"} for n in names}
-    entries["cloud"] = {"name": "Report 1/2", "doc_name": "Report-1-2", "path": "/old/place.pdf"}
+    entries["cloud"] = {"name": "/Report 1/2", "doc_name": "Report-1-2"}
+    entries["linked raw/ in 0.4"] = {"name": "x.md", "doc_name": "x", "raw_path": "/data/x.md"}
     (tmp_path / "hashes.json").write_text(json.dumps(entries), encoding="utf-8")
     assert HashRegistry(tmp_path / "hashes.json").all_entries() == entries
+
+
+@pytest.mark.parametrize(
+    "raw_path", ["home/notes.md", "raw/../home/notes.md", "raw", "raw/f/notes.md"]
+)
+def test_remove_deletes_nothing_elsewhere(kb: Path, outside: Path, raw_path):
+    _registry_with(kb, {"raw_path": raw_path})
+    (kb / "raw").mkdir(exist_ok=True)
+    (kb / "raw" / "other.md").write_text("other", encoding="utf-8")
+    (kb / "raw" / "f").symlink_to(outside.parent)
+
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert run.exit_code != 0 and "in none of the folders" in run.output, run.output
+    assert outside.exists() and (kb / "raw" / "other.md").exists()
+    assert (kb / "wiki" / "summaries" / "own.md").exists()
+
+
+def test_remove_follows_no_pageindex_id_to_another_place(kb: Path, outside: Path):
+    _registry_with(kb, {"type": "long_pdf", "doc_id": "../../../x"})
+    (kb / ".openkb" / "files" / "default").mkdir(parents=True)
+    (kb / ".openkb" / "pageindex.db").touch()
+    (kb / "x-notes.md").write_text("mine", encoding="utf-8")
+
+    CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "remove", "own", "--yes"])
+
+    assert (kb / "x-notes.md").exists()
+
+
+def _registry_with(kb: Path, entry: dict) -> None:
+    (kb / ".openkb").mkdir(exist_ok=True)
+    (kb / ".openkb" / "config.yaml").write_text("model: gpt-4o\n", encoding="utf-8")
+    meta = {"name": "own.md", "doc_name": "own", "type": "md", **entry}
+    (kb / ".openkb" / "hashes.json").write_text(json.dumps({"b": meta}), encoding="utf-8")
 
 
 def test_the_original_next_to_a_copy_is_in_raw():

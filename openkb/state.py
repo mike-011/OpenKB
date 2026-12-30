@@ -11,32 +11,14 @@ from openkb.locks import atomic_write_json
 logger = logging.getLogger(__name__)
 
 
-def _leads_out(metadata: dict) -> bool:
-    """Whether a name or a path of the entry can lead to a file outside of the wiki or raw/."""
-    doc_name = str(metadata.get("doc_name") or "")
-    if doc_name and (Path(doc_name).name != doc_name or doc_name == ".."):
-        return True
-    records = (metadata, *metadata.get("names", ()))  # further names of the file (#874)
-    keys = ("name", "raw_path", "source_path")
-    paths = [Path(str(record.get(key) or "")) for record in records for key in keys]
-    return any(path.is_absolute() or ".." in path.parts for path in paths)
+def _is_file_name(metadata: dict) -> bool:
+    """Whether the document name is one name, and no path that can lead out of the wiki.
 
-
-def _only_safe(data: dict[str, dict], path: Path) -> dict[str, dict]:
-    """The entries without those that lead out (#1093).
-
-    The file can come with a knowledge base from somebody else. The commands build
-    paths from its names to read, to write and to delete.
+    The registry can come with a knowledge base from somebody else, and the commands build
+    the paths of the pages from this name (#1093).
     """
-    for file_hash in [key for key, metadata in data.items() if _leads_out(metadata)]:
-        logger.warning(
-            "%s: the entry %s is not used, because its name or path leads out of the "
-            "knowledge base.",
-            path,
-            file_hash[:12],
-        )
-        del data[file_hash]
-    return data
+    name = str(metadata.get("doc_name") or Path(str(metadata.get("name") or "")).stem)
+    return not name or (Path(name).name == name and name != "..")
 
 
 class HashRegistry:
@@ -46,9 +28,18 @@ class HashRegistry:
         self._path = path
         if path.exists():
             with path.open("r", encoding="utf-8") as fh:
-                self._data: dict[str, dict] = _only_safe(json.load(fh), path)
+                stored: dict[str, dict] = json.load(fh)
         else:
-            self._data = {}
+            stored = {}
+        self._data = {key: meta for key, meta in stored.items() if _is_file_name(meta)}
+        # Not used by any command, but it stays in the file.
+        self._unused = {key: meta for key, meta in stored.items() if key not in self._data}
+        for file_hash in self._unused:
+            logger.warning(
+                "%s: the entry %s is not used, because its document name is a path.",
+                path,
+                file_hash[:12],
+            )
 
     # ------------------------------------------------------------------
     # Query helpers
@@ -178,7 +169,7 @@ class HashRegistry:
     # ------------------------------------------------------------------
 
     def _persist(self) -> None:
-        atomic_write_json(self._path, self._data)
+        atomic_write_json(self._path, {**self._unused, **self._data})
 
     # ------------------------------------------------------------------
     # Static utility
