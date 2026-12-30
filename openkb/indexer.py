@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -24,7 +24,7 @@ from pageindex.utils import fallback_summary
 from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
-from openkb.block_address import process_address, process_extra
+from openkb.block_address import openai_var_is_unused, process_address, process_extra
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
@@ -364,6 +364,8 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
+    if openai_var_is_unused():  # as for every other request of the command line (#1122)
+        bundle = replace(bundle, base_url=None)
     model = config.get("model", "gpt-5.4")
     _check_model(sent_model(model, bundle), _index_backend(bundle, model) or {})
     staging = kb_dir / ".openkb" / "staging"
