@@ -278,6 +278,7 @@ def create_app() -> FastAPI:
         kb: str = Form(...),
         stream: str = Form("true"),
         on_conflict: Literal["keep_both", "replace"] = Form("keep_both"),
+        overwrite_raw: bool = Form(False),
         files: list[UploadFile] = File(default=[]),
         _: None = Depends(require_bearer_token),
     ) -> Any:
@@ -295,11 +296,10 @@ def create_app() -> FastAPI:
                 _reserve_add_uploads, resolved_kb_dir, files, on_conflict
             )
         saved_uploads = await _write_add_uploads(reserved, files, resolved_kb_dir)
+        options: dict[str, Any] = {"bundle": bundle, "overwrite_raw": overwrite_raw}
         if _parse_stream_form(stream):
-            return event_stream(
-                _stream_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
-            )
-        return await _run_add_uploads(kb, resolved_kb_dir, saved_uploads, bundle=bundle)
+            return event_stream(_stream_add_uploads(kb, resolved_kb_dir, saved_uploads, **options))
+        return await _run_add_uploads(kb, resolved_kb_dir, saved_uploads, **options)
 
     @app.post("/api/v1/query", response_model=QueryResponse)
     async def query_endpoint(

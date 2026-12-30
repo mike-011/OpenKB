@@ -17,7 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from openkb import kb_queue
+from openkb import doc_names, kb_queue
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
 from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
@@ -71,6 +71,7 @@ from openkb.config import (
 from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
+from openkb.raw_guard import overwriting_raw
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -361,9 +362,12 @@ async def _run_add_uploads(
     saved_uploads: list[tuple[Path, str]],
     *,
     bundle=None,
+    overwrite_raw: bool = False,
 ) -> AddResponse:
     results = [
-        await kb_queue.run_for_kb(_add_saved_file, kb_dir, saved_path, original_name, bundle=bundle)
+        await kb_queue.run_for_kb(
+            _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
+        )
         for saved_path, original_name in saved_uploads
     ]
     return _summarize_add_results(kb, results)
@@ -377,6 +381,7 @@ async def _stream_add_uploads(
     saved_uploads: list[tuple[Path, str]],
     *,
     bundle=None,
+    overwrite_raw: bool = False,
 ) -> AsyncIterator[str]:
     yield _sse(
         "start",
@@ -394,7 +399,7 @@ async def _stream_add_uploads(
                 {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
             item = await kb_queue.run_for_kb(
-                _add_saved_file, kb_dir, saved_path, original_name, bundle=bundle
+                _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
             )
             results.append(item)
             yield _sse("file_done", _model_payload(item))
@@ -408,12 +413,13 @@ async def _stream_add_uploads(
 
 
 def _add_saved_file(
-    kb_dir: Path, saved_path: Path, original_name: str, *, bundle=None
+    kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw: bool = False, *, bundle=None
 ) -> AddFileItem:
-    result = replace_document(saved_path, kb_dir, bundle=bundle)
-    if result is None:
-        saved_path = settle_upload(saved_path, original_name, kb_dir)
-        result = _add_for_api(saved_path, kb_dir, bundle=bundle)
+    with overwriting_raw(overwrite_raw), doc_names.given_name(original_name):
+        result = replace_document(saved_path, kb_dir, bundle=bundle)
+        if result is None:
+            saved_path = settle_upload(saved_path, original_name, kb_dir)
+            result = _add_for_api(saved_path, kb_dir, bundle=bundle)
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
     if item.status == "skipped":

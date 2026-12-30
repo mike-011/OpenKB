@@ -29,7 +29,9 @@ removed` counters.
    - otherwise the object is downloaded to a temp dir and compiled through
      the regular `add` pipeline: `added` for a new document, `updated` when
      the registry already had that identity, `skipped` when `add` dedups
-     (identical content already in the KB);
+     (identical content already in the KB). When that content belongs to another
+     object or file, this one is downloaded again at the next sync, because the
+     other one can lose it;
    - an object that is empty, or has no text (a scan), is counted `skipped`
      and listed as not processed. It gets no registry entry. It is listed at
      every sync, but downloaded again only when its version changes;
@@ -66,6 +68,12 @@ object whose token is empty/unknown is always downloaded and compiled.
 | S3 | `s3://<bucket>/<key>` | A rename is a different key: delete + add. The endpoint (Cloudflare R2, MinIO, ...) is not part of the identity, so existing pages keep matching; two same-named buckets on different endpoints would collide, see below. |
 | Google Drive | `gdrive://<folder_id>/<file_id>` | The provider file id: same-named files in one folder stay distinct, and a rename keeps its identity. |
 | OneDrive | `onedrive://<path>` | Microsoft Graph addresses files by path and a folder cannot hold two items with one name. |
+
+### Objects with the same content
+
+Two objects with the same content are one document with two names; the second is
+not compiled. When one of them is deleted, only its name goes. So a rename in an
+S3 bucket costs no model call: the new key becomes a name, then the old one goes.
 
 ### Two buckets of the same name
 
