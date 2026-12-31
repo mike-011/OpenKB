@@ -16,6 +16,7 @@ import Pager from '@/components/Pager'
 import ConnectorCards from '@/components/ConnectorCards'
 import ReplaceUploadDialog from '@/components/ReplaceUploadDialog'
 import KbOverviewCards, { type Section } from '@/components/KbOverviewCards'
+import { PageLanguageSwitch } from '@/components/PageLanguages'
 import KbSettingsSheet from '@/components/KbSettingsSheet'
 import { useAnimatedSwitch } from '@/hooks/useAnimatedSwitch'
 import { forgetKbState, useKbState, useWhenDone } from '@/hooks/useKbState'
@@ -73,6 +74,8 @@ function pageTotal(inv: KbInventory): number {
   return inv.concepts.length + inv.entities.length + inv.summaries.length + inv.reports.length
 }
 
+const NO_LANGUAGES: string[] = []
+
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** The section card that goes with the address, or undefined when the page
@@ -116,8 +119,12 @@ export default function KbDetail() {
 
   // Page content and error are tagged with the path they belong to so a stale
   // response never renders under a newly selected page.
-  const [page, setPage] = useState<{ path: string; content: string } | null>(null)
-  const [pageError, setPageError] = useState<{ path: string; message: string } | null>(null)
+  const [page, setPage] = useState<LoadedPage | null>(null)
+  const [pageError, setPageError] = useState<{ path: string; lang: string | null; message: string } | null>(null)
+  // The language to read in, kept from page to page; null is the page as it is written.
+  const [lang, setLang] = useKbState<string | null>(id, 'page:language', null)
+  // Kept as well: a failed or slow translation must leave the way back to the original.
+  const [languages, setLanguages] = useKbState(id, 'page:languages', NO_LANGUAGES)
 
   // Documents section: upload state. `uploadFiles` tracks per-file progress
   // for the current/most-recent streaming upload; it is reset at the start of
@@ -194,19 +201,24 @@ export default function KbDetail() {
     if (!selectedPath) return
     const path = selectedPath
     let cancelled = false
-    getPage(id, path)
+    getPage(id, path, lang)
       .then((r) => {
         if (cancelled) return
-        setPage({ path, content: stripFrontmatter(r.content) })
+        setPage({ path, lang, content: stripFrontmatter(r.content) })
+        setLanguages(r.languages ?? NO_LANGUAGES)
+        if (lang !== null && r.languages?.[0] === lang) setLang(null) // it is the language of the wiki now
         setPageError(null)
       })
       .catch((e) => {
-        if (!cancelled) setPageError({ path, message: errMsg(e) })
+        if (cancelled) return
+        // The language was taken out of the settings: back to the page as it is written.
+        if (lang !== null && e instanceof ApiError && e.status === 400) setLang(null)
+        else setPageError({ path, lang, message: errMsg(e) })
       })
     return () => {
       cancelled = true
     }
-  }, [id, selectedPath, pageLoad])
+  }, [id, selectedPath, pageLoad, lang, setLang, setLanguages])
 
   /** Re-fetch the inventory and the open page (after an upload / recompile that
    *  changed docs). */
@@ -247,7 +259,7 @@ export default function KbDetail() {
       // The functional set never clobbers a page loaded for a DIFFERENT
       // selection while the save was in flight.
       if (content != null) {
-        setPage((prev) => (prev && prev.path !== path ? prev : { path, content: stripFrontmatter(content) }))
+        setPage((prev) => (prev && prev.path !== path ? prev : { path, lang: null, content: stripFrontmatter(content) }))
       }
       void refreshInventory()
     },
@@ -466,6 +478,9 @@ export default function KbDetail() {
             selected={selected}
             page={page}
             pageError={pageError}
+            lang={lang}
+            languages={languages}
+            onLang={setLang}
             selectedPath={selectedPath}
             hasPages={hasPages}
             inv={inv}
@@ -521,6 +536,9 @@ export default function KbDetail() {
               selected={selected}
               page={page}
               pageError={pageError}
+              lang={lang}
+              languages={languages}
+              onLang={setLang}
               selectedPath={selectedPath}
               hasPages={hasPages}
               inv={inv}
@@ -537,7 +555,10 @@ export default function KbDetail() {
       <KbSettingsSheet
         kb={id}
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false)
+          setPageLoad((n) => n + 1) // the languages may have changed
+        }}
         docCount={docCount}
         onDeleted={() => {
           setSettingsOpen(false)
@@ -552,14 +573,25 @@ export default function KbDetail() {
   )
 }
 
+interface LoadedPage {
+  path: string
+  /** What was asked for; null is the page as it is written. */
+  lang: string | null
+  content: string
+}
+
 /** Shared props for the page-content column, whether it renders full-width
  *  (Index) or beside the 300px `PageList` sidebar (a type card). */
 interface ReaderProps {
   /** KB name — the `kb` param for the page edit/delete/links endpoints. */
   kb: string
   selected: SelectedPage | null
-  page: { path: string; content: string } | null
-  pageError: { path: string; message: string } | null
+  page: LoadedPage | null
+  pageError: { path: string; lang: string | null; message: string } | null
+  lang: string | null
+  /** The languages of the page to choose from, the one it is written in first. */
+  languages: string[]
+  onLang: (lang: string | null) => void
   selectedPath: string | null
   hasPages: boolean
   inv: KbInventory | null
@@ -582,7 +614,7 @@ interface ReaderProps {
  *  carry inline Edit/Delete controls (F2/F3): delete previews its backlink
  *  impact via a dry-run before the destructive call; edit swaps the rendered
  *  Markdown for a body-only textarea plus a read-only outlink/backlink panel. */
-function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved, onUnsaved, mayLeave }: ReaderProps) {
+function ReaderBody({ kb, selected, page, pageError, lang, languages, onLang, selectedPath, hasPages, inv, onWikiLink, onDeleted, onSaved, onUnsaved, mayLeave }: ReaderProps) {
   const { t } = useTranslation(['kb', 'common'])
 
   // Edit mode (F3). `links`/`linksError` are tagged with the path they belong
@@ -609,8 +641,8 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
     return () => onUnsaved(false)
   }, [unsaved, onUnsaved])
 
-  const pageReady = page && page.path === selectedPath
-  const pageFailed = pageError && pageError.path === selectedPath
+  const pageReady = page && page.path === selectedPath && page.lang === lang
+  const pageFailed = pageError && pageError.path === selectedPath && pageError.lang === lang
 
   if (!selected) {
     return (
@@ -715,9 +747,13 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
           wiki/{selected.group}
           {selected.title}
         </span>
+        {!editing && !confirmActive && (
+          <PageLanguageSwitch languages={languages} current={lang ?? languages[0]} onChange={onLang} />
+        )}
         {(canEdit || canDelete) && pageReady && !editing && !confirmActive && (
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            {canEdit && (
+            {/* The original is what can be edited; its translation follows. */}
+            {canEdit && lang === null && (
               <button
                 onClick={startEdit}
                 disabled={opening}
@@ -842,7 +878,7 @@ function ReaderBody({ kb, selected, page, pageError, selectedPath, hasPages, inv
         <MarkdownView kb={kb} source={page.content} path={page.path} onWikiLink={onWikiLink} />
       ) : (
         <div className="flex items-center gap-2 text-[13px] text-muted-foreground">
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />{t('common:loading')}
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />{lang === null ? t('common:loading') : t('kb:reader.translating')}
         </div>
       )}
     </div>

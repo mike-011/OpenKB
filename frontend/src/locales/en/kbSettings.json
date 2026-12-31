@@ -13,6 +13,9 @@
   "clear": "Clear",
   "baseLabel": "API Base URL (optional)",
   "basePlaceholder": "Blank uses the provider default; fill in for local/compatible endpoints",
+  "baseLocked": "Set by {{setting}} in config.yaml of this knowledge base. Change or remove that setting there to edit this address.",
+  "baseBlockIgnored": "api_base of the litellm: block in config.yaml is not used for {{model}}. To send every model to your own address, set gateway_api_base in config.yaml.",
+  "baseGlobalHint": "This is the default for knowledge bases. A knowledge base whose config.yaml sets gateway_api_base or api_base in the litellm: block uses that address instead.",
   "saveCred": "Save credentials",
   "inheritGlobal": "Inherited · global ({{value}})",
   "inheritDefault": "Inherited · default ({{value}})",
@@ -72,5 +75,9 @@
   "dangerCloudDocs_other": "{{count}} uploaded documents in your PageIndex Cloud account will be deleted too:",
   "dangerCloudUnreadable": "The list of documents cannot be read. Documents in PageIndex Cloud will stay in your account.",
   "dangerCloudCheckError": "Could not list the documents in PageIndex Cloud: {{error}}. Uploaded ones are still deleted with the knowledge base.",
-  "dangerDeleteError": "Delete failed: {{error}}"
+  "dangerDeleteError": "Delete failed: {{error}}",
+  "readLanguages": {
+    "label": "Pages can also be read in",
+    "note": "A page is translated when somebody opens it in this language, with the model of this knowledge base. Search and answers use the wiki language."
+  }
 }

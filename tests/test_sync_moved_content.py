@@ -8,9 +8,10 @@ import time
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 from s3_test_server import S3TestServer, make_kb, registry
 
-from openkb import cli
+from openkb import cli, doc_names, watcher
 from openkb.agent.compiler import CompileOutcome
 from openkb.connectors.model import parse_s3_binding
 from openkb.connectors.state import read_state, state_path
@@ -78,6 +79,144 @@ def test_files_that_are_rotated(kb, server):
     server.requests.clear()
     assert _sync(kb).skipped == 2
     assert not [line for line in server.requests if ".md" in line]  # nothing is loaded again
+
+
+def _numbers(report) -> tuple[int, int, int]:
+    return report.updated, report.skipped, report.failed
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_files_that_exchange_their_texts(kb, server, count):
+    """Each text was known under another name, so all kept their old one (#1108)."""
+    names = [f"{letter}.md" for letter in "abcd"[:count]]
+    texts = [f"text {number}".encode() for number in range(count)]
+    server.objects = {**dict(zip(names, texts, strict=True)), "same.md": b"SAME"}
+    _sync(kb)
+    server.objects |= dict(zip(names, texts[1:] + texts[:1], strict=True))
+    assert _numbers(_sync(kb)) == (count, 1, 0)
+
+    assert _texts(kb) == {name: text.decode() for name, text in server.objects.items()}
+    assert not any("original_hash" in meta for meta in registry(kb).all_entries().values())
+    for name in names:  # also the copies in raw/, none of them twice
+        assert (kb / "raw" / name).read_bytes() == server.objects[name]
+    assert len(list((kb / "raw").iterdir())) == count + 1
+    server.requests.clear()
+    assert _numbers(_sync(kb)) == (0, count + 1, 0)
+    assert not [line for line in server.requests if ".md" in line]
+
+
+def test_two_pairs_and_a_file_that_waits_for_none_of_them(kb, server):
+    server.objects = {f"{name}.md": name.encode() for name in "abcdef"}
+    _sync(kb)
+    # e.md is a copy of f.md now, which has not changed.
+    changed = {"a.md": b"b", "b.md": b"a", "c.md": b"d", "d.md": b"c", "e.md": b"f"}
+    server.objects |= changed
+    assert _numbers(_sync(kb)) == (4, 2, 0)
+    assert _texts(kb) == {**{k: v.decode() for k, v in changed.items()}, "e.md": "e", "f.md": "f"}
+
+
+def test_an_exchange_that_fails_half_way_is_finished_later(kb, server, monkeypatch):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+
+    def no_model(*args, **kwargs):
+        raise RuntimeError("the model does not answer")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(cli, "_run_compile_with_retry", no_model)
+        for _ in range(2):
+            assert not sync_bindings(kb, bundle=None).reports[0].ok
+            assert _texts(kb) == {"a.md": "ONE", "b.md": "TWO"}  # no document is lost
+    _sync(kb)
+    _sync(kb)
+    assert _texts(kb) == {"a.md": "TWO", "b.md": "ONE"}
+
+
+def test_with_a_third_copy_a_removal_helps(kb, server):
+    """The case that docs/connectors-sync.md names as not solved."""
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO", "c.md": b"ONE"}
+    _sync(kb)
+    server.objects |= {"a.md": b"TWO", "b.md": b"ONE"}
+    for _ in range(2):
+        _sync(kb)
+    assert sorted(_texts(kb).values()) == ["ONE", "TWO"]
+    for name in ("a.md", "b.md"):
+        args = ["--kb-dir", str(kb), "remove", f"s3://docs/{name}", "--yes"]
+        run = CliRunner().invoke(cli.cli, args)
+        assert run.exit_code == 0, run.output
+    for _ in range(2):
+        _sync(kb)
+    texts = {
+        record["path"]: (kb / str(meta["source_path"])).read_text(encoding="utf-8").strip()
+        for meta in registry(kb).all_entries().values()
+        for record in doc_names.all_names(meta)
+    }
+    assert texts == {f"s3://docs/{name}": v.decode() for name, v in server.objects.items()}
+
+
+def _stopped_exchange(kb, server, monkeypatch) -> None:
+    """a.md and b.md exchange their texts, and the sync is stopped at the first new add."""
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(cli, "_run_compile_with_retry", stop)
+        with pytest.raises(KeyboardInterrupt):
+            sync_bindings(kb, bundle=None)
+    assert any("original_hash" in meta for meta in registry(kb).all_entries().values())
+
+
+def test_a_released_document_can_be_removed_with_its_copy(kb, server, monkeypatch):
+    _stopped_exchange(kb, server, monkeypatch)
+    server.objects = {}
+    assert _sync(kb).removed == 2
+    assert not registry(kb).all_entries() and not list((kb / "raw").iterdir())
+
+
+def test_an_add_of_raw_after_a_stop_changes_nothing(kb, server, monkeypatch):
+    """The copies in raw/ still belong to the objects, also for ``openkb watch``."""
+    _stopped_exchange(kb, server, monkeypatch)
+    before = registry(kb).all_entries()
+    copies = sorted((kb / "raw").iterdir())
+    assert watcher._already_added([str(copy) for copy in copies], kb) == {
+        str(copy) for copy in copies
+    }
+    run = CliRunner().invoke(cli.cli, ["--kb-dir", str(kb), "add", str(kb / "raw")])
+    assert run.exit_code == 0, run.output
+    assert registry(kb).all_entries() == before
+
+    _sync(kb)
+    _sync(kb)
+    assert _texts(kb) == {"a.md": "TWO", "b.md": "ONE"}
+    server.objects = {}
+    assert _sync(kb).removed == 2
+
+
+def test_nothing_is_left_when_the_model_fails_in_an_exchange(kb, server, monkeypatch):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    before = registry(kb).all_entries()
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+    monkeypatch.setattr(cli, "_run_compile_with_retry", lambda *a, **k: 1 / 0)
+    assert sync_bindings(kb, bundle=None).reports[0].failed == 1
+    assert registry(kb).all_entries() == before
+
+
+def test_an_edited_copy_in_raw_is_kept_in_an_exchange(kb, server):
+    server.objects = {"a.md": b"ONE", "b.md": b"TWO"}
+    _sync(kb)
+    for name in ("a.md", "b.md"):
+        (kb / "raw" / name).write_text("my notes", encoding="utf-8")
+    server.objects = {"a.md": b"TWO", "b.md": b"ONE"}
+    assert not sync_bindings(kb, bundle=None).reports[0].ok
+    assert {(kb / "raw" / name).read_text(encoding="utf-8") for name in ("a.md", "b.md")} == {
+        "my notes"
+    }
 
 
 def test_the_other_document_was_not_finished(kb, server, monkeypatch):

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -26,6 +27,7 @@ from openkb.api_models import (
     _KbConfigWritable,
 )
 from openkb.api_values import check_credential, check_kb_root, invalid_setting, shown
+from openkb.block_address import block_address
 from openkb.config import (
     DEFAULT_CONFIG,
     _atomic_yaml_dump,
@@ -39,15 +41,20 @@ from openkb.config import (
 )
 from openkb.config_files import UnusableModelError, read_mapping
 from openkb.envfile import merge_env_file
+from openkb.page_languages import page_languages
 from openkb.stored_settings import is_text
 
 logger = logging.getLogger(__name__)
 
 
-def _unknown_fields(names: set[str]) -> str:
+# `languages` belongs to one knowledge base.
+_GLOBAL_CONFIG_WRITABLE_KEYS = _KB_CONFIG_WRITABLE_KEYS - {"languages"}
+
+
+def _unknown_fields(names: set[str], writable: set[str]) -> str:
     """A name can be a key that was sent in the wrong place (#968)."""
     unknown = ", ".join(sorted(map(shown, names)))
-    known = ", ".join(sorted(_KB_CONFIG_WRITABLE_KEYS))
+    known = ", ".join(sorted(writable))
     return f"Unknown config field(s): {unknown}. Known fields: {known}"
 
 
@@ -98,14 +105,27 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
     bundle = resolve_credential_bundle(kb_dir)
     global_config = load_global_config()
     global_model = global_config.get("model")
+    block = effective.get("litellm")
+    written = block.get("api_base") if isinstance(block, dict) else None
+    used = block_address(effective)
+    setting: Literal["gateway_api_base", "litellm: api_base"] | None = None
+    if bundle.gateway:
+        setting = "gateway_api_base"
+    elif used:
+        setting = "litellm: api_base"
     return KbConfigResponse(
         model=effective["model"],
         language=effective["language"],
+        languages=page_languages(effective, "index.md"),
         pageindex_threshold=effective["pageindex_threshold"],
         # Cleaned effective list (what the compiler will use), not the raw stored
         # value — resolve_entity_types defaults + dedupes + ensures "other".
         entity_types=resolve_entity_types(effective, warn=False),
         openai_api_base=bundle.base_url,
+        api_base_setting=setting,
+        api_base_block_ignored=bool(
+            not bundle.gateway and isinstance(written, str) and written.strip() and not used
+        ),
         has_api_key=bundle.api_key is not None,
         sources=sources,
         global_values=GlobalConfigValues(
@@ -115,6 +135,14 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
             entity_types=global_config.get("entity_types"),
         ),
     )
+
+
+def _inherit_the_language(config: dict) -> None:
+    """The first of ``languages`` decides without ``language``, so it follows as well."""
+    if isinstance(config.get("languages"), list):
+        inherited = load_global_config().get("language") or DEFAULT_CONFIG["language"]
+        rest = [name for name in config["languages"] if name != inherited]
+        config["languages"] = [inherited, *rest]
 
 
 def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
@@ -136,7 +164,7 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=_unknown_fields(unknown),
+                detail=_unknown_fields(unknown, _KB_CONFIG_WRITABLE_KEYS),
             )
         # Validate VALUE types before touching disk: a wrong-typed value is a
         # client error (400), and persisting it would 500 every future GET.
@@ -170,6 +198,8 @@ def apply_kb_config_patch(kb_dir: Path, request: KbConfigPatchRequest) -> None:
                 config.pop(key, None)
             else:
                 config[key] = value
+        if "language" in dumped and dumped["language"] is None and "languages" not in dumped:
+            _inherit_the_language(config)
         save_config(config_path, config)
 
     if "api_key" in fields_set or "openai_api_base" in fields_set:
@@ -280,11 +310,11 @@ def apply_global_config_patch(request: GlobalConfigPatchRequest) -> None:
     # never persisted). Done outside the lock.
     dumped: dict[str, object] | None = None
     if request.config is not None:
-        unknown = set(request.config) - _KB_CONFIG_WRITABLE_KEYS
+        unknown = set(request.config) - _GLOBAL_CONFIG_WRITABLE_KEYS
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=_unknown_fields(unknown),
+                detail=_unknown_fields(unknown, _GLOBAL_CONFIG_WRITABLE_KEYS),
             )
         try:
             validated = _KbConfigWritable.model_validate(request.config)

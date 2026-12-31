@@ -7,7 +7,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from openkb.connectors.endpoint_address import is_link_local, is_public_host, literal_address
+from openkb.connectors.endpoint_address import (
+    is_metadata_address,
+    is_public_host,
+    literal_address,
+)
 from openkb.stored_settings import check_text
 
 
@@ -141,10 +145,12 @@ def parse_s3_endpoint(endpoint_url: str) -> str:
     if not host:
         raise ValueError("S3 endpoint URL has no host." + hint)
     address = literal_address(host)
-    if address is not None and is_link_local(address):
+    if address is not None and is_metadata_address(address):
         # 169.254.169.254 and its kind answer cloud metadata, never S3; over
         # REST such an endpoint would let a client probe the server's network.
-        raise ValueError("S3 endpoint URL must not be a link-local address." + hint)
+        raise ValueError(
+            "S3 endpoint URL must not be a link-local or cloud metadata address." + hint
+        )
     if address is None and not _HOST_RE.fullmatch(host):
         raise ValueError(
             "S3 endpoint host is not valid: only Latin letters, digits, '-' and '.' are "

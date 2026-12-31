@@ -168,6 +168,7 @@ the table.
 | --- | --- | --- |
 | `model` | `gpt-5.4` | LLM used for all compile/query/chat work. |
 | `language` | `en` | Language the wiki is written in. |
+| `languages` | unset | Languages a page can be read in, for example `[en, ru]`. Without `language` the wiki is written in the first one. See [Reading in several languages](#reading-in-several-languages). |
 | `pageindex_threshold` | `20` | PDFs with this many pages **or more** take the long-doc (PageIndex) path; shorter ones go through the short-doc path. To say "never", write `.inf`; the web interface shows it as 1000000000. An empty value, also `""`, is not set and does not mean never. Any other value that is no number counts as never, with a warning. See [`pageindex-cloud/`](../pageindex-cloud/). |
 | `gateway_api_base` | unset | Upstream for every model of this KB, for an OpenAI-compatible gateway. Wins over `OPENAI_API_BASE` and `OLLAMA_API_BASE`. See [Behind a unified LLM gateway](#behind-a-unified-llm-gateway). |
 | `concurrency` | `null` | Caps concurrent LLM calls OpenKB makes during ingest — both PageIndex's indexing of a long document and OpenKB's own concept/entity compilation. The two never run at once for the same document, so one setting covers both. Lower it if you hit provider rate limits or "too many open files" on large PDFs. `null` lets each stage apply its own default. |
@@ -177,6 +178,36 @@ the table.
 | `litellm:` | – | A pass-through block for LiteLLM. See below. |
 | `ollama:` | – | `timeout` and `tool_call_retries` for `ollama/` and `ollama_chat/` models. |
 | `auto_delete_added_files` | `false` | **Destructive.** `openkb add` deletes a file under `raw/` after it was added completely; never after a skip, a partial compile or a failure, and never outside `raw/`. Must be a real YAML boolean. |
+
+### Reading in several languages
+
+```yaml
+languages: [en, ru]
+```
+
+The wiki is written in one language: `language`, or the first of `languages` when
+`language` is not set. Links, search, answers and checks use that text.
+
+Over each page the web interface shows a switch with the languages of the list. A page is
+translated when somebody opens it in another language for the first time; that is one
+request to the model of the knowledge base for about two pages of text, and it takes a
+while. After that the translation is there at once, until the page changes. So an added
+document costs nothing more, and you pay only for pages that are read. Links, code and
+formulas stay as they are.
+
+The list can also be set in the settings of the knowledge base in the web interface. Over
+REST, `lang` chooses the language:
+
+```bash
+curl -X POST http://127.0.0.1:7566/api/v1/page \
+  -H "Content-Type: application/json" \
+  -d '{"kb": "my-kb", "path": "concepts/attention", "lang": "ru"}'
+```
+
+The answer holds the text, its `language` and all `languages` of the page. The converted
+text of a document (`sources/`) is always in its own language. Only the original of a page
+can be edited. Translations are kept in `.openkb/translations/`; you can delete this folder
+at any time.
 
 ### Debug logging
 
@@ -318,6 +349,23 @@ install and would turn a transient 5xx into a hard failure.
 Local inference can be slow — on a Mac running **LM Studio**, a single compile
 call can take minutes, and the **default request timeout will abort it** (this is
 the usual cause of failures with local runtimes). Raise `timeout` (in seconds).
+
+`timeout` is the longest silence, for each attempt. Compiling reads the answer
+while it is written, so there an answer that keeps coming is not cut off, however
+long it takes. Measured with LiteLLM 1.115.1:
+
+| Request | Without `timeout` |
+|---|---|
+| Compiling a document, indexing a long PDF | 600 s |
+| Question (`openkb query`) with an Ollama model | 300 s (`ollama: timeout`) |
+| Question with another provider | 600 s |
+
+A request is tried three times, and a document that failed once more from the
+start. So a model server that takes requests and never answers can hold one
+document for up to an hour. If your model is fast, a lower value, for example
+`timeout: 120`, shows a dead server sooner. A server that is not running at all
+is noticed at once.
+
 Add `drop_params` for backends that reject OpenAI-only params (e.g. Ollama):
 
 ```yaml
@@ -410,6 +458,13 @@ LLM_API_KEY=your-gateway-key
 - `gateway_api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
+  In the settings of the knowledge base in Workbench, the address field then shows
+  the address in force and cannot be edited; the same holds for an address of the
+  `litellm:` block that counts for the model. Remove that setting from
+  `.openkb/config.yaml` to edit the field again. `GET /api/v1/kb/config` names
+  the setting in `api_base_setting`. If the model does not use the address of the
+  `litellm:` block, the field stays editable and the settings say so
+  (`api_base_block_ignored`).
 - `gateway_api_base` also wins over the settings of LiteLLM that send requests elsewhere:
   the proxy switch (`USE_LITELLM_PROXY=true` with `LITELLM_PROXY_API_BASE`, or
   `use_litellm_proxy` in the `litellm:` block) and, in the `litellm:` block,
