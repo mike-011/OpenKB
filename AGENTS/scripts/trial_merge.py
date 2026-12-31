@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     pulls = merges.open_pulls(args.into)
     mine = merges.git("rev-parse", "--verify", f"{args.branch}^{{commit}}")
+    name = merges.git("rev-parse", "--abbrev-ref", args.branch).removeprefix("origin/")
+    pulls = {n: pull for n, pull in pulls.items() if pull["headRefName"] != name}
     found = conflicts(mine, pulls, args.into)
     for number, files in found.items():
         print(f"CONFLICT with {f'#{number}' if number else args.into}: {', '.join(files)}")

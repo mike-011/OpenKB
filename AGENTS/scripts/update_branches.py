@@ -41,7 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     top, failed = merges.git("rev-parse", f"origin/{args.into}"), False
     for number in args.numbers or pulls:
         pull = pulls.get(number)
-        if not pull or pull["author"]["login"] != account["login"] or pull["isCrossRepository"]:
+        own = pull and pull["author"]["login"] == account["login"]
+        shared = pull and (pull["isCrossRepository"] or pull["headRefName"] in ("dev", "main"))
+        if not own or shared:
             if args.numbers:
                 print(f"#{number} is no open pull request of {account['login']} into {args.into}")
                 failed = True

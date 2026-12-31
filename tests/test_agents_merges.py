@@ -190,7 +190,7 @@ def test_only_new_conflicts_are_named(hub, capsys):
     assert trial_merge.main(["b1"]) == 1
     assert capsys.readouterr().out.splitlines() == [
         "CONFLICT with #2: a",
-        "1 new conflicts, 5 open pull requests",
+        "1 new conflicts, 4 open pull requests",
     ]
     assert trial_merge.main(["b3"]) == 1  # built on 1, which is no conflict
     assert capsys.readouterr().out.startswith("CONFLICT with #2: a\n1 new")
@@ -217,8 +217,15 @@ def test_branches_are_updated_only_with_push(hub, capsys):
     mail = hub.run("log", "-1", "--format=%an %ae %ce", new)
     assert mail == "me 7+me@users.noreply.github.com 7+me@users.noreply.github.com"
 
-    assert update_branches.main(["4", "--push"]) == 1
-    assert "#4 is no open pull request of me" in capsys.readouterr().out
+    hub.pull(5, {"f": "5\n"}, fork=True)
+    hub.pull(6, {"g": "6\n"})
+    hub.open[-1]["headRefName"] = "dev"
+    hub.change("dev", {"h": "newer\n"})
+    before = hub.run("ls-remote", "origin")
+    for number in ("4", "5", "6"):
+        assert update_branches.main([number, "--push"]) == 1
+        assert f"#{number} is no open pull request of me" in capsys.readouterr().out
+    assert hub.run("ls-remote", "origin") == before
 
 
 def test_a_push_of_somebody_else_is_not_overwritten(hub, monkeypatch, capsys):
@@ -230,3 +237,46 @@ def test_a_push_of_somebody_else_is_not_overwritten(hub, monkeypatch, capsys):
     assert update_branches.main(["2", "--push"]) == 1
     assert "updated" not in capsys.readouterr().out
     assert hub.run("ls-remote", "origin", "b2").split()[0] == newer
+
+
+def test_a_relative_folder_is_the_same_for_git_and_the_tests(hub, tmp_path, monkeypatch):
+    hub.pull(1, {"b": "1\n"})
+    monkeypatch.setenv("GH_TOKEN", "secret")
+    seen = "import os, sys; sys.exit(not os.path.exists('b') or 'GH_TOKEN' in os.environ)"
+    monkeypatch.setattr(integrate, "SUITE", [sys.executable, "-c", seen])
+    (tmp_path / "x" / "y").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "x" / "y")
+
+    assert integrate.main(["1", "--test", "--tree", "../result"]) == 0
+    assert (tmp_path / "x" / "result" / "b").exists()
+
+
+def test_a_commit_or_a_rebase_in_the_folder_is_not_lost(hub, tmp_path):
+    hub.pull(1, {"b": "1\n"})
+    tree = tmp_path / "result"
+    assert integrate.main(["1", "--tree", str(tree)]) == 0
+    (tree / "b").write_text("repair")
+    hub.run("commit", "-qam", "repair", cwd=tree)
+    with pytest.raises(SystemExit, match="on no branch"):
+        integrate.main(["1", "--tree", str(tree)])
+
+    hub.run("checkout", "-q", "--detach", "origin/dev", cwd=tree)
+    folder = Path(hub.run("rev-parse", "--absolute-git-dir", cwd=tree))
+    (folder / "rebase-merge").mkdir()
+    with pytest.raises(SystemExit, match="not finished"):
+        integrate.main(["1", "--tree", str(tree)])
+    (folder / "rebase-merge").rmdir()
+    assert integrate.main(["1", "--tree", str(tree)]) == 0
+
+
+def test_nothing_is_tested_when_nothing_fits(hub, monkeypatch, capsys):
+    monkeypatch.setattr(integrate, "check_out", lambda *a: pytest.fail("not expected"))
+    assert integrate.main(["99", "--test"]) == 1
+    assert capsys.readouterr().out.endswith("nothing to try\n")
+
+
+def test_a_file_name_in_ukrainian_can_be_read(hub, capsys):
+    hub.pull(1, {"звіт": "one\n"})
+    hub.pull(2, {"звіт": "two\n"})
+    assert integrate.main(["1", "2"]) == 1
+    assert "#2 CONFLICT, left out: звіт" in capsys.readouterr().out

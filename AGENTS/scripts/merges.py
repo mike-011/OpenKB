@@ -18,6 +18,7 @@ import board
 import work
 
 CHANGELOG = "CHANGELOG.md"
+PAPER = "paper@localhost"  # the address in commits that only try something
 # Two entries at the same place of this file are no clash of two changes.
 _JOIN = f"{CHANGELOG} merge=union\n"
 
@@ -38,7 +39,7 @@ def has(commit: str, ancestor: str) -> bool:
 class Paper:
     """Makes commits in the name of *name*; with *join* both entries of the changelog stay."""
 
-    def __init__(self, name: str = "paper", email: str = "paper@localhost", join: bool = False):
+    def __init__(self, name: str = "paper", email: str = PAPER, join: bool = False):
         self.who = ("-c", f"user.name={name}", "-c", f"user.email={email}")
         self.join = join
 
@@ -49,7 +50,14 @@ class Paper:
     def merge(self, ours: str, theirs: str, message: str, base: str | None = None) -> Made:
         if base is None and has(ours, theirs):
             return ours, []
-        command = ["merge-tree", "--write-tree", "--name-only", "--no-messages"]
+        command = [
+            "-c",
+            "core.quotePath=off",
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+        ]
         command += ["--merge-base", base] if base else []
         with tempfile.TemporaryDirectory() as folder:
             if self.join:
