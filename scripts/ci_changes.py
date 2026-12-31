@@ -32,6 +32,8 @@ _DOCUMENT = re.compile(
 
 # Files that decide what is installed or how the tests run. Some do not exist
 # today; a new one would change the build, so it is on the list already.
+# `.gitignore` is left out on purpose: the install does not read it, and the test
+# that does gives the same answer on every Python version.
 _BUILD = re.compile(
     r"\.github/.+"
     r"|scripts/.+"

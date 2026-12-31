@@ -258,6 +258,8 @@ jobs:
   # Build the Workbench SPA so a broken frontend (vite/config error, stale
   # package-lock, JS error) is caught here at PR time rather than only in
   # publish.yml after a release tag is pushed. Mirrors the release build step.
+  # Then build the only wheel of this workflow: `container-smoke` and `web-e2e`
+  # download and test this very file (#1018).
   web:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
@@ -271,12 +273,39 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Build Workbench web bundle
         working-directory: frontend
         run: |
           npm ci
           npm run build
+
+      # No uv cache: there is next to nothing to keep for one wheel.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.10.2"
+          enable-cache: false
+
+      # Stamp the wheel before building (#202): the smoke of `container-smoke`
+      # asserts that the installed wheel carries a real stamp, not the `dev`
+      # fallback. CI builds are dev builds, so the default channel applies.
+      - name: Stamp build
+        run: python3 scripts/stamp_build.py
+
+      - name: Build wheel
+        run: uv build --wheel
+
+      # Before the lint and the audit, so that their failure does not hide what
+      # the other two jobs find. `overwrite`: a re-run of this job uploads again.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: wheel
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       # The lint was red for weeks without anyone seeing it (#651). The build
       # step above has installed the packages.
@@ -297,11 +326,13 @@ jobs:
   # Packaging smoke: install the built wheel with ALL extras in a clean
   # python:3.11-slim container, check the CLI entry point and boot the
   # REST app (no LLM calls, no network beyond PyPI). Catches broken
-  # wheels, missing deps and missing extras (#46 class). The wheel is installed
-  # by its path, here and in `web-e2e`, so no line depends on the name of the
-  # package (#995).
+  # wheels, missing deps and missing extras (#46 class). The wheel is the one
+  # of `web`; it is installed by its path, here and in `web-e2e`, so no line
+  # depends on the name of the package (#995).
+  # `!cancelled()` starts this job also when `web` failed. Without a wheel the
+  # download then fails: the job is red, never skipped.
   container-smoke:
-    needs: changes
+    needs: [changes, web]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -310,19 +341,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          version: "0.10.2"
-          enable-cache: true
-
-      # Stamp the wheel before building (#202): the smoke below asserts the
-      # installed wheel carries a real stamp, not the `dev` fallback. CI
-      # builds are dev builds, so the default channel applies.
-      - name: Stamp build
-        run: python3 scripts/stamp_build.py
-
-      - name: Build wheel
-        run: uv build --wheel
+          name: wheel
+          path: dist
 
       - name: Boot smoke in clean container
         run: |
@@ -334,11 +356,12 @@ jobs:
             python /smoke/boot_smoke.py
           '
 
-  # UI e2e skeleton (Playwright): build the SPA, install the packaged app
-  # from the wheel, boot the REST app and run DOM-level smoke against the
-  # Studio shell (load, SPA fallback, API wiring). No LLM calls.
+  # UI e2e skeleton (Playwright): install the packaged app from the wheel of
+  # `web`, boot the REST app and run DOM-level smoke against the Studio shell
+  # (load, SPA fallback, API wiring). No LLM calls. Without a wheel the job is
+  # red, as `container-smoke`.
   web-e2e:
-    needs: changes
+    needs: [changes, web]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -350,6 +373,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       # The runner's default python3 can be newer than requires-python allows,
       # and the wheel is installed into it (#397).
@@ -357,23 +382,26 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          version: "0.10.2"
-          enable-cache: true
+          name: wheel
+          path: dist
 
-      # Stamp the wheel before building (#202) — CI builds are dev builds,
-      # so the default channel applies.
-      - name: Stamp build
-        run: python3 scripts/stamp_build.py
-
-      - name: Build SPA and wheel, install app
+      # `npm ci` is for the Playwright runner; the UI itself is in the wheel.
+      - name: Install app and test runner
         run: |
-          (cd frontend && npm ci && npm run build)
-          uv build --wheel
+          (cd frontend && npm ci)
           WHL=$(ls "$PWD"/dist/*.whl)
           python3 -m pip install -q httpx==0.29.0 "${WHL}[web,api]"
 
+      # The browsers of one Playwright version, which the lock file names. No
+      # `restore-keys`: browsers of another version are of no use.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      # Also after a cache hit: the system packages are not in the cache.
       - name: Install Playwright chromium
         working-directory: frontend
         run: |
