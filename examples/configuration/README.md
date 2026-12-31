@@ -326,6 +326,15 @@ also set `LITELLM_LOCAL_MODEL_COST_MAP=false`. That variable alone fetches nothi
 A Python program that imports `openkb` gets both variables too, for its own use of
 LiteLLM as well, unless it has set them before.
 
+### Providers that do not use only api_base
+
+Neither `api_base` in the `litellm:` block nor an address passed with each call
+moves every request to another host. See
+[Providers that do not use only api_base](../../PRIVACY.md#providers-that-do-not-use-only-api_base)
+in the privacy policy for the difference between these settings and the hosts that
+the providers use. To send every model call to one OpenAI-compatible gateway, set
+`gateway_api_base`.
+
 ### The `litellm:` block
 
 OpenKB forwards this block to LiteLLM so you can tune anything LiteLLM supports —

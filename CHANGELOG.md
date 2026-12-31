@@ -14,6 +14,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - OpenKB CE reads all pages of a PageIndex Cloud document with one download, also for a
   document of 10,000 pages or more and for an import without a page count.
 
+### Documentation
+
+- `PRIVACY.md` and the configuration guide name the LiteLLM providers that send the text
+  or the sign-in to a fixed host although `api_base` names another address (#1034).
+
 ### Fixed
 
 - A model behind `watsonx_text/` gets the text of the messages. For most models LiteLLM sent `"input": null`, so the answer had nothing to do with the document or the question. OpenKB CE now sends the texts of the messages joined with spaces when LiteLLM builds no prompt (#1035).
