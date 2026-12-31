@@ -410,6 +410,13 @@ LLM_API_KEY=your-gateway-key
 - `gateway_api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
+  In the settings of the knowledge base in Workbench, the address field then shows
+  the address in force and cannot be edited; the same holds for an address of the
+  `litellm:` block that counts for the model. Remove that setting from
+  `.openkb/config.yaml` to edit the field again. `GET /api/v1/kb/config` names
+  the setting in `api_base_setting`. If the model does not use the address of the
+  `litellm:` block, the field stays editable and the settings say so
+  (`api_base_block_ignored`).
 - `gateway_api_base` also wins over the settings of LiteLLM that send requests elsewhere:
   the proxy switch (`USE_LITELLM_PROXY=true` with `LITELLM_PROXY_API_BASE`, or
   `use_litellm_proxy` in the `litellm:` block) and, in the `litellm:` block,
