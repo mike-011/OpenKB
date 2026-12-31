@@ -35,6 +35,33 @@ Use this page to tell what is normal on this instance and what is a fault.
 - A request that streams at a much lower speed than in the tables below, on a
   free instance, is worth a ticket.
 
+## Running the model suite here
+
+A full run of `benchmarks/model_suite.py` keeps the instance busy for hours. Run it
+in slices, so that others can use the instance in between and a dropped connection
+costs one step, not the run:
+
+```bash
+export LLM_API_KEY=...   # the key from the owner, for the `openkb` commands
+python benchmarks/model_suite.py \
+    --model local_mimo-2.6-9b_256k --provider openai \
+    --api-base "$BENCH_API_BASE" --api-key-env LLM_API_KEY \
+    --work ~/bench-work/mimo --max-seconds 900
+```
+
+- Put the address into a variable, as above. It is not stored in the results.
+- Give the same command again for the next slice, until the report no longer says
+  "not complete". Between two slices the instance is free.
+- Finish one model before you start the next one: a switch costs time, and
+  every model needs a `--work` folder of its own.
+- A slice can end later than its budget, because the running step is finished.
+  The longest step is `add`: ten documents, so about ten minutes for mimo by the
+  table below, and more when there is a queue.
+- If the instance cannot be reached, the slice stops and keeps the step open. Start it
+  again later.
+
+All options: `benchmarks/README.md`, "Running in slices".
+
 ## Direct requests
 
 Two requests per model through `/v1/chat/completions` with streaming: a short

@@ -8,7 +8,7 @@ a document already indexed in PageIndex Cloud.
 > **Try it with** [`../docs/deepseek-r1.pdf`](../docs/deepseek-r1.pdf) (~22 pages,
 > just over the threshold → long-doc path) or
 > [`../docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf`](../docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf)
-> (700+ pages → exercises cloud OCR + page windowing).
+> (700+ pages → exercises cloud OCR of a long document).
 
 ---
 
@@ -109,11 +109,9 @@ What it does **not** do:
 - `openkb remove` on an imported doc cleans only your **local** wiki artifacts;
   the document in PageIndex Cloud is left untouched.
 
-> **Long documents:** the PageIndex client refuses a request for more than 10,000
-> pages at once. OpenKB CE asks for 10,000 pages at a time until it has the last one,
-> for an import and for `openkb add` with a key, so the length of a document does not
-> matter. If the cloud has no text for some pages, the other pages are used and a
-> warning names the missing ones.
+> **Long documents:** OpenKB CE downloads all pages of a document with one request,
+> for an import and for `openkb add` with a key. If the cloud has no text for some
+> pages, the other pages are used and a warning names the missing ones.
 
 ### Finding a `doc_id`
 
