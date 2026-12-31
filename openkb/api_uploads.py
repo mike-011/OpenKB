@@ -57,6 +57,33 @@ def raw_candidates(raw_dir: Path, filename: str) -> Iterator[Path]:
         yield raw_dir / f"{first.stem}-{number}{first.suffix}"
 
 
+def free_raw_path(raw_dir: Path, filename: str) -> Path:
+    """The first of these names that nothing has, not even a link that leads nowhere (#1191)."""
+    return next(p for p in raw_candidates(raw_dir, filename) if not os.path.lexists(p))
+
+
+#: Uploads that wait for their turn: time and size of the file as it was received.
+_received: dict[Path, tuple[int, int]] = {}
+
+
+def _time_and_size(path: Path) -> tuple[int, int] | None:
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size
+
+
+def remember_upload(saved_path: Path) -> None:
+    if stamp := _time_and_size(saved_path):
+        _received[saved_path] = stamp
+
+
+def was_edited(saved_path: Path) -> bool:
+    """Whether somebody changed the uploaded file while it waited: then it is not ours to delete."""
+    return saved_path in _received and _time_and_size(saved_path) != _received[saved_path]
+
+
 def reserve_replacement(kb_dir: Path, filename: str) -> Path | None:
     """Reserve a path for a new version of the document *filename*.
 
@@ -139,7 +166,8 @@ def not_tried(
         return None  # needs no model, and says why it cannot be added
     if not any(item.reason_code == "model_refused" for item in earlier):
         return None
-    discard_upload(saved_path, kb_dir)
+    if not was_edited(saved_path):
+        discard_upload(saved_path, kb_dir)
     text = f"{name}: {REASONS['not_tried']}"
     return AddFileItem(original_name=name, status="failed", message=text, reason_code="not_tried")
 
@@ -148,6 +176,7 @@ def _release_uploads(saved_uploads: list[tuple[Path, str]]) -> None:
     """The request is over: what it did not add is not in use any more (#794)."""
     for saved_path, _ in saved_uploads:
         release_upload_folder(saved_path.parent)
+        _received.pop(saved_path, None)
 
 
 # The two below wrap ``(kb, kb_dir, saved_uploads, ...)`` of ``openkb.api_helpers``.
@@ -181,7 +210,8 @@ def settle_upload(saved_path: Path, original_name: str, kb_dir: Path) -> Path:
 
     The copy is a file in ``raw/`` with the same name and the same content that
     belongs to no document. A file with other content is never touched: it may
-    be one the user has put there and not added yet.
+    be one the user has put there and not added yet. Nor is a link: its target
+    would stay where it is, and the link would be gone.
     """
     if _is_replacement(saved_path):
         return saved_path
@@ -196,10 +226,11 @@ def settle_upload(saved_path: Path, original_name: str, kb_dir: Path) -> Path:
         size = saved_path.stat().st_size
         file_hash = HashRegistry.hash_file(saved_path)
         for path in raw_candidates(saved_path.parent, original_name):
-            if path == saved_path or not path.exists():
+            if path == saved_path or not os.path.lexists(path):
                 return saved_path
             if (
                 path.is_file()
+                and not path.is_symlink()
                 and path.stat().st_size == size
                 and unused(path)
                 and HashRegistry.hash_file(path) == file_hash

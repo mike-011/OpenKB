@@ -41,15 +41,17 @@ from openkb.api_models import (
 from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
+    free_raw_path,
     not_tried,
-    raw_candidates,
     refuse_if_nothing_supported,
+    remember_upload,
     replace_document,
     reserve_replacement,
     reserve_unsupported,
     settle_upload,
     uploads_released,
     uploads_released_after_stream,
+    was_edited,
 )
 from openkb.api_values import check_credential, shown
 from openkb.cli import (
@@ -226,16 +228,12 @@ def _safe_upload_name(filename: str | None) -> str:
     return name
 
 
-def _unique_raw_path(raw_dir: Path, filename: str) -> Path:
-    return next(path for path in raw_candidates(raw_dir, filename) if not path.exists())
-
-
 def _reserve_upload_path(
     raw_dir: Path, upload: UploadFile, *, replace: bool = False
 ) -> tuple[Path, str]:
     """Validate an upload's name/type and reserve a unique raw path for it.
 
-    Synchronous and fast: allocates via :func:`_unique_raw_path` and creates an
+    Synchronous and fast: allocates via :func:`free_raw_path` and creates an
     empty placeholder so a concurrent reservation sees the name as taken. The
     caller holds the per-KB mutation lock for this step alone — never for the
     (potentially slow) body transfer in :func:`_write_upload`.
@@ -245,7 +243,7 @@ def _reserve_upload_path(
         return reserve_unsupported(raw_dir.parent, original_name), original_name
     if replace and (new_version := reserve_replacement(raw_dir.parent, original_name)):
         return new_version, original_name
-    saved_path = _unique_raw_path(raw_dir, original_name)
+    saved_path = free_raw_path(raw_dir, original_name)
     saved_path.touch()
     return saved_path, original_name
 
@@ -317,7 +315,7 @@ def _reserve_add_uploads(
     replace each other.
 
     Fast and synchronous so the caller can hold the per-KB mutation lock for
-    this step alone: that makes :func:`_unique_raw_path`'s ``exists()`` check
+    this step alone: that makes the check for a free name in :func:`free_raw_path`
     race-free against concurrent same-name uploads without serializing the
     body transfers that follow in :func:`_write_add_uploads`.
     """
@@ -352,6 +350,7 @@ async def _write_add_uploads(
     try:
         for (saved_path, _original), upload in zip(reserved, files):
             request_bytes += await _write_upload(saved_path, upload, request_bytes)
+            remember_upload(saved_path)
     except BaseException:
         for saved_path, _ in reserved:
             discard_upload(saved_path, kb_dir)
@@ -426,7 +425,7 @@ def _add_saved_file(
             uploaded, saved_path = saved_path, settle_upload(saved_path, original_name, kb_dir)
             result = _add_for_api(saved_path, kb_dir, bundle=bundle)
             # Not after settling: that file was in raw/ before (#1137).
-            unwanted = raw_is_linked() and saved_path == uploaded
+            unwanted = raw_is_linked() and saved_path == uploaded and not was_edited(uploaded)
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
     if item.status == "skipped" or unwanted:
