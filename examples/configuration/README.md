@@ -423,6 +423,26 @@ headers; other providers ignore them.
 
 ---
 
+### Models that do not receive tools
+
+`openkb query`, `openkb chat`, the semantic lint and skills use tools to read the wiki and
+to write results. Some providers receive none of these tools from LiteLLM, and the model
+would answer without them. OpenKB CE stops such a request before it is sent and says
+which provider it is:
+
+- `replicate/` and `custom/`: the tools are never sent.
+- Other providers: with the default settings LiteLLM refuses a request with tools to a
+  model that does not support them. With `litellm: {drop_params: true}`, which OpenKB CE
+  also turns on when it runs an Ollama model, LiteLLM would drop the tools instead.
+  Examples are `anthropic_text/`, `perplexity/sonar-small-online`, `sagemaker/` and
+  `watsonx_text/`. Whether tools are supported can depend on the model, not only on
+  the provider. Use the chat interface of a provider where there is one, for example
+  `anthropic/`, `sagemaker_chat/` or `watsonx/`.
+
+Adding documents needs no tools, so `openkb add` still works with these models. For
+questions and chat choose a model that supports tools, or send the request through a
+unified gateway (`gateway_api_base`) whose model supports them.
+
 ## Behind a unified LLM gateway
 
 Some deployments send every LLM call through one OpenAI-compatible gateway,

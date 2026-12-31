@@ -108,6 +108,10 @@ def error_text(action: str, exc: BaseException) -> str:
     """
     logging.getLogger(__name__).error("%s failed\n%s", action, traceback_without_logins(exc))
     too_long = _too_long_of(exc)
+    for error in _chain(exc):
+        # This attribute holds only the fixed text of the refusal (#1036).
+        if type(error).__name__ == "ToolsNotSupported":
+            return f"{action} failed: {error.public_text}"  # type: ignore[attr-defined]
     reason = too_long.text if too_long else REASONS[_classify(exc, reading=False)]
     return f"{action} failed: {reason}"
 

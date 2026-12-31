@@ -25,6 +25,7 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   of showing an empty cell. Durations in `.xls` and `.xlsx` are written as hours, minutes
   and seconds (`30:00:00`); a long duration in `.xls` was written as a date in 1900 (#1040).
 - A model behind `watsonx_text/` gets the text of the messages. For most models LiteLLM sent `"input": null`, so the answer had nothing to do with the document or the question. OpenKB CE now sends the texts of the messages joined with spaces when LiteLLM builds no prompt (#1035).
+- Questions, chat, the semantic lint and skills now stop with a clear message when the model would not receive the tools that read the wiki, such as a `replicate/` model. Before, with `drop_params` on, such a model could answer without reading the wiki, and without it the error spoke only of unsupported parameters. Adding documents with these models is unchanged (#1036).
 - The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and
