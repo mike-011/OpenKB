@@ -11,7 +11,7 @@ account that is signed in), ``--max`` is the highest difficulty the agent takes.
 ``--skip FILE`` leaves tickets out, a number and the reason on each line; "after #12" ends
 by itself when pull request #12 is no longer open.
 
-Only reads. Exit code: 0 there is a ticket, 3 nothing to do, 1 an error.
+Changes nothing on GitHub; it fetches the branches of the clone. Exit code: 0 there is a ticket, 3 nothing to do, 1 an error.
 """
 
 from __future__ import annotations
@@ -47,10 +47,9 @@ def action(ticket: dict, pulls: list[dict], account: str) -> tuple[str, str]:
         name, own = f"pull request #{pull['number']}", _login(pull) == account
         if own and current and label == work.CHANGES:
             return "fix", name
-        if not current and own:
-            return "review", f"{name}, own work: not by the session that wrote it"
-        if not current and not pull["isDraft"]:
-            return "review", f"{name} of {_login(pull)}"
+        if not current and not pull["isDraft"]:  # a draft is not handed in yet
+            by = ", own work: not by the session that wrote it" if own else f" of {_login(pull)}"
+            return "review", name + by
     if pulls:
         return "", "waits for a merge or the author: " + ", ".join(
             f"#{pull['number']}" for pull in pulls
@@ -95,6 +94,7 @@ def queue(
         fields = {
             value["field"]["name"]: value["name"]
             for item in ticket["projectItems"]["nodes"]
+            if item["project"]["number"] == board.PROJECT  # a ticket can be on other boards too
             for value in item["fieldValues"]["nodes"]
             if value.get("name")
         }

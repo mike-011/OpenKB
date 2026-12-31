@@ -6,7 +6,7 @@
 
 The first form opens the pull request, or gives an open one the new text. The second keeps
 it a draft and leaves the cards alone, for example to let CI run. The third takes a draft
-out of draft after its review. Nothing is merged and nothing is pushed.
+out of draft, and then it waits for a review. Nothing is merged and nothing is pushed.
 
 Only a pull request of the signed-in account counts, from a branch of this repository into
 ``dev``: anybody may open one from a fork with the same branch name.

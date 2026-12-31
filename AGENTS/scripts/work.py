@@ -11,7 +11,8 @@ import sys
 
 import board
 
-sys.path.insert(0, str(board.ROOT / "scripts"))
+# Behind the own folder, so that a new file in `scripts/` cannot take the place of one here.
+sys.path.append(str(board.ROOT / "scripts"))
 
 import close_fixed  # noqa: E402
 import verdict_label  # noqa: E402
@@ -24,7 +25,7 @@ issues(states:OPEN,first:100,after:$issues)@include(if:%s){pageInfo{hasNextPage 
  nodes{number title assignees(first:5){nodes{login}}
  issueFieldValues(first:10){nodes{... on IssueFieldSingleSelectValue{name}}}
  comments(last:30){nodes{author{login} body createdAt}}
- projectItems(first:5){nodes{fieldValues(first:30){nodes{... on ProjectV2ItemFieldSingleSelectValue{
+ projectItems(first:10){nodes{project{number} fieldValues(first:30){nodes{... on ProjectV2ItemFieldSingleSelectValue{
   name field{... on ProjectV2FieldCommon{name}}}}}}}}}
 pullRequests(states:OPEN,first:100,after:$pulls)@include(if:%s){pageInfo{hasNextPage endCursor}
  nodes{number title body isDraft mergeable headRefName headRefOid author{login}

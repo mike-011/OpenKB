@@ -113,9 +113,10 @@ def _ticket(
         "projectItems": {
             "nodes": [
                 {
+                    "project": {"number": board.PROJECT},
                     "fieldValues": {
                         "nodes": [{}, *({"name": v, "field": {"name": f}} for f, v in values if v)]
-                    }
+                    },
                 }
             ]
         },
@@ -190,6 +191,13 @@ def test_a_ticket_whose_pull_request_is_gone_waits():
     assert _queue([_ticket(1, status="In review")])[0]["action"] == ""
 
 
+def test_a_card_on_another_board_does_not_count():
+    ticket = _ticket(1, status="Ready")
+    other = _ticket(1, status="Done")["projectItems"]["nodes"][0]
+    ticket["projectItems"]["nodes"].append({**other, "project": {"number": board.PROJECT + 1}})
+    assert _queue([ticket])[0]["status"] == "Ready"
+
+
 def test_the_own_pull_request_to_repair_stays_in_the_queue():
     pull = _pull(reviews=[_review("needs changes")], isDraft=True)
     assert _queue([_ticket(1, status="In progress")], [pull])[0]["action"] == "fix"
@@ -222,6 +230,7 @@ def test_a_review_by_the_own_account_is_named():
         (_pull(), "review"),
         (_pull(login=OTHER), "review"),
         (_pull(login=OTHER, isDraft=True), ""),
+        (_pull(isDraft=True), ""),
         (_pull(reviews=[_review("needs changes")]), "fix"),
         (_pull(login=OTHER, reviews=[_review("needs changes")]), ""),
         (_pull(reviews=[_review("needs changes", OLD)]), "review"),
@@ -488,7 +497,7 @@ def test_agents_md_names_every_rule_and_script():
 
 
 def test_links_in_the_rules_lead_somewhere():
-    for page in (_REPO_ROOT / "AGENTS").rglob("*.md"):
+    for page in (_REPO_ROOT / "AGENTS.md", *(_REPO_ROOT / "AGENTS").rglob("*.md")):
         for target, anchor in re.findall(r"\]\((?!http)([^)#]*)(#[^)]*)?\)", page.read_text()):
             file = (page.parent / target) if target else page
             assert file.exists(), f"{page.name}: {target}"

@@ -22,7 +22,7 @@ Two settings differ between agents:
 
 Agents built on Grok use `--max Medium`. The script answers with an `action`:
 
-- **`review`** – a pull request of the ticket has no verdict on its present head: [review](review.md) it.
+- **`review`** – a pull request of the ticket has no verdict on its present head (a draft is not handed in yet, so it does not count): [review](review.md) it.
 - **`fix`** – your own pull request has the verdict "needs changes": repair it, then it needs a new review.
 - **`work`** – read the ticket with all its comments, then do it or prepare a decision.
 
@@ -30,7 +30,7 @@ Exit code 3 means that there is nothing to do. Reasons to leave a ticket out for
 
 ## Take it
 
-Set the card to In progress **before** you start: all agents use the same order, so two of them would take the same ticket. The script refuses when somebody was faster; then ask for the next one.
+Set the card to In progress **before** you start: all agents use the same order, so two of them would take the same ticket. The script refuses when somebody was faster; then ask for the next one. It cannot notice two agents in the same second.
 
 ```bash
 python3 AGENTS/scripts/card.py 1177 --status "In progress"
@@ -63,4 +63,4 @@ The text has the parts of the [Task template](../../.github/ISSUE_TEMPLATE/). Lo
 
 ## The board
 
-Pull requests get no Cost, it would count twice. Cards go to Done by themselves when a ticket is closed. `done_cards.py` lists those that were left behind, `--apply` moves them.
+Pull requests get no Cost, it would count twice, and no Difficulty, which GitHub knows only for tickets. Cards go to Done by themselves when a ticket is closed. `done_cards.py` lists those that were left behind, `--apply` moves them.
