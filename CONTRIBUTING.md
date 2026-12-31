@@ -57,16 +57,13 @@ A maintainer who takes a task, or gives it to somebody, estimates it first. Whoe
 
 Difficulty says how hard it is to get right; it is a field of the issue. **Size** (XS to XL) says how much work it is, and **Estimate** is the time in minutes; both are fields of the board. A rename in 400 files is XL and Trivial, three lines in the locks are XS and Extreme.
 
-Guess the minutes and the million tokens for each step and let the script count. It rounds, prices the tokens, sums, and takes the hardest step as the difficulty of the whole. Paste its table under **Estimate** in the ticket, and write the actual numbers next to it when the ticket is closed, if your tool shows them.
+Estimate the task as a whole, not file by file. Guess the difficulty (the hardest part decides), the minutes and the million tokens, and let the script count. A range counts as its average. Paste its table under **Estimate** in the ticket, set the fields to the same values, and write the actual numbers next to it when the ticket is closed, if your tool shows them.
 
 ```bash
-python3 scripts/estimate.py anthropic <<'STEPS'
-The rule in the guide | Easy | 45 | 2
-The script with tests | Medium | 120 | 5
-STEPS
+python3 scripts/estimate.py Medium 60-120 7 anthropic
 ```
 
-The cost is always the public price of the model, also when the work runs on a subscription, so that tasks can be compared. `python3 scripts/estimate.py --update-prices` reads the prices again. A question or a request without code needs no estimate, only a priority.
+The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. Tokens and cost stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
 
 # If you found a problem
 
