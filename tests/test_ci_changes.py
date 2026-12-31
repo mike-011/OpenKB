@@ -204,8 +204,10 @@ def test_without_an_answer_every_job_runs():
     jobs = {name: job for name, job in _CI["jobs"].items() if name != "changes"}
     assert {"check", "web", "container-smoke", "web-e2e"} <= set(jobs)
     full = "${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}"
+    # These two also wait for the wheel of `web` (tests/test_ci_build_once.py).
+    of_web = dict.fromkeys(["container-smoke", "web-e2e"], ["changes", "web"])
     for name, job in jobs.items():
-        assert job["needs"] == "changes", name
+        assert job["needs"] == of_web.get(name, "changes"), name
         assert job["if"] == ("${{ !cancelled() }}" if name == "check" else full), name
 
 
