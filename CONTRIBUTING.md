@@ -16,6 +16,8 @@ Both long-lived branches are protected identically, and the protection is set up
 
 A pull request can be merged only when three conditions hold at once. The `check`, `web`, `container-smoke` and `web-e2e` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
 
+A pull request that changes only documentation gets a short run: the commit lint, `ruff` and the tests that read documents (`pytest -m docs`), less than a minute in all. The other jobs show "skipped", which counts as passed. Documentation here means Markdown files in the root, Markdown and pictures in `docs/`, Markdown in `examples/`, and `LICENSE`; the rule is in `scripts/ci_changes.py`. One other file in the same pull request brings the full run back, and so does a base other than `dev` or `main`. A new test that reads such a document goes on the list in `tests/document_tests.py`.
+
 The merge result is checked once more after the merge: every push to `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
 
 A pull request has exactly one merge method — **squash**. It turns the whole branch into a single commit on the target, so history reads as a list of tasks rather than a maze. Rebase on GitHub is forbidden: it recreates commits with new hashes and splits history into two parallel lines. Locally, do whatever you like — rewrite, squash, split; none of that reaches the server. The only exception to squash is a merge that brings `main` into `dev` — the alignment for 0.7.0 and the merge back after a hotfix: that takes a true merge commit ([Release and hotfix](#release-and-hotfix)).
@@ -78,7 +80,7 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 Everything installs with one command: `uv sync --extra dev --extra api --python 3.12`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 
-Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD --ignore-reachable origin/main` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite. The whole suite is much faster in four processes, as CI runs it: `pytest -n 4`.
+Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD --ignore-reachable origin/main` for your commit messages (the same gate CI runs). In a single-branch clone, first get that branch with `git fetch origin main:refs/remotes/origin/main`. If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite. The whole suite is much faster in four processes, as CI runs it: `pytest -n 4`.
 
 Mutation testing runs weekly on `dev` (`.github/workflows/mutation.yml`) and only reports: a surviving mutant is a line that no test would miss. Locally: `uv sync --extra dev --extra api --extra mutation`, then `mutmut run "openkb.locks*"` for one module and `mutmut browse` for the results. A full run takes over an hour.
 
@@ -86,7 +88,19 @@ The browser end-to-end tests live in `frontend` and run through Playwright. They
 
 ## Runs with a real model
 
-The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests (`-m live`) are left alone. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests are left alone: `-m live`, also joined to other marks with `and`, as in `-m "live and not contract"`. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+
+The guard works inside Python, so it has blind spots. Do not rely on it in these cases:
+
+- A child process that is not Python (`curl`), and a Python child that does not load the guard from the `PYTHONPATH` of the test: `python -I`, `python -E`, `python -S`, `env={}`, a `PYTHONPATH` of its own that leaves out the old value, or another `sitecustomize.py` in front of it. Such a child is not stopped. Pass `{**os.environ, ...}` and add to `PYTHONPATH` instead of replacing it.
+- A Python child that gets the `PYTHONPATH` of the test but not its `NETWORK_GUARD_LOG` is stopped, but nobody notices if it hides the error.
+- A checkout in a path with a colon: the children do not find the guard.
+- A library that opens connections in compiled code, and code that uses `_socket` directly.
+- The host name of your own machine. It may be looked up, so it can reach a DNS server if your hosts file lacks it.
+- A thread that outlives its test. It is refused, but the next test gets the blame, and after the last test nobody does. Join your threads.
+- A key that a module or session fixture puts into the environment is removed before the first test. Set it in a fixture of the test.
+
+`localhost` must stand in your hosts file; the guard refuses it otherwise, because the lookup would go to a DNS server.
 
 The default is the Gemma 4 family on Ollama ([model page](https://ollama.com/library/gemma4)):
 
@@ -120,7 +134,7 @@ Some packages cannot move one at a time, because an exact pin on a neighbour for
 
 Three kinds of pull request arrive, and they are handled differently.
 
-**A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, and the GitHub Actions the workflows use. It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
+**A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, the GitHub Actions the workflows use, and the base images of the `Dockerfile` (after these, the `Container` workflow must be green). It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
 
 **A major version** — deliberately not grouped, because this is where breaking changes live. Read the changelog for the parts we actually use, decide, and it is entirely acceptable to close it with a comment explaining why it waits.
 
@@ -153,6 +167,18 @@ A release is the moment `dev` moves to `main`. There is no release pull request:
 **Never squash `dev` into `main`.** A squash creates a commit on `main` that `dev` does not have, and the two branches part: before 0.7.0 this had grown into 12 conflicting files. The history was aligned once for 0.7.0, by a true merge of `main` into `dev` (#999).
 
 The version is read from the tag, not from a file. In `pyproject.toml` the version is declared dynamic, and the build tool derives it from the tag name. The tag is therefore not decoration — it is the version number of the built package.
+
+The release files are built from a fresh checkout of the tag, never in a working folder, so that nothing of yours gets into them. For the tag `v0.8.0`:
+
+```bash
+git worktree add ../openkb-ce-release v0.8.0 && cd ../openkb-ce-release
+(cd frontend && npm ci && npm run build)        # the web interface, openkb/web
+python scripts/stamp_build.py --channel stable
+python -m build                                 # `pip install build==1.6.1`
+python scripts/check_sdist.py dist/*.tar.gz     # must end with exit code 0
+```
+
+The last step compares the source archive with git and fails when it holds a file that is not in git and that the build did not make. Do not attach the files in that case. A warning lists tracked files that are missing from the archive: a new kind of file has to be named in the `include` list of the sdist in `pyproject.toml`.
 
 Publishing to PyPI is disabled on purpose: the `openkb` name there belongs to upstream, and a fork cannot publish under it. The publish workflow runs manually only and comes back to life after the package is renamed.
 

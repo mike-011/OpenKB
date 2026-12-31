@@ -48,6 +48,11 @@ def test_other_languages_go_the_usual_way(encoding):
     assert decode_if_cyrillic(OTHER[encoding].encode(encoding)) is None
 
 
+def test_greek_that_scores_like_cyrillic_goes_the_usual_way():
+    text = "Το συμβόλαιο ισχύει για δύο χρόνια και ανανεώνεται αυτόματα κάθε φορά που λήγει."
+    assert decode_if_cyrillic(text.encode("cp1253")) is None
+
+
 @pytest.mark.parametrize("data", [b"", b"plain", "5 €".encode("cp1252"), "да".encode("cp1251")])
 def test_too_little_cyrillic_is_left_alone(data):
     assert decode_if_cyrillic(data) is None

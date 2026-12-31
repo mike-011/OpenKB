@@ -38,10 +38,13 @@ _TITLE = (
     r"""(?:"[^"\\\n]*(?:\\.[^"\\\n]*){0,1000}"|'[^'\\\n]*(?:\\.[^'\\\n]*){0,1000}'"""
     r"""|\([^()\\\n]*(?:\\.[^()\\\n]*){0,1000}\))"""
 )
-# Code blocks and code spans. Examples in them are not pictures.
+# Code blocks and code spans. Examples in them are not pictures. A code block in a quote
+# ends with the quote. A backtick after a single backslash starts no code.
 _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
-    r"|(?<!`)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
+    r"|^[ \t]*>[ \t>]*(?P<quoted>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)"
+    r"(?:\n[ \t]*>[ \t>]*(?P=quoted)|(?=\n(?![ \t]*>)|\Z))"
+    r"|(?<!`)(?<!(?<!\\)\\)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 )
 # The alt text of ![alt]. It stops at the next "![", so that many links that are
 # not closed cannot make the search slow.
@@ -82,21 +85,24 @@ _REFERENCE_USE_RE = re.compile(
     _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
-# Matches: ![alt](path), ![alt](<path>), both with an optional title. A bare path
+# Matches code, ![alt](path) and ![alt](<path>), both with an optional title. A bare path
 # may hold spaces and one pair of nested parentheses. A run of spaces is taken
 # whole, so that a broken link cannot make the search slow. Embedded pictures are
 # not scanned: a large one would take gigabytes of memory here.
 _RELATIVE_RE = re.compile(
-    rf"!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
+    _CODE + rf"|!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
     r"(?:[^()\s]|\([^()\n]*(?:\([^()\n]*\)[^()\n]*){0,50}\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))"
     rf"{{1,{_MAX_TARGET}}}?))(?P<title>\s+{_TITLE})?"
-    r"\s*\)"
+    r"\s*\)",
+    re.MULTILINE,
 )
 
 # The kinds of pictures. Only linked files with these suffixes are copied, and
 # only embedded pictures of these types are saved.
-_PICTURE_KINDS = "png apng jpg jpeg jfif gif svg webp bmp tif tiff avif heic heif jp2 ico emf wmf"
+_PICTURE_KINDS = (
+    "png apng jpg jpeg jpe jfif gif svg webp bmp tif tiff avif heic heif jp2 ico emf wmf"
+)
 _PICTURE_SUFFIXES = frozenset("." + kind for kind in _PICTURE_KINDS.split())
 # The file suffix for the type of an embedded picture. The type comes from the
 # document, so it is never used as a suffix by itself.
@@ -338,7 +344,7 @@ def copy_relative_images(
 ) -> str:
     """Copy locally-referenced images into the KB images directory and rewrite links.
 
-    For each ``![alt](relative/path)`` match (skipping http/https and data URIs):
+    For each ``![alt](relative/path)`` match (skipping code, http/https and data URIs):
     - Resolve path relative to ``source_dir``
     - Copy to ``images_dir/{filename}``
     - Replace link with ``![alt](images/{doc_name}/{filename})``, keeping the title
@@ -356,7 +362,7 @@ def copy_relative_images(
     in_code = indented_code(markdown)
 
     def rewrite(match: re.Match[str]) -> str:
-        if in_code(match.start()):
+        if match["code"] is not None or in_code(match.start()):
             return match[0]
         angle = match["angle"]
         target = (match["bare"] if angle is None else angle).strip()

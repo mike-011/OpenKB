@@ -56,6 +56,47 @@ def test_link_form_copies_the_picture(folder, tmp_path, link, expected):
     assert [p.read_bytes() for p in (tmp_path / "out").iterdir()] == [PNG]
 
 
+@pytest.mark.parametrize(
+    "example",
+    ["```\n{}\n```\n", "~~~md\n{}\n~~~\n", "text `{}` text\n", "``a ` {}``\n", "```\n{}\n"],
+    ids=["fence", "tilde fence", "code span", "long code span", "fence without an end"],
+)
+def test_a_link_in_code_is_an_example_and_stays(folder, tmp_path, example):
+    code = example.format("![a](pic.png)")
+    text = f"![a](pic.png)\n\n{code}"
+    assert _copy(text, folder, tmp_path) == f"![a](images/doc/pic.png)\n\n{code}"
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "> ```\n> {}\n> ```\n",
+        ">> ~~~ md\n>> {}\n>> ```\n>> ~~~\n",
+        "> ```\n> {}\n",
+        "a \\\\`{}` b\n",
+    ],
+)
+def test_code_in_a_quote_and_after_a_backslash(folder, tmp_path, example):
+    """The example stays, and the picture after it is found (#1129)."""
+    link = "![a](pic.png)"
+    text = example.format(link)
+    done = _copy(text + "\n" + link, folder, tmp_path)
+    assert done.startswith(text)
+    assert link not in done.removeprefix(text)
+
+
+@pytest.mark.parametrize("text", ["a \\` {} \\` b", "> ```\n> x\n> ```\n> {}", "> {}"])
+def test_a_picture_next_to_backticks_is_copied(folder, tmp_path, text):
+    link = "![a](pic.png)"
+    assert link not in _copy(text.format(link), folder, tmp_path)
+
+
+@pytest.mark.parametrize("name", ["photo.jfif", "photo.JPE"])
+def test_other_suffixes_of_a_jpeg_are_pictures(folder, tmp_path, name):
+    (folder / name).write_bytes(PNG)
+    assert _copy(f"![a]({name})", folder, tmp_path) == f"![a](images/doc/{name})"
+
+
 def test_percent_sign_in_a_real_file_name(folder, tmp_path):
     (folder / "a%20b.png").write_bytes(PNG)
     assert _copy("![a](a%20b.png)", folder, tmp_path) == "![a](images/doc/a_20b.png)"

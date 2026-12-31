@@ -1,0 +1,27 @@
+name: Close fixed tickets
+
+# A merge into `dev` closes the tickets that it fixes; the board moves their cards to Done.
+# GitHub itself does this only for `main` (#1144). The rules are in scripts/close_fixed.py.
+
+on:
+  push:
+    branches: ["dev"]
+
+permissions:
+  contents: read
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/close_fixed.py

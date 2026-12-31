@@ -87,12 +87,38 @@ def test_the_files_of_a_folder_moved_into_raw_are_reported(watched):
     assert reported.wait_for(*expected) == expected
 
 
+def test_a_file_put_later_into_a_folder_moved_into_raw_is_reported(watched):
+    raw, outside, reported = watched
+    _write(outside / "new" / "inner" / "a.md")
+    (outside / "new").rename(raw / "new")
+    reported.wait_for("new/inner/a.md")
+    _write(raw / "new" / "b.md")
+    _write(raw / "new" / "inner" / "c.md")
+    assert reported.wait_for("new/b.md", "new/inner/c.md") == {"new/b.md", "new/inner/c.md"}
+
+
 @pytest.mark.parametrize("moved", ["single.md", "folder"])
 def test_a_move_out_of_raw_adds_nothing(watched, moved):
     raw, outside, reported = watched
     (raw / moved).rename(outside / moved)
     _write(raw / "after.md")
     assert reported.wait_for("after.md") == {"after.md"}
+
+
+def test_the_files_of_a_new_folder_are_reported_when_raw_is_a_link(tmp_path):
+    """The paths are reported below the link, as the rest of the program knows them (#877)."""
+    (tmp_path / "real").mkdir()
+    raw = tmp_path / "raw"
+    raw.symlink_to("real")
+    _write(tmp_path / "outside" / "a.md")
+    reported = Reported(raw)
+    observer = start_watch(raw, reported, debounce=_DEBOUNCE)
+    try:
+        (tmp_path / "outside").rename(raw / "new")
+        assert reported.wait_for("new/a.md") == {"new/a.md"}
+    finally:
+        observer.stop()
+        observer.join()
 
 
 def test_only_a_supported_file_type_is_added_after_a_rename(kb_dir, monkeypatch):
