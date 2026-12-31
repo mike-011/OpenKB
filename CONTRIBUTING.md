@@ -43,6 +43,28 @@ And last, about honesty. If a check was not run, we say so. Admitting a gap beat
 
 On sensitive data specifically: the value goes into neither the body nor a comment. Write the category and the place — "an internal address, found in issue such-and-such" — and keep the value to yourself. The #105 incident was exactly this.
 
+# Estimates
+
+A maintainer who takes a task, or gives it to somebody, estimates it first. Whoever only reports a problem does not need to. An estimate shows which tasks a cheap model can do, and what a release will cost. It is a guess: an error of 15 minutes or half a million tokens is fine, and nobody is measured by it.
+
+| Difficulty | Meaning | Who may take it |
+| --- | --- | --- |
+| Trivial | a mechanical change by a ready list of places | a cheap model, then a check |
+| Easy | one clear change in one or two files, with a test | a cheap model, then a check |
+| Medium | several files; the neighbouring code must be understood | a working model |
+| Hard | shared mechanisms or the data of users | a strong model and an independent review |
+| Extreme | migrations, locks, security, architecture: a mistake breaks the knowledge bases of users | a strong model, and not before the owner's decision |
+
+Difficulty says how hard it is to get right; it is a field of the issue. **Size** (XS to XL) says how much work it is, and **Estimate** is the time in minutes; both are fields of the board, as is **Cost** in USD. A rename in 400 files is XL and Trivial, three lines in the locks are XS and Extreme.
+
+Estimate the task as a whole, not file by file. Guess the difficulty (the hardest part decides), the minutes and the million tokens, and let the script count. A range counts as its average. Paste its table under **Estimate** in the ticket, set the fields to the same values, and write the actual numbers next to it when the ticket is closed, if your tool shows them.
+
+```bash
+python3 scripts/estimate.py Medium 60-120 7 anthropic
+```
+
+The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. The board adds up the field **Cost**, also over prices of different days. The tokens stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
+
 # If you found a problem
 
 Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
