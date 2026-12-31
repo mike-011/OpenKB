@@ -53,10 +53,12 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     note_failure,
-    refused_address,
     reason_details,
+    refused_by,
+    refused_server,
     skip_code,
     skip_message,
+    stop_text,
     too_long_text,
     with_kept,
 )
@@ -1029,14 +1031,9 @@ class _FolderAdd:
     def stops(self, refused: str | None, rest: int) -> bool:
         """Whether to leave out the ``rest`` files, because nothing answers there (#1045).
 
-        ``refused`` is ``refused_address()`` of the thread that ran the add.
+        ``refused`` is ``refused_server()`` of the thread that ran the add.
         """
-        if refused and rest:
-            self.stop = (
-                f"Stopped: the model server at {refused} refuses connections, "
-                f"so {rest} more file(s) were not tried.\n"
-                "Start the server or correct its address, then run the same command again."
-            )
+        self.stop = stop_text(refused, rest)
         return bool(self.stop)
 
     def finish(self) -> str:
@@ -2168,7 +2165,7 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
             click.echo(f"\n[{i}/{total}] ", nl=False)
             outcome = add_single_file(f, kb_dir)
             folder_add.record(f, outcome, too_long_text())
-            if folder_add.stops(refused_address(), total - i):
+            if folder_add.stops(refused_server(), total - i):
                 break
 
         click.echo(f"\n\n{folder_add.finish()}")
@@ -3222,6 +3219,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
 
     Side effect: this regenerates summaries (short docs) and rewrites concept
     pages with the current logic — manual edits to those pages are overwritten.
+
+    ``--all`` stops when the model server refuses connections.
     """
     from openkb.state import HashRegistry
 
@@ -3309,6 +3308,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     partial = 0
     skipped = 0
     total = len(targets)
+    stop = ""  # why the rest was not tried (#1091)
     for i, (file_hash, meta) in enumerate(targets, 1):
         name = meta.get("doc_name") or Path(meta.get("name", "")).stem
         if not name:
@@ -3350,6 +3350,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
+                if stop := stop_text(refused_by(exc), total - i, "document(s)"):
+                    break
                 continue
             outcome = _normalize_compile_outcome(compile_result)
             _record_compile_outcome(registry, file_hash, meta, outcome)
@@ -3388,6 +3390,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
+                if stop := stop_text(refused_by(exc), total - i, "document(s)"):
+                    break
                 continue
             outcome = _normalize_compile_outcome(compile_result)
             _record_compile_outcome(registry, file_hash, meta, outcome)
@@ -3403,6 +3407,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 partial += 1
 
     click.echo(f"\nDone: recompiled {recompiled}, partial {partial}, skipped {skipped}.")
+    if stop:
+        click.echo(stop)
     append_log(
         wiki_dir,
         "recompile",
@@ -3539,6 +3545,7 @@ async def iter_recompile(
         partial = 0
         skipped = 0
         docs: list[dict] = []
+        refused = None
         for file_hash, meta in targets:
             name = meta.get("doc_name") or Path(meta.get("name", "")).stem
             doc_type = _classify(meta)
@@ -3587,6 +3594,7 @@ async def iter_recompile(
                             max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
+                        refused = refused_by(exc)
                         doc = {
                             "name": name,
                             "doc_name": name,
@@ -3633,6 +3641,7 @@ async def iter_recompile(
                             max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
+                        refused = refused_by(exc)
                         doc = {
                             "name": name,
                             "doc_name": name,
@@ -3665,6 +3674,8 @@ async def iter_recompile(
                 partial += 1
             else:
                 skipped += 1
+            if refused:  # the next document would fail the same way (#1091)
+                break
 
         append_log(
             wiki_dir,
@@ -3678,6 +3689,7 @@ async def iter_recompile(
             "recompiled": recompiled,
             "partial": partial,
             "skipped": skipped,
+            "not_tried": total - len(docs),
             "docs": docs,
         }
 

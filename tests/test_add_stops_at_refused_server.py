@@ -14,7 +14,7 @@ import yaml
 from click.testing import CliRunner
 from prompt_toolkit.styles import Style
 
-from openkb.add_failure import note_failure, refused_address
+from openkb.add_failure import note_failure, refused_server
 from openkb.agent import retry_policy
 from openkb.agent.chat import _run_add
 from openkb.cli import cli
@@ -115,7 +115,7 @@ def _error(cause: BaseException, request: httpx.Request | None) -> httpx.Connect
     [
         (
             _error(ConnectionRefusedError(), httpx.Request("POST", "http://me:pw@[::1]:9/v1?k=1")),
-            "http://[::1]:9",
+            "the model server at http://[::1]:9",
         ),
         (_error(socket.gaierror(), httpx.Request("POST", "http://gpu.noname099.xyz/v1")), None),
         (_error(TimeoutError(), httpx.Request("POST", "http://127.0.0.1:9/v1")), None),
@@ -126,6 +126,6 @@ def _error(cause: BaseException, request: httpx.Request | None) -> httpx.Connect
 )
 def test_only_a_refused_connection_to_the_model_counts(error, address):
     note_failure(error)
-    assert refused_address() == address
+    assert refused_server() == address
     note_failure("partial")
-    assert refused_address() is None
+    assert refused_server() is None
