@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -170,13 +171,18 @@ def test_the_workflow_starts_for_every_pull_request():
     assert _CI[True]["pull_request"] is None  # YAML 1.1 reads a bare `on` as true
 
 
+def _step(job: str, name: str) -> dict:
+    [step] = [step for step in _CI["jobs"][job]["steps"] if step.get("name") == name]
+    return step
+
+
 def test_only_a_pull_request_into_dev_or_main_can_take_the_short_way():
     """Checks belong to the head commit, and a new base starts no new run.
 
     From any other base, code could reach `dev` with the checks of a short run.
     """
-    job = _CI["jobs"]["changes"]
-    assert job["if"] == (
+    [files] = [step for step in _CI["jobs"]["changes"]["steps"] if step.get("id") == "files"]
+    assert files["if"] == (
         "github.event_name == 'pull_request' "
         '&& contains(fromJSON(\'["dev", "main"]\'), github.base_ref)'
     )
@@ -189,26 +195,83 @@ def test_the_answer_comes_from_the_script_alone():
         "docs_only": "${{ steps.files.outputs.docs_only }}",
         "build_changed": "${{ steps.files.outputs.build_changed }}",
     }
-    checkout, files = job["steps"]
-    # The merge commit against its first parent, the target branch.
-    assert checkout["with"]["fetch-depth"] == 2
+    checkout, files = job["steps"][:2]
+    # The merge commit and, for the commit lint, the full history.
+    assert checkout["with"]["fetch-depth"] == 0
     assert "ref" not in checkout["with"]
-    assert files == {
-        "id": "files",
-        "run": 'python3 scripts/ci_changes.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"',
-    }
+    assert files["id"] == "files"
+    assert files["run"] == 'python3 scripts/ci_changes.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"'
 
 
-def test_without_an_answer_every_job_runs():
-    """A failed or skipped `changes` must not skip a required check: that counts as passed."""
+# What answers in seconds; `mypy` is not one of these and stays in `check`.
+_QUICK = ("commit_lint.py", '/actionlint" ', "ruff check", "ruff format")
+
+
+@pytest.mark.parametrize("command", _QUICK)
+def test_the_quick_checks_run_before_every_other_job_and_only_there(command):
+    jobs = [
+        name
+        for name, job in _CI["jobs"].items()
+        if any(command in step.get("run", "") for step in job["steps"])
+    ]
+    assert jobs == ["changes"]
+
+
+def test_a_quick_check_that_fails_makes_its_job_fail():
+    """Every event starts the job, and no step of it lets a failure pass."""
+    job = _CI["jobs"]["changes"]
+    assert "if" not in job and "needs" not in job
+    assert "continue-on-error" not in yaml.safe_dump(job)
+    conditions = [step["if"] for step in job["steps"] if "if" in step]
+    # A status function would start a step after a failed one.
+    assert [c for c in conditions if re.search(r"(always|cancelled|failure|success)\(", c)] == []
+
+
+def test_no_failure_of_the_first_job_skips_a_required_check_unnoticed():
+    """A skipped required check counts as passed, so `check` must run and be red."""
     jobs = {name: job for name, job in _CI["jobs"].items() if name != "changes"}
     assert {"check", "web", "container-smoke", "web-e2e"} <= set(jobs)
-    full = "${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}"
+    # On a pull request the others do not start after a failed quick check. On a
+    # push and a manual run, and without an answer of the filter, they run.
+    full = (
+        "${{ !cancelled() && needs.changes.outputs.docs_only != 'true' "
+        "&& (github.event_name != 'pull_request' || needs.changes.result != 'failure') }}"
+    )
     # These two also wait for the wheel of `web` (tests/test_ci_build_once.py).
     of_web = dict.fromkeys(["container-smoke", "web-e2e"], ["changes", "web"])
     for name, job in jobs.items():
         assert job["needs"] == of_web.get(name, "changes"), name
         assert job["if"] == ("${{ !cancelled() }}" if name == "check" else full), name
+
+
+def test_check_is_red_at_once_on_a_pull_request_without_passed_quick_checks():
+    """Also when `changes` was cut off: then nothing has linted."""
+    first = _CI["jobs"]["check"]["steps"][0]
+    assert first["if"] == (
+        "github.event_name == 'pull_request' && needs.changes.result != 'success'"
+    )
+    assert "exit 1" in first["run"].splitlines()
+    assert "continue-on-error" not in first
+
+
+def test_check_runs_in_full_on_a_push_and_is_red_at_its_end():
+    steps = _CI["jobs"]["check"]["steps"]
+    last = steps[-1]
+    assert last["if"] == (
+        "${{ !cancelled() && github.event_name != 'pull_request' "
+        "&& needs.changes.result != 'success' }}"
+    )
+    assert "exit 1" in last["run"].splitlines()
+    assert "continue-on-error" not in last
+
+
+def test_the_reviewer_gets_the_risky_lines_after_a_failed_quick_check():
+    steps = _CI["jobs"]["check"]["steps"]
+    [checkout] = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    assert checkout["if"] == "${{ !cancelled() }}"
+    assert checkout["with"]["fetch-depth"] == 0
+    lines = _step("check", "Lines to understand before the merge")
+    assert lines["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
 
 
 def test_the_supported_versions_skip_the_suite_only_on_a_clear_answer():

@@ -23,16 +23,15 @@ _JOBS = yaml.safe_load((_WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["job
     [
         # "Before every push": the same commands decide in CI, after the same install.
         (
-            "check",
+            "changes",
             [
                 "uv sync --locked --extra dev --extra api",
                 "ruff check .",
                 "ruff format --check .",
-                "mypy openkb",
-                "pytest",
                 "scripts/commit_lint.py",
             ],
         ),
+        ("check", ["uv sync --locked --extra dev --extra api", "mypy openkb", "pytest"]),
         ("web", ["npm run build"]),  # with `check` the second required job
         ("web-e2e", ["playwright test", "dist/*.whl"]),  # the full set is left to CI
         ("container-smoke", ["dist/*.whl"]),  # both install the built wheel

@@ -31,7 +31,8 @@ Rules 1 and 2 are NOT defined here. They are imported from
    author; whether it should is an open owner decision (#319).
 
 CI wiring (asserted in test_ci_wires_the_message_lint and
-test_ci_feeds_the_same_ticket_mode_to_both_gates): the `check` job runs
+test_ci_feeds_the_same_ticket_mode_to_both_gates): the commit lint step is in
+the job `changes`; the `check` job runs
 `git log` over the PR's own commits via `COMMIT_RANGE` and lints the PR title
 via `PR_TITLE` (with `PR_BODY` for the description and `TICKETS` for the
 dependency exemption); all are empty outside pull_request events, where the
@@ -495,8 +496,9 @@ def test_a_release_range_exempts_dependency_commits_by_author(tmp_path):
 
 def test_ci_exempts_dependency_authors_only_on_pull_requests_into_main():
     workflow = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    lint_steps = workflow["jobs"]["changes"]["steps"]
     steps = workflow["jobs"]["check"]["steps"]
-    lint_step = next(s for s in steps if s.get("name") == "Commit lint (PR title + commits)")
+    lint_step = next(s for s in lint_steps if s.get("name") == "Commit lint (PR title + commits)")
     pytest_step = next(s for s in steps if "pytest" in str(s.get("run", "")))
     value = lint_step["env"]["TICKETLESS_AUTHOR"]
     assert "github.base_ref == 'main'" in value and "'dependabot[bot]'" in value
@@ -594,8 +596,9 @@ def test_ci_wires_the_message_lint():
 def test_ci_feeds_the_same_ticket_mode_to_both_gates():
     """The dependency exemption is computed once and must reach both gates."""
     workflow = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    lint_steps = workflow["jobs"]["changes"]["steps"]
     steps = workflow["jobs"]["check"]["steps"]
-    lint_step = next(s for s in steps if "scripts/commit_lint.py" in str(s.get("run", "")))
+    lint_step = next(s for s in lint_steps if "scripts/commit_lint.py" in str(s.get("run", "")))
     pytest_step = next(s for s in steps if "pytest" in str(s.get("run", "")))
     mode = lint_step["env"]["TICKETS"]
     assert "dependabot[bot]" in mode and "'optional'" in mode
