@@ -47,7 +47,8 @@ runs — that, not the pins, is what bounds the variance of ``add``.
 
 Slices (#1042): every step of the run is stored in the ``--work`` folder, and the
 same command goes on with the first open step. ``--max-seconds`` ends a slice,
-``--only`` picks steps, ``--drop`` leaves a test out, ``--list`` shows the steps.
+``--only`` picks steps, ``--drop`` leaves a test out, ``--list`` shows the steps,
+``--redo-errors`` opens the steps again that ended with an error of the connection.
 
 Writes ``<out>/<label>/results.json`` and ``<out>/<label>/report.md`` with
 UTC date/time and the harness git SHA pinned in both.
@@ -90,6 +91,7 @@ try:  # package import (tests: `from benchmarks import model_suite`)
     from benchmarks.scrub import mask_endpoint, mask_stored
     from benchmarks.slices import (
         RETRY_PAUSES,
+        TRANSIENT_RE,
         Steps,
         check_selection,
         code_fingerprint,
@@ -99,6 +101,7 @@ try:  # package import (tests: `from benchmarks import model_suite`)
         positive_seconds,
         sigterm_as_ctrl_c,
         split_names,
+        tree_fingerprint,
         utc_now,
     )
 except ImportError:  # script run: `python benchmarks/model_suite.py`
@@ -120,6 +123,7 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
     from scrub import mask_endpoint, mask_stored  # type: ignore[no-redef]
     from slices import (  # type: ignore[no-redef]
         RETRY_PAUSES,
+        TRANSIENT_RE,
         Steps,
         check_selection,
         code_fingerprint,
@@ -129,6 +133,7 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
         positive_seconds,
         sigterm_as_ctrl_c,
         split_names,
+        tree_fingerprint,
         utc_now,
     )
 
@@ -1128,6 +1133,11 @@ def _init_kb(kb: Path, litellm_model: str, env: dict[str, str]) -> tuple[dict[st
     return {}, None
 
 
+def _base(kb: Path) -> str:
+    """What the questions of a pass are asked about. They write only ``log.md``."""
+    return tree_fingerprint(kb / "wiki", without="log.md")
+
+
 def _add_fixtures(kb: Path, env: dict[str, str]) -> tuple[dict[str, Any], str | None]:
     """Step ``add``. Done again it skips the documents that are already there."""
     started = time.monotonic()
@@ -1141,6 +1151,8 @@ def _add_fixtures(kb: Path, env: dict[str, str]) -> tuple[dict[str, Any], str | 
     if row["add_ok"]:
         return row, None
     reasons = [line.strip() for line in out.splitlines() if "[ERROR]" in line]
+    # A document can be half written with only a warning; the reason is in the log then.
+    reasons += [line.strip()[:200] for line in err.splitlines() if TRANSIENT_RE.search(line)][-3:]
     return row, " | ".join(reasons) or command_error(code, out, err) or "add failed"
 
 
@@ -1267,10 +1279,18 @@ def _run_pipeline_once(
             env["OPENAI_API_BASE"] = api_base.rstrip("/") + "/v1"
             litellm_model = f"openai/{model}"
 
+        def build() -> tuple[dict[str, Any], str | None]:
+            steps.set_base(number, None)
+            row, error = _add_fixtures(kb, env)
+            steps.set_base(number, _base(kb))
+            return row, error
+
         if needed and steps.done(init) and not kb.is_dir():
             steps.halt(f"the knowledge base of pass {number} is gone from the --work folder")
+        elif needed and (base := steps.state["bases"].get(str(number))) and base != _base(kb):
+            steps.halt(f"the knowledge base of pass {number} was changed after `add`")
         steps.run(init, partial(_init_kb, kb, litellm_model, env), needed=needed, asks=False)
-        added = steps.run(add, partial(_add_fixtures, kb, env), needed=needed)
+        added = steps.run(add, build, needed=needed, others_build_on_it=True)
         recall = steps.run(facts, partial(_count_facts, kb), needed=needed, asks=False)
         queries = [steps.run(name, partial(_ask_question, i, kb, env)) for name, i in questions]
         canary_rows = [steps.run(name, partial(_ask_canary, i, kb, env)) for name, i in canaries]
@@ -1728,12 +1748,22 @@ def main() -> None:
         help="comma-separated tests (GROUP/STEP, as in tools/t06-list) to leave out of this "
         "run from now on; the other results stay",
     )
+    parser.add_argument(
+        "--redo-errors",
+        action="store_true",
+        help="open the steps again that ended with an error of the connection or a timeout, "
+        "and stop; with an `add` also what builds on it. The next start does them. "
+        "Needs --work; --only picks steps",
+    )
     parser.add_argument("--list", action="store_true", help="show the steps of the run and stop")
     args = parser.parse_args()
     wanted = split_names(args.groups)
     if not wanted or not wanted <= set(GROUPS):
         unknown = ", ".join(sorted(wanted - set(GROUPS))) or "none given"
         parser.error(f"--groups: unknown group ({unknown}); choose from {', '.join(GROUPS)}")
+
+    if args.redo_errors and args.work is None:
+        parser.error("--redo-errors needs the --work folder of the run")
 
     every = step_names(wanted, args.repeat)
     only, drop = split_names(args.only), split_names(args.drop)
@@ -1771,7 +1801,13 @@ def main() -> None:
     ):
         if drop:
             steps.drop(drop)
-        if args.list:
+        if args.redo_errors:
+            opened = steps.redo_errors()
+            print(f"open again: {', '.join(opened) or 'nothing'}")
+            if opened:
+                print("give the command without --redo-errors to do these steps")
+            complete = True
+        elif args.list:
             for name in every:
                 kept = "done" if steps.done(name) else "open"
                 print(f"{kept if steps.keeps(name) else 'dropped':8}{name}")

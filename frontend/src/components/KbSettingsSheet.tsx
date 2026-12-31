@@ -539,7 +539,7 @@ interface RecompileDoc {
 interface RecompileState {
   status: 'idle' | 'running' | 'done' | 'error'
   docs: RecompileDoc[]
-  summary: { total: number; recompiled: number; partial: number; skipped: number } | null
+  summary: { total: number; recompiled: number; partial: number; skipped: number; notTried: number } | null
   error: string | null
 }
 
@@ -578,6 +578,7 @@ function foldRecompile(s: RecompileState, ev: SseEvent, t: TFunction): Recompile
           recompiled: ev.data?.recompiled ?? 0,
           partial: ev.data?.partial ?? 0,
           skipped: ev.data?.skipped ?? 0,
+          notTried: ev.data?.not_tried ?? 0,
         },
       }
     case 'error':
@@ -842,6 +843,11 @@ function KbMaintenanceSection({
           {recompile.error && (
             <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12px] text-red-600 dark:text-red-400">
               {recompile.error}
+            </div>
+          )}
+          {recompile.summary && recompile.summary.notTried > 0 && (
+            <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12px] text-red-600 dark:text-red-400">
+              {t('kbSettings:recompileStopped', { number: recompile.summary.notTried })}
             </div>
           )}
           {recompile.docs.map((d, i) => (

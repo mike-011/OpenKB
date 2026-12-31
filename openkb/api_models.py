@@ -255,6 +255,8 @@ class RecompileResponse(BaseModel):
     recompiled: int
     partial: int = 0
     skipped: int
+    # Left out, because the model server refuses connections.
+    not_tried: int = 0
     docs: list[RecompileDocItem] = []
     targets: list[RecompileTargetItem] | None = None
     candidates: list[dict[str, str]] | None = None
