@@ -39,7 +39,7 @@ Documents that you add or sync stay on your machine with no time limit. The know
 
 ## What is sent to other services
 
-Your documents and questions go only to services that **you** configure. Their own privacy policies apply to that data.
+Your documents and questions go only to services that **you** configure. Their own privacy policies apply to that data. Some model providers also use fixed addresses of their own service; see [Providers that do not use only api_base](#providers-that-do-not-use-only-api_base).
 
 - **The language model provider** you configure (for example OpenAI, Anthropic, or a local Ollama, which sends nothing off your machine):
   - when a document is added or recompiled: its converted text and the wiki pages it is merged with. For a long PDF indexed on your machine, the indexer sends the text too;
@@ -57,6 +57,38 @@ If you connect another AI program with `openkb mcp`, the wiki pages, pages of do
 OpenKB CE does not use your data to train AI models. Whether a language model provider may do so is set by that provider's terms and your account settings with it.
 
 OpenKB CE's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
+
+### Providers that do not use only api_base
+
+There are three ways to name another address for a model, and providers treat them differently:
+
+- **`api_base` in the `litellm:` block** of the configuration goes to LiteLLM with each call, on the command line and over the API server. Most providers use it. `github_copilot/` and `chatgpt/` do not, and send the text to their own service without a warning. The other providers of the first table below do not use it either; the command line warns about them.
+- **An address in `OPENAI_API_BASE`** depends on how OpenKB CE runs. Over the API server it goes to LiteLLM with each call. On the command line it counts for OpenAI and Ollama models and a few other providers, also for long PDFs. Many other providers do not use it and send the text to their own service, among them `groq/`, `deepseek/`, `mistral/`, `gigachat/`, `github_copilot/` and `bedrock/`. The command line warns about this when the variable is in the `.env` of the knowledge base. `watsonx/` and `watsonx_text/` send no text there unless their own address is set.
+- **An address that the caller passes with the request** reaches LiteLLM together with each call. With such an address, or with `OPENAI_API_BASE` over the API server, `gigachat/`, `github_copilot/` and `watsonx/` send the text there after a successful sign-in. The fixed hosts in the tables below receive requests also with this address.
+
+The choice of the provider is yours: if nothing may go to the provider's public service, use another provider or set `gateway_api_base` (below).
+
+These providers send the text itself to their own host, whichever of the three ways names another address:
+
+| Provider | Where the text goes |
+|---|---|
+| `replicate/` | `api.replicate.com` |
+| `bytez/` | `api.bytez.com` |
+| `sagemaker/`, `sagemaker_chat/`, `sagemaker_nova/` | `runtime.sagemaker.<region>.amazonaws.com`; `sagemaker/` takes the AWS endpoint in the region of `AWS_REGION_NAME` or `AWS_REGION`, and `us-west-2` when neither is set |
+| `microsoft_365_copilot/` | `graph.microsoft.com` |
+| `chatgpt/` | `chatgpt.com`, with a saved sign-in and no API key; also with an API key when only the `litellm:` block sets `api_base` |
+
+These providers sign in at another host, also with your `api_base`. The sign-in itself carries no document text; it may carry the key or token of the provider.
+
+| Provider | Where the sign-in goes |
+|---|---|
+| `gigachat/` | `ngw.devices.sberbank.ru`, unless `GIGACHAT_AUTH_URL` names another address |
+| `github_copilot/` | `github.com` for the first sign-in, and `api.github.com` to look up the service of the account |
+| `chatgpt/` | `auth.openai.com`, when no token is given or saved |
+| `watsonx/`, `watsonx_text/` | `iam.cloud.ibm.com`, unless `WATSONX_TOKEN` holds a token already |
+| `bedrock/`, `bedrock_mantle/`, `sagemaker/`, `sagemaker_chat/`, `sagemaker_nova/` | `169.254.169.254`, the metadata service of a cloud machine, when no AWS credentials are set elsewhere |
+
+To send every model call to one OpenAI-compatible gateway, set `gateway_api_base`: OpenKB CE then speaks the OpenAI protocol to that gateway, whatever prefix the model name has.
 
 ## Revoking access and deleting data
 
