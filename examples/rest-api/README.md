@@ -409,6 +409,9 @@ A file with status `failed` says why in `message`, and names the reason in
 `link_outside` (a page of the wiki or the folder `raw/` is a link to a place outside),
 `xls_unreadable` (save the file as `.xlsx` and add that one),
 `model_key`, `model_not_found`, `model_rate_limit`, `model_unreachable`,
+`model_refused` (nothing listens at the address of the model server or of the proxy),
+`not_tried` (the model server refused the connection for an earlier file of the request,
+so this one was not tried and not kept; send it again),
 `document_too_long`, `answer_cut_off`, `no_summaries` (the model gave no summary for
 half of the sections of a long PDF or more; choose another model), `model_error`,
 `storage`, `partial`,
@@ -659,7 +662,8 @@ Request (`RecompileRequest`):
 
 Response (`RecompileResponse`, `200`): `status` (`done`), `total`, `recompiled`,
 `partial` (documents left with concept/entity updates still missing),
-`skipped`, `docs` (each `{name, doc_name, type, status, elapsed, message}`;
+`skipped`, `not_tried` (documents left out, because the model server refuses
+connections), `docs` (each `{name, doc_name, type, status, elapsed, message}`;
 `status` is `ok`, `partial`, `error` or `skipped`),
 `targets`/`candidates` (present for plans/ambiguity). Errors: `404` no match,
 `409` ambiguous (with `candidates`), `500` otherwise. Stream events: `start`,

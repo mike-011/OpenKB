@@ -5,8 +5,8 @@ tree-based, vectorless retrieval. This guide covers the three ways long document
 flow through OpenKB: **local** indexing, **cloud** OCR/indexing, and **importing**
 a document already indexed in PageIndex Cloud.
 
-> **Try it with** [`../docs/deepseek-r1.pdf`](../docs/deepseek-r1.pdf) (~22 pages,
-> just over the threshold → long-doc path) or
+> **Try it with** [`../docs/deepseek-r1.pdf`](../docs/deepseek-r1.pdf) (86 pages,
+> over the threshold → long-doc path) or
 > [`../docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf`](../docs/Bishop-Pattern-Recognition-and-Machine-Learning-2006.pdf)
 > (700+ pages → exercises cloud OCR of a long document).
 

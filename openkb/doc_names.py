@@ -256,6 +256,20 @@ def _place(path: Path) -> Path:
     return path.parent.resolve() / path.name
 
 
+def is_elsewhere(kb_dir: Path, path: Path) -> bool:
+    """Whether *path* lies outside of the knowledge base; of a link the link itself."""
+    return not _place(path).is_relative_to(kb_dir.resolve())
+
+
+def is_outside(kb_dir: Path, recorded: str) -> bool:
+    """Whether the registry names *recorded* by its place outside of the knowledge base.
+
+    So it is for a file that already lay behind a linked ``raw/`` when it was added: it is
+    the user's own, and no removal deletes it.
+    """
+    return not (kb_dir / recorded).is_relative_to(kb_dir)
+
+
 def files_of_others(kb_dir: Path, file_hash: str, doc_name: str) -> set[Path]:
     """The files in ``raw/`` that belong to other documents than *doc_name* (#1119).
 
@@ -318,7 +332,9 @@ def plan_name_removal(
         path = kb_dir / raw_file
         if keep_raw or not path.is_file():
             continue
-        if is_in(others_files, path):
+        if is_outside(kb_dir, raw_file):
+            actions.append(("KEEP", f"{raw_file}  (outside of the knowledge base)"))
+        elif is_in(others_files, path):
             actions.append(("KEEP", f"{raw_file}  (belongs to another document)"))
         elif HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
             files.append(path)
