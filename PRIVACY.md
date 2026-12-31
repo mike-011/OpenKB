@@ -52,6 +52,8 @@ Your documents and questions go only to services that **you** configure. Their o
 
 Counting the tokens of a text or a request makes no connection: it is done on your machine. LiteLLM, the library that talks to the language model, does not download a tokenizer from `huggingface.co`, nor its model table and its list of headers for Claude from `raw.githubusercontent.com`. It uses the copies in its package or an estimate. Reading the data of a model, such as its token limits, makes no connection to a host that you did not configure either: for a `huggingface/` model LiteLLM does not download its `config.json` from `huggingface.co`. Building a request makes no such connection: LiteLLM does not download the chat template of a model from `huggingface.co`. LiteLLM downloads the files named here only if you set `LITELLM_OFFLINE_MODE=false` in the environment before the start; for the model table you must also set `LITELLM_LOCAL_MODEL_COST_MAP=false`. For the data of an Ollama or Lemonade model it asks your own model server.
 
+If you connect another AI program with `openkb mcp`, the wiki pages, pages of documents and images that it reads go to the model provider of that program.
+
 OpenKB CE does not use your data to train AI models. Whether a language model provider may do so is set by that provider's terms and your account settings with it.
 
 OpenKB CE's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.

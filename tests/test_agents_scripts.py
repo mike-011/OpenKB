@@ -176,8 +176,12 @@ def test_a_reason_to_leave_a_ticket_out(reason, action):
 
 def test_the_file_with_reasons(tmp_path):
     file = tmp_path / "skip"
-    file.write_text("# mine\n12 after #5\n\n13\n")
-    assert next_ticket.read_skip(file) == {12: "after #5", 13: "left out"}
+    file.write_text("# mine\n# 11 off\n12 after #5\n\n13\n#14 x\n15: later\n")
+    reasons = {12: "after #5", 13: "left out", 14: "x", 15: "later"}
+    assert next_ticket.read_skip(file) == reasons
+    file.write_text("the owner decides 12\n")
+    with pytest.raises(SystemExit, match="starts with the number"):
+        next_ticket.read_skip(file)
 
 
 def test_material_waits_until_somebody_answers():
@@ -489,7 +493,7 @@ def test_done_cards_moves_only_with_apply(no_github, monkeypatch, capsys):
 
 def test_agents_md_names_every_rule_and_script():
     text = (_REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    shared = {"board.py", "work.py"}
+    shared = {"board.py", "work.py", "merges.py"}
     files = [*(_REPO_ROOT / "AGENTS").rglob("*.md"), *(_REPO_ROOT / "AGENTS").rglob("*.py")]
     names = {p.relative_to(_REPO_ROOT).as_posix() for p in files if p.name not in shared}
     assert len(names) >= 9
