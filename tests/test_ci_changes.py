@@ -76,6 +76,12 @@ def _build(repo: Path) -> str:
         (["README.md.py"], "false"),
         (["docs/a.md.py"], "false"),
         ([], "false"),
+        # A line break or a byte that is not UTF-8 in the name (surrogateescape).
+        (["docs/a\nb.md"], "true"),
+        (["docs/a\r\nb.md"], "true"),
+        (["docs/caf\udce9.md"], "true"),
+        (["docs/a\nb.md", "AGENTS/scripts/a\nb.py"], "true"),
+        (["docs/caf\udce9.md", "openkb/a.py"], "false"),
     ],
 )
 def test_only_documents_take_the_short_way(repo, paths, answer):
@@ -124,6 +130,13 @@ def test_code_moved_to_the_documents_is_a_change_of_code(repo):
         (["docs/pyproject.toml"], "false"),
         (["tests/my_conftest.py"], "false"),
         (["pyproject.toml.bak"], "false"),
+        # A line break in a name: `.` must cross it, or the build file is not named.
+        (["scripts/a\nb.py"], "true"),
+        (["scripts/a\rb.py"], "true"),
+        ([".github/workflows/ci\n.yml"], "true"),
+        (["a\nb/conftest.py"], "true"),
+        (["openkb/a\nb.py"], "false"),
+        (["scripts/caf\udce9.py"], "true"),
     ],
 )
 def test_a_change_of_the_build_is_named(repo, paths, answer):
@@ -164,6 +177,20 @@ def test_an_unknown_revision_is_an_error_and_gives_no_answer(repo):
     )
     assert result.returncode != 0
     assert result.stdout == ""
+
+
+def test_a_call_without_two_revisions_gives_no_answer(repo):
+    """A wrong call is an error and an empty answer, so CI runs every job."""
+    for args in (["HEAD"], ["HEAD", "HEAD", "extra"]):
+        result = subprocess.run(
+            [sys.executable, str(_SCRIPT), *args],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode != 0
+        assert result.stdout == ""
+        assert "usage: ci_changes.py <base> <head>" in result.stderr
 
 
 def test_the_workflow_starts_for_every_pull_request():
