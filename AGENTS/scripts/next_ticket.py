@@ -11,7 +11,8 @@ account that is signed in), ``--max`` is the highest difficulty the agent takes.
 ``--skip FILE`` leaves tickets out, a number and the reason on each line; "after #12" ends
 by itself when pull request #12 is no longer open.
 
-Changes nothing on GitHub; it fetches the branches of the clone. Exit code: 0 there is a ticket, 3 nothing to do, 1 an error.
+Changes nothing on GitHub; it fetches the branches of the clone.
+Exit code: 0 there is a ticket, 3 nothing to do, 1 an error.
 """
 
 from __future__ import annotations

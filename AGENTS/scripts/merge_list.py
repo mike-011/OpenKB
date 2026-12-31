@@ -4,7 +4,8 @@
 
 READY means: the latest verdict of a reviewer of record is "ready to merge" and is about the
 present head, the checks are green, there is no conflict, and it is no draft. A pull request
-that contains the commits of another one is listed after it. Changes nothing on GitHub; it fetches the branches of the clone.
+that contains the commits of another one is listed after it. Changes nothing on
+GitHub; it fetches the branches of the clone.
 
 "reviewed by its own account" is a warning: for files that run in CI, change what is installed,
 the sign-in or the rules, the golden principles ask for another reviewer. The script does not

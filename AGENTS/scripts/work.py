@@ -25,7 +25,8 @@ issues(states:OPEN,first:100,after:$issues)@include(if:%s){pageInfo{hasNextPage 
  nodes{number title assignees(first:5){nodes{login}}
  issueFieldValues(first:10){nodes{... on IssueFieldSingleSelectValue{name}}}
  comments(last:30){nodes{author{login} body createdAt}}
- projectItems(first:10){nodes{project{number} fieldValues(first:30){nodes{... on ProjectV2ItemFieldSingleSelectValue{
+ projectItems(first:10){nodes{project{number}
+  fieldValues(first:30){nodes{... on ProjectV2ItemFieldSingleSelectValue{
   name field{... on ProjectV2FieldCommon{name}}}}}}}}}
 pullRequests(states:OPEN,first:100,after:$pulls)@include(if:%s){pageInfo{hasNextPage endCursor}
  nodes{number title body isDraft mergeable headRefName headRefOid author{login}
