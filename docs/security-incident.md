@@ -25,8 +25,8 @@ example "a key in the log of run 123", never the value. The steps below are the 
 5. **A bad release:** first download its files, you need them as evidence. Then delete the
    whole release: its files cannot be deleted one by one, because a published release is
    locked. Write down the commit of the tag and delete the tag too: the README also installs
-   from the tag and from `main`. So `main` gives out the bad code until step 7 is done, and
-   that comes next. The number cannot be used again; the repaired version gets the next one.
+   from the tag and from `main`. So `main` gives out the bad code until step 7 is done: when
+   you know the bad commit, do step 7 before step 6. The number cannot be used again; the repaired version gets the next one.
 
 ## Then
 
@@ -35,7 +35,9 @@ example "a key in the log of run 123", never the value. The steps below are the 
    keys and settings. Read also the list of workflow runs and the merged pull requests of the
    last days.
 7. **Take the change back** with a revert pull request. Do not rewrite the history: it is the
-   evidence, and copies of it exist anyway.
+   evidence, and copies of it exist anyway. While Actions are off no check runs, and a pull
+   request waits for them. So open the protection of `dev` and `main` for this one change, as
+   for a release (`CONTRIBUTING.md`, "Release and hotfix"), and close it again.
 8. **Look at what the change could reach**: machines where it ran, and keys that were there.
 9. **Switch Actions on again** when the keys are new and the revert is on `dev` and `main`.
 10. **Tell the users** when a released version was affected: a GitHub security advisory with
