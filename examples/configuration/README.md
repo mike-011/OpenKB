@@ -315,6 +315,8 @@ are not affected, with the exception in the last point. LiteLLM then does not do
   Answers can be worse than with the template. Where the provider also has a chat
   interface, use that one: `watsonx/` or `sagemaker_chat/` need no template.
 
+For most models behind `watsonx_text/`, LiteLLM builds no prompt at all, also when downloads are allowed, and would send an empty `input`. OpenKB CE then sends the texts of the messages joined with spaces, without marks for the roles. This fallback takes only text. To keep the roles of the messages, use `watsonx/` with the same model.
+
 To allow these downloads, set `LITELLM_OFFLINE_MODE=false` in the environment of the
 process before you start `openkb` or the API server. It does not work in a `.env`
 file or in the `litellm:` block: both are read too late. The table of models needs a
