@@ -26,8 +26,8 @@ def gh(*args: str) -> str:
     return subprocess.run(["gh", *args], capture_output=True, text=True, check=True).stdout
 
 
-def verdict(entries: list[dict], owner: str) -> str | None:
-    """The label for the latest verdict in *entries*, the reviews and comments."""
+def verdicts(entries: list[dict], owner: str) -> list[tuple[str, str]]:
+    """Time and label of each verdict in *entries*, the reviews and comments, by time."""
     found = []
     for entry in entries:
         login = (entry.get("user") or {}).get("login")
@@ -40,7 +40,13 @@ def verdict(entries: list[dict], owner: str) -> str | None:
             found.append((when, READY if state == "APPROVED" else CHANGES))
         elif login in REVIEWERS and first in LABELS:
             found.append((when, LABELS[first]))
-    return max(found)[1] if found else None
+    return sorted(found)
+
+
+def verdict(entries: list[dict], owner: str) -> str | None:
+    """The label for the latest verdict in *entries*."""
+    found = verdicts(entries, owner)
+    return found[-1][1] if found else None
 
 
 def update(number: int, repository: str) -> str:

@@ -44,6 +44,10 @@ removed` counters.
    - a failed or *partial* compile is counted `failed` and is retried on the
      next sync — it is recorded without a version, so a remote deletion before
      that still removes its document;
+   - when the model server refuses the connection, the sync of this source stops: the
+     row says how many objects were not tried and names the server. They are fetched again
+     with the next sync, and deletions wait for it too, because an object that was not tried can
+     be a deleted one under a new name (#1091);
    - objects with unsupported extensions are counted `skipped`. A file that
      exists only in Google Drive (a Google Doc, Sheet or Form) is also listed as
      not processed, with the reason `online_only`;
