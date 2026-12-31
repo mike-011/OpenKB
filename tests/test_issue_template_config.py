@@ -34,7 +34,7 @@ def _load_config() -> dict:
 def test_the_task_form_asks_for_what_a_ticket_needs():
     """The parts of "Definition of Ready" in CONTRIBUTING.md (#1149).
 
-    GitHub drops a form with a double or missing id without a message.
+    GitHub does not show a form with a double id or label.
     """
     form = yaml.safe_load((_CONFIG.parent / "task-form.yml").read_text(encoding="utf-8"))
     fields = [field for field in form["body"] if field["type"] != "markdown"]
@@ -44,14 +44,15 @@ def test_the_task_form_asks_for_what_a_ticket_needs():
     assert form["name"] and form["description"]
     assert ids == ["goal", "done", "verify", "blockers", "estimate", "notes"]
     assert required == {"goal", "done", "verify"}, "a reporter does not have to estimate"
-    assert all(field["attributes"]["label"] for field in fields)
+    labels = [field["attributes"]["label"] for field in fields]
+    assert len(set(labels)) == len(labels)
 
 
 def test_blank_issues_are_disabled():
     cfg = _load_config()
     assert cfg.get("blank_issues_enabled") is False, (
         "blank_issues_enabled must be false in the issue-chooser config: "
-        "every issue goes through the Task template (issue #188)."
+        "every issue goes through the Task form or Feedback (issue #188)."
     )
 
 

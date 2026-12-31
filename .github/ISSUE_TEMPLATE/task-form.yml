@@ -17,8 +17,8 @@ body:
     attributes:
       label: Done when
       description: One line for each result that can be checked.
-      value: |
-        - [ ]
+      placeholder: |
+        - [ ] ...
     validations:
       required: true
   - type: textarea
