@@ -14,13 +14,16 @@ import re
 import subprocess
 import sys
 
-# Texts that no code reads at run time. Not on the list, although they look like
-# documents: prompts and templates in `openkb/`, documents in `tests/` and
-# `benchmarks/`, the example settings, `.env.example`, and all of `.github/`.
+# Texts that no code reads at run time, and the files of the agents that work
+# on this repository: `AGENTS/` holds their rules (`.md`) and their own helper
+# scripts (`.py`) — nothing in `openkb/` imports them, they are not product
+# code (#1177). Not on the list, although they look like documents: prompts
+# and templates in `openkb/`, documents in `tests/` and `benchmarks/`, the
+# example settings, `.env.example`, and all of `.github/`.
 _DOCUMENT = re.compile(
     r"[^/]+\.md"
     r"|LICENSE"
-    r"|AGENTS/.+\.md"
+    r"|AGENTS/.+\.(md|py)"
     r"|docs/.+\.(md|png|jpg|gif|svg)"
     r"|examples/.+\.md"
 )

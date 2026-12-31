@@ -41,13 +41,17 @@ class LinkOutsideError(ValueError):
     """A page of the wiki or the folder ``raw/`` is a link to a place outside."""
 
 
+class LinkedRawError(LinkOutsideError):
+    """An add would put a copy into a ``raw/`` that leads out of the knowledge base."""
+
+
 def refuse_linked_raw(kb_dir: Path) -> None:
     """Stop before an add puts a copy into a ``raw/`` that leads out of *kb_dir* (#1126).
 
     That could not be undone.
     """
     if not (kb_dir / "raw").resolve().is_relative_to(kb_dir.resolve()):
-        raise LinkOutsideError(
+        raise LinkedRawError(
             "raw/ is a link to a place outside of the knowledge base, so no copy is put there. "
             "Nothing was added. Replace the link with a folder; to use another disk, move the whole "
             "knowledge base there. Or put the file directly into raw/ yourself, with a name "

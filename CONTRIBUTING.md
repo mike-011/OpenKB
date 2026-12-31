@@ -20,7 +20,7 @@ On `main` the checks must be green on the merge result — the merge of the bran
 
 `dev` does not require a branch to be up to date since 2026-12-31 (#1145): a green run against an older base is accepted there, so the integrator merges `dev` in batches — a dry run on the batch first, then the batch, then the green run on the `dev` push before the next batch — [golden principles](docs/golden-principles.md#integration-batches).
 
-A pull request that changes only documentation gets a short run: the commit lint, `ruff` and the tests that read documents (`pytest -m docs`), less than a minute in all. The other jobs show "skipped", which counts as passed. Documentation here means Markdown files in the root, Markdown in `AGENTS/`, Markdown and pictures in `docs/`, Markdown in `examples/`, and `LICENSE`; the rule is in `scripts/ci_changes.py`. One other file in the same pull request brings the full run back, and so does a base other than `dev` or `main`. A new test that reads such a document goes on the list in `tests/document_tests.py`.
+A pull request that changes only documentation gets a short run: the commit lint, `ruff` and the tests that read documents (`pytest -m docs`), less than a minute in all. The other jobs show "skipped", which counts as passed. Documentation here means Markdown files in the root, the rules and helper scripts of the agents in `AGENTS/` (`.md` and `.py` — they are not product code), Markdown and pictures in `docs/`, Markdown in `examples/`, and `LICENSE`; the rule is in `scripts/ci_changes.py`. One other file in the same pull request brings the full run back, and so does a base other than `dev` or `main`. A new test that reads such a document goes on the list in `tests/document_tests.py`.
 
 The merge result is checked once more after the merge: every push to `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
 
@@ -69,9 +69,24 @@ python3 scripts/estimate.py Medium 60-120 7 anthropic
 
 The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. The board adds up the field **Cost**, also over prices of different days. The tokens stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
 
+# Definition of Ready and Done
+
+A ticket is **ready** to be taken when:
+
+- it says what the goal is, when it is done, and how to verify that — the fields of the **Task** template;
+- nothing in **Blockers** is still open, and no decision is missing;
+- it has an estimate, and all fields of the board are filled: Status, Priority, Difficulty, Size, Estimate and Cost. A question or a request without code needs only a status and a priority.
+
+A ticket is **done** when:
+
+- every line of "Done when" is met, or the ticket says why one was dropped and who decided it;
+- the pull request is merged, with its tests, documentation and evidence, after the review below;
+- what was found on the way has a ticket of its own;
+- the card is in **Done**, and the actual numbers stand next to the estimate if the tool shows them.
+
 # If you found a problem
 
-Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
+Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template; free text, as from `openkb feedback`, comes in through **Feedback**. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
 
 Describe what is wrong, where exactly, and what it risks. If you know how to fix it, propose the fix — but do not mix the finding with the repair. Fix it separately: cut a branch, follow the usual flow, and reference the finding's ticket in the pull request description. That way it is visible who found the issue and who fixed it, and both credits stay intact.
 
@@ -81,7 +96,7 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 Everything installs with one command: `uv sync --extra dev --extra api --python 3.12`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 
-Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD --ignore-reachable origin/main` for your commit messages (the same gate CI runs). In a single-branch clone, first get that branch with `git fetch origin main:refs/remotes/origin/main`. If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite. The whole suite is much faster in four processes, as CI runs it: `pytest -n 4`.
+Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD --ignore-reachable origin/main` for your commit messages (the same gate CI runs). In a single-branch clone, first get that branch with `git fetch origin main:refs/remotes/origin/main`. If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite. The whole suite is much faster in four processes, as CI runs it: `pytest -n 4 --dist worksteal`.
 
 Mutation testing runs weekly on `dev` (`.github/workflows/mutation.yml`) and only reports: a surviving mutant is a line that no test would miss. Locally: `uv sync --extra dev --extra api --extra mutation`, then `mutmut run "openkb.locks*"` for one module and `mutmut browse` for the results. A full run takes over an hour.
 

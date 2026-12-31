@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from openkb import doc_names, kb_queue
+from openkb.add_failure import raw_is_linked
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
 from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
@@ -418,14 +419,17 @@ def _add_saved_file(
 ) -> AddFileItem:
     if item := not_tried(after, saved_path, original_name, kb_dir):
         return item
+    unwanted = False
     with overwriting_raw(overwrite_raw), doc_names.given_name(original_name):
         result = replace_document(saved_path, kb_dir, bundle=bundle)
         if result is None:
-            saved_path = settle_upload(saved_path, original_name, kb_dir)
+            uploaded, saved_path = saved_path, settle_upload(saved_path, original_name, kb_dir)
             result = _add_for_api(saved_path, kb_dir, bundle=bundle)
+            # Not after settling: that file was in raw/ before (#1137).
+            unwanted = raw_is_linked() and saved_path == uploaded
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
-    if item.status == "skipped":
+    if item.status == "skipped" or unwanted:
         # A running watch may have added this very file first (#574): then it is
         # the original of the document, not a spare copy.
         if _is_registered_raw_artifact(saved_path, kb_dir):
