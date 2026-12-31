@@ -65,9 +65,24 @@ python3 scripts/estimate.py Medium 60-120 7 anthropic
 
 The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. The board adds up the field **Cost**, also over prices of different days. The tokens stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
 
+# Definition of Ready and Done
+
+A ticket is **ready** to be taken when:
+
+- it says what the goal is, when it is done, and how to verify that — the fields of the **Task** template;
+- nothing in **Blockers** is still open, and no decision is missing;
+- it has an estimate, and all fields of the board are filled: Status, Priority, Difficulty, Size, Estimate and Cost. A question or a request without code needs only a status and a priority.
+
+A ticket is **done** when:
+
+- every line of "Done when" is met, or the ticket says why one was dropped and who decided it;
+- the pull request is merged, with its tests, documentation and evidence, after the review below;
+- what was found on the way has a ticket of its own;
+- the card is in **Done**, and the actual numbers stand next to the estimate if the tool shows them.
+
 # If you found a problem
 
-Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
+Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template; free text, as from `openkb feedback`, comes in through **Feedback**. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
 
 Describe what is wrong, where exactly, and what it risks. If you know how to fix it, propose the fix — but do not mix the finding with the repair. Fix it separately: cut a branch, follow the usual flow, and reference the finding's ticket in the pull request description. That way it is visible who found the issue and who fixed it, and both credits stay intact.
 

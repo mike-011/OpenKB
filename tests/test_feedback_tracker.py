@@ -35,6 +35,8 @@ def test_feedback_link_names_an_issue_template_that_exists():
     template = parse_qs(urlsplit(_opened_url()).query)["template"][0]
 
     assert (_ROOT / ".github" / "ISSUE_TEMPLATE" / template).is_file()
+    # Released versions ask for this name; a form (.yml) may not take the ``body`` of the link.
+    assert template == "task.md"
 
 
 def test_feedback_help_thanks_the_upstream_project():
