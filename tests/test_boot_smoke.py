@@ -12,8 +12,10 @@ import pytest
 pytest.importorskip("fastapi")
 
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse
 
 import openkb.api
+import openkb.api_helpers
 import openkb.version
 from openkb.api_security import configure_trusted_hosts
 
@@ -27,17 +29,35 @@ def _environment(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def _app(status: int, *, host_filter: bool = True) -> FastAPI:
+def _app(status: int, *, host_filter: bool = True, root=HTMLResponse) -> FastAPI:
     app = FastAPI()
     app.get("/api/v1/kbs", status_code=status)(lambda: {})
+    if root:
+        app.get("/", response_class=root)(lambda: "")
     if host_filter:
         configure_trusted_hosts(app)
     return app
 
 
-def test_the_real_server_passes(capsys):
-    runpy.run_path(str(_SCRIPT))
-    assert "GET /api/v1/kbs for 127.0.0.1:8000: 200" in capsys.readouterr().out
+@pytest.mark.parametrize("bundle", [True, False], ids=["with the web UI", "without"])
+def test_the_real_server_passes_only_with_the_web_ui(monkeypatch, tmp_path, capsys, bundle):
+    # The server looks for `web/` next to this module; a checkout may or may not have one.
+    monkeypatch.setattr(openkb.api_helpers, "__file__", str(tmp_path / "api_helpers.py"))
+    if bundle:
+        (tmp_path / "web").mkdir()
+        (tmp_path / "web" / "index.html").write_text("<!doctype html>")
+        runpy.run_path(str(_SCRIPT))
+        assert "GET /api/v1/kbs for 127.0.0.1:8000: 200" in capsys.readouterr().out
+    else:
+        with pytest.raises(AssertionError, match="expected 200 with HTML, got 404"):
+            runpy.run_path(str(_SCRIPT))
+
+
+def test_a_root_that_is_not_a_page_fails(monkeypatch):
+    app = _app(200, root=JSONResponse)
+    monkeypatch.setattr(openkb.api, "create_app", lambda: app)
+    with pytest.raises(AssertionError, match="got 200 application/json"):
+        runpy.run_path(str(_SCRIPT))
 
 
 # Built inside the test, after the fixture has cleared the variables of the developer (#1069).

@@ -14,11 +14,17 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - OpenKB CE reads all pages of a PageIndex Cloud document with one download, also for a
   document of 10,000 pages or more and for an import without a page count.
 
+### Documentation
+
+- `PRIVACY.md` and the configuration guide name the LiteLLM providers that send the text
+  or the sign-in to a fixed host although `api_base` names another address (#1034).
+
 ### Fixed
 
 - `.xls` files keep the text of error cells such as `#DIV/0!`, as `.xlsx` files do, instead
   of showing an empty cell. Durations in `.xls` and `.xlsx` are written as hours, minutes
   and seconds (`30:00:00`); a long duration in `.xls` was written as a date in 1900 (#1040).
+- A model behind `watsonx_text/` gets the text of the messages. For most models LiteLLM sent `"input": null`, so the answer had nothing to do with the document or the question. OpenKB CE now sends the texts of the messages joined with spaces when LiteLLM builds no prompt (#1035).
 - The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and

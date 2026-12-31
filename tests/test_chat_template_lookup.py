@@ -107,6 +107,24 @@ def test_a_request_goes_to_the_configured_server_only(server, model, way):
     assert [json.loads(body)[MODELS[model]] for body in bodies] == [PLAIN]
 
 
+@pytest.mark.parametrize(
+    "model,way",
+    [
+        ("watsonx_text/google/flan-ul2", "sync"),
+        ("watsonx_text/ibm/granite-13b-chat-v2", "async"),
+    ],
+)
+def test_watsonx_text_gets_the_text_of_the_messages(server, model, way):
+    """LiteLLM itself builds no prompt for most models of this provider (#1035)."""
+    url, bodies = server
+    bundle = LlmCredentialBundle(api_key="made-up", base_url=url)
+    if way == "sync":
+        _llm_call(model, MESSAGES, "summary", bundle=bundle)
+    else:
+        asyncio.run(_llm_call_async(model, MESSAGES, "summary", bundle=bundle))
+    assert [json.loads(body)["input"] for body in bodies] == [PLAIN]
+
+
 def test_petals_asks_the_configured_server_only(server):
     url, bodies = server
     # LiteLLM counts the tokens of the prompt in a way that fails for a text in parts.
