@@ -14,7 +14,11 @@ The direction is always the same: a task branches off `dev` and returns to `dev`
 
 Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request. The one exception is the release push to `main`, for which the owner opens the protection and closes it again.
 
-A pull request can be merged only when three conditions hold at once. The `check`, `web`, `container-smoke` and `web-e2e` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
+A pull request can be merged when the `check`, `web`, `container-smoke` and `web-e2e` checks are green and the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
+
+On `main` the checks must be green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence — and the branch must not be behind its target: it contains all of the target's latest commits.
+
+`dev` does not require a branch to be up to date since 2026-12-31 (#1145): a green run against an older base is accepted there, so the integrator merges `dev` in batches — a dry run on the batch first, then the batch, then the green run on the `dev` push before the next batch — [golden principles](docs/golden-principles.md#integration-batches).
 
 A pull request that changes only documentation gets a short run: the commit lint, `ruff` and the tests that read documents (`pytest -m docs`), less than a minute in all. The other jobs show "skipped", which counts as passed. Documentation here means Markdown files in the root, Markdown and pictures in `docs/`, Markdown in `examples/`, and `LICENSE`; the rule is in `scripts/ci_changes.py`. One other file in the same pull request brings the full run back, and so does a base other than `dev` or `main`. A new test that reads such a document goes on the list in `tests/document_tests.py`.
 

@@ -248,12 +248,32 @@ ticket is integrated. The integrator role (`devteam-integrator`) runs it:
 - a pull request that merges `main` into `dev` is not integrated this way: the
   owner merges it with a merge commit, never by squash (CONTRIBUTING.md
   "Release and hotfix");
-- a branch behind its target gets an update to the target and a fresh green run
-  before the merge; a conflicted branch is never merged — it waits for a person;
+- a conflicted branch is never merged — it waits for a person;
 - no verdict, no merge: the integrator neither reviews nor edits code;
 - the merge closes the tickets that the commit or the description of the pull request
   names with `Fixes #N` at the start of a line (`.github/workflows/close-fixed.yml`), and
   the board moves their cards to Done.
+
+<a id="integration-batches"></a>
+**`dev` does not require a branch to be up to date** (2026-12-31, #1145). With
+the rule on, every merge turned the remaining pull requests into `BEHIND` and
+started a full run for each of them — about seven pull requests an hour. With
+it off, a green pull request is not checked against the latest `dev` before the
+merge: two changes that are green alone can break `dev` together. So the
+integrator merges `dev` in **batches of 5–10 pull requests**:
+
+- **before a batch**, merge the batch into one local worktree and run the whole
+  test suite on it (`integrate.py`, #1177); a pull request with a conflict is
+  left out and waits for a person;
+- **merge the batch** by squash, without `update-branch`;
+- **wait for the green run on the `dev` push** before the next batch — that run
+  is the evidence for the whole batch; a red `dev` stops the queue at once: find
+  the pull request of the batch that broke it (bisect or the same dry run) and
+  revert or fix it before anything else merges;
+- one small pull request that overlaps nothing may merge without a dry run.
+
+`main` keeps "require branches to be up to date": releases are rare and the
+owner prepares them.
 
 `python3 scripts/sdlc_metrics.py --days 7` prints how long ready pull requests wait and how
 many CI runs are cut off or have to be repeated.
