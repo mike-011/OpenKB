@@ -1,72 +1,172 @@
-"""Find the indented code blocks of a Markdown text."""
+"""Find the code blocks of a Markdown text."""
 
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
-_LIST_MARKER = re.compile(r"(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)")
+_LIST_MARKER = re.compile(r"(?:[-+*]|\d{1,9}[.)])(?=[ \t\r]|$)")
 # A note of MkDocs (``!!! note``, ``??? note``, ``=== "Tab"``). Its text is indented by
 # four columns and belongs to it, as in a footnote (``[^1]: text``) or a definition.
 _NOTE = re.compile(r"(?:!!!|\?\?\?\+?)[ \t]+\S|===[!+]*[ \t]+[\"']")
 _NOTE_TEXT = re.compile(r"\[\^[^\]\s]+\]:|:(?=[ \t]+\S)")
 # A heading, a setext underline or a thematic break: a code block may follow at once.
-_BLOCK_LINE = re.compile(r"(?:#{1,6}(?:[ \t]|$)|=+[ \t]*$|([-*_])(?:[ \t]*\1){2,}[ \t]*$)")
-_FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})")
+_BLOCK_LINE = re.compile(r"(?:#{1,6}(?:[ \t\r]|$)|=+[ \t\r]*$|([-*_])(?:[ \t]*\1){2,}[ \t\r]*$)")
+_FENCE = re.compile(r"`{3,}(?=[^`]*$)|~{3,}")
+_UNDERLINE = re.compile(r"-+[ \t\r]*$")  # makes the paragraph above a heading
+_SPACE = re.compile(r"[ \t\r]*")
+_QUOTE = -1  # an open quote; an open list item or note is the width of its indent
+_MAX_DEPTH = 100  # more containers in each other are only in a crafted text
 
 
-def indented_code(markdown: str) -> Callable[[int], bool]:
-    """A test whether a position of *markdown* is inside an indented code block.
+class _Line:
+    """A line that is read from the left, one container after the other."""
 
-    Such a line has four columns more than the text around it (the content of
-    the list item or note, if it is in one) and does not continue a paragraph. Fenced
-    blocks and code spans are not reported. The text is read once, line by line.
+    def __init__(self, line: str) -> None:
+        self.line = line
+        self.at = 0  # where the text after the read containers begins
+        self.column = 0  # its column, with tabs of four
+        self.base = 0  # the column where the content of the last container begins
+        self._skip_space()
+
+    def _skip_space(self) -> None:
+        end = _SPACE.match(self.line, self.at).end()  # type: ignore[union-attr]
+        for character in self.line[self.at : end]:
+            self.column += 4 - self.column % 4 if character == "\t" else 1
+        self.at = end
+
+    @property
+    def blank(self) -> bool:
+        return self.at == len(self.line)
+
+    @property
+    def indent(self) -> int:
+        return self.column - self.base
+
+    def match(self, pattern: re.Pattern[str]) -> re.Match[str] | None:
+        return pattern.match(self.line, self.at)
+
+    def take_quote(self) -> bool:
+        """Read ``>`` and the space after it, if they are next."""
+        if self.indent > 3 or not self.line.startswith(">", self.at):
+            return False
+        self.at += 1
+        self.column += 1
+        self.base = self.column + (self.line[self.at : self.at + 1] in (" ", "\t"))
+        self._skip_space()
+        return True
+
+    def take_marker(self, marker: re.Match[str]) -> int:
+        """Read a list marker. Returns the width of the indent of its item."""
+        before = self.base
+        self.column += marker.end() - self.at
+        self.at = marker.end()
+        self.base = self.column + 1
+        self._skip_space()
+        if not self.blank and self.indent < 4:
+            self.base = self.column
+        return self.base - before
+
+
+def _enter(line: _Line, containers: list[int]) -> int:
+    """Read the open containers that go on in *line*. Returns how many do."""
+    for number, width in enumerate(containers):
+        if width == _QUOTE:
+            if not line.take_quote():
+                return number
+        elif line.blank or line.indent >= width:
+            line.base += width
+        else:
+            return number
+    return len(containers)
+
+
+def _starts_block(line: _Line, in_paragraph: bool) -> bool:
+    """Whether *line* begins something new, so it does not continue a paragraph.
+
+    *in_paragraph*: the paragraph is in the same container. There, only a list item with
+    text begins a list, and only one with the number 1.
     """
-    starts: list[int] = []
-    ends: list[int] = []
-    items: list[int] = []  # content columns of the open list items and notes
+    if line.indent > 3:
+        return False
+    if line.line.startswith(">", line.at):
+        return True
+    if any(line.match(pattern) for pattern in (_BLOCK_LINE, _NOTE, _NOTE_TEXT, _FENCE)):
+        return True
+    marker = line.match(_LIST_MARKER)
+    if marker is None or not in_paragraph:
+        return marker is not None
+    has_text = _SPACE.match(line.line, marker.end()).end() < len(line.line)  # type: ignore[union-attr]
+    return has_text and (marker[0] in "-+*" or int(marker[0][:-1]) == 1)
+
+
+def code_blocks(markdown: str) -> Iterator[tuple[int, int]]:
+    """The start and end of each run of code lines in *markdown*, fenced or indented.
+
+    Code in a list item, a quote or a note counts too; it ends with them. Code spans are
+    not reported. The text is read once, line by line.
+    """
+    containers: list[int] = []
     fence = ""  # the marker of the open fenced block
     paragraph = False
-    position = 0
-    for line in markdown.split("\n"):
-        start, position = position, position + len(line) + 1
-        text = line.strip()
-        if fence:
-            if text.startswith(fence) and not text.strip(fence[0]):
-                fence = ""
-            continue
-        if not text:
+    begin = end = position = 0
+    for text in markdown.split("\n"):
+        start, position = position, min(position + len(text) + 1, len(markdown))
+        line = _Line(text)
+        entered = _enter(line, containers)
+        same = entered == len(containers)
+        code = False
+        if fence and same:
+            code = True
+            if line.indent <= 3 and text.startswith(fence, line.at):
+                if not text[line.at :].rstrip().strip(fence[0]):
+                    fence = ""
+        elif paragraph and same and line.indent <= 3 and line.match(_UNDERLINE):
             paragraph = False
-            continue
-        indent = len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
-        block_line = _BLOCK_LINE.match(text)
-        marker = None if block_line else _LIST_MARKER.match(text)
-        note_text = _NOTE_TEXT.match(text)
-        note = note_text or _NOTE.match(text)
-        # A line that only continues a paragraph does not close a list item.
-        if not paragraph or marker or note:
-            while items and indent < items[-1]:
-                items.pop()
-        code = indent >= (items[-1] if items else 0) + 4
-        if code and not paragraph:
-            starts.append(start)
-            ends.append(position)
-        elif note and not code:
-            items.append(indent + 4)
-            paragraph = note_text is not None and bool(text[note_text.end() :].strip())
-        elif marker and not code:
-            rest = text[marker.end() :]
-            spaces = len(rest) - len(rest.lstrip())
-            items.append(indent + marker.end() + (spaces if rest and spaces <= 4 else 1))
-            paragraph = bool(rest)
-        elif opening := _FENCE.match(text):
-            fence, paragraph = opening[1], False
+        elif not line.blank and paragraph and not _starts_block(line, same):
+            pass  # the paragraph goes on, also without the marks of its containers
         else:
-            paragraph = block_line is None
+            fence, paragraph = "", False
+            del containers[entered:]
+            while not line.blank:
+                if line.indent > 3:
+                    code = True
+                elif len(containers) >= _MAX_DEPTH:
+                    paragraph = True
+                elif line.take_quote():
+                    containers.append(_QUOTE)
+                    continue
+                elif line.match(_BLOCK_LINE):
+                    pass
+                elif note := line.match(_NOTE_TEXT):
+                    containers.append(line.indent + 4)
+                    paragraph = bool(text[note.end() :].strip())
+                elif line.match(_NOTE):
+                    containers.append(line.indent + 4)
+                elif marker := line.match(_LIST_MARKER):
+                    containers.append(line.take_marker(marker))
+                    continue
+                elif opening := line.match(_FENCE):
+                    fence, code = opening[0], True
+                else:
+                    paragraph = True
+                break
+        if code:
+            if start != end:
+                if begin < end:
+                    yield begin, end
+                begin = start
+            end = position
+    if begin < end:
+        yield begin, end
 
-    def inside(at: int) -> bool:
-        index = bisect_right(starts, at) - 1
-        return index >= 0 and at < ends[index]
 
-    return inside
+def change_outside_code(markdown: str, change: Callable[[str], str]) -> str:
+    """*markdown* with *change* done on each part between its code blocks."""
+    parts: list[str] = []
+    done = 0
+    for start, end in code_blocks(markdown):
+        parts += change(markdown[done:start]), markdown[start:end]
+        done = end
+    parts.append(change(markdown[done:]))
+    return "".join(parts)

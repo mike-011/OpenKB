@@ -13,7 +13,7 @@ from urllib.parse import unquote
 
 import pymupdf
 
-from openkb.markdown_code import indented_code
+from openkb.markdown_code import change_outside_code
 
 logger = logging.getLogger(__name__)
 
@@ -38,14 +38,9 @@ _TITLE = (
     r"""(?:"[^"\\\n]*(?:\\.[^"\\\n]*){0,1000}"|'[^'\\\n]*(?:\\.[^'\\\n]*){0,1000}'"""
     r"""|\([^()\\\n]*(?:\\.[^()\\\n]*){0,1000}\))"""
 )
-# Code blocks and code spans. Examples in them are not pictures. A code block in a quote
-# ends with the quote. A backtick after a single backslash starts no code.
-_CODE = (
-    r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
-    r"|^[ \t]*>[ \t>]*(?P<quoted>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)"
-    r"(?:\n[ \t]*>[ \t>]*(?P=quoted)|(?=\n(?![ \t]*>)|\Z))"
-    r"|(?<!`)(?<!(?<!\\)\\)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
-)
+# A code span. Examples in it are not pictures, and a backtick after a single backslash
+# starts none. Code blocks are left out before, see change_outside_code.
+_CODE = r"(?P<code>(?<!`)(?<!(?<!\\)\\)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 # The alt text of ![alt]. It stops at the next "![", so that many links that are
 # not closed cannot make the search slow.
 _ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*){0,200}"
@@ -257,11 +252,10 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
     """
     counter = 0
     removed: set[str] = set()
-    in_code = indented_code(markdown)
 
     def rewrite(match: re.Match[str]) -> str:
         nonlocal counter
-        if match["code"] is not None or in_code(match.start()):
+        if match["code"] is not None:
             return match[0]
         label = match["label"]
         if match["img"] is None:
@@ -299,20 +293,18 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
         link = f"images/{doc_name}/{filename}"
         return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
-    result = _BASE64_RE.sub(rewrite, markdown)
+    result = change_outside_code(markdown, lambda part: _BASE64_RE.sub(rewrite, part))
     if not removed:
         return result
 
-    in_result_code = indented_code(result)
-
     def drop_use(match: re.Match[str]) -> str:
-        if match["code"] is not None or in_result_code(match.start()):
+        if match["code"] is not None:
             return match[0]
         if _label_key(match["label"] or match["alt"]) in removed:
             return ""
         return match[0]
 
-    return _REFERENCE_USE_RE.sub(drop_use, result)
+    return change_outside_code(result, lambda part: _REFERENCE_USE_RE.sub(drop_use, part))
 
 
 def _find_linked_file(target: str, source_dir: Path) -> Path | None:
@@ -359,10 +351,9 @@ def copy_relative_images(
     # single image.
     assigned: dict[Path, str] = {}
     taken: set[str] = set()
-    in_code = indented_code(markdown)
 
     def rewrite(match: re.Match[str]) -> str:
-        if match["code"] is not None or in_code(match.start()):
+        if match["code"] is not None:
             return match[0]
         angle = match["angle"]
         target = (match["bare"] if angle is None else angle).strip()
@@ -397,4 +388,4 @@ def copy_relative_images(
 
         return md_image_ref(match["alt"], doc_name, filename)[:-1] + f"{match['title'] or ''})"
 
-    return _RELATIVE_RE.sub(rewrite, markdown)
+    return change_outside_code(markdown, lambda part: _RELATIVE_RE.sub(rewrite, part))
