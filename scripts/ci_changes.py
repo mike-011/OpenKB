@@ -16,6 +16,8 @@ import re
 import subprocess
 import sys
 
+# Both lists match with `re.DOTALL`: a name can hold a line break, and `.` must
+# match it, or a file of the build with a break in its name is not named.
 # Texts that no code reads at run time, and the files of the agents that work
 # on this repository: `AGENTS/` holds their rules (`.md`) and their own helper
 # scripts (`.py`) — nothing in `openkb/` imports them, they are not product
@@ -27,7 +29,8 @@ _DOCUMENT = re.compile(
     r"|LICENSE"
     r"|AGENTS/.+\.(md|py)"
     r"|docs/.+\.(md|png|jpg|gif|svg)"
-    r"|examples/.+\.md"
+    r"|examples/.+\.md",
+    re.DOTALL,
 )
 
 # Files that decide what is installed or how the tests run. Some do not exist
@@ -41,7 +44,8 @@ _BUILD = re.compile(
     r"|(.+/)?conftest\.py"
     r"|pyproject\.toml|uv\.lock|uv\.toml|\.python-version"
     r"|setup\.py|setup\.cfg|hatch\.toml|hatch_build\.py"
-    r"|\.?pytest\.ini|\.?pytest\.toml|tox\.ini"
+    r"|\.?pytest\.ini|\.?pytest\.toml|tox\.ini",
+    re.DOTALL,
 )
 
 
@@ -58,12 +62,19 @@ def build_changed(paths: list[str]) -> bool:
 def changed_files(base: str, head: str) -> list[str]:
     # Without rename detection: a code file moved to `docs/` is listed at both places.
     command = ["git", "diff", "--name-only", "--no-renames", "-z", base, head]
-    out = subprocess.run(command, check=True, capture_output=True, text=True).stdout
-    return [path for path in out.split("\0") if path]
+    # Not `text=True`: the locale would decode the names, a name that it cannot
+    # read would stop the script, and `\r` in a name would be rewritten. The
+    # bytes are decoded as UTF-8; a byte that is not UTF-8 becomes a surrogate,
+    # and the name still matches.
+    out = subprocess.run(command, check=True, capture_output=True).stdout
+    return [path for path in out.decode("utf-8", "surrogateescape").split("\0") if path]
 
 
 if __name__ == "__main__":
-    paths = changed_files(*sys.argv[1:3])
+    if len(sys.argv) != 3:
+        # A wrong call gives no answer, so CI runs all; the exit code is not zero.
+        sys.exit("usage: ci_changes.py <base> <head>")
+    paths = changed_files(sys.argv[1], sys.argv[2])
     # `repr`: a name with a line break must not start a line of the log, where the
     # runner would read it as a command.
     print(f"{len(paths)} changed files", *map(repr, paths[:200]), sep="\n  ", file=sys.stderr)
