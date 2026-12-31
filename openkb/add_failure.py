@@ -18,7 +18,7 @@ import httpx
 import openai
 
 from openkb.login_links import traceback_without_logins
-from openkb.schema import LinkOutsideError
+from openkb.schema import LinkedRawError, LinkOutsideError
 
 
 @dataclass(frozen=True)
@@ -98,6 +98,7 @@ _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 _too_long: ContextVar[TooLong | None] = ContextVar("openkb_add_too_long", default=None)
 _kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
 _refused: ContextVar[str | None] = ContextVar("openkb_add_refused", default=None)
+_raw_linked: ContextVar[bool] = ContextVar("openkb_add_raw_linked", default=False)
 
 
 def error_text(action: str, exc: BaseException) -> str:
@@ -117,6 +118,7 @@ def forget_failure() -> None:
     _too_long.set(None)
     _kept.set(None)
     _refused.set(None)
+    _raw_linked.set(False)
     _warning.set(None)
 
 
@@ -146,6 +148,9 @@ def note_failure(cause: BaseException | str, *, reading: bool = False) -> None:
     _code.set(cause if isinstance(cause, str) else _classify(cause, reading))
     _too_long.set(None if isinstance(cause, str) else _too_long_of(cause))
     _refused.set(None if isinstance(cause, str) else refused_by(cause))
+    _raw_linked.set(
+        not isinstance(cause, str) and any(isinstance(e, LinkedRawError) for e in _chain(cause))
+    )
 
 
 def failure_code() -> str:
@@ -183,6 +188,14 @@ def too_long_text() -> str | None:
 def refused_server() -> str | None:
     """What refused the connection of the last add, see :func:`refused_by` (#1045)."""
     return _refused.get()
+
+
+def raw_is_linked() -> bool:
+    """Whether the last add was refused because ``raw/`` leads out of the knowledge base.
+
+    To try again does not help, so a file that was saved for this add can go (#1137).
+    """
+    return _raw_linked.get()
 
 
 def stop_text(refused: str | None, rest: int, what: str = "file(s)") -> str:
