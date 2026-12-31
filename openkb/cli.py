@@ -55,6 +55,7 @@ from openkb.add_failure import (
     note_failure,
     reason_details,
     refused_by,
+    raw_is_linked,
     refused_server,
     skip_code,
     skip_message,
@@ -2137,7 +2138,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
             # indexing has already succeeded but compilation didn't. The
             # skipped cleanup removes THIS run's own duplicate download —
             # never user data — and never a registered raw artifact (#192).
-            if outcome == "skipped":
+            # A linked raw/ refuses every try, so the download goes as well (#1137).
+            if outcome == "skipped" or raw_is_linked():
                 if not _is_registered_raw_artifact(fetched, kb_dir):
                     fetched.unlink(missing_ok=True)
             else:
