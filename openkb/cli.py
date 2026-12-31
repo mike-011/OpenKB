@@ -2467,7 +2467,8 @@ class RemoveResult:
 def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> list[str]:
     """Files in raw/ with the content ``file_hash``, without ``known`` ones.
 
-    A file of another document is not one, also when it now has this content.
+    A file of another document is not one, also when it now has this content. Nor is a
+    file behind a link such as raw/ itself: nobody added it, so it is the user's own.
     """
     from openkb.state import HashRegistry
     from openkb.watcher import _files_in
@@ -2477,6 +2478,8 @@ def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> 
     for path in sorted(_files_in(kb_dir / "raw")):
         key = _registry_path(Path(path), kb_dir)
         if key in known or registry.get_by_path(key) is not None:
+            continue
+        if doc_names.is_elsewhere(kb_dir, Path(path)):
             continue
         try:
             if HashRegistry.hash_file(Path(path)) == file_hash:
@@ -2599,11 +2602,12 @@ def _build_remove_plan(
     # delete a same-named raw file belonging to another document.
     raw_path = None
     others_files = doc_names.files_of_others(kb_dir, file_hash, doc_name)
-    # An old entry can have an absolute path; outside of the KB it is not ours.
-    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
-    if foreign and Path(meta["raw_path"]).exists():
-        note = f"{meta['raw_path']}  (outside of the knowledge base)"
-        actions.append(RemoveAction("KEEP", note))
+    # Behind a linked raw/ it can be the user's own file.
+    outside = "(outside of the knowledge base)"
+    recorded = meta.get("raw_path") or f"raw/{name}"
+    foreign = doc_names.is_outside(kb_dir, recorded)
+    if foreign and (kb_dir / recorded).exists():
+        actions.append(RemoveAction("KEEP", f"{recorded}  {outside}"))
     if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
@@ -2627,7 +2631,9 @@ def _build_remove_plan(
     original = None if keep_raw else HashRegistry.original_in_raw(meta)
     if original and (kb_dir / original).is_file():
         known_hashes = (file_hash, meta.get("original_hash"))
-        if doc_names.is_in(others_files, kb_dir / original):
+        if doc_names.is_outside(kb_dir, original):
+            actions.append(RemoveAction("KEEP", f"{original}  {outside}"))
+        elif doc_names.is_in(others_files, kb_dir / original):
             actions.append(RemoveAction("KEEP", f"{original}  (belongs to another document)"))
         elif HashRegistry.hash_file(kb_dir / original) in known_hashes:
             other_raw_files.append(kb_dir / original)
@@ -2641,7 +2647,9 @@ def _build_remove_plan(
             ):
                 if not (kb_dir / other).is_file():
                     continue
-                if doc_names.is_in(others_files, kb_dir / other):
+                if doc_names.is_outside(kb_dir, other):
+                    actions.append(RemoveAction("KEEP", f"{other}  {outside}"))
+                elif doc_names.is_in(others_files, kb_dir / other):
                     actions.append(RemoveAction("KEEP", f"{other}  (belongs to another document)"))
                 elif HashRegistry.hash_file(kb_dir / other) == file_hash:
                     other_raw_files.append(kb_dir / other)
