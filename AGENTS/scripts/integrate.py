@@ -49,7 +49,8 @@ def batch(numbers: list[int], pulls: dict[int, dict], target: str) -> tuple[str,
             print(f"#{number} CONFLICT, left out: {', '.join(clash)}")
             all_fit = False
             continue
-        top = paper.commit(f"{ready}^{{tree}}", f"chore: pull request #{number}", top)
+        message = f"chore: pull request #{number}\n\nRefs #{number}"  # the suite checks it too
+        top = paper.commit(f"{ready}^{{tree}}", message, top)
         landed.append((head, top))
         print(f"#{number} fits")
     return top, all_fit

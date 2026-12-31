@@ -121,6 +121,7 @@ def test_a_stack_of_three(hub):
     commit, good = integrate.batch([1, 2, 3], merges.open_pulls("dev"), "dev")
     assert good and hub.show(commit) == "1\nthree\n3\n"
     assert hub.run("rev-list", "--count", f"origin/dev..{commit}") == "3"
+    assert hub.run("log", "-1", "--format=%B", commit) == "chore: pull request #3\n\nRefs #3"
 
 
 def test_a_batch_leaves_out_what_does_not_fit(hub, capsys):
