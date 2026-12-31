@@ -312,8 +312,8 @@ def _remove_unfinished_writes(kb_dir: Path) -> None:
     """Delete the files of atomic writes that a killed process left (#1085).
 
     A file that was written to in the last minute stays: a writer without the lock could
-    still need it. A folder behind a link is not searched. The folder of the settings for all
-    knowledge bases is searched too: its ``.env`` holds keys.
+    still need it. A folder of the knowledge base behind a link is not searched. The folder
+    of the settings for all knowledge bases is searched too: its ``.env`` holds keys.
     """
     from openkb.config import GLOBAL_CONFIG_DIR
 
