@@ -53,3 +53,6 @@ openkb/_build_channel
 
 # mutmut working copy (mutation.yml)
 mutants/
+
+# documents of the user next to compose.yaml (docs/container.md)
+/data/

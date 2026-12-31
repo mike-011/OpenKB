@@ -53,6 +53,7 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     note_failure,
+    refused_address,
     reason_details,
     skip_code,
     skip_message,
@@ -450,18 +451,39 @@ def _init_refusal(folder: Path) -> str | None:
     return None
 
 
+class InitRefusedError(FileExistsError):
+    """``initialize_kb`` changed nothing; ``reason`` holds no path of the server."""
+
+    def __init__(self, reason: str, folder: Path) -> None:
+        super().__init__(f"{reason}: {folder}")
+        self.reason = reason
+
+
+def _warn_lost_settings(folder: Path) -> None:
+    """Say, once in a command, why ``folder`` with a document list is passed over (#877)."""
+    if not (folder / ".openkb" / "hashes.json").is_file():
+        return
+    ctx = click.get_current_context(silent=True)
+    told = ctx.meta.setdefault("openkb.lost_settings", set()) if ctx else set()
+    if folder not in told:
+        told.add(folder)
+        click.echo(f"[WARN] {folder} is not used: {_init_refusal(folder)}.", err=True)
+
+
 def _find_kb_dir(override: Path | None = None) -> Path | None:
     """Find the KB root: explicit override → walk up from cwd → global default_kb."""
     # 0. Explicit override (--kb-dir or OPENKB_DIR)
     if override is not None:
         if _has_kb_settings(override):
             return override
+        _warn_lost_settings(override)
         return None
     # 1. Walk up from cwd
     current = Path.cwd().resolve()
     while True:
         if _has_kb_settings(current):
             return current
+        _warn_lost_settings(current)
         parent = current.parent
         if parent == current:
             break
@@ -473,6 +495,7 @@ def _find_kb_dir(override: Path | None = None) -> Path | None:
         p = Path(default)
         if _has_kb_settings(p):
             return p
+        _warn_lost_settings(p)
     return None
 
 
@@ -982,6 +1005,7 @@ class _FolderAdd:
     deleted: int = 0
     empty: list[Path] = field(default_factory=list)
     too_long: list[str] = field(default_factory=list)
+    stop: str = ""  # why the rest was not tried
 
     def record(self, file_path: Path, outcome: AddStatus, too_long: str | None = None) -> None:
         """Count one outcome and delete the file if ``auto_delete_added_files`` says so.
@@ -1002,6 +1026,19 @@ class _FolderAdd:
         if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
             self.deleted += 1
 
+    def stops(self, refused: str | None, rest: int) -> bool:
+        """Whether to leave out the ``rest`` files, because nothing answers there (#1045).
+
+        ``refused`` is ``refused_address()`` of the thread that ran the add.
+        """
+        if refused and rest:
+            self.stop = (
+                f"Stopped: the model server at {refused} refuses connections, "
+                f"so {rest} more file(s) were not tried.\n"
+                "Start the server or correct its address, then run the same command again."
+            )
+        return bool(self.stop)
+
     def finish(self) -> str:
         """Clean up empty folders under raw/ if enabled, and return the summary."""
         summary = (
@@ -1019,6 +1056,8 @@ class _FolderAdd:
         if self.too_long:
             summary += f"\nToo long for the model, not processed ({len(self.too_long)}):"
             summary += "".join(f"\n  - {line}" for line in self.too_long)
+        if self.stop:
+            summary += f"\n{self.stop}"
         return f"Summary: {summary}"
 
 
@@ -2045,7 +2084,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
 
     Exit code is 0 when every file was added or skipped, and 1 when any file
     failed or was left ``added_partial`` (both count under "Failed:" in the
-    batch summary) — and when a URL could not be fetched, PATH does not exist
+    batch summary), also when the rest of a folder was not tried because the
+    model server refuses connections — and when a URL could not be fetched, PATH does not exist
     or a named file has an unsupported type.
 
     An update stops when the document's copy in ``raw/`` was edited by hand
@@ -2128,6 +2168,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
             click.echo(f"\n[{i}/{total}] ", nl=False)
             outcome = add_single_file(f, kb_dir)
             folder_add.record(f, outcome, too_long_text())
+            if folder_add.stops(refused_address(), total - i):
+                break
 
         click.echo(f"\n\n{folder_add.finish()}")
         # The exit code must agree with the printed summary: anything counted
@@ -2675,8 +2717,11 @@ def _execute_remove_plan(
 
     uploaded_before = uploaded_documents(kb_dir)
     try:
-        with removed_text.all_or_nothing(kb_dir, name, [*backup, *rewritten]):
+        paths = [*backup, *rewritten]
+        with removed_text.all_or_nothing(kb_dir, name, paths, late) as snapshot:
             result = remove_files(registry)
+            if result.status == "removed":
+                removed_text.note_finish(snapshot, kb_dir, late)
     except removed_text.RemovalFailedError as exc:
         if not exc.no_space:
             raise
@@ -2687,12 +2732,9 @@ def _execute_remove_plan(
         except Exception as cause:
             state = "It is removed in part; run the command again to finish."
             raise removed_text.RemovalFailedError(name, cause, state) from cause
+        if result.status == "removed":
+            removed_text.finish_removal(kb_dir, name, late)
     if result.status == "removed":
-        removed_text.delete_after_removal(late)
-        try:
-            append_log(wiki_dir, "remove", name)
-        except OSError as exc:
-            click.echo(f"  [WARN] The document is removed, but wiki/log.md has no entry: {exc}")
         release_cloud_documents(kb_dir, uploaded_before)
     return result
 
@@ -4900,7 +4942,7 @@ def initialize_kb(
     openkb_dir = kb_dir / ".openkb"
     refusal = _init_refusal(kb_dir)
     if refusal:
-        raise FileExistsError(f"{refusal}: {kb_dir}")
+        raise InitRefusedError(refusal, kb_dir)
 
     for key, value in (("LLM_API_KEY", api_key), ("OPENAI_API_BASE", openai_api_base)):
         check_env_value(key, value or "")
