@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { fileStatusText } from '@/lib/uploadReason'
 import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
+import { PageLanguagesRow } from '@/components/PageLanguages'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
 import ModelRepair from '@/components/ModelRepair'
@@ -137,7 +138,7 @@ export default function KbSettingsSheet({
  *  write-only credentials — all written to the KB's config.yaml / .env. */
 function KbConfigSection({ kb }: { kb: string }) {
   const { t } = useTranslation(['kbSettings', 'common'])
-  const [config, setConfig] = useState<KbConfig | null>(null)
+  const [config, storeConfig] = useState<KbConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [modelDamaged, setModelDamaged] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
@@ -145,7 +146,7 @@ function KbConfigSection({ kb }: { kb: string }) {
   const [busy, setBusy] = useState(false)
 
   const apply = useCallback((c: KbConfig) => {
-    setConfig(c)
+    storeConfig(c)
     setApiBase(c.openai_api_base ?? '')
     setApiKeyInput('')
   }, [])
@@ -164,16 +165,23 @@ function KbConfigSection({ kb }: { kb: string }) {
     }
   }, [kb, apply])
 
+  // After a change of a setting. Not apply(): a typed, not yet saved key or address stays.
+  const setConfig = useCallback(
+    (next: KbConfig) => {
+      const before = config?.openai_api_base ?? ''
+      const locked = !!config?.api_base_setting || !!next.api_base_setting
+      setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
+      storeConfig(next)
+    },
+    [config],
+  )
+
   // Persist a single scalar override (value) or revert to inherited (null).
   const setOverride = useCallback(
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        // Not apply(): a typed, not yet saved key or address stays.
         const next = await patchKbConfig(kb, { config: { [field]: value } })
-        const before = config?.openai_api_base ?? ''
-        const locked = !!config?.api_base_setting || !!next.api_base_setting
-        setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
         setConfig(next)
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
@@ -181,23 +189,23 @@ function KbConfigSection({ kb }: { kb: string }) {
         setBusy(false)
       }
     },
-    [kb, t, config],
+    [kb, t, setConfig],
   )
 
-  // Persist the entity-types override (list) or revert to inherited (null).
+  // Persist a list (entity types, languages) or go back to none of its own (null).
   // Always adopts the response: the row then shows the server-CLEANED list.
-  const setEntityTypesOverride = useCallback(
-    async (value: string[] | null) => {
+  const setList = useCallback(
+    async (field: 'entity_types' | 'languages', value: string[] | null) => {
       setBusy(true)
       try {
-        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
+        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, t],
+    [kb, t, setConfig],
   )
 
   const saveCredentials = useCallback(async () => {
@@ -285,6 +293,7 @@ function KbConfigSection({ kb }: { kb: string }) {
         onSet={(v) => setOverride('language', v.trim() === '' ? null : languageCode(v.trim()))}
         onRevert={() => setOverride('language', null)}
       />
+      <PageLanguagesRow languages={config.languages ?? [config.language]} busy={busy} onSet={(v) => setList('languages', v)} />
       <OverrideRow
         label={t('common:fields.threshold')}
         field="pageindex_threshold"
@@ -307,8 +316,8 @@ function KbConfigSection({ kb }: { kb: string }) {
         source={config.sources.entity_types}
         effective={config.entity_types}
         busy={busy}
-        onSet={setEntityTypesOverride}
-        onRevert={() => setEntityTypesOverride(null)}
+        onSet={(v) => setList('entity_types', v)}
+        onRevert={() => setList('entity_types', null)}
       />
 
       <h3 className="pt-2 text-[12px] font-semibold text-muted-foreground tracking-wide">{t('kbSettings:credHeading')}</h3>

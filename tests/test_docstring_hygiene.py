@@ -12,8 +12,8 @@ straight back into public history (CONTRIBUTING: "the value goes into
 neither the body nor a comment - write the category and the place").
 Failure messages therefore name only the category and the file:line.
 
-Scope: the full text of the shipped Python modules under ``openkb/`` and
-``scripts/`` - docstrings, comments and strings alike, because identifiers
+Scope: the full text of the shipped Python modules under ``openkb/``,
+``scripts/`` and ``AGENTS/`` - docstrings, comments and strings alike, because identifiers
 have leaked through test comments before. The same rule applies to the
 whole repo; this gate lints the shipped surface where prose lives.
 
@@ -30,7 +30,7 @@ import openkb
 
 _PKG = Path(openkb.__file__).resolve().parent
 _REPO_ROOT = _PKG.parent
-_SCAN_ROOTS = (_PKG, _REPO_ROOT / "scripts")
+_SCAN_ROOTS = (_PKG, _REPO_ROOT / "scripts", _REPO_ROOT / "AGENTS")
 
 # How the personal name slipped in: a parenthetical editorial aside tagged
 # with a bare capitalized name. Matches the shape, never a name.

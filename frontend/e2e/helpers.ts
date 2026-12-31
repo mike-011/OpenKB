@@ -212,6 +212,7 @@ export const FIXTURE_GLOBAL_CONFIG = {
 export const FIXTURE_KB_CONFIG = {
   model: "mimo-v2.6-flash",
   language: "en",
+  languages: ["en"],
   pageindex_threshold: 20,
   entity_types: ["person", "other"],
   openai_api_base: null,
