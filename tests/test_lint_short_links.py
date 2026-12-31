@@ -62,11 +62,13 @@ def test_a_name_typed_on_a_mac_finds_the_page(tmp_path):
         ("attention", "[[Attention|focus]]"),
         ("внимание", "[[внимание]]"),
         ("увага", "[[Увага|фокус]]"),
+        ("a-b", "[[A_B]]"),
     ],
 )
 def test_several_pages_with_the_name_leave_the_link(tmp_path, name, link):
     note = f"see {link}\n"
     assert _fix(tmp_path, note, f"concepts/{name}", f"entities/{name}") == note
+    assert find_broken_links(tmp_path) == []  # the report asks for no repair (#877)
 
 
 @pytest.mark.parametrize(

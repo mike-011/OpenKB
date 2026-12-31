@@ -15,7 +15,7 @@ def _yaml_frontmatter(source_name: str, doc_id: str, description: str = "") -> s
     return "---\n" + "\n".join(lines) + "\n---\n"
 
 
-def _render_nodes_summary(nodes: list[dict], depth: int) -> str:
+def _render_nodes_summary(nodes: list[dict], depth: int, pictures: dict[int, list[str]]) -> str:
     """Recursively render nodes for the *summary* view (summaries only)."""
     lines: list[str] = []
     heading_prefix = "#" * min(depth, 6)
@@ -29,20 +29,28 @@ def _render_nodes_summary(nodes: list[dict], depth: int) -> str:
         lines.append(f"{heading_prefix} {title} (pages {start}–{end})\n")
         if summary:
             lines.append(f"Summary: {summary}\n")
+        lines.extend(pictures.get(id(node), []))
         if children:
-            lines.append(_render_nodes_summary(children, depth + 1))
+            lines.append(_render_nodes_summary(children, depth + 1, pictures))
 
     return "\n".join(lines)
 
 
-def render_summary_md(tree: dict, source_name: str, doc_id: str, description: str = "") -> str:
+def render_summary_md(
+    tree: dict,
+    source_name: str,
+    doc_id: str,
+    description: str = "",
+    pictures: dict[int, list[str]] | None = None,
+) -> str:
     """Render the summary Markdown page for a PageIndex tree.
 
     Renders each node as a heading with page range and its summary text.
     Includes a YAML frontmatter block with ``type: "Summary"`` and an
-    optional ``description`` field.
+    optional ``description`` field. *pictures* comes from
+    :func:`openkb.summary_pictures.pictures_by_chapter`.
     """
     frontmatter = _yaml_frontmatter(source_name, doc_id, description)
     structure = tree.get("structure", [])
-    body = _render_nodes_summary(structure, depth=1)
+    body = _render_nodes_summary(structure, 1, pictures or {})
     return frontmatter + "\n" + body

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from openkb import doc_names, kb_queue
+from openkb.add_failure import raw_is_linked
 from openkb.agent.chat import build_chat_session_agent, iter_chat_turn_events
 from openkb.agent.chat_session import ChatSession, keep_unfinished_turn, load_session
 from openkb.agent.query import (
@@ -40,14 +41,17 @@ from openkb.api_models import (
 from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
-    raw_candidates,
+    free_raw_path,
+    not_tried,
     refuse_if_nothing_supported,
+    remember_upload,
     replace_document,
     reserve_replacement,
     reserve_unsupported,
     settle_upload,
     uploads_released,
     uploads_released_after_stream,
+    was_edited,
 )
 from openkb.api_values import check_credential, shown
 from openkb.cli import (
@@ -72,6 +76,7 @@ from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
 from openkb.raw_guard import overwriting_raw
+from openkb.removed_text import RemovalFailedError
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -184,8 +189,9 @@ def _init_kb_for_api(
         model = _KbConfigWritable(model=model).model
     # Before any file is made: this also stops at a global.yaml that cannot be read (#877).
     owner = resolve_kb_alias(kb_name)
-    # A folder of this name in the root folder gets the name in any case.
-    elsewhere = kb_dir != resolve_init_kb_dir(kb_name)
+    # A folder of this name in the root folder gets the name, unless that hides the other
+    # one from the list: without an alias it is listed by the name of its folder (#1115).
+    elsewhere = kb_dir != resolve_init_kb_dir(kb_name) or owner.name == kb_name
     if elsewhere and owner != kb_dir and _is_kb_dir(owner):
         raise ValueError(f"Another knowledge base has the name {kb_name}. Choose another name.")
     result = initialize_kb(
@@ -222,16 +228,12 @@ def _safe_upload_name(filename: str | None) -> str:
     return name
 
 
-def _unique_raw_path(raw_dir: Path, filename: str) -> Path:
-    return next(path for path in raw_candidates(raw_dir, filename) if not path.exists())
-
-
 def _reserve_upload_path(
     raw_dir: Path, upload: UploadFile, *, replace: bool = False
 ) -> tuple[Path, str]:
     """Validate an upload's name/type and reserve a unique raw path for it.
 
-    Synchronous and fast: allocates via :func:`_unique_raw_path` and creates an
+    Synchronous and fast: allocates via :func:`free_raw_path` and creates an
     empty placeholder so a concurrent reservation sees the name as taken. The
     caller holds the per-KB mutation lock for this step alone — never for the
     (potentially slow) body transfer in :func:`_write_upload`.
@@ -241,7 +243,7 @@ def _reserve_upload_path(
         return reserve_unsupported(raw_dir.parent, original_name), original_name
     if replace and (new_version := reserve_replacement(raw_dir.parent, original_name)):
         return new_version, original_name
-    saved_path = _unique_raw_path(raw_dir, original_name)
+    saved_path = free_raw_path(raw_dir, original_name)
     saved_path.touch()
     return saved_path, original_name
 
@@ -313,7 +315,7 @@ def _reserve_add_uploads(
     replace each other.
 
     Fast and synchronous so the caller can hold the per-KB mutation lock for
-    this step alone: that makes :func:`_unique_raw_path`'s ``exists()`` check
+    this step alone: that makes the check for a free name in :func:`free_raw_path`
     race-free against concurrent same-name uploads without serializing the
     body transfers that follow in :func:`_write_add_uploads`.
     """
@@ -348,6 +350,7 @@ async def _write_add_uploads(
     try:
         for (saved_path, _original), upload in zip(reserved, files):
             request_bytes += await _write_upload(saved_path, upload, request_bytes)
+            remember_upload(saved_path)
     except BaseException:
         for saved_path, _ in reserved:
             discard_upload(saved_path, kb_dir)
@@ -364,12 +367,11 @@ async def _run_add_uploads(
     bundle=None,
     overwrite_raw: bool = False,
 ) -> AddResponse:
-    results = [
-        await kb_queue.run_for_kb(
-            _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
-        )
-        for saved_path, original_name in saved_uploads
-    ]
+    results: list[AddFileItem] = []
+    for saved_path, name in saved_uploads:
+        args = (kb_dir, saved_path, name, overwrite_raw)
+        item = await kb_queue.run_for_kb(_add_saved_file, *args, bundle=bundle, after=results)
+        results.append(item)
     return _summarize_add_results(kb, results)
 
 
@@ -398,9 +400,8 @@ async def _stream_add_uploads(
                 "file_start",
                 {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
-            item = await kb_queue.run_for_kb(
-                _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
-            )
+            args = (kb_dir, saved_path, original_name, overwrite_raw)
+            item = await kb_queue.run_for_kb(_add_saved_file, *args, bundle=bundle, after=results)
             results.append(item)
             yield _sse("file_done", _model_payload(item))
         final = _summarize_add_results(kb, results)
@@ -413,16 +414,21 @@ async def _stream_add_uploads(
 
 
 def _add_saved_file(
-    kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw: bool = False, *, bundle=None
+    kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw=False, bundle=None, after=()
 ) -> AddFileItem:
+    if item := not_tried(after, saved_path, original_name, kb_dir):
+        return item
+    unwanted = False
     with overwriting_raw(overwrite_raw), doc_names.given_name(original_name):
         result = replace_document(saved_path, kb_dir, bundle=bundle)
         if result is None:
-            saved_path = settle_upload(saved_path, original_name, kb_dir)
+            uploaded, saved_path = saved_path, settle_upload(saved_path, original_name, kb_dir)
             result = _add_for_api(saved_path, kb_dir, bundle=bundle)
+            # Not after settling: that file was in raw/ before (#1137).
+            unwanted = raw_is_linked() and saved_path == uploaded and not was_edited(uploaded)
     item = AddFileItem(**result.__dict__)
     item.original_name = original_name
-    if item.status == "skipped":
+    if item.status == "skipped" or unwanted:
         # A running watch may have added this very file first (#574): then it is
         # the original of the document, not a spare copy.
         if _is_registered_raw_artifact(saved_path, kb_dir):
@@ -581,7 +587,10 @@ async def _stream_remove(
                 yield _sse("progress", {"stage": "wiki_cleanup"})
                 yield _sse("final", {"status": status_value, **result})
     except Exception as exc:
-        yield _sse("error", {"message": error_text("Remove", exc)})
+        if isinstance(exc, RemovalFailedError) and exc.is_refusal:
+            yield _sse("error", {"code": 409, "message": str(exc)})
+        else:
+            yield _sse("error", {"message": error_text("Remove", exc)})
     yield _sse("done", {})
 
 

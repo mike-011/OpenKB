@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pymupdf
 
+from openkb import safe_names
 from openkb.config import resolve_effective_config
 from openkb.excel import EXCEL_EXTENSIONS, excel_to_markdown
 from openkb.images import convert_pdf_with_images, copy_relative_images, extract_base64_images
@@ -61,35 +62,8 @@ def _registry_path(path: Path, kb_dir: Path) -> str:
     return resolved_path.as_posix()
 
 
-_WORD_CHAR_RE = re.compile(r"\w")
 _SUFFIX_LEN = 8
 _MAX_STEM_LEN = 40
-_JOINERS = "\u200c\u200d"  # zero-width non-joiner and joiner
-
-
-def _hyphenate_unsafe(text: str) -> str:
-    """Replace each run of characters that do not belong in a name with a hyphen.
-
-    ``\\w`` does not match combining marks, so the vowel signs of Hindi, Tamil
-    and similar scripts are kept here (#631). A mark is kept only after a kept
-    letter or digit: the variation selector of an emoji goes with the emoji.
-
-    A zero-width joiner or non-joiner never becomes a hyphen. It stays between
-    two letters, where Persian and Sinhala need it (#643), and is removed
-    anywhere else.
-    """
-    chars: list[str] = []
-    in_word = False
-    for index, char in enumerate(text):
-        if char in _JOINERS:
-            if in_word and _WORD_CHAR_RE.match(text, index + 1):
-                chars.append(char)
-            continue
-        in_word = bool(_WORD_CHAR_RE.match(char)) or (
-            in_word and unicodedata.category(char) in ("Mn", "Mc")
-        )
-        chars.append(char if in_word or char == "-" else " ")
-    return re.sub(" +", "-", "".join(chars))
 
 
 def _sanitize_stem(stem: str) -> str:
@@ -102,10 +76,10 @@ def _sanitize_stem(stem: str) -> str:
     different overlong stems sharing the same prefix don't collide.
     """
     normalized = unicodedata.normalize("NFKC", stem)
-    cleaned = _hyphenate_unsafe(normalized).strip("-") or "document"
+    cleaned = re.sub(" +", "-", safe_names.blank_unsafe(normalized)).strip("-") or "document"
     if len(cleaned) > _MAX_STEM_LEN:
         digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:_SUFFIX_LEN]
-        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-' + _JOINERS)}-{digest}"
+        cleaned = f"{cleaned[:_MAX_STEM_LEN].rstrip('-' + safe_names.JOINERS)}-{digest}"
     return cleaned
 
 
@@ -156,7 +130,10 @@ def _own_raw_file(
         # Entries of older releases have no raw_path: the file has its own name.
         own_file = kb_dir / (meta.get("raw_path") or f"raw/{meta.get('name')}")
         if own_file.suffix == suffix and own_file.parent.resolve() == raw_dir.resolve():
-            found.setdefault(own_file.name, []).append(file_hash)
+            hashes = found.setdefault(own_file.name, [])
+            hashes.append(file_hash)
+            if meta.get("original_hash") and not registry.original_in_raw(meta):
+                hashes.append(meta["original_hash"])  # see doc_names.release_exchanged
     for name, hashes in found.items():
         return name, tuple(hashes)
     return None, ()
@@ -197,11 +174,16 @@ def publish_raw_copy(
 
     The name was chosen before the conversion. If a file has appeared there
     since, the copy gets the next free name; a file with the same content is
-    used as the copy. Returns the file and whether it was created here.
+    used as the copy. Returns the file and whether it was created here. Nothing new is
+    written through a raw/ that is a link to another place.
     """
+    from openkb.schema import refuse_linked_raw
+
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
     target = kb_dir / "raw" / staged.name
     while True:
+        if not os.path.lexists(target):
+            refuse_linked_raw(kb_dir)  # also when the file has gone during the conversion
         try:
             publish_new_file(staged, target)
             return target, True
@@ -394,7 +376,7 @@ def convert_document(
        save to ``wiki/sources/``.
     7. Register hash in the registry.
     """
-    from openkb.schema import refuse_links_outside
+    from openkb.schema import refuse_linked_raw, refuse_links_outside
 
     with kb_ingest_lock(kb_dir / ".openkb"):
         # ------------------------------------------------------------------
@@ -454,7 +436,7 @@ def convert_document(
         else:
             suffix = src.suffix.lower()
             if shared is not None:
-                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix)
+                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix, kb_dir)
             else:
                 own_name, old_hashes = _own_raw_file(doc_name, suffix, kb_dir, registry)
             if own_name is not None:
@@ -464,6 +446,12 @@ def convert_document(
                 own_name
                 or _new_raw_name(doc_name, suffix, file_hash, identity or src_key, kb_dir, registry)
             )
+            place = kb_dir / "raw" / raw_dest.name
+            there = own_name is None and place.is_file() and not place.is_symlink()
+            if there and HashRegistry.hash_file(place) == file_hash:
+                pass  # the same file lies there already: ``publish_raw_copy`` uses it
+            elif place.is_symlink() or place.resolve() != src.resolve():
+                refuse_linked_raw(kb_dir)
             shutil.copy2(src, raw_dest)
 
         # ------------------------------------------------------------------

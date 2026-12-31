@@ -1,9 +1,10 @@
 """Which addresses an S3 endpoint may use (#749).
 
-Link-local addresses (``169.254.0.0/16``, ``fe80::/10``) answer cloud metadata,
-never S3, so an endpoint must not reach them. The host is checked when a binding
-is saved, in every spelling a resolver takes for an address, and again when a
-connection is made, because only then the addresses of a name are known.
+Link-local addresses (``169.254.0.0/16``, ``fe80::/10``) and a few single ones
+(``_METADATA``) answer cloud metadata, never S3, so an endpoint must not reach them.
+The host is checked when a binding is saved, in every spelling a resolver takes
+for an address, and again when a connection is made, because only then the
+addresses of a name are known.
 """
 
 from __future__ import annotations
@@ -38,10 +39,25 @@ def literal_address(host: str) -> Address | None:
         return None
 
 
-def is_link_local(address: Address) -> bool:
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        return address.ipv4_mapped.is_link_local
-    return address.is_link_local
+# Metadata services outside the link-local ranges (#1052).
+_METADATA = frozenset(
+    map(
+        ipaddress.ip_address,
+        (
+            "fd00:ec2::254",  # AWS
+            "fd20:ce::254",  # Google Cloud
+            "100.100.100.200",  # Alibaba Cloud
+        ),
+    )
+)
+
+
+def is_metadata_address(address: Address) -> bool:
+    """Whether cloud metadata can answer at ``address``: link-local or a known one."""
+    if isinstance(address, ipaddress.IPv6Address):
+        # Without the zone: `fd00:ec2::254%eth0` is the same address.
+        address = address.ipv4_mapped or ipaddress.IPv6Address(int(address))
+    return address.is_link_local or address in _METADATA
 
 
 # Ends of names that a public name server never answers.
@@ -80,11 +96,12 @@ class _CheckedConnection:
         usable = [
             address
             for address in dict.fromkeys(str(info[4][0]) for info in found)
-            if not is_link_local(ipaddress.ip_address(address))
+            if not is_metadata_address(ipaddress.ip_address(address))
         ]
         if not usable:
             raise ProviderError(
-                "S3 endpoint host resolves to a link-local address, which is refused."
+                "S3 endpoint host resolves to a link-local or cloud metadata address, "
+                "which is refused."
             )
         try:
             for address in usable[:-1]:

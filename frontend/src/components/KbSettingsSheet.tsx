@@ -18,11 +18,13 @@ import { cn } from '@/lib/utils'
 import { fileStatusText } from '@/lib/uploadReason'
 import { useKbState } from '@/hooks/useKbState'
 import LanguageSelect from '@/components/LanguageSelect'
+import { PageLanguagesRow } from '@/components/PageLanguages'
 import { languageCode, languageName } from '@/lib/languages'
 import EntityTypesEditor from '@/components/EntityTypesEditor'
 import ModelRepair from '@/components/ModelRepair'
 import CloudIdList from '@/components/CloudIdList'
 import { toastCloudFailed } from '@/lib/cloudFailed'
+import WatchCloudFailed from '@/components/WatchCloudFailed'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -136,7 +138,7 @@ export default function KbSettingsSheet({
  *  write-only credentials — all written to the KB's config.yaml / .env. */
 function KbConfigSection({ kb }: { kb: string }) {
   const { t } = useTranslation(['kbSettings', 'common'])
-  const [config, setConfig] = useState<KbConfig | null>(null)
+  const [config, storeConfig] = useState<KbConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [modelDamaged, setModelDamaged] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
@@ -144,7 +146,7 @@ function KbConfigSection({ kb }: { kb: string }) {
   const [busy, setBusy] = useState(false)
 
   const apply = useCallback((c: KbConfig) => {
-    setConfig(c)
+    storeConfig(c)
     setApiBase(c.openai_api_base ?? '')
     setApiKeyInput('')
   }, [])
@@ -163,12 +165,39 @@ function KbConfigSection({ kb }: { kb: string }) {
     }
   }, [kb, apply])
 
+  // After a change of a setting. Not apply(): a typed, not yet saved key or address stays.
+  const setConfig = useCallback(
+    (next: KbConfig) => {
+      const before = config?.openai_api_base ?? ''
+      const locked = !!config?.api_base_setting || !!next.api_base_setting
+      setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
+      storeConfig(next)
+    },
+    [config],
+  )
+
   // Persist a single scalar override (value) or revert to inherited (null).
   const setOverride = useCallback(
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        // Not apply(): a typed, not yet saved key or address stays.
+        const next = await patchKbConfig(kb, { config: { [field]: value } })
+        setConfig(next)
+      } catch (e) {
+        toast.error(t('common:saveError', { error: errMsg(e) }))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [kb, t, setConfig],
+  )
+
+  // Persist a list (entity types, languages) or go back to none of its own (null).
+  // Always adopts the response: the row then shows the server-CLEANED list.
+  const setList = useCallback(
+    async (field: 'entity_types' | 'languages', value: string[] | null) => {
+      setBusy(true)
+      try {
         setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
@@ -176,23 +205,7 @@ function KbConfigSection({ kb }: { kb: string }) {
         setBusy(false)
       }
     },
-    [kb, t],
-  )
-
-  // Persist the entity-types override (list) or revert to inherited (null).
-  // Always adopts the response: the row then shows the server-CLEANED list.
-  const setEntityTypesOverride = useCallback(
-    async (value: string[] | null) => {
-      setBusy(true)
-      try {
-        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
-      } catch (e) {
-        toast.error(t('common:saveError', { error: errMsg(e) }))
-      } finally {
-        setBusy(false)
-      }
-    },
-    [kb, t],
+    [kb, t, setConfig],
   )
 
   const saveCredentials = useCallback(async () => {
@@ -202,7 +215,7 @@ function KbConfigSection({ kb }: { kb: string }) {
       const patch: Parameters<typeof patchKbConfig>[1] = {}
       const baseTrim = apiBase.trim()
       const currentBase = config.openai_api_base ?? ''
-      if (baseTrim !== currentBase) patch.openai_api_base = baseTrim === '' ? null : baseTrim
+      if (!config.api_base_setting && baseTrim !== currentBase) patch.openai_api_base = baseTrim === '' ? null : baseTrim
       if (apiKeyInput !== '') patch.api_key = apiKeyInput
       if (Object.keys(patch).length === 0) {
         toast.info(t('common:noChanges'))
@@ -280,6 +293,7 @@ function KbConfigSection({ kb }: { kb: string }) {
         onSet={(v) => setOverride('language', v.trim() === '' ? null : languageCode(v.trim()))}
         onRevert={() => setOverride('language', null)}
       />
+      <PageLanguagesRow languages={config.languages ?? [config.language]} busy={busy} onSet={(v) => setList('languages', v)} />
       <OverrideRow
         label={t('common:fields.threshold')}
         field="pageindex_threshold"
@@ -302,8 +316,8 @@ function KbConfigSection({ kb }: { kb: string }) {
         source={config.sources.entity_types}
         effective={config.entity_types}
         busy={busy}
-        onSet={setEntityTypesOverride}
-        onRevert={() => setEntityTypesOverride(null)}
+        onSet={(v) => setList('entity_types', v)}
+        onRevert={() => setList('entity_types', null)}
       />
 
       <h3 className="pt-2 text-[12px] font-semibold text-muted-foreground tracking-wide">{t('kbSettings:credHeading')}</h3>
@@ -337,12 +351,23 @@ function KbConfigSection({ kb }: { kb: string }) {
       <div>
         <label className="text-[12px] font-medium text-muted-foreground">{t('kbSettings:baseLabel')}</label>
         <input
-          value={apiBase}
-          disabled={busy}
+          aria-label={t('kbSettings:baseLabel')}
+          value={config.api_base_setting ? (config.openai_api_base ?? '') : apiBase}
+          disabled={busy || !!config.api_base_setting}
           onChange={(e) => setApiBase(e.target.value)}
           placeholder={t('kbSettings:basePlaceholder')}
           className="mt-1.5 w-full h-9 rounded-md border border-input bg-transparent px-3 text-[13px] font-mono2 outline-none focus-visible:ring-2 focus-visible:ring-ring focus:border-accent-brand"
         />
+        {config.api_base_setting && (
+          <p className="mt-1.5 text-[11.5px] text-muted-foreground break-words">
+            {t('kbSettings:baseLocked', { setting: config.api_base_setting })}
+          </p>
+        )}
+        {config.api_base_block_ignored && (
+          <p className="mt-1.5 text-[11.5px] text-muted-foreground break-words">
+            {t('kbSettings:baseBlockIgnored', { model: config.model })}
+          </p>
+        )}
       </div>
       <button
         onClick={saveCredentials}
@@ -538,7 +563,7 @@ interface RecompileDoc {
 interface RecompileState {
   status: 'idle' | 'running' | 'done' | 'error'
   docs: RecompileDoc[]
-  summary: { total: number; recompiled: number; partial: number; skipped: number } | null
+  summary: { total: number; recompiled: number; partial: number; skipped: number; notTried: number } | null
   error: string | null
 }
 
@@ -577,6 +602,7 @@ function foldRecompile(s: RecompileState, ev: SseEvent, t: TFunction): Recompile
           recompiled: ev.data?.recompiled ?? 0,
           partial: ev.data?.partial ?? 0,
           skipped: ev.data?.skipped ?? 0,
+          notTried: ev.data?.not_tried ?? 0,
         },
       }
     case 'error':
@@ -763,6 +789,7 @@ function KbMaintenanceSection({
             ))}
           </div>
         )}
+        <WatchCloudFailed events={watch?.recent_events} />
       </div>
 
       {/* 维护动作 */}
@@ -840,6 +867,11 @@ function KbMaintenanceSection({
           {recompile.error && (
             <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12px] text-red-600 dark:text-red-400">
               {recompile.error}
+            </div>
+          )}
+          {recompile.summary && recompile.summary.notTried > 0 && (
+            <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200/70 dark:border-red-500/25 px-3 py-2 text-[12px] text-red-600 dark:text-red-400">
+              {t('kbSettings:recompileStopped', { number: recompile.summary.notTried })}
             </div>
           )}
           {recompile.docs.map((d, i) => (

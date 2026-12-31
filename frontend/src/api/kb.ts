@@ -61,11 +61,17 @@ export type ConfigSource = "kb" | "global" | "default"
 export interface KbConfig {
   model: string
   language: string
+  /** What a page can be read in; the first is `language`. An older server does not send it. */
+  languages?: string[]
   pageindex_threshold: number
   /** CLEANED effective entity-extraction vocabulary (always includes "other"). */
   entity_types: string[]
   /** Plaintext LLM base URL (a config value, not a credential); null if unset. */
   openai_api_base: string | null
+  /** The setting in the knowledge base's config.yaml that decides the address. */
+  api_base_setting?: "gateway_api_base" | "litellm: api_base" | null
+  /** The litellm: block names an address that this model does not use. */
+  api_base_block_ignored?: boolean
   /** Presence flag only — the raw key value is NEVER returned by the API. */
   has_api_key: boolean
   /** Which layer supplied each field's effective value. */
@@ -92,6 +98,8 @@ export interface KbConfigPatch {
     /** A list sets/overrides for this KB; `null` reverts to inherited. Values
      *  are cleaned server-side (lowercase, no punctuation, dedupe, + "other"). */
     entity_types?: string[] | null
+    /** The languages for reading, with the wiki's own first; `null` is only that one. */
+    languages?: string[] | null
   }
   api_key?: string | null
   openai_api_base?: string | null

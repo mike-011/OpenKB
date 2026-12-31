@@ -9,6 +9,7 @@ its own in ``raw/``, a real copy, so that an edit of one never changes another.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import unicodedata
@@ -182,10 +183,13 @@ def shared_name(
     return found if found and (registry.get(found[0]) or {}).get("names") else None
 
 
-def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, tuple[str, ...]]:
+def own_raw_file(
+    record: Record, file_hash: str, suffix: str, kb_dir: Path
+) -> tuple[str | None, tuple[str, ...]]:
     """Like ``converter._own_raw_file``, for one name of several."""
-    raw_path = Path(record.get("raw_path") or "")
-    if raw_path.suffix == suffix and raw_path.parent == Path("raw"):
+    # With a linked raw/ the record has the place that the link leads to.
+    raw_path = kb_dir / (record.get("raw_path") or "")
+    if raw_path.suffix == suffix and raw_path.parent.resolve() == (kb_dir / "raw").resolve():
         return raw_path.name, (file_hash,)
     return None, ()
 
@@ -201,6 +205,68 @@ def release_name(registry: HashRegistry, key: str, new_hash: str, *, local: bool
     if not left:
         return
     registry.add(file_hash, _with_names(meta, left))
+
+
+def move_name(registry: HashRegistry, file_hash: str, gone: set[str], key: str) -> bool:
+    """The document stands at ``key`` now; before, it was at one of the places in ``gone``.
+
+    False when it came from none of them, or had another file name there. Only the entry
+    changes, no page and no file.
+    """
+    meta = registry.get(file_hash) or {}
+    records = all_names(meta)
+    name = key.rsplit("/", 1)[-1]
+    here = [r for r in records if r.get("path") in gone and _same_name(r.get("name", ""), name)]
+    moved = next(iter(here), None)
+    if moved is None:
+        return False
+    moved["path"] = key
+    registry.add(file_hash, _with_names(meta, records))
+    return True
+
+
+def release_exchanged(registry: HashRegistry, wanted: dict[str, str]) -> list[str]:
+    """Make an add possible for files that have exchanged their texts (#1108).
+
+    ``wanted`` has the checksum of the new text of each file by its path. Each text is
+    known under the name of another one, in a circle, so no add takes it. Returns the
+    paths of these files in the order in which they can be added: with one text free, the
+    first add works, that one frees the text for the next, and so on.
+    """
+    ready: list[str] = []
+    for start in wanted:
+        circle: list[str] = []
+        path: str | None = start
+        while path in wanted and path not in circle:
+            circle.append(path)
+            meta = registry.get(wanted[path]) or {}
+            path = None if meta.get("names") else meta.get("path")
+        if path == start and start not in ready:
+            _release_text(registry, wanted[start])
+            ready += [start, *reversed(circle[1:])]
+    return ready
+
+
+def _placeholder(file_hash: str) -> str:
+    return hashlib.sha256(f"released {file_hash}".encode()).hexdigest()
+
+
+def _release_text(registry: HashRegistry, file_hash: str) -> None:
+    """Free the text ``file_hash`` for another name. Its document stays.
+
+    The entry gets a checksum that no file has, until the document gets its own new text.
+    ``original_hash`` says what its copy in raw/ holds.
+    """
+    meta = registry.get(file_hash) or {}
+    registry.move(file_hash, _placeholder(file_hash), {**meta, "original_hash": file_hash})
+
+
+def restore_released(registry: HashRegistry) -> None:
+    """Undo :func:`release_exchanged` where the text was not taken after all."""
+    for key, meta in registry.all_entries().items():
+        text = meta.get("original_hash")
+        if text and key == _placeholder(text) and registry.get(text) is None:
+            registry.move(key, text, {k: v for k, v in meta.items() if k != "original_hash"})
 
 
 # --- remove -----------------------------------------------------------------
@@ -225,6 +291,49 @@ class AmbiguousNameError(ValueError):
     def __init__(self, names: list[str]) -> None:
         super().__init__(", ".join(names))
         self.names = names
+
+
+def is_in(files: set[Path], path: Path) -> bool:
+    return _place(path) in files
+
+
+def _place(path: Path) -> Path:
+    """Where *path* is; of a link the link itself, not its target."""
+    return path.parent.resolve() / path.name
+
+
+def is_elsewhere(kb_dir: Path, path: Path) -> bool:
+    """Whether *path* lies outside of the knowledge base; of a link the link itself."""
+    return not _place(path).is_relative_to(kb_dir.resolve())
+
+
+def is_outside(kb_dir: Path, recorded: str) -> bool:
+    """Whether the registry names *recorded* by its place outside of the knowledge base.
+
+    So it is for a file that already lay behind a linked ``raw/`` when it was added: it is
+    the user's own, and no removal deletes it.
+    """
+    return not (kb_dir / recorded).is_relative_to(kb_dir)
+
+
+def files_of_others(kb_dir: Path, file_hash: str, doc_name: str) -> set[Path]:
+    """The files in ``raw/`` that belong to other documents than *doc_name* (#1119).
+
+    An entry of an older release can have no ``raw_path``; its file is ``raw/<name>``. An
+    imported cloud document has none either, but it has no file. A file of the user next
+    to its renamed copy belongs to the document, too.
+    """
+    found: set[Path] = set()
+    for other_hash, meta in HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().items():
+        other_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
+        if other_hash == file_hash or other_name == doc_name:
+            continue
+        for record in all_names(meta):
+            name = None if meta.get("type") == "pageindex_cloud" else record.get("name")
+            files = [record.get("raw_path") or (f"raw/{name}" if name else None)]
+            files.append(HashRegistry.original_in_raw(record))
+            found.update(_place(kb_dir / file) for file in files if file)
+    return found
 
 
 def plan_name_removal(
@@ -264,11 +373,16 @@ def plan_name_removal(
     for record in meant:
         raw_files += filter(None, [record.get("raw_path"), HashRegistry.original_in_raw(record)])
     raw_files += [twin for twin in twins if _same_name(Path(twin).name, name)]
+    others_files = files_of_others(kb_dir, file_hash, doc_name)
     for raw_file in dict.fromkeys(raw_files):
         path = kb_dir / raw_file
         if keep_raw or not path.is_file():
             continue
-        if HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
+        if is_outside(kb_dir, raw_file):
+            actions.append(("KEEP", f"{raw_file}  (outside of the knowledge base)"))
+        elif is_in(others_files, path):
+            actions.append(("KEEP", f"{raw_file}  (belongs to another document)"))
+        elif HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
             files.append(path)
             actions.append(("DELETE", raw_file))
         else:
@@ -288,8 +402,12 @@ def plan_name_removal(
 def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
     """Carry out ``plan`` and say what was done.
 
-    The registry comes first, so a file never goes too early.
+    The registry comes first, so a file never goes too early. When a path of the entry
+    leads to another place, nothing is changed (``RemovalFailedError``).
     """
+    from openkb.removed_text import refuse_other_places
+
+    refuse_other_places(kb_dir, plan.name, plan.files, ("raw",))
     message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:

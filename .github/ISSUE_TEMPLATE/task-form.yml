@@ -1,0 +1,48 @@
+name: Task
+description: A change that needs to be done — feature, fix, documentation, CI or refactor
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste tokens, internal addresses or hostnames here: this repository is public.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What is wrong or missing, and why it matters. "Make it better" is not enough. Say also what is not part of the task.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: One line for each result that can be checked.
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: How to verify
+      description: The command, the steps or the test that proves it. For an error, how to see it now.
+    validations:
+      required: true
+  - type: textarea
+    id: blockers
+    attributes:
+      label: Blockers
+      description: Tickets or decisions that must come first, as `#123`. Leave it empty if there are none.
+  - type: textarea
+    id: estimate
+    attributes:
+      label: Estimate
+      description: >-
+        For maintainers, before the task is taken; you can leave it empty. Paste the table of
+        `python3 scripts/estimate.py Medium 60-120 7 anthropic` (difficulty, minutes, million tokens, service)
+        for the task as a whole. "Estimates" in CONTRIBUTING.md explains it.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Links, related tickets, constraints.
