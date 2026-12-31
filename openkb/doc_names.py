@@ -248,6 +248,49 @@ class AmbiguousNameError(ValueError):
         self.names = names
 
 
+def is_in(files: set[Path], path: Path) -> bool:
+    return _place(path) in files
+
+
+def _place(path: Path) -> Path:
+    """Where *path* is; of a link the link itself, not its target."""
+    return path.parent.resolve() / path.name
+
+
+def is_elsewhere(kb_dir: Path, path: Path) -> bool:
+    """Whether *path* lies outside of the knowledge base; of a link the link itself."""
+    return not _place(path).is_relative_to(kb_dir.resolve())
+
+
+def is_outside(kb_dir: Path, recorded: str) -> bool:
+    """Whether the registry names *recorded* by its place outside of the knowledge base.
+
+    So it is for a file that already lay behind a linked ``raw/`` when it was added: it is
+    the user's own, and no removal deletes it.
+    """
+    return not (kb_dir / recorded).is_relative_to(kb_dir)
+
+
+def files_of_others(kb_dir: Path, file_hash: str, doc_name: str) -> set[Path]:
+    """The files in ``raw/`` that belong to other documents than *doc_name* (#1119).
+
+    An entry of an older release can have no ``raw_path``; its file is ``raw/<name>``. An
+    imported cloud document has none either, but it has no file. A file of the user next
+    to its renamed copy belongs to the document, too.
+    """
+    found: set[Path] = set()
+    for other_hash, meta in HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries().items():
+        other_name = meta.get("doc_name") or Path(meta.get("name", "")).stem
+        if other_hash == file_hash or other_name == doc_name:
+            continue
+        for record in all_names(meta):
+            name = None if meta.get("type") == "pageindex_cloud" else record.get("name")
+            files = [record.get("raw_path") or (f"raw/{name}" if name else None)]
+            files.append(HashRegistry.original_in_raw(record))
+            found.update(_place(kb_dir / file) for file in files if file)
+    return found
+
+
 def plan_name_removal(
     kb_dir: Path, file_hash: str, meta: dict, identifier: str, *, twins: list[str], keep_raw: bool
 ) -> NameRemoval | None:
@@ -285,11 +328,16 @@ def plan_name_removal(
     for record in meant:
         raw_files += filter(None, [record.get("raw_path"), HashRegistry.original_in_raw(record)])
     raw_files += [twin for twin in twins if _same_name(Path(twin).name, name)]
+    others_files = files_of_others(kb_dir, file_hash, doc_name)
     for raw_file in dict.fromkeys(raw_files):
         path = kb_dir / raw_file
         if keep_raw or not path.is_file():
             continue
-        if HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
+        if is_outside(kb_dir, raw_file):
+            actions.append(("KEEP", f"{raw_file}  (outside of the knowledge base)"))
+        elif is_in(others_files, path):
+            actions.append(("KEEP", f"{raw_file}  (belongs to another document)"))
+        elif HashRegistry.hash_file(path) in (file_hash, meant[0].get("original_hash")):
             files.append(path)
             actions.append(("DELETE", raw_file))
         else:
@@ -314,7 +362,7 @@ def remove_name(kb_dir: Path, plan: NameRemoval, registry: HashRegistry) -> str:
     """
     from openkb.removed_text import refuse_other_places
 
-    refuse_other_places(kb_dir, plan.name, plan.files)
+    refuse_other_places(kb_dir, plan.name, plan.files, ("raw",))
     message = plan.message
     registry.add(plan.file_hash, plan.entry)
     for path in plan.files:

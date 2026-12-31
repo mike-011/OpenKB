@@ -159,6 +159,7 @@ def _drain_pending_journals(openkb_dir: Path) -> None:
         log.warning("Removed leftover PageIndex file %s.", name)
     for name in remove_abandoned_uploads(openkb_dir.parent):
         log.warning("Removed abandoned upload %s.", name)
+    _remove_unfinished_writes(openkb_dir.parent)
 
 
 @contextlib.contextmanager
@@ -295,11 +296,45 @@ def _replace_with_retry(tmp_path: Path, path: Path) -> None:
             delay *= 2
 
 
+# In front of the file that an atomic write fills. It does not hold the name of the target:
+# with it a long name would be too long. No file of a user is called like this.
+_UNFINISHED = ".openkb-write-"
+_UNFINISHED_SECONDS = 60
+
+
+def unfinished_file(path: Path) -> tuple[int, Path]:
+    """Open a new file next to *path*, to be renamed onto it once it is written."""
+    fd, name = tempfile.mkstemp(prefix=_UNFINISHED, suffix=".tmp", dir=path.parent)
+    return fd, Path(name)
+
+
+def _remove_unfinished_writes(kb_dir: Path) -> None:
+    """Delete the files of atomic writes that a killed process left (#1085).
+
+    A file that was written to in the last minute stays: a writer without the lock could
+    still need it. A folder of the knowledge base behind a link is not searched. The folder
+    of the settings for all knowledge bases is searched too: its ``.env`` holds keys.
+    """
+    from openkb.config import GLOBAL_CONFIG_DIR
+
+    folders = [kb_dir, kb_dir / ".openkb", kb_dir / ".openkb" / "journal"]  # .env is in the first
+    folders.append(GLOBAL_CONFIG_DIR)
+    for top in (kb_dir / "wiki", kb_dir / "raw", kb_dir / "output"):
+        if not top.is_symlink():
+            folders += [Path(folder) for folder, _, _ in os.walk(top)]
+    for folder in folders:
+        # Python 3.11 raises for a folder that is gone meanwhile.
+        with contextlib.suppress(OSError):
+            for path in list(folder.glob(f"{_UNFINISHED}*.tmp")):
+                with contextlib.suppress(OSError):
+                    if time.time() - path.stat().st_mtime > _UNFINISHED_SECONDS:
+                        path.unlink()
+
+
 def atomic_write_bytes(path: Path, content: bytes) -> None:
     """Atomically replace *path* with binary *content*."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp_path = Path(tmp_name)
+    fd, tmp_path = unfinished_file(path)
     try:
         with os.fdopen(fd, "wb") as fh:
             if hasattr(os, "fchmod"):  # not available on Windows

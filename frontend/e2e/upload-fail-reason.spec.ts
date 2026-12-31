@@ -62,3 +62,10 @@ test("an unknown code falls back to the server's message", async ({ page }) => {
   await upload(page, { ...failed, reason_code: "something_new" });
   await expect(page.getByText(failed.message, { exact: true })).toBeVisible();
 });
+
+test("a file that was not tried says so in Russian", async ({ page }) => {
+  await mockApi(page);
+  await page.addInitScript(() => localStorage.setItem("openkb_lang", "ru"));
+  await upload(page, { ...failed, reason_code: "not_tried" });
+  await expect(page.getByText(/^Файл не обрабатывался: сервер модели не принимает/)).toBeVisible();
+});

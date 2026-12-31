@@ -26,8 +26,10 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     reason_details,
+    refused_server,
     skip_code,
     skip_message,
+    stop_text,
 )
 from openkb.config import LlmCredentialBundle
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
@@ -40,6 +42,7 @@ from openkb.connectors.state import (
     describes,
     fresh_entry,
     is_stale,
+    note_started,
     read_state,
     update_state,
 )
@@ -98,6 +101,8 @@ class BindingReport:
     stale: bool = False
     warnings: list[FileWarning] = field(default_factory=list)
     not_processed: list[NotProcessed] = field(default_factory=list)
+    # Ids of cloud documents that are no longer used but could not be deleted.
+    cloud_failed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -327,11 +332,14 @@ def _sync_one(
     added = skipped = updated = failed = removed = 0
     error: str | None = None
     patience = _Patience()
+    place = (binding.provider, binding.location())
+    still_bound = partial(_still_bound, kb_dir, binding)
     previous = _previous_versions(kb_dir, binding)
     previous_reasons = _previous_reasons(kb_dir, binding)
     reasons: dict[str, str] = {}
     not_processed: list[NotProcessed] = []
     warnings: list[FileWarning] = []
+    refused, not_tried = None, 0
     try:
         objects = _retry(backend.list_objects, patience)
     except (TransientError, ProviderError) as exc:
@@ -384,6 +392,9 @@ def _sync_one(
         # Known, but without a version until it succeeds: the next sync tries it
         # again, and a remote deletion before that still removes its document.
         versions[obj.identity] = ""
+        if refused:  # the next object would fail the same way (#1091)
+            not_tried += 1
+            continue
         try:
             with tempfile.TemporaryDirectory(prefix="openkb-src-") as tmp:
                 dest = Path(tmp) / _local_name(obj.name)
@@ -392,6 +403,7 @@ def _sync_one(
                     backend.download(obj, dest)
 
                 _retry(download, patience)
+                note_started(kb_dir, binding.name, place, obj.identity, still_bound)
                 forget_failure()
                 status = add(dest, kb_dir, identity=obj.identity)
                 # The add leaves out content that another document has at the moment, also when
@@ -419,6 +431,7 @@ def _sync_one(
             error = f"Failed to compile {obj.name}."
             if failure_code() == "raw_edited":
                 error = failure_message(obj.name)
+            refused = refused_server()
             continue
         elif prior is not None:
             updated += 1
@@ -440,6 +453,9 @@ def _sync_one(
     for identity in previous:
         if identity in remote_ids:
             continue
+        if not_tried:  # one of those can be this object under a new name
+            versions[identity] = previous[identity]
+            continue
         # Read again: a renamed object has just given its document a further name.
         registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
         if not _is_added(registry, identity):
@@ -460,6 +476,7 @@ def _sync_one(
             error = f"Failed to remove {identity}."
             versions[identity] = previous[identity]
     ok = failed == 0
+    error = stop_text(refused, not_tried) or error
     note = _record(
         kb_dir,
         binding,
@@ -497,7 +514,25 @@ def _sync_binding(
     add: AddFn,
     remove: RemoveFn,
 ) -> BindingReport:
-    """Sync one binding; any failure stays in this binding's report row."""
+    """Sync one binding; any failure stays in this binding's report row.
+
+    The row also names the cloud documents that could not be deleted (#867).
+    """
+    from openkb.indexer import failed_cloud_deletes
+
+    with failed_cloud_deletes() as cloud_failed:
+        report = _sync_or_fail(kb_dir, binding, backend_factory, add, remove)
+    report.cloud_failed = cloud_failed
+    return report
+
+
+def _sync_or_fail(
+    kb_dir: Path,
+    binding: Binding,
+    backend_factory: Callable[[], ObjectBackend],
+    add: AddFn,
+    remove: RemoveFn,
+) -> BindingReport:
     try:
         return _sync_one(kb_dir, binding, backend_factory(), add, remove)
     except Exception as exc:

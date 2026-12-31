@@ -187,6 +187,7 @@ export interface SseData {
   recompiled?: number
   partial?: number
   skipped?: number
+  not_tried?: number
   session_id?: string
 }
 

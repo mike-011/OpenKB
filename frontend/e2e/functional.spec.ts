@@ -594,7 +594,7 @@ test.describe("Settings tabs", () => {
       ),
     ).toBeVisible();
     await expect(
-      page.getByText("fork: OpenKB Community Edition by sysadmins", { exact: true }),
+      page.getByText("OpenKB CE", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText("Forked repo — mike-011/OpenKB")).toBeVisible();
     await expect(page.getByText("Thanks to:")).toBeVisible();

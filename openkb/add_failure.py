@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
+from urllib.request import getproxies, proxy_bypass
 
+import httpx
 import openai
 
 from openkb.login_links import traceback_without_logins
@@ -46,6 +49,10 @@ REASONS = {
     "model_not_found": "the model was not found; check the model name in the settings",
     "model_rate_limit": "the model provider is over its request limit; try again later",
     "model_unreachable": "the model provider did not answer; try again later",
+    "model_refused": "the model server, or the proxy in front of it, refuses connections; start "
+    "it or correct its address in the settings, then try again",
+    "not_tried": "not tried, because the model server refused the connection for an earlier "
+    "file; add this one again when it runs",
     "document_too_long": "the text is too long for the model; choose a model with a larger context",
     "answer_cut_off": "the answer of the model was cut off at its length limit",
     "no_summaries": "the model gave no summary for most sections of the document; choose "
@@ -90,6 +97,7 @@ _warning: ContextVar[AddWarning | None] = ContextVar("openkb_add_warning", defau
 _code: ContextVar[str | None] = ContextVar("openkb_add_failure", default=None)
 _too_long: ContextVar[TooLong | None] = ContextVar("openkb_add_too_long", default=None)
 _kept: ContextVar[str | None] = ContextVar("openkb_add_kept", default=None)
+_refused: ContextVar[str | None] = ContextVar("openkb_add_refused", default=None)
 
 
 def error_text(action: str, exc: BaseException) -> str:
@@ -108,6 +116,7 @@ def forget_failure() -> None:
     _code.set(None)
     _too_long.set(None)
     _kept.set(None)
+    _refused.set(None)
     _warning.set(None)
 
 
@@ -136,6 +145,7 @@ def note_failure(cause: BaseException | str, *, reading: bool = False) -> None:
     """
     _code.set(cause if isinstance(cause, str) else _classify(cause, reading))
     _too_long.set(None if isinstance(cause, str) else _too_long_of(cause))
+    _refused.set(None if isinstance(cause, str) else refused_by(cause))
 
 
 def failure_code() -> str:
@@ -170,6 +180,21 @@ def too_long_text() -> str | None:
     return too_long.text if too_long else None
 
 
+def refused_server() -> str | None:
+    """What refused the connection of the last add, see :func:`refused_by` (#1045)."""
+    return _refused.get()
+
+
+def stop_text(refused: str | None, rest: int, what: str = "file(s)") -> str:
+    """Why the ``rest`` is not tried, or nothing: the next one would fail the same way."""
+    if not refused or not rest:
+        return ""
+    return (
+        f"Stopped: {refused} refuses connections, so {rest} more {what} were not tried.\n"
+        "Start the server or correct its address, then run the same command again."
+    )
+
+
 def reason_details() -> dict[str, int] | None:
     """The numbers that belong to the reason of the last add, if it has any."""
     too_long = _too_long.get()
@@ -184,6 +209,38 @@ def _too_long_of(exc: BaseException) -> TooLong | None:
     return next((e.too_long for e in _chain(exc) if hasattr(e, "too_long")), None)
 
 
+def refused_by(exc: BaseException) -> str | None:
+    """``the model server at <address>`` or ``the proxy at <address>`` when nothing listens there.
+
+    Scheme, host and port only: the address in the settings can hold a login.
+    """
+    url = None
+    for error in _chain(exc):
+        if isinstance(error, httpx.ConnectError):
+            with suppress(RuntimeError):  # httpx: made without a request
+                url = error.request.url
+        elif url is not None and isinstance(error, ConnectionRefusedError):
+            return _proxy_of(url) or f"the model server at {_origin(url)}"
+    return None
+
+
+def _origin(url: httpx.URL) -> str:
+    return str(url.copy_with(userinfo=b"", raw_path=b"/", fragment=None)).rstrip("/")
+
+
+def _proxy_of(url: httpx.URL) -> str | None:
+    """The proxy of the environment that a request to ``url`` goes to (#1091)."""
+    proxies = getproxies()
+    proxy = proxies.get(url.scheme) or proxies.get("all")
+    # Also without the port and the brackets of an IPv6 address: NO_PROXY=::1.
+    if not proxy or proxy_bypass(url.netloc.decode()) or proxy_bypass(url.host):
+        return None
+    try:
+        return f"the proxy at {_origin(httpx.URL(proxy if '://' in proxy else f'http://{proxy}'))}"
+    except httpx.InvalidURL:
+        return "the proxy"
+
+
 def _chain(exc: BaseException) -> Iterator[BaseException]:
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -194,6 +251,8 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
 
 
 def _classify(exc: BaseException, reading: bool) -> str:
+    if refused_by(exc):
+        return "model_refused"
     for error in _chain(exc):
         # By name, as in ``_model_code``: the converter is costly to import.
         if type(error).__name__ == "PdfPasswordError":

@@ -54,8 +54,11 @@ from openkb.add_failure import (
     forget_failure,
     note_failure,
     reason_details,
+    refused_by,
+    refused_server,
     skip_code,
     skip_message,
+    stop_text,
     too_long_text,
     with_kept,
 )
@@ -233,7 +236,7 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     Provider is auto-detected from the KB config when available; otherwise
     a common provider set is used as a fallback.
     """
-    from openkb.block_address import process_address, use_block_address
+    from openkb.block_address import process_address, use_block_address, warn_unused_variable
     from openkb.llm_endpoint import (
         PROCESS_FIRST,
         configured_gateway_api_base,
@@ -335,6 +338,8 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
     # PROCESS_FIRST is the same order as the load_dotenv calls above (#389).
     if kb_dir is not None:
         use_block_address(None if gateway else config)
+        if not gateway:
+            warn_unused_variable(kb_dir, str(model))
     if kb_dir is not None and announce_process_host(kb_dir, str(model), gateway) and gateway:
         warn_ignored_addresses(kb_dir, gateway)
     use_gateway(gateway)
@@ -448,18 +453,39 @@ def _init_refusal(folder: Path) -> str | None:
     return None
 
 
+class InitRefusedError(FileExistsError):
+    """``initialize_kb`` changed nothing; ``reason`` holds no path of the server."""
+
+    def __init__(self, reason: str, folder: Path) -> None:
+        super().__init__(f"{reason}: {folder}")
+        self.reason = reason
+
+
+def _warn_lost_settings(folder: Path) -> None:
+    """Say, once in a command, why ``folder`` with a document list is passed over (#877)."""
+    if not (folder / ".openkb" / "hashes.json").is_file():
+        return
+    ctx = click.get_current_context(silent=True)
+    told = ctx.meta.setdefault("openkb.lost_settings", set()) if ctx else set()
+    if folder not in told:
+        told.add(folder)
+        click.echo(f"[WARN] {folder} is not used: {_init_refusal(folder)}.", err=True)
+
+
 def _find_kb_dir(override: Path | None = None) -> Path | None:
     """Find the KB root: explicit override → walk up from cwd → global default_kb."""
     # 0. Explicit override (--kb-dir or OPENKB_DIR)
     if override is not None:
         if _has_kb_settings(override):
             return override
+        _warn_lost_settings(override)
         return None
     # 1. Walk up from cwd
     current = Path.cwd().resolve()
     while True:
         if _has_kb_settings(current):
             return current
+        _warn_lost_settings(current)
         parent = current.parent
         if parent == current:
             break
@@ -471,6 +497,7 @@ def _find_kb_dir(override: Path | None = None) -> Path | None:
         p = Path(default)
         if _has_kb_settings(p):
             return p
+        _warn_lost_settings(p)
     return None
 
 
@@ -980,6 +1007,7 @@ class _FolderAdd:
     deleted: int = 0
     empty: list[Path] = field(default_factory=list)
     too_long: list[str] = field(default_factory=list)
+    stop: str = ""  # why the rest was not tried
 
     def record(self, file_path: Path, outcome: AddStatus, too_long: str | None = None) -> None:
         """Count one outcome and delete the file if ``auto_delete_added_files`` says so.
@@ -1000,6 +1028,14 @@ class _FolderAdd:
         if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
             self.deleted += 1
 
+    def stops(self, refused: str | None, rest: int) -> bool:
+        """Whether to leave out the ``rest`` files, because nothing answers there (#1045).
+
+        ``refused`` is ``refused_server()`` of the thread that ran the add.
+        """
+        self.stop = stop_text(refused, rest)
+        return bool(self.stop)
+
     def finish(self) -> str:
         """Clean up empty folders under raw/ if enabled, and return the summary."""
         summary = (
@@ -1017,6 +1053,8 @@ class _FolderAdd:
         if self.too_long:
             summary += f"\nToo long for the model, not processed ({len(self.too_long)}):"
             summary += "".join(f"\n  - {line}" for line in self.too_long)
+        if self.stop:
+            summary += f"\n{self.stop}"
         return f"Summary: {summary}"
 
 
@@ -2043,7 +2081,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
 
     Exit code is 0 when every file was added or skipped, and 1 when any file
     failed or was left ``added_partial`` (both count under "Failed:" in the
-    batch summary) — and when a URL could not be fetched, PATH does not exist
+    batch summary), also when the rest of a folder was not tried because the
+    model server refuses connections — and when a URL could not be fetched, PATH does not exist
     or a named file has an unsupported type.
 
     An update stops when the document's copy in ``raw/`` was edited by hand
@@ -2126,6 +2165,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
             click.echo(f"\n[{i}/{total}] ", nl=False)
             outcome = add_single_file(f, kb_dir)
             folder_add.record(f, outcome, too_long_text())
+            if folder_add.stops(refused_server(), total - i):
+                break
 
         click.echo(f"\n\n{folder_add.finish()}")
         # The exit code must agree with the printed summary: anything counted
@@ -2423,7 +2464,8 @@ class RemoveResult:
 def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> list[str]:
     """Files in raw/ with the content ``file_hash``, without ``known`` ones.
 
-    A file of another document is not one, also when it now has this content.
+    A file of another document is not one, also when it now has this content. Nor is a
+    file behind a link such as raw/ itself: nobody added it, so it is the user's own.
     """
     from openkb.state import HashRegistry
     from openkb.watcher import _files_in
@@ -2433,6 +2475,8 @@ def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> 
     for path in sorted(_files_in(kb_dir / "raw")):
         key = _registry_path(Path(path), kb_dir)
         if key in known or registry.get_by_path(key) is not None:
+            continue
+        if doc_names.is_elsewhere(kb_dir, Path(path)):
             continue
         try:
             if HashRegistry.hash_file(Path(path)) == file_hash:
@@ -2554,11 +2598,13 @@ def _build_remove_plan(
     # path that no longer exists must NOT fall through, or it could
     # delete a same-named raw file belonging to another document.
     raw_path = None
-    # An old entry can have an absolute path; outside of the KB it is not ours.
-    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
-    if foreign and Path(meta["raw_path"]).exists():
-        note = f"{meta['raw_path']}  (outside of the knowledge base)"
-        actions.append(RemoveAction("KEEP", note))
+    others_files = doc_names.files_of_others(kb_dir, file_hash, doc_name)
+    # Behind a linked raw/ it can be the user's own file.
+    outside = "(outside of the knowledge base)"
+    recorded = meta.get("raw_path") or f"raw/{name}"
+    foreign = doc_names.is_outside(kb_dir, recorded)
+    if foreign and (kb_dir / recorded).exists():
+        actions.append(RemoveAction("KEEP", f"{recorded}  {outside}"))
     if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
@@ -2567,7 +2613,9 @@ def _build_remove_plan(
             candidate = raw_dir / name
         if candidate.exists():
             shown = str(candidate.relative_to(kb_dir))
-            if is_edited(candidate, file_hash, meta.get("original_hash")):
+            if doc_names.is_in(others_files, candidate):
+                actions.append(RemoveAction("KEEP", f"{shown}  (belongs to another document)"))
+            elif is_edited(candidate, file_hash, meta.get("original_hash")):
                 # The text of the user is nowhere else (#877).
                 actions.append(RemoveAction("KEEP", f"{shown}  (edited by hand, not added yet)"))
             else:
@@ -2580,7 +2628,11 @@ def _build_remove_plan(
     original = None if keep_raw else HashRegistry.original_in_raw(meta)
     if original and (kb_dir / original).is_file():
         known_hashes = (file_hash, meta.get("original_hash"))
-        if HashRegistry.hash_file(kb_dir / original) in known_hashes:
+        if doc_names.is_outside(kb_dir, original):
+            actions.append(RemoveAction("KEEP", f"{original}  {outside}"))
+        elif doc_names.is_in(others_files, kb_dir / original):
+            actions.append(RemoveAction("KEEP", f"{original}  (belongs to another document)"))
+        elif HashRegistry.hash_file(kb_dir / original) in known_hashes:
             other_raw_files.append(kb_dir / original)
             actions.append(RemoveAction("DELETE", original))
         else:
@@ -2592,7 +2644,11 @@ def _build_remove_plan(
             ):
                 if not (kb_dir / other).is_file():
                     continue
-                if HashRegistry.hash_file(kb_dir / other) == file_hash:
+                if doc_names.is_outside(kb_dir, other):
+                    actions.append(RemoveAction("KEEP", f"{other}  {outside}"))
+                elif doc_names.is_in(others_files, kb_dir / other):
+                    actions.append(RemoveAction("KEEP", f"{other}  (belongs to another document)"))
+                elif HashRegistry.hash_file(kb_dir / other) == file_hash:
                     other_raw_files.append(kb_dir / other)
                     actions.append(RemoveAction("DELETE", other))
                 else:
@@ -2643,6 +2699,7 @@ def _execute_remove_plan(
     if plan.cleanup_pageindex:
         deleted += _pageindex_files(openkb_dir, plan.pageindex_doc_id)
     removed_text.refuse_other_places(kb_dir, name, deleted)
+    removed_text.refuse_other_places(kb_dir, name, raw_files, ("raw",))
     late = removed_text.without_backup(deleted, kb_dir)
     backup = [path for path in deleted if path not in late]
     rewritten = [wiki_dir / "concepts", wiki_dir / "entities", wiki_dir / "index.md"]
@@ -2657,8 +2714,11 @@ def _execute_remove_plan(
 
     uploaded_before = uploaded_documents(kb_dir)
     try:
-        with removed_text.all_or_nothing(kb_dir, name, [*backup, *rewritten]):
+        paths = [*backup, *rewritten]
+        with removed_text.all_or_nothing(kb_dir, name, paths, late) as snapshot:
             result = remove_files(registry)
+            if result.status == "removed":
+                removed_text.note_finish(snapshot, kb_dir, late)
     except removed_text.RemovalFailedError as exc:
         if not exc.no_space:
             raise
@@ -2669,12 +2729,9 @@ def _execute_remove_plan(
         except Exception as cause:
             state = "It is removed in part; run the command again to finish."
             raise removed_text.RemovalFailedError(name, cause, state) from cause
+        if result.status == "removed":
+            removed_text.finish_removal(kb_dir, name, late)
     if result.status == "removed":
-        removed_text.delete_after_removal(late)
-        try:
-            append_log(wiki_dir, "remove", name)
-        except OSError as exc:
-            click.echo(f"  [WARN] The document is removed, but wiki/log.md has no entry: {exc}")
         release_cloud_documents(kb_dir, uploaded_before)
     return result
 
@@ -3162,6 +3219,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
 
     Side effect: this regenerates summaries (short docs) and rewrites concept
     pages with the current logic — manual edits to those pages are overwritten.
+
+    ``--all`` stops when the model server refuses connections.
     """
     from openkb.state import HashRegistry
 
@@ -3249,6 +3308,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     partial = 0
     skipped = 0
     total = len(targets)
+    stop = ""  # why the rest was not tried (#1091)
     for i, (file_hash, meta) in enumerate(targets, 1):
         name = meta.get("doc_name") or Path(meta.get("name", "")).stem
         if not name:
@@ -3290,6 +3350,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
+                if stop := stop_text(refused_by(exc), total - i, "document(s)"):
+                    break
                 continue
             outcome = _normalize_compile_outcome(compile_result)
             _record_compile_outcome(registry, file_hash, meta, outcome)
@@ -3328,6 +3390,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
+                if stop := stop_text(refused_by(exc), total - i, "document(s)"):
+                    break
                 continue
             outcome = _normalize_compile_outcome(compile_result)
             _record_compile_outcome(registry, file_hash, meta, outcome)
@@ -3343,6 +3407,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 partial += 1
 
     click.echo(f"\nDone: recompiled {recompiled}, partial {partial}, skipped {skipped}.")
+    if stop:
+        click.echo(stop)
     append_log(
         wiki_dir,
         "recompile",
@@ -3479,6 +3545,7 @@ async def iter_recompile(
         partial = 0
         skipped = 0
         docs: list[dict] = []
+        refused = None
         for file_hash, meta in targets:
             name = meta.get("doc_name") or Path(meta.get("name", "")).stem
             doc_type = _classify(meta)
@@ -3527,6 +3594,7 @@ async def iter_recompile(
                             max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
+                        refused = refused_by(exc)
                         doc = {
                             "name": name,
                             "doc_name": name,
@@ -3573,6 +3641,7 @@ async def iter_recompile(
                             max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
+                        refused = refused_by(exc)
                         doc = {
                             "name": name,
                             "doc_name": name,
@@ -3605,6 +3674,8 @@ async def iter_recompile(
                 partial += 1
             else:
                 skipped += 1
+            if refused:  # the next document would fail the same way (#1091)
+                break
 
         append_log(
             wiki_dir,
@@ -3618,6 +3689,7 @@ async def iter_recompile(
             "recompiled": recompiled,
             "partial": partial,
             "skipped": skipped,
+            "not_tried": total - len(docs),
             "docs": docs,
         }
 
@@ -4882,7 +4954,7 @@ def initialize_kb(
     openkb_dir = kb_dir / ".openkb"
     refusal = _init_refusal(kb_dir)
     if refusal:
-        raise FileExistsError(f"{refusal}: {kb_dir}")
+        raise InitRefusedError(refusal, kb_dir)
 
     for key, value in (("LLM_API_KEY", api_key), ("OPENAI_API_BASE", openai_api_base)):
         check_env_value(key, value or "")

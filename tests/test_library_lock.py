@@ -17,9 +17,10 @@ from pathlib import Path
 import litellm
 import pymupdf
 import pytest
+from litellm.integrations.custom_logger import CustomLogger
 
 import openkb
-from openkb import context_length, converter, indexer, library_lock
+from openkb import context_length, converter, indexer, library_lock, logger_notice
 from openkb.library_lock import pdfium_until_first_request, uses_pymupdf
 
 THREADS = 4
@@ -283,3 +284,37 @@ def test_the_loggers_of_the_user_can_have_any_form(monkeypatch, own):
     context_length.watch_requests(None)
     loggers = [indexer._request_starts, context_length._size_logger]
     assert litellm.callbacks == [*(own or []), *loggers]
+
+
+@pytest.mark.parametrize("first", ["add", "forget"])
+def test_two_threads_lose_no_logger(monkeypatch, first):
+    """Each wrote a list without the logger of the other (#1105)."""
+    reading, go_on = threading.Event(), threading.Event()
+
+    class Slow(list):
+        def __iter__(self):
+            if not reading.is_set():
+                reading.set()
+                go_on.wait(5)
+            return super().__iter__()
+
+    monkeypatch.setattr(logger_notice, "_loggers_before", {n: [] for n in logger_notice._ALL_LISTS})
+    monkeypatch.setattr(logger_notice, "_configured", "other")
+    monkeypatch.setattr(litellm, "callbacks", Slow(["x"]))
+    mine = CustomLogger()
+    added = [mine]
+    if first == "add":
+        other = CustomLogger()
+        added.append(other)
+        one = threading.Thread(target=context_length.add_own_logger, args=(other,))
+    else:
+        one = threading.Thread(target=logger_notice.forget_loggers, args=({},))
+    one.start()
+    assert reading.wait(5)
+    two = threading.Thread(target=context_length.add_own_logger, args=(mine,))
+    two.start()
+    two.join(0.5)  # without the lock it is done now
+    go_on.set()
+    one.join(5)
+    two.join(5)
+    assert all(logger in litellm.callbacks for logger in added)

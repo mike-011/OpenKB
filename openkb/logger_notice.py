@@ -237,6 +237,14 @@ _loggers_before: dict[str, list[Any]] = {}
 _configured = ""
 
 
+def _loggers_in(setting: str) -> list[Any]:
+    """The loggers of a list of LiteLLM; none for a value like ``true`` (#1105)."""
+    import litellm
+
+    value = getattr(litellm, setting, None)
+    return list(value) if isinstance(value, (list, tuple, set, dict)) else []
+
+
 def forget_loggers(settings: dict[str, Any]) -> None:
     """Take the loggers of the last config out of LiteLLM when *settings* has other ones.
 
@@ -246,16 +254,20 @@ def forget_loggers(settings: dict[str, Any]) -> None:
     global _configured
     import litellm
 
+    from openkb.context_length import callbacks_lock
+
     # As text: LiteLLM changes the lists of the config.
     wanted = repr({name: settings[name] for name in _ALL_LISTS if name in settings})
     if not _loggers_before:
-        _loggers_before.update({name: list(getattr(litellm, name) or ()) for name in _ALL_LISTS})
+        _loggers_before.update({name: _loggers_in(name) for name in _ALL_LISTS})
     elif wanted != _configured:
-        for name in _ALL_LISTS:
-            kept = [
-                logger
-                for logger in getattr(litellm, name) or ()
-                if logger in _loggers_before[name] or type(logger).__module__.startswith("openkb.")
-            ]
-            setattr(litellm, name, kept)
+        with callbacks_lock:
+            for name in _ALL_LISTS:
+                kept = [
+                    logger
+                    for logger in _loggers_in(name)
+                    if logger in _loggers_before[name]
+                    or type(logger).__module__.startswith("openkb.")
+                ]
+                setattr(litellm, name, kept)
     _configured = wanted

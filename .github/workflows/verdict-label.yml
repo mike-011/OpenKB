@@ -1,0 +1,44 @@
+name: Verdict label
+
+# Shows the verdict of a review as a label of the pull request (#1140). The rules are in
+# scripts/verdict_label.py. GitHub starts a workflow for a comment, or by hand, only when
+# its file is on the default branch, so a verdict in a comment counts here after the next
+# release; a verdict in a review counts at once.
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One after the other; a waiting run sees everything that the one before it would have seen.
+concurrency:
+  group: verdict-label-${{ github.event.pull_request.number || github.event.issue.number || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    # A pull request from a fork gets a token that cannot write; --all sets its label.
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.event.issue.pull_request ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # The script of `dev`, never the one of the pull request: this job may write.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: dev
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || '--all' }}
+        run: python3 scripts/verdict_label.py "$NUMBER"
