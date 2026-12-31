@@ -13,7 +13,7 @@ from urllib.parse import unquote
 
 import pymupdf
 
-from openkb.markdown_code import indented_code
+from openkb.markdown_code import change_outside_code
 
 logger = logging.getLogger(__name__)
 
@@ -38,14 +38,9 @@ _TITLE = (
     r"""(?:"[^"\\\n]*(?:\\.[^"\\\n]*){0,1000}"|'[^'\\\n]*(?:\\.[^'\\\n]*){0,1000}'"""
     r"""|\([^()\\\n]*(?:\\.[^()\\\n]*){0,1000}\))"""
 )
-# Code blocks and code spans. Examples in them are not pictures. A code block in a quote
-# ends with the quote. A backtick after a single backslash starts no code.
-_CODE = (
-    r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
-    r"|^[ \t]*>[ \t>]*(?P<quoted>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)"
-    r"(?:\n[ \t]*>[ \t>]*(?P=quoted)|(?=\n(?![ \t]*>)|\Z))"
-    r"|(?<!`)(?<!(?<!\\)\\)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
-)
+# A code span. Examples in it are not pictures, and a backtick after a single backslash
+# starts none. Code blocks are left out before, see change_outside_code.
+_CODE = r"(?P<code>(?<!`)(?<!(?<!\\)\\)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 # The alt text of ![alt]. It stops at the next "![", so that many links that are
 # not closed cannot make the search slow.
 _ALT = r"[^\]!]*(?:!(?!\[)[^\]!]*){0,200}"
@@ -270,7 +265,7 @@ def _replace(
     new_src: Callable[[str], str | None],
     text: str,
 ) -> str:
-    """``pattern.sub`` with ``rewrite``, which leaves code as it is.
+    """``pattern.sub`` with ``rewrite``, which leaves code spans as they are.
 
     A tag that may hold text after it stays. Only its ``src`` is replaced by what
     ``new_src`` gives for it, and the search goes on inside of the tag. So no text
@@ -280,12 +275,9 @@ def _replace(
 
     parts: list[str] = []
     done = pos = 0
-    in_code = indented_code(text)
     while match := pattern.search(text, pos):
         pos = match.end()
-        if match["code"] is not None or in_code(match.start()):
-            if match["img"] is not None:  # it may reach beyond the code
-                pos = match.start() + len("<img")
+        if match["code"] is not None:
             continue
         if match["img"] is None or _is_whole_tag(match["img"]):
             parts += (text[done : match.start()], rewrite(match))
@@ -365,20 +357,20 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
             return f"![{alt}]({link}{title})"
         return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
-    result = _replace(_BASE64_RE, rewrite, new_src, markdown)
+    result = change_outside_code(
+        markdown, lambda part: _replace(_BASE64_RE, rewrite, new_src, part)
+    )
     if not removed:
         return result
 
-    in_result_code = indented_code(result)
-
     def drop_use(match: re.Match[str]) -> str:
-        if match["code"] is not None or in_result_code(match.start()):
+        if match["code"] is not None:
             return match[0]
         if _label_key(match["label"] or match["alt"]) in removed:
             return ""
         return match[0]
 
-    return _REFERENCE_USE_RE.sub(drop_use, result)
+    return change_outside_code(result, lambda part: _REFERENCE_USE_RE.sub(drop_use, part))
 
 
 def _find_linked_file(target: str, source_dir: Path) -> Path | None:
@@ -470,4 +462,4 @@ def copy_relative_images(
         link = copy(target)
         return match[0] if link is None else f"![{alt}]({link}{title})"
 
-    return _replace(_RELATIVE_RE, rewrite, copy, markdown)
+    return change_outside_code(markdown, lambda part: _replace(_RELATIVE_RE, rewrite, copy, part))

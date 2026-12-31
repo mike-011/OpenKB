@@ -1,7 +1,7 @@
 """Guard the GitHub issue-chooser configuration.
 
 `.github/ISSUE_TEMPLATE/config.yml` carries two promises (issue #188): blank
-issues are disabled — every issue goes through the Task template — and the
+issues are disabled — every issue goes through the Task form or Feedback — and the
 chooser points vulnerability reports at GitHub's private security-advisory
 form instead of a public issue (see SECURITY.md).
 """
@@ -31,11 +31,28 @@ def _load_config() -> dict:
     return data
 
 
+def test_the_task_form_asks_for_what_a_ticket_needs():
+    """The parts of "Definition of Ready" in CONTRIBUTING.md (#1149).
+
+    GitHub does not show a form with a double id or label.
+    """
+    form = yaml.safe_load((_CONFIG.parent / "task-form.yml").read_text(encoding="utf-8"))
+    fields = [field for field in form["body"] if field["type"] != "markdown"]
+    ids = [field["id"] for field in fields]
+    required = {f["id"] for f in fields if f.get("validations", {}).get("required")}
+
+    assert form["name"] and form["description"]
+    assert ids == ["goal", "done", "verify", "blockers", "estimate", "notes"]
+    assert required == {"goal", "done", "verify"}, "a reporter does not have to estimate"
+    labels = [field["attributes"]["label"] for field in fields]
+    assert len(set(labels)) == len(labels)
+
+
 def test_blank_issues_are_disabled():
     cfg = _load_config()
     assert cfg.get("blank_issues_enabled") is False, (
         "blank_issues_enabled must be false in the issue-chooser config: "
-        "every issue goes through the Task template (issue #188)."
+        "every issue goes through the Task form or Feedback (issue #188)."
     )
 
 

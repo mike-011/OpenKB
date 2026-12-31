@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -30,6 +31,39 @@ def shown(value: str) -> str:
     if len(value) <= MAX_SHOWN:
         return value
     return f"{value[:_START]}… ({len(value)} characters)"
+
+
+# The host, up to the first "/", "?" or "#". Full-width signs are read as a plain "@".
+_AT_RE = re.compile("[@\uff20\ufe6b]")
+_ADDRESS_RE = re.compile(
+    r"(\s*(?:[a-z][a-z0-9+.-]*:/+)?)([^/?#]*)([^?#]*)(.*)", re.IGNORECASE | re.DOTALL
+)
+_HOST_RE = re.compile(r"(\[[^\]]*\]|[^:\\\s]*)(:\d*)?")
+
+
+def shown_address(address: str) -> str:
+    """An address to look at only: ``***`` for a login and for all values after "?" (#1133).
+
+    All but the scheme is hidden when an "@" follows further on: a password may hold
+    "/" or "?", and then nobody can say where it ends.
+    """
+    match = _ADDRESS_RE.fullmatch(address)
+    assert match is not None  # every part may be empty
+    scheme, host, path, query = match.groups()
+    *login, host = _AT_RE.split(host)
+    if (
+        _AT_RE.search(path + query)
+        or not _HOST_RE.fullmatch(host)
+        or (login and not scheme.strip())
+    ):
+        return f"{scheme}***"
+    shown = f"{scheme}{'***@' if login else ''}{host}{path}"
+    if not query:
+        return shown
+    values = (part.partition("=") for part in re.split("[&#;]", query[1:]))
+    # "c2VjcmV0==" is a value without a name.
+    hidden = (f"{name}=***" if value.strip("=") else "***" for name, _, value in values)
+    return f"{shown}?{'&'.join(hidden)}"
 
 
 def invalid_setting(exc: ValidationError) -> str:

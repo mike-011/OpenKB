@@ -138,7 +138,7 @@ export default function KbSettingsSheet({
  *  write-only credentials — all written to the KB's config.yaml / .env. */
 function KbConfigSection({ kb }: { kb: string }) {
   const { t } = useTranslation(['kbSettings', 'common'])
-  const [config, setConfig] = useState<KbConfig | null>(null)
+  const [config, storeConfig] = useState<KbConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [modelDamaged, setModelDamaged] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
@@ -146,7 +146,7 @@ function KbConfigSection({ kb }: { kb: string }) {
   const [busy, setBusy] = useState(false)
 
   const apply = useCallback((c: KbConfig) => {
-    setConfig(c)
+    storeConfig(c)
     setApiBase(c.openai_api_base ?? '')
     setApiKeyInput('')
   }, [])
@@ -165,16 +165,23 @@ function KbConfigSection({ kb }: { kb: string }) {
     }
   }, [kb, apply])
 
+  // After a change of a setting. Not apply(): a typed, not yet saved key or address stays.
+  const setConfig = useCallback(
+    (next: KbConfig) => {
+      const before = config?.openai_api_base ?? ''
+      const locked = !!config?.api_base_setting || !!next.api_base_setting
+      setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
+      storeConfig(next)
+    },
+    [config],
+  )
+
   // Persist a single scalar override (value) or revert to inherited (null).
   const setOverride = useCallback(
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        // Not apply(): a typed, not yet saved key or address stays.
         const next = await patchKbConfig(kb, { config: { [field]: value } })
-        const before = config?.openai_api_base ?? ''
-        const locked = !!config?.api_base_setting || !!next.api_base_setting
-        setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
         setConfig(next)
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
@@ -182,7 +189,7 @@ function KbConfigSection({ kb }: { kb: string }) {
         setBusy(false)
       }
     },
-    [kb, t, config],
+    [kb, t, setConfig],
   )
 
   // Persist a list (entity types, languages) or go back to none of its own (null).
@@ -198,7 +205,7 @@ function KbConfigSection({ kb }: { kb: string }) {
         setBusy(false)
       }
     },
-    [kb, t],
+    [kb, t, setConfig],
   )
 
   const saveCredentials = useCallback(async () => {

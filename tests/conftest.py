@@ -106,6 +106,14 @@ def _reset_extra_headers():
 
 
 @pytest.fixture(autouse=True)
+def _no_outcome_of_the_last_add():
+    """A test with a mock of the add must not see how an earlier add ended (#1202)."""
+    from openkb.add_failure import forget_failure
+
+    forget_failure()
+
+
+@pytest.fixture(autouse=True)
 def _model_answers(request, monkeypatch):
     """Tests replace PageIndex and its model; skip the question asked before."""
     if "real_model_check" not in request.fixturenames:
