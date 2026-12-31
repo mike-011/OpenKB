@@ -200,8 +200,11 @@ jobs:
       # Four processes, one for each core of the runner (#818). `worksteal`: a
       # process without work takes tests from a busy one. The default gives the
       # first process all of tests/contract, the slow ones, and the others wait.
+      # Measured in December 2026 (#1018): `loadfile` and `loadscope` are not
+      # faster, 5 and 6 processes save nothing for certain, and with 8 a test with
+      # a time limit failed. `--durations`: the slowest tests are at the end of the log.
       - name: Pytest
-        run: uv run --no-sync pytest -n 4 --dist worksteal ${{ needs.changes.outputs.docs_only == 'true' && '-m docs' || '' }}
+        run: uv run --no-sync pytest -n 4 --dist worksteal --durations=25 ${{ needs.changes.outputs.docs_only == 'true' && '-m docs' || '' }}
         env:
           # tests/test_message_lint.py: on pull_request events lint the PR
           # title and the PR's own commits. Both are empty outside PR events -
