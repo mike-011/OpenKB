@@ -284,6 +284,19 @@ def test_versions_in_workflows_match_pyproject():
 # --- ci.yml -----------------------------------------------------------------
 
 
+def test_the_mutation_run_copies_every_file_of_the_project():
+    """It tests in a copy, and a file missing there stops it before the first mutant (#1187)."""
+    root = Path(__file__).resolve().parent.parent
+    settings = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
+        "mutmut"
+    ]
+    copied = {name.rstrip("/") for name in settings["source_paths"] + settings["also_copy"]}
+    copied |= {"tests", "pyproject.toml"}  # mutmut copies these by itself
+    listed = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True)
+    names = listed.stdout.decode("utf-8").split("\0")
+    assert {name.split("/")[0] for name in names if name} - copied == set()
+
+
 def test_ci_installs_the_built_wheel_without_naming_the_package():
     """After a rename of the package pip refuses a line with the old name (#995)."""
     jobs = _WORKFLOWS["ci.yml"].jobs

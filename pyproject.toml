@@ -260,6 +260,7 @@ also_copy = [
     ".claude-plugin/", ".env.example", ".github/", ".gitignore", "AGENTS.md", "AGENTS/",
     "CHANGELOG.md", "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md", "assets/",
     "benchmarks/", "config.yaml.example", "docs/", "examples/", "frontend/", "scripts/", "skills/",
+    ".dockerignore", ".gitattributes", "Dockerfile", "PRIVACY.md", "compose.yaml", "uv.lock",
 ]
 pytest_add_cli_args = [
     "--ignore=tests/test_codeowners.py",
@@ -271,6 +272,8 @@ pytest_add_cli_args = [
     "--ignore=tests/test_sdist_contents.py",
     "--deselect=tests/test_cross_platform_locks.py::test_openkb_modules_do_not_hard_import_fcntl",
     "--deselect=tests/test_declared_imports.py::test_every_imported_package_is_declared",
+    # Reads the file again for every function: two hours with thousands of mutants in it.
+    "--deselect=tests/test_library_lock.py::test_every_use_of_pymupdf_is_guarded",
 ]
 
 [tool.ruff]
