@@ -45,7 +45,9 @@ def _answer(repo: Path) -> str:
         (["CHANGELOG.md", "docs/a/вступ.md", "docs/a/b.png", "examples/x/README.md"], "true"),
         (["LICENSE"], "true"),
         (["AGENTS/rules/tickets.md"], "true"),
-        (["AGENTS/scripts/board.py"], "false"),
+        (["AGENTS/scripts/board.py"], "true"),
+        (["AGENTS/rules/tickets.md", "AGENTS/scripts/work.py", "AGENTS.md"], "true"),
+        (["AGENTS/scripts/notes.txt"], "false"),
         (["README.md", "openkb/cli.py"], "false"),
         # These look like documents, but code or a build reads them.
         (["openkb/prompts/skill_create.md"], "false"),
