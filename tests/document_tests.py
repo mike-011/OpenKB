@@ -12,6 +12,7 @@ READS_DOCUMENTS = {
     "test_agents_md_module_map.py",
     "test_ci_changes.py",
     "test_cloud_page_gaps.py",
+    "test_codeowners.py",
     "test_dependency_policy.py",
     "test_docs_config_reference.py",
     "test_docs_english.py",

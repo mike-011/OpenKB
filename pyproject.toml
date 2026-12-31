@@ -171,6 +171,7 @@ include = [
     "/pyproject.toml",
     "/uv.lock",
     "/.claude-plugin/marketplace.json",
+    "/.github/CODEOWNERS",
     "/.github/**/*.md",
     "/.github/**/*.py",
     "/.github/**/*.sh",
@@ -196,6 +197,7 @@ include = [
     "/docs/ollama_no_tools_retry.md",
     "/docs/ollama_tool_call_adapter.md",
     "/docs/onedrive-smoke-test.md",
+    "/docs/security-incident.md",
     "/docs/task-events-notify.md",
     "/docs/telegram-ci-notifications.md",
     "/docs/local-llm/**/*.json",
@@ -257,6 +259,7 @@ also_copy = [
     "benchmarks/", "config.yaml.example", "docs/", "examples/", "frontend/", "scripts/", "skills/",
 ]
 pytest_add_cli_args = [
+    "--ignore=tests/test_codeowners.py",
     "--ignore=tests/test_docs_english.py",
     "--ignore=tests/test_example_configs.py",
     "--ignore=tests/test_file_size.py",
