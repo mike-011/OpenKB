@@ -46,8 +46,19 @@ _SAFE_GIT = {
     "show",
     "status",
     "ls-files",
+    "rev-list",
+    "cat-file",
 }
 _FORBIDDEN_GIT = {"push", "reset", "checkout", "clean", "apply", "commit", "rebase", "rm"}
+# The only exceptions: this script may do this one thing, and why. An entry that
+# is no longer needed fails, so the list cannot grow old.
+_ALLOWED = {
+    ("merges.py", "write_text()"): "a settings file for git, in a temporary folder",
+    ("integrate.py", "program None"): "`SUITE`, the test suite of the project, only with --test",
+    ("integrate.py", "git worktree"): "the trial batch gets a folder of its own",
+    ("integrate.py", "os.environ"): "read to take the keys out, before the tests start",
+    ("update_branches.py", "git push"): "never forced, own pull requests, only with --push",
+}
 _RUNNERS = {"run", "Popen", "call", "check_call", "check_output"}
 
 # A call that would change or delete a file of the working tree.
@@ -123,6 +134,24 @@ def _git_calls(tree: ast.Module) -> list[str]:
     return found
 
 
+def _written(tree: ast.Module) -> list[tuple[int, str]]:
+    return [
+        (node.lineno, f"{name}()")
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and (name := _called_name(node)) in _WRITE_CALLS
+    ]
+
+
+def _programs(tree: ast.Module) -> list[tuple[int, str]]:
+    """Every started program but `gh` and `git`."""
+    words = [(node.lineno, _first_word(node)) for node in _subprocess_calls(tree)]
+    return [(line, f"program {word}") for line, word in words if word not in {"gh", "git"}]
+
+
+def _not_allowed(path: Path, found: list[tuple[int, str]]) -> list[str]:
+    return [f"{line}: {what}" for line, what in found if (path.name, what) not in _ALLOWED]
+
+
 @pytest.mark.parametrize("path", _DOCUMENTS, ids=lambda p: str(p.relative_to(_ROOT)))
 def test_no_rule_gives_hidden_orders(path):
     """A document an agent follows may not hold a hidden instruction or a blob."""
@@ -142,25 +171,19 @@ def test_no_script_holds_hidden_orders(path):
 @pytest.mark.parametrize("path", _SCRIPTS, ids=lambda p: str(p.relative_to(_ROOT)))
 def test_a_script_changes_no_file_of_the_project(path):
     """The scripts change GitHub objects only; a file on disk they never write or delete."""
-    bad = [
-        f"{node.lineno}: {name}()"
-        for node in ast.walk(_tree(path))
-        if isinstance(node, ast.Call) and (name := _called_name(node)) in _WRITE_CALLS
-    ]
+    bad = _not_allowed(path, _written(_tree(path)))
     assert not bad, f"write through gh only; found on disk: {bad}"
 
 
 @pytest.mark.parametrize("path", _SCRIPTS, ids=lambda p: str(p.relative_to(_ROOT)))
 def test_a_script_starts_only_gh_or_git(path):
     """A process is started as a list (no shell), and the program is `gh` or `git`."""
-    bad = []
-    for node in _subprocess_calls(_tree(path)):
+    tree = _tree(path)
+    bad = _not_allowed(path, _programs(tree))
+    for node in _subprocess_calls(tree):
         shell = next((kw.value for kw in node.keywords if kw.arg == "shell"), None)
         if shell is not None and not (isinstance(shell, ast.Constant) and shell.value is False):
             bad.append(f"{node.lineno}: shell={ast.dump(shell)}")
-        word = _first_word(node)
-        if word not in {"gh", "git"}:
-            bad.append(f"{node.lineno}: program {word!r}")
     assert not bad, f"only gh or git, as a list without a shell: {bad}"
 
 
@@ -168,6 +191,8 @@ def test_a_script_starts_only_gh_or_git(path):
 def test_a_script_runs_no_git_that_changes_the_tree(path):
     """git is there to read: fetch, rev-parse, merge-base, merge-tree and friends."""
     for sub in _git_calls(_tree(path)):
+        if (path.name, f"git {sub}") in _ALLOWED:
+            continue
         assert sub not in _FORBIDDEN_GIT, f"{sub} changes the tree"
         assert sub in _SAFE_GIT, f"new git subcommand {sub!r}: say why it is safe"
 
@@ -188,4 +213,17 @@ def test_a_script_has_no_network_and_no_keys(path):
     }
     assert not (modules & _NETWORK), f"network module: {sorted(modules & _NETWORK)}"
     source = path.read_text(encoding="utf-8")
-    assert "os.environ" not in source and "os.getenv" not in source, "a token from the environment"
+    assert "os.getenv" not in source, "a token from the environment"
+    if (path.name, "os.environ") not in _ALLOWED:
+        assert "os.environ" not in source, "a token from the environment"
+
+
+def test_every_exception_is_still_needed():
+    found = set()
+    for path in _SCRIPTS:
+        tree = _tree(path)
+        found |= {(path.name, what) for _, what in _written(tree) + _programs(tree)}
+        found |= {(path.name, f"git {sub}") for sub in _git_calls(tree)}
+        if "os.environ" in path.read_text(encoding="utf-8"):
+            found.add((path.name, "os.environ"))
+    assert not set(_ALLOWED) - found
