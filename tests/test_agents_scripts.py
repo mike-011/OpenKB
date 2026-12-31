@@ -72,7 +72,7 @@ def _note(body, login=ME, day=20, **more):
 
 
 def _pull(number=5, login=ME, *, comments=(), reviews=(), branch="fix/x", **more):
-    commit = {"committedDate": "2026-12-15T00:00:00Z", "statusCheckRollup": {"state": "SUCCESS"}}
+    commit = {"statusCheckRollup": {"state": "SUCCESS"}}
     return {
         "number": number,
         "title": f"pull {number}",
@@ -214,8 +214,9 @@ def test_what_a_pull_request_needs(pull, action):
         ({"reviews": [_review("ready to merge", OLD, f"at {HEAD[:9]}")]}, (work.READY, True)),
         # The number of a CI run is no commit.
         ({"reviews": [_review("ready to merge", text="run 12345678901")]}, (work.READY, True)),
-        ({"comments": [_note("## Review: ready to merge")]}, (work.READY, True)),
-        ({"comments": [_note("## Review: ready to merge", day=10)]}, (work.READY, False)),
+        ({"comments": [_note(f"## Review: ready to merge\nat {HEAD}")]}, (work.READY, True)),
+        # A comment without a commit: the author of a commit sets its date, so it proves nothing.
+        ({"comments": [_note("## Review: ready to merge")]}, (work.READY, False)),
         ({"comments": [_note("## Review: ready to merge", "stranger")]}, (None, False)),
         (
             {"reviews": [_review("needs changes", day=21), _review("ready to merge", day=20)]},
@@ -284,7 +285,7 @@ def test_tickets_of_a_pull_request(body, branch, tickets):
 def test_what_is_missing_until_the_merge():
     ready = _pull(reviews=[_review("ready to merge")])
     assert merge_list.missing(ready) == []
-    red = {"committedDate": "2026-12-15T00:00:00Z", "statusCheckRollup": {"state": "FAILURE"}}
+    red = {"statusCheckRollup": {"state": "FAILURE"}}
     bad = {**ready, "isDraft": True, "mergeable": "CONFLICTING"}
     bad["commits"] = {"nodes": [{"commit": red}]}
     assert merge_list.missing(bad) == ["conflict", "checks: failure", "draft"]

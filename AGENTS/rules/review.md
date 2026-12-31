@@ -23,4 +23,4 @@ Reviewed at <the full commit hash>. <who or what made this review>
 
 Then the findings: what is wrong, where, what it risks, what you propose. Those that block come first and are marked. Say what you did not check.
 
-The verdict is about the commit it names. After new commits it takes a new one; only clean merges of `dev` leave it valid. `merge_list.py` shows for each pull request what is missing.
+The verdict is about the commit it names; without one it does not count for the scripts. After new commits it takes a new one; only clean merges of `dev` leave it valid. `merge_list.py` shows for each pull request what is missing.

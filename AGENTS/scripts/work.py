@@ -27,7 +27,7 @@ issues(states:OPEN,first:100,after:$issues)@include(if:%s){pageInfo{hasNextPage 
   name field{... on ProjectV2FieldCommon{name}}}}}}}}}
 pullRequests(states:OPEN,first:100,after:$pulls)@include(if:%s){pageInfo{hasNextPage endCursor}
  nodes{number title body isDraft mergeable headRefName headRefOid author{login}
- commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}
+ commits(last:1){nodes{commit{statusCheckRollup{state}}}}
  comments(last:30){nodes{author{login} body createdAt}}
  reviews(last:20){nodes{author{login} body createdAt state commit{oid}}}}}}}"""
 _HASH = re.compile(r"\b(?=\d*[a-f])[0-9a-f]{9,40}\b")
@@ -84,8 +84,8 @@ def verdict(pull: dict) -> tuple[str | None, bool]:
     """The latest verdict of a reviewer of record, and whether it is about the present head.
 
     What is a verdict is decided by ``scripts/verdict_label.py``. The reviewed commit is the
-    one that the text names, else the one GitHub noted; a comment that names none counts
-    when it is newer than the last commit.
+    one that the text names, else the one GitHub noted. A comment that names none is about
+    no head: the date of a commit is set by its author and proves nothing.
     """
     found = None
     for note in pull["comments"]["nodes"] + pull["reviews"]["nodes"]:
@@ -95,10 +95,8 @@ def verdict(pull: dict) -> tuple[str | None, bool]:
                 found = when, label, note
     if found is None:
         return None, False
-    when, label, note = found
+    _, label, note = found
     reviewed = set(_HASH.findall(note["body"]))
     if not reviewed and note.get("commit"):
         reviewed = {note["commit"]["oid"]}
-    if not reviewed:
-        return label, when > pull["commits"]["nodes"][0]["commit"]["committedDate"]
-    return label, only_dev_added(pull["headRefOid"], reviewed)
+    return label, bool(reviewed) and only_dev_added(pull["headRefOid"], reviewed)
