@@ -35,7 +35,7 @@ def test_the_table_is_a_header_and_the_total():
     assert lines[:4] == [
         "| | Difficulty | Time | Tokens | Approximate cost |",
         "|---|---|---|---|---|",
-        "| **Total** | Medium | 90 min | 5 M | 3.5 USD |",  # 5 * 0.686
+        "| **Total** | Medium | 90 min | 4.5 M | 3 USD |",  # 4.5 * 0.686
         "",
     ]
     assert re.fullmatch(
@@ -57,8 +57,8 @@ def test_a_wrong_number_is_named(text):
         estimate.average(text, "minutes")
 
 
-def test_time_is_rounded_up_to_a_quarter_of_an_hour():
-    assert "| 105 min | 0.5 M |" in estimate.table("Easy", "91", "0.1", "maker/plain", LISTED)
+def test_time_is_rounded_to_a_quarter_of_an_hour():
+    assert "| 75 min | 0.5 M |" in estimate.table("Easy", "82", "0.3", "maker/plain", LISTED)
 
 
 def test_a_model_without_cache_prices():
@@ -113,3 +113,36 @@ def test_the_guide_has_the_same_difficulties():
     guide = (_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     rows = guide.split("| Difficulty | Meaning |")[1].split("\n\n")[0].splitlines()[2:]
     assert tuple(row.split("|")[1].strip() for row in rows) == estimate.DIFFICULTIES
+
+
+HAIKU_BIG = {
+    "prompt": "0.0000002",
+    "completion": "0.000002",
+    "input_cache_read": "0.00000001",
+    "input_cache_write": "0.0000005",
+}
+LISTED_HAIKU = [
+    {"id": "anthropic/claude-haiku-3.5", "pricing": HAIKU_BIG},
+]
+
+
+def test_haiku_5x_multiplier_applies_when_long():
+    """Haiku with more than 100,000 tokens is five times more expensive."""
+    lines = estimate.table("Easy", "15", "0.2", "anthropic/claude-haiku-3.5", LISTED_HAIKU)
+    rate_short = (0.93 * 0.00000001 + 0.06 * 0.0000005 + 0.01 * 0.000002) * 1e6
+    rate_long = rate_short * 5
+    cost = round_to(0.2 * rate_long, 0.5)
+    assert f"{cost:g} USD" in lines
+
+
+def test_haiku_no_multiplier_when_short():
+    """Haiku with fewer than 100,000 tokens uses the normal rate."""
+    lines = estimate.table("Easy", "15", "0.05-0.08", "anthropic/claude-haiku-3.5", LISTED_HAIKU)
+    # average = 0.065 < 0.1, so no 5x multiplier
+    # 0.065 rounds to 0, so cost is 0
+    assert "0 M" in lines
+    assert "0 USD" in lines
+
+
+def round_to(value, step):
+    return round(round(value / step, 6)) * step

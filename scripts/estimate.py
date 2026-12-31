@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import math
 import sys
 import urllib.request
 from datetime import UTC, datetime
@@ -46,8 +45,8 @@ def average(text: str, what: str) -> float:
     return sum(values) / len(values)
 
 
-def round_up(value: float, step: float) -> float:
-    return math.ceil(round(value / step, 6)) * step
+def round_to(value: float, step: float) -> float:
+    return round(round(value / step, 6)) * step
 
 
 def read_prices() -> list[dict]:
@@ -84,16 +83,20 @@ def table(difficulty: str, minutes: str, tokens: str, model: str, listed: list[d
     difficulty = difficulty.capitalize()
     if difficulty not in DIFFICULTIES:
         raise EstimateError(f"difficulty is one of {', '.join(DIFFICULTIES)}")
-    time = round_up(average(minutes, "minutes"), 15)
-    million = round_up(average(tokens, "million tokens"), 0.5)
+    time = round_to(average(minutes, "minutes"), 15)
+    million = round_to(average(tokens, "million tokens"), 0.5)
     model = DEFAULT_MODELS.get(model, model)
     rate = usd_per_million(model, listed)
+    # Haiku charges five times more for prompts above 100,000 tokens;
+    # the price list has only the lower rate.
+    if "haiku" in model.lower() and average(tokens, "tokens") > 0.1:
+        rate *= 5
     return "\n".join(
         [
             "| | Difficulty | Time | Tokens | Approximate cost |",
             "|---|---|---|---|---|",
             f"| **Total** | {difficulty} | {time} min | {million:g} M "
-            f"| {round_up(million * rate, 0.5):g} USD |",
+            f"| {round_to(million * rate, 0.5):g} USD |",
             "",
             f"{model}, OpenRouter prices of {datetime.now(UTC).date().isoformat()}.",
         ]
