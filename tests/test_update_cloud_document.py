@@ -57,10 +57,10 @@ class CloudAccount:
         node = {"title": "Chapter", "start_index": 1, "end_index": LONG, "summary": "All of it."}
         return {"doc_id": doc_id, "status": "completed", "result": [node]}
 
-    def get_page_content(self, doc_id, pages):
+    def get_ocr(self, doc_id, format="page"):
         if self.no_pages:
-            raise PageIndexAPIError(f"Document '{doc_id}' is not ready (status: failed)")
-        return [{"page": 1, "text": f"Text of {doc_id}."}]
+            return {"status": "failed", "result": None}
+        return {"status": "completed", "result": [{"page": 1, "text": f"Text of {doc_id}."}]}
 
     def delete_document(self, doc_id):
         self.deletes.append(doc_id)
@@ -138,7 +138,7 @@ def test_the_stand_in_has_the_methods_of_the_real_client():
         "wait_document",
         "get_document",
         "get_tree",
-        "get_page_content",
+        "get_ocr",
         "delete_document",
     ):
         real = inspect.signature(getattr(PageIndexCloudClient, name)).parameters

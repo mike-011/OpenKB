@@ -234,6 +234,12 @@ def note_finish(snapshot: MutationSnapshot, kb_dir: Path, late: list[Path]) -> N
             path.relative_to(kb_dir).as_posix(): os.readlink(path) if path.is_symlink() else None
             for path in late
         },
+        # Tells the same file or link from a new one with its name.
+        "changed": {
+            path.relative_to(kb_dir).as_posix(): path.lstat().st_mtime_ns
+            for path in late
+            if os.path.lexists(path)
+        },
         "log_size": log.stat().st_size if log.exists() else 0,
     }
 
@@ -241,8 +247,9 @@ def note_finish(snapshot: MutationSnapshot, kb_dir: Path, late: list[Path]) -> N
 def finish_after_crash(snapshot: MutationSnapshot) -> list[str]:
     """Finish a removal that was stopped after its commit; it never raises.
 
-    Only a link that is still the same is deleted. What lies in a linked folder
-    may be outside of the KB, and no journal may delete there (#613): it is named.
+    Only a link that is still the same is deleted, not one that the user made again.
+    What lies in a linked folder may be outside of the KB, and no journal may delete
+    there (#613): it is named.
     """
     finish, name = snapshot.details.get("finish"), str(snapshot.details.get("name"))
     if not finish:
@@ -251,11 +258,19 @@ def finish_after_crash(snapshot: MutationSnapshot) -> list[str]:
     try:
         for rel, link in finish["late"].items():
             path = snapshot.kb_dir / rel
+            if not os.path.lexists(path):
+                continue
+            same = path.lstat().st_mtime_ns == finish.get("changed", {}).get(rel)
             inside = path.parent.resolve().is_relative_to(snapshot.kb_dir)
-            if inside and path.is_symlink() and os.readlink(path) == link:
+            if same and inside and path.is_symlink() and os.readlink(path) == link:
                 path.unlink()
-            elif os.path.lexists(path):
+            elif same:
                 messages.append(f"{name} is removed, but {rel} is still there: delete it.")
+            else:
+                messages.append(
+                    f"{name} is removed, but there is a file {rel}. Look at it first: "
+                    "it can be a new one. Delete it if it is the removed one."
+                )
         log = snapshot.kb_dir / "wiki" / "log.md"
         written = log.read_bytes()[finish["log_size"] :] if log.exists() else b""
         if b"] remove | " not in written:

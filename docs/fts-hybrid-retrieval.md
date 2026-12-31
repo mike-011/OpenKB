@@ -57,7 +57,15 @@ flash-tier cloud models. The agent's tool set is now
   for the agent and for `openkb fts search` says it too. Only the first 3000
   different words are looked at.
 - Chinese characters are found next to Latin letters and Japanese kana.
-  Thai and Hindi words are not found reliably yet.
+- Thai is written without spaces, so it is indexed like Chinese: overlapping
+  pairs, here of letters with their marks. A word inside a sentence is found. A
+  longer run of Thai in a query, such as a whole question, is one phrase: it
+  finds only pages that have the same text.
+- Vowel signs and other marks of Devanagari, Bengali, Tamil, the other scripts
+  of India, Sinhala and Thai are parts of a word, so a Hindi word does not match
+  its letters without the signs. A zero-width joiner inside such a word is
+  ignored. Lao, Khmer, Burmese and Japanese kana are not handled this way.
+- An index made before this is built again on the next search, once.
 
 ## Measured: short words in another case (#702)
 
@@ -200,7 +208,9 @@ It also removes the upload folders (`staging/upload-*`, and `staging/unsupported
 for files of a type that cannot be added) that no running request owns (#794,
 #836): a request holds a lock on `<folder>.lock` while it uses one, and the
 operating system frees it when the server is killed. A lock file without a folder,
-left by a server killed just before it made the folder, is removed as well.
+left by a server killed just before it made the folder, is removed as well. So are the
+files `.openkb-write-*.tmp` of a killed write in the knowledge base, `wiki/`, `raw/`,
+`.openkb/` and `.openkb/journal/`, once they are older than a minute (#1085).
 
 ## Rollback
 
