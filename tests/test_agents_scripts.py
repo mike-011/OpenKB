@@ -56,6 +56,7 @@ def no_github(monkeypatch):
         return "[]"
 
     monkeypatch.setattr(board, "gh", gh)
+    monkeypatch.setattr(board, "me", lambda: ME)
     monkeypatch.setattr(board, "fields", lambda: ("the-board", FIELDS))
     monkeypatch.setattr(board, "graphql", lambda *a, **k: pytest.fail("not expected"))
     monkeypatch.setattr(work, "git", lambda *a: subprocess.CompletedProcess(a, 1, "", ""))
@@ -187,6 +188,29 @@ def test_material_waits_until_somebody_answers():
 
 def test_a_ticket_whose_pull_request_is_gone_waits():
     assert _queue([_ticket(1, status="In review")])[0]["action"] == ""
+
+
+def test_the_own_pull_request_to_repair_stays_in_the_queue():
+    pull = _pull(reviews=[_review("needs changes")], isDraft=True)
+    assert _queue([_ticket(1, status="In progress")], [pull])[0]["action"] == "fix"
+
+
+def test_a_stranger_cannot_set_a_ticket_aside():
+    note = _note(next_ticket.MATERIAL, login="stranger")
+    assert _queue([_ticket(1, comments=[note])])[0]["action"] == "work"
+
+
+def test_the_rules_name_the_order_of_the_script():
+    text = (board.ROOT / "AGENTS/rules/tickets.md").read_text(encoding="utf-8")
+    assert f"**Difficulty:** {', '.join(next_ticket.DIFFICULTY)}\n" in text
+    assert f"**Priority:** {', '.join(next_ticket.PRIORITY)}\n" in text
+    assert f"**Status:** {', '.join(next_ticket.STATUS)}\n" in text
+
+
+def test_a_review_by_the_own_account_is_named():
+    assert work.own_review(_pull(reviews=[_review("ready to merge")]))
+    assert not work.own_review(_pull(login=OTHER, reviews=[_review("ready to merge")]))
+    assert not work.own_review(_pull())
 
 
 # --- pull requests and verdicts
@@ -353,9 +377,10 @@ def test_a_wrong_value_changes_nothing(wanted, monkeypatch):
     assert sent == []
 
 
-def test_a_ticket_is_taken_only_once(monkeypatch):
-    sent = _known_card(monkeypatch, Status="In progress")
-    with pytest.raises(SystemExit, match="somebody works on it"):
+@pytest.mark.parametrize("status", ["In progress", "Done"])
+def test_a_ticket_is_taken_only_once(status, monkeypatch):
+    sent = _known_card(monkeypatch, Status=status)
+    with pytest.raises(SystemExit, match="ask for the next one"):
         card.fill(1, {"Status": "In progress"})
     assert sent == []
 
@@ -385,6 +410,34 @@ def test_hand_in_opens_the_pull_request_and_moves_the_cards(no_github, tmp_path,
     assert capsys.readouterr().out.endswith("In review: 77 12\n")
 
 
+MINE = {"baseRefName": "dev", "isCrossRepository": False, "author": {"login": ME}}
+
+
+def _open_pulls(monkeypatch, *listed):
+    plain = board.gh
+    monkeypatch.setattr(
+        board, "gh", lambda *a: json.dumps(listed) if a[:2] == ("pr", "list") else plain(*a)
+    )
+
+
+@pytest.mark.parametrize(
+    "strange",
+    [{"isCrossRepository": True}, {"author": {"login": "stranger"}}, {"baseRefName": "main"}],
+)
+def test_hand_in_does_not_touch_another_pull_request(no_github, monkeypatch, tmp_path, strange):
+    other = {"number": 6, "url": board.url("pull", 6), "isDraft": True, "body": "Fixes #9"}
+    other |= {"headRefName": "fix/x", **MINE, **strange}
+    _open_pulls(monkeypatch, other)
+    with pytest.raises(SystemExit):
+        hand_in.main(["fix/x"])
+    assert no_github == []
+    text = tmp_path / "pr.md"
+    text.write_text("Fixes #12")
+    hand_in.main(["fix/x", "--title", "fix: x", "--body", str(text)])
+    assert ("pr", "create") in [call[:2] for call in no_github]
+    assert not any(other["url"] in call for call in no_github)
+
+
 def test_a_draft_leaves_the_cards_alone(no_github, tmp_path):
     text = tmp_path / "pr.md"
     text.write_text("Fixes #12")
@@ -395,11 +448,8 @@ def test_a_draft_leaves_the_cards_alone(no_github, tmp_path):
 
 def test_the_branch_alone_takes_a_draft_out_of_draft(no_github, monkeypatch):
     listed = {"number": 5, "url": board.url("pull", 5), "isDraft": True}
-    listed |= {"body": "Refs #12", "headRefName": "fix/x"}
-    plain = board.gh
-    monkeypatch.setattr(
-        board, "gh", lambda *a: json.dumps([listed]) if a[:2] == ("pr", "list") else plain(*a)
-    )
+    listed |= {"body": "Refs #12", "headRefName": "fix/x", **MINE}
+    _open_pulls(monkeypatch, listed)
     hand_in.main(["fix/x"])
     assert ("pr", "ready", listed["url"]) in no_github
     assert not any("--body-file" in call for call in no_github)

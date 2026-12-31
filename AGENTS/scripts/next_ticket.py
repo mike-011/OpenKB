@@ -23,6 +23,7 @@ from pathlib import Path
 
 import board
 import work
+from verdict_label import REVIEWERS
 
 DIFFICULTY = ["Extreme", "Hard", "Medium", "Easy", "Trivial"]
 PRIORITY = ["Blocker", "Critical", "High", "Normal", "Low"]
@@ -56,7 +57,14 @@ def action(ticket: dict, pulls: list[dict], account: str) -> tuple[str, str]:
         )
     notes = ticket["comments"]["nodes"]
     last = max(
-        (i for i, n in enumerate(notes) if n["body"].lstrip().startswith(MATERIAL)), default=-1
+        (
+            i
+            for i, note in enumerate(notes)
+            # Anybody may write a comment; only these accounts can set a ticket aside.
+            if _login(note) in {*REVIEWERS, board.OWNER, account}
+            and note["body"].lstrip().startswith(MATERIAL)
+        ),
+        default=-1,
     )
     if last >= 0 and {_login(note) for note in notes[last:]} == {_login(notes[last])}:
         return "", "the material is there, waits for a decision"
@@ -98,8 +106,8 @@ def queue(
         person = min((_place(first, login) for login in people), default=len(first) + 1)
         own = [pull for pull in pulls if number in work.tickets_of(pull)]
         todo, detail = action(ticket, own, account)
-        if status and status not in (*STATUS, LAST) and todo != "review":
-            continue  # somebody works on it; a card is often moved late, so a review counts
+        if status and status not in (*STATUS, LAST) and todo not in ("review", "fix"):
+            continue  # somebody works on it; a card is often moved late, so a verdict counts
         if reason := _skipped((skip or {}).get(number), open_pulls):
             todo, detail = "", reason
         elif DIFFICULTY.index(highest) > _place(DIFFICULTY, difficulty):
@@ -134,7 +142,10 @@ def queue(
 def read_skip(path: Path | None) -> dict[int, str]:
     if path is None:
         return {}
-    lines = [line.split(maxsplit=1) for line in path.read_text(encoding="utf-8").splitlines()]
+    lines = [
+        line.lstrip("# ").split(maxsplit=1)
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
     return {int(x[0]): (x[1:] or ["left out"])[0] for x in lines if x and x[0].isdigit()}
 
 

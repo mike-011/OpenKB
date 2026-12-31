@@ -4,7 +4,7 @@ The five things every change needs are in the golden principles, [Change discipl
 
 1. **Branch** off `dev`, in a worktree of its own, so that several tasks do not get in each other's way.
 2. **Test.** Run the whole suite once before the hand-in, `ruff` and `mypy` too, and `scripts/commit_lint.py` for the commit messages ([CONTRIBUTING.md](../../CONTRIBUTING.md#working-locally)). A new test for a fault has to fail without the repair.
-3. **Bring `dev` in** with a merge when the branch is behind, and resolve conflicts on the branch. No rebase and no forced push once the pull request is open: a review names a commit.
+3. **Bring `dev` in** with a merge when the branch is behind, and resolve conflicts on the branch. Once there is a review, no rebase and no forced push: the review names a commit.
 4. **Write the text** after [the template](../../.github/pull_request_template.md): what changes for the user, the checklist, the evidence. Say what was not checked.
 5. **Hand in:**
 

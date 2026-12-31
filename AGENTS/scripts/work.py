@@ -66,7 +66,7 @@ def tickets_of(pull: dict) -> set[int]:
     body = pull["body"] or ""
     branch = re.findall(r"/(\d+)\b", pull["headRefName"])
     named = [int(number) for number in branch if re.search(rf"#{number}\b", body)]
-    refs = re.findall(r"^\W*(?:refs|part of)\b\D*#(\d+)", body, re.I | re.M)
+    refs = re.findall(r"^\W*(?:refs|part of)\b[^\d\n]*#(\d+)", body, re.I | re.M)
     return {*close_fixed.fixed(body), *named} or {int(number) for number in refs[:1]}
 
 
@@ -87,6 +87,23 @@ def only_dev_added(head: str, reviewed: set[str]) -> bool:
     return True
 
 
+def _latest_verdict(pull: dict) -> tuple[str, str, dict] | None:
+    """When the latest verdict came, which one it is, and its comment or review."""
+    found = None
+    for note in pull["comments"]["nodes"] + pull["reviews"]["nodes"]:
+        entry = {**note, "user": note["author"], "submitted_at": note["createdAt"]}
+        for when, label in verdict_label.verdicts([entry], board.OWNER):
+            if found is None or when > found[0]:
+                found = when, label, note
+    return found
+
+
+def own_review(pull: dict) -> bool:
+    """Whether the latest verdict comes from the account that wrote the pull request."""
+    found = _latest_verdict(pull)
+    return bool(found) and found[2]["author"] == pull["author"]
+
+
 def verdict(pull: dict) -> tuple[str | None, bool]:
     """The latest verdict of a reviewer of record, and whether it is about the present head.
 
@@ -95,12 +112,7 @@ def verdict(pull: dict) -> tuple[str | None, bool]:
     comment that names none is about no head: the date of a commit is set by its author and
     proves nothing.
     """
-    found = None
-    for note in pull["comments"]["nodes"] + pull["reviews"]["nodes"]:
-        entry = {**note, "user": note["author"], "submitted_at": note["createdAt"]}
-        for when, label in verdict_label.verdicts([entry], board.OWNER):
-            if found is None or when > found[0]:
-                found = when, label, note
+    found = _latest_verdict(pull)
     if found is None:
         return None, False
     _, label, note = found

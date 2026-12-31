@@ -42,13 +42,13 @@ If you stop without a pull request, set the card back and write in the ticket wh
 
 ## When a person has to decide
 
-Do not carry out what is for a person to decide: settings of the repository, secrets, changes of the history, merges, tags, names, and every ticket that asks for a choice. Write one comment that begins with this line:
+Do not carry out what is for a person to decide: settings of the repository, secrets, changes of the history, names, and every ticket that asks for a choice. Write one comment that begins with this line:
 
 ```
 ## Material for the decision
 ```
 
-After it come the facts, the options with gain, cost and risk, and the one you recommend. `next_ticket.py` then leaves the ticket out until somebody answers.
+After it come the facts, the options with gain, cost and risk, and the one you recommend. `next_ticket.py` then leaves the ticket out until somebody answers. That works for the reviewers of record, the owner and your own account.
 
 ## Open a ticket
 

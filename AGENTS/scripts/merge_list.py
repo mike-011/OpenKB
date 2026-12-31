@@ -5,6 +5,10 @@
 READY means: the latest verdict of a reviewer of record is "ready to merge" and is about the
 present head, the checks are green, there is no conflict, and it is no draft. A pull request
 that contains the commits of another one is listed after it. Only reads.
+
+"reviewed by its own account" is a warning: for files that run in CI, change what is installed,
+the sign-in or the rules, the golden principles ask for another reviewer. The script does not
+know which files those are.
 """
 
 from __future__ import annotations
@@ -54,10 +58,10 @@ def in_order(pulls: list[dict]) -> list[tuple[dict, list[int]]]:
 
 def main() -> int:
     for pull, below in in_order(work.fetch(issues=False)[1]):
+        own = " (reviewed by its own account)" if work.own_review(pull) else ""
         after = f" (after {', '.join(f'#{number}' for number in below)})" if below else ""
-        print(
-            f"#{pull['number']:<5} {'; '.join(missing(pull)) or 'READY'}{after} | {pull['title']}"
-        )
+        state = "; ".join(missing(pull)) or "READY"
+        print(f"#{pull['number']:<5} {state}{own}{after} | {pull['title']}")
     return 0
 
 

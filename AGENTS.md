@@ -39,7 +39,7 @@ The rules for everybody are in `CONTRIBUTING.md` and `docs/golden-principles.md`
 | Review | [review](AGENTS/rules/review.md) | `AGENTS/scripts/merge_list.py` shows what still needs one |
 | Tidy the board | [tickets](AGENTS/rules/tickets.md#the-board) | `AGENTS/scripts/done_cards.py` |
 
-The scripts need Python and `gh` with a token in `GH_TOKEN` (scopes `repo` and `project`), nothing else. `scripts/` holds what CI and the release use, `skills/` is part of the product.
+The scripts need Python and `gh` with a token in `GH_TOKEN` (scopes `repo` and `project`), and `git` 2.38 or newer in a clone with the remote `origin`. `scripts/` holds what CI and the release use, `skills/` is part of the product.
 
 ## Module map (openkb/)
 Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).

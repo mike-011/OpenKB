@@ -6,7 +6,7 @@
         --priority Normal --cost 7                               fill the fields
 
 A field that has a value is kept, except the status; ``--replace`` overwrites the others too.
-A ticket that is In progress already cannot be taken again without it.
+A ticket that is In progress or Done already cannot be taken again without it.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ _SET_DIFFICULTY = """mutation($issue:ID!,$field:ID!,$value:ID!){setIssueFieldVal
 issueId:$issue,issueFields:[{fieldId:$field,singleSelectOptionId:$value}]}){clientMutationId}}"""
 
 NUMBERS = ("Estimate", "Cost")
+TAKEN = ("In progress", "Done")
 FIELDS = ("Status", "Difficulty", "Priority", "Size", *NUMBERS)
 
 
@@ -77,8 +78,9 @@ def fill(number: int, wanted: dict[str, str | float], replace: bool = False) -> 
     for field in ("Cost", "Difficulty"):
         if field in wanted and not ticket["is_ticket"]:
             raise SystemExit(f"{field} belongs to the ticket, #{number} is a pull request")
-    if wanted.get("Status") == ticket["values"].get("Status") == "In progress" and not replace:
-        raise SystemExit(f"#{number} is In progress already: somebody works on it")
+    status = ticket["values"].get("Status")
+    if wanted.get("Status") == "In progress" and status in TAKEN and not replace:
+        raise SystemExit(f"#{number} is {status} already: ask for the next one")
     project, known = board.fields()
     item = ticket["item"] or board.card(ticket["url"])
     report = []
@@ -93,7 +95,7 @@ def fill(number: int, wanted: dict[str, str | float], replace: bool = False) -> 
             board.graphql(_SET_DIFFICULTY, issue=ticket["id"], value=chosen, **target)
         else:
             if field in NUMBERS:
-                chosen = f"number:{value:g}"
+                chosen = f"number:{value}"
             else:
                 chosen = f'singleSelectOptionId:"{board.option(field, value)}"'
             board.graphql(_SET % chosen, project=project, item=item, **target)

@@ -7,6 +7,9 @@
 The first form opens the pull request, or gives an open one the new text. The second keeps
 it a draft and leaves the cards alone, for example to let CI run. The third takes a draft
 out of draft after its review. Nothing is merged and nothing is pushed.
+
+Only a pull request of the signed-in account counts, from a branch of this repository into
+``dev``: anybody may open one from a fork with the same branch name.
 """
 
 from __future__ import annotations
@@ -32,9 +35,17 @@ def main(argv: list[str] | None = None) -> int:
     repo = ("-R", board.REPOSITORY)
     listed = board.gh(
         *("pr", "list", *repo, "--head", args.branch, "--state", "open"),
-        *("--json", "number,url,isDraft,body,headRefName"),
+        *("--json", "number,url,isDraft,body,headRefName,baseRefName,isCrossRepository,author"),
+        *("--limit", "100"),
     )
-    found = json.loads(listed)
+    account = board.me()
+    found = [
+        pull
+        for pull in json.loads(listed)
+        if pull["author"]["login"] == account
+        and pull["baseRefName"] == "dev"
+        and not pull["isCrossRepository"]
+    ]
     texts = ("--title", args.title, "--body-file", str(args.body)) if args.title else ()
     if found:
         pull = found[0]
@@ -49,7 +60,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         pull = {"headRefName": args.branch}
     else:
-        parser.error("no open pull request for this branch: --title and --body are needed")
+        parser.error(
+            "no open pull request of yours into dev for this branch: --title and --body are needed"
+        )
     if args.body:
         pull["body"] = args.body.read_text(encoding="utf-8")
     print(address)
