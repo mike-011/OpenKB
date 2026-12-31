@@ -289,3 +289,20 @@ advisory is raised in `uv.lock` alone, with `uv lock -P <package>`.
   Windows. `uv sync` on such a system builds it from source, which needs Rust.
 - Alerts that stay open: `pypdf2` and one `pillow` advisory have no fixed
   version, and `soupsieve` 2.10 stays for Python below 3.11.5.
+
+## Packages that LiteLLM installs by itself
+
+`sentry`, `slack` and `supabase` are loggers of the `litellm:` block; they need the packages
+`sentry_sdk`, `slack_bolt` and `supabase`. LiteLLM 1.115.1 installs a missing package itself
+at the first model request: `python -m pip install <package>`, without a version. The newest
+release is taken then — outside `uv.lock` and outside the pins above — so a new release can
+change or break the logger at any time, untested with this version of OpenKB CE. In an
+environment without `pip` (made by `uv`) the request fails instead.
+
+LiteLLM pins only one of them: `sentry-sdk==2.21.0` in its own `proxy-dev` group and
+`sentry-sdk>=2.21.0,<3.0` in its `proxy-runtime` extra. For `slack_bolt` and `supabase` it
+tests and pins no version.
+
+OpenKB CE does not install these packages and does not block the request (#972): `SECURITY.md`
+tells the user. To keep the version under control, install the package by hand in your
+environment and pin it there.
