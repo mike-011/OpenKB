@@ -304,3 +304,5 @@ def test_documentation_still_runs_the_tests_that_read_it():
 def test_the_list_of_document_tests_names_real_files():
     tests = Path(__file__).parent
     assert [name for name in sorted(READS_DOCUMENTS) if not (tests / name).is_file()] == []
+
+import os
