@@ -563,6 +563,10 @@ class KbConfigResponse(BaseModel):
     # Effective entity-type vocabulary (cleaned; always includes "other").
     entity_types: list[str]
     openai_api_base: str | None
+    # The setting of the knowledge base that decides the address (#1088).
+    api_base_setting: Literal["gateway_api_base", "litellm: api_base"] | None = None
+    # The litellm: block names an address that does not count for this model.
+    api_base_block_ignored: bool = False
     has_api_key: bool
     # Additive (non-breaking): which layer supplied each scalar's effective
     # value, and the raw global-layer values for the "继承 · 全局(値)" badge.
