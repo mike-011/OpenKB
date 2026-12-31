@@ -286,8 +286,8 @@ A finding that you cannot explain is `## Review: needs changes`. Write in the re
 that you went through the list.
 
 <a id="sensitive-files"></a>
-**Sensitive files** are the ones in `.github/CODEOWNERS`. They are class C: the owner
-approves them, and the reviewer is not the author's own agent.
+**Sensitive files** are the ones in `.github/CODEOWNERS`. They are [class C](#autonomy-classes): the
+owner approves them, and the reviewer is not the author's own agent.
 
 **An emergency** has its own page: [security-incident.md](security-incident.md).
 
