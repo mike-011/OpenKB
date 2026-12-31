@@ -180,7 +180,8 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
+        const next = await patchKbConfig(kb, { config: { [field]: value } })
+        setConfig(next)
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
