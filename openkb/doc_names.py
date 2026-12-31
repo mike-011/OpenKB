@@ -24,7 +24,6 @@ import click
 from openkb import converter
 from openkb.add_failure import note_kept
 from openkb.log import append_log
-from openkb.schema import refuse_linked_raw
 from openkb.state import HashRegistry
 
 Record = dict[str, Any]  # name, path, raw_path
@@ -114,7 +113,6 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
             record["raw_path"] = converter._registry_path(src, kb_dir)
         else:
             assert staging_dir is not None
-            refuse_linked_raw(kb_dir)
             stem = converter._sanitize_stem(src.stem)
             suffix = src.suffix.lower()
             name = converter._new_raw_name(stem, suffix, file_hash, key, kb_dir, registry)
@@ -184,10 +182,13 @@ def shared_name(
     return found if found and (registry.get(found[0]) or {}).get("names") else None
 
 
-def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, tuple[str, ...]]:
+def own_raw_file(
+    record: Record, file_hash: str, suffix: str, kb_dir: Path
+) -> tuple[str | None, tuple[str, ...]]:
     """Like ``converter._own_raw_file``, for one name of several."""
-    raw_path = Path(record.get("raw_path") or "")
-    if raw_path.suffix == suffix and raw_path.parent == Path("raw"):
+    # With a linked raw/ the record has the place that the link leads to.
+    raw_path = kb_dir / (record.get("raw_path") or "")
+    if raw_path.suffix == suffix and raw_path.parent.resolve() == (kb_dir / "raw").resolve():
         return raw_path.name, (file_hash,)
     return None, ()
 
