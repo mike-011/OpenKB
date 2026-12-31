@@ -171,11 +171,16 @@ def publish_raw_copy(
 
     The name was chosen before the conversion. If a file has appeared there
     since, the copy gets the next free name; a file with the same content is
-    used as the copy. Returns the file and whether it was created here.
+    used as the copy. Returns the file and whether it was created here. Nothing new is
+    written through a raw/ that is a link to another place.
     """
+    from openkb.schema import refuse_linked_raw
+
     registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
     target = kb_dir / "raw" / staged.name
     while True:
+        if not os.path.lexists(target):
+            refuse_linked_raw(kb_dir)  # also when the file has gone during the conversion
         try:
             publish_new_file(staged, target)
             return target, True
@@ -428,7 +433,7 @@ def convert_document(
         else:
             suffix = src.suffix.lower()
             if shared is not None:
-                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix)
+                own_name, old_hashes = doc_names.own_raw_file(shared[1], shared[0], suffix, kb_dir)
             else:
                 own_name, old_hashes = _own_raw_file(doc_name, suffix, kb_dir, registry)
             if own_name is not None:
@@ -439,8 +444,11 @@ def convert_document(
                 or _new_raw_name(doc_name, suffix, file_hash, identity or src_key, kb_dir, registry)
             )
             place = kb_dir / "raw" / raw_dest.name
-            if place.is_symlink() or place.resolve() != src.resolve():
-                refuse_linked_raw(kb_dir)  # a file that lies there already needs no copy
+            there = own_name is None and place.is_file() and not place.is_symlink()
+            if there and HashRegistry.hash_file(place) == file_hash:
+                pass  # the same file lies there already: ``publish_raw_copy`` uses it
+            elif place.is_symlink() or place.resolve() != src.resolve():
+                refuse_linked_raw(kb_dir)
             shutil.copy2(src, raw_dest)
 
         # ------------------------------------------------------------------
