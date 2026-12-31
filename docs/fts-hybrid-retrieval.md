@@ -57,7 +57,15 @@ flash-tier cloud models. The agent's tool set is now
   for the agent and for `openkb fts search` says it too. Only the first 3000
   different words are looked at.
 - Chinese characters are found next to Latin letters and Japanese kana.
-  Thai and Hindi words are not found reliably yet.
+- Thai is written without spaces, so it is indexed like Chinese: overlapping
+  pairs, here of letters with their marks. A word inside a sentence is found. A
+  longer run of Thai in a query, such as a whole question, is one phrase: it
+  finds only pages that have the same text.
+- Vowel signs and other marks of Devanagari, Bengali, Tamil, the other scripts
+  of India, Sinhala and Thai are parts of a word, so a Hindi word does not match
+  its letters without the signs. A zero-width joiner inside such a word is
+  ignored. Lao, Khmer, Burmese and Japanese kana are not handled this way.
+- An index made before this is built again on the next search, once.
 
 ## Measured: short words in another case (#702)
 
