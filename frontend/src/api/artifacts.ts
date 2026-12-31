@@ -102,3 +102,5 @@ export function getPictureBlobUrl(kb: string, path: string): Promise<string> {
     `/api/v1/document/image?kb=${encodeURIComponent(kb)}&path=${encodeURIComponent(path)}`,
   )
 }
+
+// Trial for #1018, not to be merged.
