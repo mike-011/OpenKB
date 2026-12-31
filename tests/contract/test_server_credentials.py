@@ -71,12 +71,18 @@ def run_server(tmp_path, kbs: dict, steps: list, shell: dict | None = None) -> l
     root = tmp_path / "server"
     root.mkdir()
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"), PYTHONIOENCODING="utf-8")
+    # A crash of the server names the line of every thread on stderr (#1188).
+    env.update(PYTHONFAULTHANDLER="1")
     env.update(shell or {})
     command = [sys.executable, str(RUNNER), str(root), json.dumps({"kbs": kbs, "steps": steps})]
     done = subprocess.run(
         command, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=600
     )
-    assert done.returncode == 0, done.stderr[-4000:]
+    reported = [line[:120] for line in done.stdout.splitlines() if line.startswith('{"step"')]
+    assert done.returncode == 0, "\n".join(
+        [f"exit code {done.returncode} after {len(reported)} reported steps", *reported]
+        + [done.stderr]  # all of it: the thread that crashed is not always the last one
+    )
     reports = [json.loads(line) for line in done.stdout.splitlines() if line.startswith('{"step"')]
     assert len(reports) == len(steps), done.stderr[-4000:]
     return reports
