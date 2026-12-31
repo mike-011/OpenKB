@@ -137,7 +137,7 @@ export default function KbSettingsSheet({
  *  write-only credentials — all written to the KB's config.yaml / .env. */
 function KbConfigSection({ kb }: { kb: string }) {
   const { t } = useTranslation(['kbSettings', 'common'])
-  const [config, setConfig] = useState<KbConfig | null>(null)
+  const [config, storeConfig] = useState<KbConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [modelDamaged, setModelDamaged] = useState(false)
   const [apiKeyInput, setApiKeyInput] = useState('')
@@ -145,7 +145,7 @@ function KbConfigSection({ kb }: { kb: string }) {
   const [busy, setBusy] = useState(false)
 
   const apply = useCallback((c: KbConfig) => {
-    setConfig(c)
+    storeConfig(c)
     setApiBase(c.openai_api_base ?? '')
     setApiKeyInput('')
   }, [])
@@ -165,12 +165,12 @@ function KbConfigSection({ kb }: { kb: string }) {
   }, [kb, apply])
 
   // After a change of a setting. Not apply(): a typed, not yet saved key or address stays.
-  const adoptSettings = useCallback(
+  const setConfig = useCallback(
     (next: KbConfig) => {
       const before = config?.openai_api_base ?? ''
       const locked = !!config?.api_base_setting || !!next.api_base_setting
       setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
-      setConfig(next)
+      storeConfig(next)
     },
     [config],
   )
@@ -180,14 +180,14 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        adoptSettings(await patchKbConfig(kb, { config: { [field]: value } }))
+        setConfig(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, t, adoptSettings],
+    [kb, t, setConfig],
   )
 
   // Persist the entity-types override (list) or revert to inherited (null).
@@ -196,14 +196,14 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (value: string[] | null) => {
       setBusy(true)
       try {
-        adoptSettings(await patchKbConfig(kb, { config: { entity_types: value } }))
+        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, t, adoptSettings],
+    [kb, t, setConfig],
   )
 
   const saveCredentials = useCallback(async () => {
