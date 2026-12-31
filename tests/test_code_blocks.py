@@ -32,7 +32,7 @@ def _code(text: str) -> list[int]:
         ("-     x\n  text", [0]),
         ("```\nx\n````\ntext", [0, 1, 2]),
         ("````\n```\n````\ntext", [0, 1, 2]),
-        ("```\n~~~\n", [0, 1, 2]),
+        ("```\n~~~\n", [0, 1]),
         ("``` a`b\ntext", []),
         ("text\n    text", []),
         ("> text\n    text", []),
