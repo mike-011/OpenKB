@@ -21,10 +21,17 @@ MARKER = "SYNTHETIC-DOCUMENT-MARKER"
 FIXED_TEXT = [
     ("replicate/some/model", "api.replicate.com"),
     ("bytez/some/model", "api.bytez.com"),
-    ("sagemaker/test-endpoint", "runtime.sagemaker.us-west-2.amazonaws.com"),
+    (
+        "sagemaker/test-endpoint",
+        "runtime.sagemaker.us-west-2.amazonaws.com",
+    ),
     ("sagemaker_chat/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("sagemaker_nova/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("microsoft_365_copilot/test-model", "graph.microsoft.com"),
+    (
+        "bedrock/agentcore/arn:aws:bedrock-agentcore:us-west-2:000000000000:runtime/x",
+        "bedrock-agentcore.us-west-2.amazonaws.com",
+    ),
 ]
 
 # name, model, kind of credentials, fixed hosts
@@ -71,6 +78,12 @@ BLOCK = [
     ("bedrock", "bedrock/anthropic.claude-3-haiku-20240307-v1:0", "key", GATEWAY),
     ("watsonx", "watsonx/ibm/granite-3-8b-instruct", "key", GATEWAY),
     ("replicate", "replicate/some/model", "key", "api.replicate.com"),
+    (
+        "bedrock-agentcore",
+        "bedrock/agentcore/arn:aws:bedrock-agentcore:us-west-2:000000000000:runtime/x",
+        "key",
+        "bedrock-agentcore.us-west-2.amazonaws.com",
+    ),
 ]
 
 CHILD = r"""

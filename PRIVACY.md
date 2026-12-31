@@ -75,6 +75,7 @@ These providers send the text itself to their own host, whichever of the three w
 | `replicate/` | `api.replicate.com` |
 | `bytez/` | `api.bytez.com` |
 | `sagemaker/`, `sagemaker_chat/`, `sagemaker_nova/` | `runtime.sagemaker.<region>.amazonaws.com`; `sagemaker/` takes the AWS endpoint in the region of `AWS_REGION_NAME` or `AWS_REGION`, and `us-west-2` when neither is set |
+| `bedrock/agentcore/<arn>` | `bedrock-agentcore.<region>.amazonaws.com`, region from the ARN |
 | `microsoft_365_copilot/` | `graph.microsoft.com` |
 | `chatgpt/` | `chatgpt.com`, with a saved sign-in and no API key; also with an API key when only the `litellm:` block sets `api_base` |
 
