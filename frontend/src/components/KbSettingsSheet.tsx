@@ -164,24 +164,30 @@ function KbConfigSection({ kb }: { kb: string }) {
     }
   }, [kb, apply])
 
+  // After a change of a setting. Not apply(): a typed, not yet saved key or address stays.
+  const adoptSettings = useCallback(
+    (next: KbConfig) => {
+      const before = config?.openai_api_base ?? ''
+      const locked = !!config?.api_base_setting || !!next.api_base_setting
+      setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
+      setConfig(next)
+    },
+    [config],
+  )
+
   // Persist a single scalar override (value) or revert to inherited (null).
   const setOverride = useCallback(
     async (field: 'model' | 'language' | 'pageindex_threshold', value: string | number | null) => {
       setBusy(true)
       try {
-        // Not apply(): a typed, not yet saved key or address stays.
-        const next = await patchKbConfig(kb, { config: { [field]: value } })
-        const before = config?.openai_api_base ?? ''
-        const locked = !!config?.api_base_setting || !!next.api_base_setting
-        setApiBase((draft) => (locked || draft === before ? (next.openai_api_base ?? '') : draft))
-        setConfig(next)
+        adoptSettings(await patchKbConfig(kb, { config: { [field]: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, t, config],
+    [kb, t, adoptSettings],
   )
 
   // Persist the entity-types override (list) or revert to inherited (null).
@@ -190,14 +196,14 @@ function KbConfigSection({ kb }: { kb: string }) {
     async (value: string[] | null) => {
       setBusy(true)
       try {
-        setConfig(await patchKbConfig(kb, { config: { entity_types: value } }))
+        adoptSettings(await patchKbConfig(kb, { config: { entity_types: value } }))
       } catch (e) {
         toast.error(t('common:saveError', { error: errMsg(e) }))
       } finally {
         setBusy(false)
       }
     },
-    [kb, t],
+    [kb, t, adoptSettings],
   )
 
   const saveCredentials = useCallback(async () => {

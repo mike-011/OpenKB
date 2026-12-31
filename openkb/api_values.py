@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +17,7 @@ from pydantic import AfterValidator, ValidationError
 from openkb.config import resolve_init_kb_dir
 from openkb.envfile import _has_expansion, _has_line_separator
 from openkb.stored_settings import check_text
+from openkb.url_ingest import hide_login
 
 # One limit for the names in every refusal of the REST API. It makes an accident harmless:
 # a key of a provider, pasted into a field for a name, does not come back. It is no
@@ -30,6 +32,17 @@ def shown(value: str) -> str:
     if len(value) <= MAX_SHOWN:
         return value
     return f"{value[:_START]}… ({len(value)} characters)"
+
+
+def shown_address(address: str | None) -> str | None:
+    """An address to look at only, with ``***`` for a login and for all values after "?" (#1133)."""
+    if address is None:
+        return None
+    start, *query = re.split(r"[?#]", hide_login(address), maxsplit=1)
+    if not query:
+        return start
+    parts = (part.partition("=") for part in re.split("[&#;]", query[0]))
+    return f"{start}?{'&'.join(f'{name}=***' if sign else '***' for name, sign, _ in parts)}"
 
 
 def invalid_setting(exc: ValidationError) -> str:

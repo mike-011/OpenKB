@@ -26,7 +26,7 @@ from openkb.api_models import (
     KbConfigResponse,
     _KbConfigWritable,
 )
-from openkb.api_values import check_credential, check_kb_root, invalid_setting, shown
+from openkb.api_values import check_credential, check_kb_root, invalid_setting, shown, shown_address
 from openkb.block_address import block_address
 from openkb.config import (
     DEFAULT_CONFIG,
@@ -115,7 +115,9 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
         # Cleaned effective list (what the compiler will use), not the raw stored
         # value — resolve_entity_types defaults + dedupes + ensures "other".
         entity_types=resolve_entity_types(effective, warn=False),
-        openai_api_base=bundle.base_url,
+        # An address of config.yaml cannot be edited on the page, so its login is hidden
+        # (#1133). One from .env is shown as it is: the page would save the stars.
+        openai_api_base=shown_address(bundle.base_url) if setting else bundle.base_url,
         api_base_setting=setting,
         api_base_block_ignored=bool(
             not bundle.gateway and isinstance(written, str) and written.strip() and not used

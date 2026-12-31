@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from openkb.api import create_app
 from openkb.api_models import GlobalConfigPatchRequest, KbConfigPatchRequest, _KbConfigWritable
-from openkb.config import kb_root_dir
+from openkb.config import kb_root_dir, resolve_credential_bundle
 
 HALF = "\ud800"
 CONFIG, KB_CONFIG = "/api/v1/config", "/api/v1/kb/config"
@@ -115,3 +115,33 @@ def test_the_settings_name_the_address_in_force(
     data = answer.json()
     assert (data.get("api_base_setting"), data.get("api_base_block_ignored")) == (setting, ignored)
     assert data["openai_api_base"] == shown
+
+
+@pytest.mark.parametrize(
+    ("address", "shown"),
+    [
+        ("http://me:s3cret@llm.example.com/v1", "http://***@llm.example.com/v1"),
+        ("http://me:s3/c?r#et@llm.example.com/v1", "http://***@llm.example.com/v1"),
+        ("http://[::1]:8080/v1?key=s3cret&s3cret", "http://[::1]:8080/v1?key=***&***"),
+        ("http://llm.example.com/v1#s3cret", "http://llm.example.com/v1?***"),
+        ("http://користувач:s3cret@llm.example.com/v1", "http://***@llm.example.com/v1"),
+    ],
+)
+def test_a_login_in_the_address_of_the_block_is_hidden(client, monkeypatch, address, shown):
+    """The requests still get it (#1133)."""
+    for name in ("OPENAI_API_BASE", "OLLAMA_API_BASE", "AWS_BEDROCK_RUNTIME_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    kb = kb_root_dir() / "k"
+    path = kb / ".openkb" / "config.yaml"
+    stored = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config = {**stored, "model": "openai/x", "litellm": {"api_base": address}}
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    read = client.get(KB_CONFIG, params={"kb": "k"})
+    changed = client.patch(KB_CONFIG, json={"kb": "k", "config": {"language": "uk"}})
+
+    for answer in (read, changed):
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["openai_api_base"] == shown
+        assert "s3" not in answer.text
+    assert resolve_credential_bundle(kb).base_url == address
