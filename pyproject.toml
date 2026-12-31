@@ -255,6 +255,7 @@ also_copy = [
     ".claude-plugin/", ".env.example", ".github/", ".gitignore", "AGENTS.md", "CHANGELOG.md",
     "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md", "assets/",
     "benchmarks/", "config.yaml.example", "docs/", "examples/", "frontend/", "scripts/", "skills/",
+    ".dockerignore", ".gitattributes", "Dockerfile", "PRIVACY.md", "compose.yaml", "uv.lock",
 ]
 pytest_add_cli_args = [
     "--ignore=tests/test_docs_english.py",
