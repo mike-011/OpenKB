@@ -77,11 +77,11 @@ jobs:
       # pull requests — the one documented exception (CONTRIBUTING.md
       # "Dependency updates": the pull request itself is the record); the
       # subject rule applies to them like to everyone else. Only the
-      # computed enum reaches the shell, never the actor login. A release
-      # pull request (into main) carries squashed dependency commits that
-      # have no ticket and another pull-request author, so there they are
-      # exempted per commit, as on push (#395). Commits that are already on
-      # main are skipped (#815): a merge of main into dev brings them along.
+      # computed enum reaches the shell, never the actor login. A hotfix pull
+      # request (into main) carries squashed dependency commits that have no
+      # ticket and another pull-request author, so there they are exempted
+      # per commit, as on push (#395). Commits that are already on main are
+      # skipped (#815): a merge of main into dev brings them along.
       # The full checkout above has origin/main; without it the step fails.
       - name: Commit lint (PR title + commits)
         if: github.event_name == 'pull_request'

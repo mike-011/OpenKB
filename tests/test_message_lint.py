@@ -465,7 +465,7 @@ def test_tickets_optional_still_flags_a_bad_subject_in_the_range(tmp_path):
     assert [subject for subject, _ in flagged] == ["Bump vite"]
 
 
-def test_a_release_range_exempts_dependency_commits_by_author(tmp_path):
+def test_a_hotfix_range_exempts_dependency_commits_by_author(tmp_path):
     # #395: squashed dependency commits keep dependabot as their author, and
     # inside a dev -> main range the pull request author is somebody else.
     repo = _throwaway_repo(tmp_path, "chore: baseline\n\nRefs #1")
