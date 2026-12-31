@@ -14,9 +14,29 @@ _NOTE_TEXT = re.compile(r"\[\^[^\]\s]+\]:|:(?=[ \t]+\S)")
 _BLOCK_LINE = re.compile(r"(?:#{1,6}(?:[ \t\r]|$)|=+[ \t\r]*$|([-*_])(?:[ \t]*\1){2,}[ \t\r]*$)")
 _FENCE = re.compile(r"`{3,}(?=[^`]*$)|~{3,}")
 _UNDERLINE = re.compile(r"-+[ \t\r]*$")  # makes the paragraph above a heading
+# An HTML block goes on until the pattern beside it is found, or else until a blank line.
+# Nothing in it is Markdown, so ``>`` on its own line is the end of a tag, not a quote.
+_RAW = r"(?:pre|script|style|textarea)"
+_HTML: tuple[tuple[re.Pattern[str], re.Pattern[str] | None], ...] = (
+    (re.compile(rf"<{_RAW}(?=[\s>]|$)", re.IGNORECASE), re.compile(rf"</{_RAW}>", re.IGNORECASE)),
+    (re.compile(r"<!--"), re.compile(r"-->")),
+    (
+        re.compile(
+            r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col"
+            r"|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer"
+            r"|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main"
+            r"|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary"
+            r"|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s>]|/>|$)",
+            re.IGNORECASE,
+        ),
+        None,
+    ),
+)
+# Any other tag that is alone on its line begins such a block too, but not in a paragraph.
+_LONE_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>[ \t\r]*$")
 _SPACE = re.compile(r"[ \t\r]*")
 _QUOTE = -1  # an open quote; an open list item or note is the width of its indent
-_MAX_DEPTH = 100  # more containers in each other are only in a crafted text
+_MAX_DEPTH = 20  # more containers in each other are only in a crafted text
 
 
 class _Line:
@@ -93,6 +113,8 @@ def _starts_block(line: _Line, in_paragraph: bool) -> bool:
         return True
     if any(line.match(pattern) for pattern in (_BLOCK_LINE, _NOTE, _NOTE_TEXT, _FENCE)):
         return True
+    if any(line.match(begin) for begin, _ in _HTML):
+        return True
     marker = line.match(_LIST_MARKER)
     if marker is None or not in_paragraph:
         return marker is not None
@@ -108,7 +130,8 @@ def code_blocks(markdown: str) -> Iterator[tuple[int, int]]:
     """
     containers: list[int] = []
     fence = ""  # the marker of the open fenced block
-    paragraph = False
+    paragraph = html = False
+    html_end: re.Pattern[str] | None = None
     begin = end = position = 0
     for text in markdown.split("\n"):
         start, position = position, min(position + len(text) + 1, len(markdown))
@@ -121,12 +144,14 @@ def code_blocks(markdown: str) -> Iterator[tuple[int, int]]:
             if line.indent <= 3 and text.startswith(fence, line.at):
                 if not text[line.at :].rstrip().strip(fence[0]):
                     fence = ""
+        elif html and same and not (html_end is None and line.blank):
+            html = html_end is None or not html_end.search(text, line.at)
         elif paragraph and same and line.indent <= 3 and line.match(_UNDERLINE):
             paragraph = False
         elif not line.blank and paragraph and not _starts_block(line, same):
             pass  # the paragraph goes on, also without the marks of its containers
         else:
-            fence, paragraph = "", False
+            fence, paragraph, html = "", False, False
             del containers[entered:]
             while not line.blank:
                 if line.indent > 3:
@@ -148,6 +173,11 @@ def code_blocks(markdown: str) -> Iterator[tuple[int, int]]:
                     continue
                 elif opening := line.match(_FENCE):
                     fence, code = opening[0], True
+                elif tag := next((found for found in _HTML if line.match(found[0])), None):
+                    html_end = tag[1]
+                    html = html_end is None or not html_end.search(text, line.at)
+                elif line.match(_LONE_TAG):
+                    html, html_end = True, None
                 else:
                     paragraph = True
                 break

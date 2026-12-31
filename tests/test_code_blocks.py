@@ -43,6 +43,13 @@ def _code(text: str) -> list[int]:
         ("!!! note\n\n    ```\n    x\n    ```\n    text", [2, 3, 4]),
         ("[^1]: text\n\n    text\n\n        x", [4]),
         ("```\r\nx\r\n```\r\ntext", [0, 1, 2]),
+        ('<p\n  align="center"\n>\n    <img src="a.png">\n</p>', []),
+        ("<div>\n    <b>\n\n    x\n</div>", [3]),  # a blank line ends the block
+        ("<pre>\n\n    x\n</pre>\n\n    y", [5]),
+        ("<!-- a\n\n```\n-->\n\n    y", [5]),
+        ("- <div>\n    ```\n```\nx", [2, 3]),  # it ends with its list item
+        ("<custom-tag>\n    x\n\n    y", [3]),
+        ("text\n<b>\n```\nx", [2, 3]),  # in a paragraph such a tag begins nothing
         ("", []),
     ],
 )
