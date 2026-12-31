@@ -281,7 +281,7 @@ def _process_state() -> dict[str, str]:
     simple = (str, int, float, bool, dict, type(None))
     state = {f"env {name}": value for name, value in os.environ.items()}
     # A copy: a thread of LiteLLM may still fill the module after a step (#1194).
-    for name, value in list(vars(litellm).items()):
+    for name, value in vars(litellm).copy().items():
         if isinstance(value, simple) and not name.startswith("_") and name not in SAME_FOR_ALL:
             # The tables of models are large, and LiteLLM fills them on use.
             if not isinstance(value, dict) or len(value) < 20:

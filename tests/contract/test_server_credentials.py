@@ -81,7 +81,7 @@ def run_server(tmp_path, kbs: dict, steps: list, shell: dict | None = None) -> l
     reported = [line[:120] for line in done.stdout.splitlines() if line.startswith('{"step"')]
     assert done.returncode == 0, "\n".join(
         [f"exit code {done.returncode} after {len(reported)} reported steps", *reported]
-        + [done.stderr[-12000:]]
+        + [done.stderr]  # all of it: the thread that crashed is not always the last one
     )
     reports = [json.loads(line) for line in done.stdout.splitlines() if line.startswith('{"step"')]
     assert len(reports) == len(steps), done.stderr[-4000:]
