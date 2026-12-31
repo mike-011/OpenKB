@@ -424,9 +424,10 @@ LLM_API_KEY=your-gateway-key
   environment or the saved settings is being ignored.
 - `api_base` inside the `litellm:` block is another setting: the address of the model's
   own provider, in the protocol of that provider. It counts on the command line and over
-  REST, before the addresses in `.env` and in the environment. A few providers have a fixed
-  address (`replicate/`, `bytez/`, `sagemaker/`, `microsoft_365_copilot/`); the command line
-  warns then. For `bedrock/` the variable `AWS_BEDROCK_RUNTIME_ENDPOINT` comes first.
+  REST, before the addresses in `.env` and in the environment. A few providers do not use it
+  (`replicate/`, `bytez/`, `sagemaker/`, `microsoft_365_copilot/`, `github_copilot/`,
+  `chatgpt/`); the command line warns then and says where the requests go. For `bedrock/`
+  the variable `AWS_BEDROCK_RUNTIME_ENDPOINT` comes first.
   `gateway_api_base` wins over it. An `api_base` at the top level of
   `config.yaml` is not a setting; it is ignored with a warning that names
   `gateway_api_base`.
