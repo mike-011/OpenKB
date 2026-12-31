@@ -55,7 +55,7 @@ A maintainer who takes a task, or gives it to somebody, estimates it first. Whoe
 | Hard | shared mechanisms or the data of users | a strong model and an independent review |
 | Extreme | migrations, locks, security, architecture: a mistake breaks the knowledge bases of users | a strong model, and not before the owner's decision |
 
-Difficulty says how hard it is to get right; it is a field of the issue. **Size** (XS to XL) says how much work it is, and **Estimate** is the time in minutes; both are fields of the board. A rename in 400 files is XL and Trivial, three lines in the locks are XS and Extreme.
+Difficulty says how hard it is to get right; it is a field of the issue. **Size** (XS to XL) says how much work it is, and **Estimate** is the time in minutes; both are fields of the board, as is **Cost** in USD. A rename in 400 files is XL and Trivial, three lines in the locks are XS and Extreme.
 
 Estimate the task as a whole, not file by file. Guess the difficulty (the hardest part decides), the minutes and the million tokens, and let the script count. A range counts as its average. Paste its table under **Estimate** in the ticket, set the fields to the same values, and write the actual numbers next to it when the ticket is closed, if your tool shows them.
 
@@ -63,7 +63,7 @@ Estimate the task as a whole, not file by file. Guess the difficulty (the hardes
 python3 scripts/estimate.py Medium 60-120 7 anthropic
 ```
 
-The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. Tokens and cost stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
+The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. The board adds up the field **Cost**, also over prices of different days. The tokens stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
 
 # If you found a problem
 
