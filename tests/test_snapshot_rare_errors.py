@@ -301,3 +301,80 @@ def test_mount_with_a_full_disk_keeps_the_backup(kb_dir, mounted, monkeypatch):
         assert snapshot.rollback_best_effort()
     _undo(snapshot, "recovery")
     assert _tree(kb_dir / "wiki") == before
+
+
+def test_a_long_page_name_on_a_mount_is_restored(kb_dir, mounted):
+    """The file of the atomic write next to it must not have a longer name (#1085)."""
+    page = mounted / f"{'x' * 252}.md"
+    page.write_text("old", encoding="utf-8")
+    snapshot = snapshot_paths(kb_dir, [mounted], operation="add")
+    page.unlink()
+    atomic_write_text(page, "new")
+    _undo(snapshot, "rollback")
+    assert page.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.parametrize(
+    "place", ["wiki/concepts", "wiki", "raw", ".openkb", ".openkb/journal", "."]
+)
+def test_next_command_removes_the_file_of_a_killed_write(kb_dir, monkeypatch, place):
+    """Not one of the last minute, not a file of the user, and nothing behind a link."""
+    folder = kb_dir / place
+    folder.mkdir(parents=True, exist_ok=True)
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        patch.setattr(locks, "_replace_with_retry", lambda *_: (_ for _ in ()).throw(Killed))
+        patch.setattr(Path, "unlink", lambda *_args, **_kwargs: None)
+        atomic_write_text(folder / "page.md", "half")
+    (left,) = folder.glob(".openkb-write-*.tmp")
+    others = [folder / ".page.md.abcd1234.tmp", folder / ".openkb-write-young.tmp"]
+    for path in others:
+        path.write_text("x", encoding="utf-8")
+    for path in (left, others[0]):
+        os.utime(path, (0, 0))
+    _next_command(kb_dir)
+    assert not left.exists()
+    assert all(path.exists() for path in others)
+
+
+def test_a_folder_that_goes_meanwhile_stops_no_command(kb_dir, monkeypatch):
+    def gone(*_args):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(Path, "glob", gone)
+    locks._remove_unfinished_writes(kb_dir)
+
+
+def test_a_folder_behind_a_link_is_not_searched(kb_dir, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside")
+    left = outside / ".openkb-write-abcd1234.tmp"
+    left.write_text("x", encoding="utf-8")
+    os.utime(left, (0, 0))
+    (kb_dir / "wiki" / "linked").symlink_to(outside, target_is_directory=True)
+    (kb_dir / "raw").rmdir()
+    (kb_dir / "raw").symlink_to(outside, target_is_directory=True)
+    _next_command(kb_dir)
+    assert left.exists()
+
+
+@pytest.mark.parametrize("make", [_linked_raw, _raw_in_linked_folder], ids=["link", "folder"])
+def test_what_the_user_put_there_after_a_stop_is_kept(
+    kb_dir, tmp_path_factory, monkeypatch, caplog, make
+):
+    """The same link made again, or a new file with the old name (#1085)."""
+    outside = tmp_path_factory.mktemp("outside") / "place"
+    _document(kb_dir, outside, make)
+    path = kb_dir / "raw" / "paper.md"
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _stop_after_commit(patch, "log")
+        CliRunner().invoke(
+            cli, ["--kb-dir", str(kb_dir), "remove", "paper", "--yes"], catch_exceptions=False
+        )
+    assert not os.path.lexists(path)
+    if make is _linked_raw:
+        path.symlink_to(outside)
+    else:
+        path.write_text("new", encoding="utf-8")
+    _next_command(kb_dir)
+    assert os.path.lexists(path)
+    assert "there is a file raw/paper.md. Look at it first" in caplog.text
+    assert "delete it." not in caplog.text

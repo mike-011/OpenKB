@@ -53,6 +53,7 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     note_failure,
+    refused_address,
     reason_details,
     skip_code,
     skip_message,
@@ -1004,6 +1005,7 @@ class _FolderAdd:
     deleted: int = 0
     empty: list[Path] = field(default_factory=list)
     too_long: list[str] = field(default_factory=list)
+    stop: str = ""  # why the rest was not tried
 
     def record(self, file_path: Path, outcome: AddStatus, too_long: str | None = None) -> None:
         """Count one outcome and delete the file if ``auto_delete_added_files`` says so.
@@ -1024,6 +1026,19 @@ class _FolderAdd:
         if _delete_if_auto_cleanup_enabled(file_path, outcome, self.config, self.kb_dir):
             self.deleted += 1
 
+    def stops(self, refused: str | None, rest: int) -> bool:
+        """Whether to leave out the ``rest`` files, because nothing answers there (#1045).
+
+        ``refused`` is ``refused_address()`` of the thread that ran the add.
+        """
+        if refused and rest:
+            self.stop = (
+                f"Stopped: the model server at {refused} refuses connections, "
+                f"so {rest} more file(s) were not tried.\n"
+                "Start the server or correct its address, then run the same command again."
+            )
+        return bool(self.stop)
+
     def finish(self) -> str:
         """Clean up empty folders under raw/ if enabled, and return the summary."""
         summary = (
@@ -1041,6 +1056,8 @@ class _FolderAdd:
         if self.too_long:
             summary += f"\nToo long for the model, not processed ({len(self.too_long)}):"
             summary += "".join(f"\n  - {line}" for line in self.too_long)
+        if self.stop:
+            summary += f"\n{self.stop}"
         return f"Summary: {summary}"
 
 
@@ -2067,7 +2084,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
 
     Exit code is 0 when every file was added or skipped, and 1 when any file
     failed or was left ``added_partial`` (both count under "Failed:" in the
-    batch summary) — and when a URL could not be fetched, PATH does not exist
+    batch summary), also when the rest of a folder was not tried because the
+    model server refuses connections — and when a URL could not be fetched, PATH does not exist
     or a named file has an unsupported type.
 
     An update stops when the document's copy in ``raw/`` was edited by hand
@@ -2150,6 +2168,8 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
             click.echo(f"\n[{i}/{total}] ", nl=False)
             outcome = add_single_file(f, kb_dir)
             folder_add.record(f, outcome, too_long_text())
+            if folder_add.stops(refused_address(), total - i):
+                break
 
         click.echo(f"\n\n{folder_add.finish()}")
         # The exit code must agree with the printed summary: anything counted
@@ -2447,7 +2467,8 @@ class RemoveResult:
 def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> list[str]:
     """Files in raw/ with the content ``file_hash``, without ``known`` ones.
 
-    A file of another document is not one, also when it now has this content.
+    A file of another document is not one, also when it now has this content. Nor is a
+    file behind a link such as raw/ itself: nobody added it, so it is the user's own.
     """
     from openkb.state import HashRegistry
     from openkb.watcher import _files_in
@@ -2457,6 +2478,8 @@ def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> 
     for path in sorted(_files_in(kb_dir / "raw")):
         key = _registry_path(Path(path), kb_dir)
         if key in known or registry.get_by_path(key) is not None:
+            continue
+        if doc_names.is_elsewhere(kb_dir, Path(path)):
             continue
         try:
             if HashRegistry.hash_file(Path(path)) == file_hash:
@@ -2579,11 +2602,12 @@ def _build_remove_plan(
     # delete a same-named raw file belonging to another document.
     raw_path = None
     others_files = doc_names.files_of_others(kb_dir, file_hash, doc_name)
-    # An old entry can have an absolute path; outside of the KB it is not ours.
-    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
-    if foreign and Path(meta["raw_path"]).exists():
-        note = f"{meta['raw_path']}  (outside of the knowledge base)"
-        actions.append(RemoveAction("KEEP", note))
+    # Behind a linked raw/ it can be the user's own file.
+    outside = "(outside of the knowledge base)"
+    recorded = meta.get("raw_path") or f"raw/{name}"
+    foreign = doc_names.is_outside(kb_dir, recorded)
+    if foreign and (kb_dir / recorded).exists():
+        actions.append(RemoveAction("KEEP", f"{recorded}  {outside}"))
     if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
@@ -2607,7 +2631,9 @@ def _build_remove_plan(
     original = None if keep_raw else HashRegistry.original_in_raw(meta)
     if original and (kb_dir / original).is_file():
         known_hashes = (file_hash, meta.get("original_hash"))
-        if doc_names.is_in(others_files, kb_dir / original):
+        if doc_names.is_outside(kb_dir, original):
+            actions.append(RemoveAction("KEEP", f"{original}  {outside}"))
+        elif doc_names.is_in(others_files, kb_dir / original):
             actions.append(RemoveAction("KEEP", f"{original}  (belongs to another document)"))
         elif HashRegistry.hash_file(kb_dir / original) in known_hashes:
             other_raw_files.append(kb_dir / original)
@@ -2621,7 +2647,9 @@ def _build_remove_plan(
             ):
                 if not (kb_dir / other).is_file():
                     continue
-                if doc_names.is_in(others_files, kb_dir / other):
+                if doc_names.is_outside(kb_dir, other):
+                    actions.append(RemoveAction("KEEP", f"{other}  {outside}"))
+                elif doc_names.is_in(others_files, kb_dir / other):
                     actions.append(RemoveAction("KEEP", f"{other}  (belongs to another document)"))
                 elif HashRegistry.hash_file(kb_dir / other) == file_hash:
                     other_raw_files.append(kb_dir / other)
