@@ -132,7 +132,7 @@ over-engineering like any other code for its own sake. Checked in review:
    that belongs in `tests/test_api.py`.
 7. **No test counts and no exact sentences of documents in tests.** Check the
    fact that the document promises.
-   *Good:* the job `check` really runs `ruff check .`. *Bad:* a sentence of
+   *Good:* the job `changes` really runs `ruff check .`. *Bad:* a sentence of
    `CONTRIBUTING.md` copied into a test, which fails when somebody writes it
    better (#823).
 8. **An unstable test gets a ticket on the same day.** If it is not repaired
@@ -164,7 +164,7 @@ show that a remaining test fails.
   4. **Commit** — conventional message of one of the
      [commit types](#commit-types), one logical change per commit, the
      ticket referenced in the body ([placement](#ticket-reference)).
-     Enforced by the `check` job in CI:
+     Enforced in CI by the job `changes`, and `check` is red when it fails:
      `scripts/commit_lint.py` (PR title + every commit of the PR; the
      ticket rule is skipped for dependency pull requests — the one
      documented exception, CONTRIBUTING.md "Dependency updates"; commits

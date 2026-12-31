@@ -24,58 +24,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # What a pull request can break (#1018). `docs_only` is `true` only when every
-  # changed file is documentation; the rules are in scripts/ci_changes.py. Then
-  # `check` runs the tests that read documents, and the other jobs are skipped.
-  # `build_changed` is `false` only when no changed file decides what is
-  # installed or how the tests run; then `python-versions` runs no tests.
-  # A job skipped by its `if:` counts as passed for a required check. A filter
-  # on the trigger (`paths-ignore`) must not be used: the workflow would not
-  # start, and the pull request would wait for its required checks forever.
-  # The jobs below use `!cancelled()`: without it a failure of this job would
-  # skip them, and the pull request would look green. With it an empty output
-  # means "run everything". That is also the way of a push, a manual run, and a
-  # pull request into any other branch: its base can be changed to `dev` later,
-  # GitHub starts no new run for that, and the old checks would still count.
+  # First the answers that take seconds (#1018), in one job: what did a pull
+  # request change, and do the quick checks pass. Every other job waits for it.
+  #
+  # The filter: `docs_only` is `true` only when every changed file is
+  # documentation; the rules are in scripts/ci_changes.py. Then `check` runs the
+  # tests that read documents, and the other jobs are skipped. `build_changed` is
+  # `false` only when no changed file decides what is installed or how the tests
+  # run; then `python-versions` runs no tests. The filter has no answer for a
+  # push, a manual run, and a pull request into any other branch: its base can be
+  # changed to `dev` later, GitHub starts no new run for that, and the old checks
+  # would still count. An empty output means "run everything".
+  #
+  # The quick checks: commit lint, actionlint, ruff. When one fails on a pull
+  # request, `check` is red at once and the other jobs do not start. On a push
+  # and a manual run every job runs in full all the same, and `check` is red at
+  # its end.
+  #
+  # A job skipped by its `if:` counts as passed for a required check. So `check`
+  # is never skipped by a failure here: it is the required check that carries the
+  # red result of this job. A filter on the trigger (`paths-ignore`) must not be
+  # used: the workflow would not start, and the pull request would wait for its
+  # required checks forever. The jobs below use `!cancelled()`: without it a
+  # failure of this job would skip them all, `check` too, and the pull request
+  # would look green.
   changes:
-    if: github.event_name == 'pull_request' && contains(fromJSON('["dev", "main"]'), github.base_ref)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.files.outputs.docs_only }}
       build_changed: ${{ steps.files.outputs.build_changed }}
     steps:
-      # The merge commit of the pull request and its two parents: the difference
-      # to the first parent is what the merge would change on the target.
+      # Full history: the commit lint below walks base..head (#164) and needs
+      # origin/main; the default shallow clone would make it vacuous. On a pull
+      # request this is the merge commit and its two parents: the difference to
+      # the first parent is what the merge would change on the target.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      - id: files
-        run: python3 scripts/ci_changes.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"
-
-  check:
-    needs: changes
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          # Full history: the commit lint below walks base..head (#164).
-          # tests/test_message_lint.py lints the PR's own commits
-          # (git log <base>..<head>), which needs the full history - the
-          # default shallow clone would make the commit lint vacuous.
           fetch-depth: 0
 
-      # For the reviewer (#1173): the summary of this job lists the added lines
-      # that need a reason. It refuses nothing, also when the script itself fails.
-      - name: Lines to understand before the merge
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: python3 scripts/risky_lines.py HEAD^1 HEAD >> "$GITHUB_STEP_SUMMARY"
+      - id: files
+        if: github.event_name == 'pull_request' && contains(fromJSON('["dev", "main"]'), github.base_ref)
+        run: python3 scripts/ci_changes.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"
 
       # Commit discipline gate (#164): conventional subjects and a ticket
       # reference on every commit of the PR, and a conventional PR title.
@@ -138,6 +129,56 @@ jobs:
           version: "0.10.2"
           enable-cache: true
 
+      # The locked install, as in `check` (see there): ruff comes from uv.lock.
+      - name: Install (locked)
+        run: uv sync --locked --extra dev --extra api --python 3.12
+
+      # --no-sync: don't let `uv run` re-sync without the dev extra and
+      # uninstall the tools it is about to run.
+      - name: Ruff lint
+        run: uv run --no-sync ruff check .
+
+      - name: Ruff format check
+        run: uv run --no-sync ruff format --check .
+
+  check:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # First, so that a pull request with a failed quick check is red within
+      # seconds. Not only 'failure': a `changes` job that was cut off
+      # ('cancelled') has not linted either.
+      - name: Stop when the quick checks did not pass
+        if: github.event_name == 'pull_request' && needs.changes.result != 'success'
+        run: |
+          echo "::error::The job 'changes' did not pass: see its log (commit lint, actionlint, ruff, filter)."
+          exit 1
+
+      # `!cancelled()` here and on the next step: the reviewer gets the list of
+      # lines also when the step above failed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          persist-credentials: false
+          # Full history: tests/test_message_lint.py lints the PR's own commits
+          # (git log <base>..<head>); the default shallow clone would make that
+          # lint vacuous.
+          fetch-depth: 0
+
+      # For the reviewer (#1173): the summary of this job lists the added lines
+      # that need a reason. It refuses nothing, also when the script itself fails.
+      - name: Lines to understand before the merge
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: python3 scripts/risky_lines.py HEAD^1 HEAD >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.10.2"
+          enable-cache: true
+
       # `uv sync --locked` installs the exact uv.lock resolution (direct AND
       # transitive deps) and fails if the lock is stale — a bare `pip install`
       # would ignore the lockfile and let transitive versions float, defeating
@@ -150,14 +191,7 @@ jobs:
       - name: Install (locked)
         run: uv sync --locked --extra dev --extra api --python 3.12
 
-      # --no-sync: don't let `uv run` re-sync without the dev extra and
-      # uninstall the tools it is about to run.
-      - name: Ruff lint
-        run: uv run --no-sync ruff check .
-
-      - name: Ruff format check
-        run: uv run --no-sync ruff format --check .
-
+      # --no-sync: as for ruff in `changes`.
       - name: Mypy
         if: needs.changes.outputs.docs_only != 'true'
         run: uv run --no-sync mypy openkb
@@ -177,7 +211,7 @@ jobs:
           # ".." on push and workflow_dispatch, and `git log ..` fails (#389).
           # PR_BODY: a ticket reference in the description satisfies the
           # PR-title rule. TICKETS: the same dependency exemption the commit
-          # lint step above computes - one rule set for both gates (#389).
+          # lint step in `changes` computes - one rule set for both gates (#389).
           # All four arrive via env, never interpolated into the shell.
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -185,18 +219,28 @@ jobs:
           TICKETLESS_AUTHOR: ${{ github.base_ref == 'main' && 'dependabot[bot]' || '' }}
           COMMIT_RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
 
+      # A push or a manual run has run everything above; a failed quick check
+      # still makes `check` red. Without this, a manual run on the branch of a
+      # pull request could put a green `check` on a commit that does not pass.
+      - name: Fail when the quick checks did not pass
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.result != 'success' }}
+        run: |
+          echo "::error::The job 'changes' did not pass: see its log (commit lint, actionlint, ruff)."
+          exit 1
+
   # Supported-Python matrix (#397): the declared range must actually work at
   # both ends. `check` runs 3.12 only, so a break on the lowest (3.11) or
   # highest (3.13) supported version went unnoticed. This job installs the
   # locked dev+api set on each end and imports every module of the package.
   # It also runs the full suite, except on a pull request where `changes` says
   # that the build did not change (#1018). Only the exact answer 'false' skips
-  # the suite: with no answer (a push, a manual run, another base, a failed
-  # `changes` job) the suite runs.
+  # the suite: with no answer (a push, a manual run, another base, a `changes`
+  # job that was cut off) the suite runs. On a pull request this job and the ones
+  # below are skipped when `changes` failed; `check` is red then.
   python-versions:
     name: python ${{ matrix.python-version }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || needs.changes.result != 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -233,7 +277,7 @@ jobs:
   # cannot quietly revert to mock-only coverage.
   contract-extras:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || needs.changes.result != 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -262,7 +306,7 @@ jobs:
   # download and test this very file (#1018).
   web:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || needs.changes.result != 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -333,7 +377,7 @@ jobs:
   # download then fails: the job is red, never skipped.
   container-smoke:
     needs: [changes, web]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || needs.changes.result != 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -362,7 +406,7 @@ jobs:
   # red, as `container-smoke`.
   web-e2e:
     needs: [changes, web]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || needs.changes.result != 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

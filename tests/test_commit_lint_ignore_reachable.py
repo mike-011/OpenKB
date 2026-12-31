@@ -190,7 +190,8 @@ def test_the_pytest_gate_without_main(repo, monkeypatch, commit, in_ci, outcome)
 
 def test_ci_passes_the_option_for_pull_requests_only():
     workflow = yaml.safe_load((_ROOT / ".github" / "workflows" / "ci.yml").read_text())
-    steps = [s for s in workflow["jobs"]["check"]["steps"] if "commit_lint.py" in s.get("run", "")]
+    all_steps = workflow["jobs"]["changes"]["steps"]
+    steps = [s for s in all_steps if "commit_lint.py" in s.get("run", "")]
     on_pull_request = [s for s in steps if "'pull_request'" in s["if"]]
     on_push = [s for s in steps if "'push'" in s["if"]]
     assert len(on_pull_request) == len(on_push) == 1
