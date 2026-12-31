@@ -292,8 +292,9 @@ def test_the_mutation_run_copies_every_file_of_the_project():
     ]
     copied = {name.rstrip("/") for name in settings["source_paths"] + settings["also_copy"]}
     copied |= {"tests", "pyproject.toml"}  # mutmut copies these by itself
-    listed = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True)
-    assert {name.split("/")[0] for name in listed.stdout.splitlines()} - copied == set()
+    listed = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True)
+    names = listed.stdout.decode("utf-8").split("\0")
+    assert {name.split("/")[0] for name in names if name} - copied == set()
 
 
 def test_ci_installs_the_built_wheel_without_naming_the_package():
