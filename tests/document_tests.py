@@ -23,6 +23,7 @@ READS_DOCUMENTS = {
     "test_e2e_doc_claims.py",
     "test_env_advice.py",
     "test_example_configs.py",
+    "test_hidden_characters.py",
     "test_init_piped_key.py",
     "test_lan_pool.py",
     "test_leaderboard.py",
