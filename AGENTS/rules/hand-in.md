@@ -13,7 +13,7 @@ The five things every change needs are in the golden principles, [Change discipl
    python3 AGENTS/scripts/hand_in.py fix/12-lost-picture --title "fix(images): …" --body pr.md
    ```
 
-   This opens the pull request into `dev`, assigns the owner and sets the cards to In review. The number of the ticket in the branch name or `Fixes #12` in the text tells it which cards. With `--draft` it only opens a draft, for example to let CI run; the same command with nothing but the branch takes it out of draft.
+   This opens the pull request into `dev`, assigns the owner and sets the cards to In review. Which cards: the tickets that the text names with `Fixes #12`, or with `Refs #12` when it closes none. With `--draft` it only opens a draft, for example to let CI run; the same command with nothing but the branch takes it out of draft.
 6. **Wait for CI**, then get a [review](review.md). After "needs changes": repair, push, new review.
 
 **No agent pushes to `dev` or `main` or sets a tag** unless the owner gave it that role. Who may merge depends on the class of the change: golden principles, [Who merges](../../docs/golden-principles.md#autonomy-classes). When in doubt, do not.
