@@ -53,11 +53,16 @@ export interface WikiPage {
   path: string
   content: string
   version: string
+  /** The language of `content`. */
+  language: string
+  /** To choose from; the first is the one the page is written in. */
+  languages: string[]
 }
 
-/** Fetch one wiki page's Markdown. `path` is relative to `wiki/` (`.md` optional). */
-export function getPage(kb: string, path: string): Promise<WikiPage> {
-  return apiFetch<WikiPage>("/api/v1/page", { body: { kb, path } })
+/** Fetch one wiki page's Markdown. `path` is relative to `wiki/` (`.md` optional).
+ *  With `lang` a translation: the first request for it asks the model and is slow. */
+export function getPage(kb: string, path: string, lang?: string | null): Promise<WikiPage> {
+  return apiFetch<WikiPage>("/api/v1/page", { body: { kb, path, ...(lang ? { lang } : {}) } })
 }
 
 export function getKbInventory(kb: string): Promise<KbInventory> {

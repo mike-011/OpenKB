@@ -312,12 +312,17 @@ class GraphResponse(BaseModel):
 class PageRequest(BaseModel):
     kb: str = Field(..., min_length=1)
     path: str = Field(..., min_length=1)
+    # One of `languages` of the knowledge base; without it the page as it is written.
+    # A document in sources/ is always in its own language.
+    lang: str | None = None
 
 
 class PageResponse(BaseModel):
     path: str
     content: str
     version: str  # send it back with an edit, see PageEditRequest
+    language: str  # of `content`
+    languages: list[str]  # to choose from; the first is the one the page is written in
 
 
 class DocumentSourceRequest(BaseModel):
@@ -453,6 +458,22 @@ class MetaResponse(BaseModel):
     channel: str = "dev"
 
 
+def _one_line(name: str, value: str) -> str:
+    """A model or a language, checked as on the command line."""
+    import click
+
+    from openkb.cli import _coerce_language, _coerce_model
+
+    coerce = _coerce_model if name == "model" else _coerce_language
+    try:
+        cleaned = coerce(value)
+    except click.BadParameter as exc:
+        raise ValueError(exc.message) from exc
+    if cleaned is None or cleaned.splitlines() != [cleaned]:
+        raise ValueError(f"{name} must be one line of text")
+    return cleaned
+
+
 class _KbConfigWritable(BaseModel):
     """Typed schema for the writable ``config.yaml`` fields.
 
@@ -465,6 +486,8 @@ class _KbConfigWritable(BaseModel):
 
     model: str | None = None
     language: str | None = None
+    # The languages a page can be read in (#1054), only for a knowledge base.
+    languages: list[str] | None = None
     pageindex_threshold: int | None = Field(default=None, ge=0)
     # Entity-type vocabulary for extraction. A list REPLACES the layer below; an
     # explicit null reverts to inherited. Values are cleaned/deduped and "other"
@@ -475,20 +498,13 @@ class _KbConfigWritable(BaseModel):
     @classmethod
     def _same_rules_as_the_command_line(cls, value: str | None, info: ValidationInfo) -> str | None:
         """Both go into prompts or log lines. ``null`` reverts to inherited."""
-        if value is None:
-            return None
-        import click
+        return None if value is None else _one_line(info.field_name or "", value)
 
-        from openkb.cli import _coerce_language, _coerce_model
-
-        coerce = _coerce_model if info.field_name == "model" else _coerce_language
-        try:
-            cleaned = coerce(value)
-        except click.BadParameter as exc:
-            raise ValueError(exc.message) from exc
-        if cleaned is None or cleaned.splitlines() != [cleaned]:
-            raise ValueError(f"{info.field_name} must be one line of text")
-        return cleaned
+    @field_validator("languages")
+    @classmethod
+    def _each_a_language(cls, value: list[str] | None) -> list[str] | None:
+        """``null`` and an empty list: only the language of the wiki."""
+        return list(dict.fromkeys(_one_line("language", name) for name in value or [])) or None
 
     @field_validator("pageindex_threshold", mode="before")
     @classmethod
@@ -559,6 +575,8 @@ class GlobalConfigPatchRequest(BaseModel):
 class KbConfigResponse(BaseModel):
     model: str
     language: str
+    # What a page can be read in; the first is `language`.
+    languages: list[str]
     pageindex_threshold: int
     # Effective entity-type vocabulary (cleaned; always includes "other").
     entity_types: list[str]

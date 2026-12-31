@@ -407,6 +407,8 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 auto_delete_added_files: false   # Raw/ inbox hygiene: delete consumed files under raw/ after a fully successful add (real YAML bool only)
 ```
 
+**Several languages:** `languages: [en, ru]` lets readers choose the language of each page. The wiki itself stays in one language; a page is translated when somebody opens it in another one. More in [Reading in several languages](examples/configuration/README.md#reading-in-several-languages).
+
 **Local models:** set `context_length` (for example `65536`) to the length your model server was started with. A document that does not fit is refused when you add it, with a message that says why, instead of being cut by the server. OpenKB CE does not pass the number to the server, so keep the two in step yourself: [how to set it on Ollama, llama.cpp and LM Studio](examples/configuration/README.md#context-length-of-a-local-model).
 
 The full settings reference — `entity_types`, OAuth providers (`chatgpt/*`, `github_copilot/*`), and LiteLLM tuning (timeouts for slow local runtimes like Ollama / LM Studio, `drop_params`, GitHub Copilot headers, install notes) — is in **[`examples/configuration/`](examples/configuration/)**.
