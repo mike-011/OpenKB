@@ -53,6 +53,9 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   answer failed while it was read (a server that speaks only the chat API, or a
   `response.failed` event). The failed answer stayed open and could block the next attempt
   with no time limit; now every answer is closed as soon as it is read or has failed (#985).
+- An S3 endpoint on the metadata address of AWS over IPv6, of Google Cloud over IPv6 or of
+  Alibaba Cloud (`fd00:ec2::254`, `fd20:ce::254`, `100.100.100.200`) is refused on the command
+  line and over REST, like a link-local address (#1052).
 
 ### Dependencies
 

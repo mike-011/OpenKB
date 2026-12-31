@@ -8,8 +8,8 @@
 The order and the meaning of ``action`` are in ``AGENTS/rules/tickets.md``. Two settings
 differ between agents: ``--for`` names the accounts whose tickets come first (without it the
 account that is signed in), ``--max`` is the highest difficulty the agent takes.
-``--skip FILE`` leaves tickets out, a number and the reason on each line; "after #12" ends
-by itself when pull request #12 is no longer open.
+``--skip FILE`` leaves tickets out, a number and the reason on each line ("# " starts a
+comment); "after #12" ends by itself when pull request #12 is no longer open.
 
 Changes nothing on GitHub; it fetches the branches of the clone.
 Exit code: 0 there is a ticket, 3 nothing to do, 1 an error.
@@ -143,11 +143,15 @@ def queue(
 def read_skip(path: Path | None) -> dict[int, str]:
     if path is None:
         return {}
-    lines = [
-        line.lstrip("# ").split(maxsplit=1)
-        for line in path.read_text(encoding="utf-8").splitlines()
-    ]
-    return {int(x[0]): (x[1:] or ["left out"])[0] for x in lines if x and x[0].isdigit()}
+    found = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("# "):  # a comment; "#12" is a ticket
+            continue
+        entry = re.fullmatch(r"#?(\d+)(?:[:\s]\s*(.*))?", line.strip())
+        if entry is None:
+            raise SystemExit(f"{path}: a line starts with the number of a ticket, not {line!r}")
+        found[int(entry[1])] = entry[2] or "left out"
+    return found
 
 
 def main(argv: list[str] | None = None) -> int:

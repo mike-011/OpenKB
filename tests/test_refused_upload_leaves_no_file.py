@@ -90,3 +90,21 @@ def test_an_upload_that_fails_for_another_reason_is_kept(kb_dir, place, monkeypa
     assert '"failed"' in answer, answer
     assert _files(place) == {"report.md": TEXT}
     assert not HashRegistry(kb_dir / ".openkb" / "hashes.json").all_entries()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_upload_that_was_edited_before_its_turn_is_kept(kb_dir, place, monkeypatch, stream):
+    from openkb import api_helpers
+
+    turn = api_helpers.replace_document
+
+    def edited_first(saved_path, *args, **kwargs):
+        saved_path.write_text("my own words", encoding="utf-8")
+        return turn(saved_path, *args, **kwargs)
+
+    monkeypatch.setattr(api_helpers, "replace_document", edited_first)
+
+    answer = _upload(kb_dir, monkeypatch, "мій звіт.md", stream)
+
+    assert "link_outside" in answer, answer
+    assert _files(place) == {"мій звіт.md": "my own words"}
