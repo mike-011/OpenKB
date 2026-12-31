@@ -112,6 +112,21 @@ def test_a_logger_that_is_gone_from_the_config_gets_nothing_more(monkeypatch, se
     assert "langsmith" not in [x for n in logger_notice._ALL_LISTS for x in getattr(litellm, n)]
 
 
+@pytest.mark.parametrize("damaged", [True, 5, "langsmith"])
+def test_a_damaged_list_of_loggers_does_not_stay(monkeypatch, damaged):
+    """A running ``openkb watch`` goes on when the config is correct again (#1105)."""
+    monkeypatch.setattr(logger_notice, "_loggers_before", {})
+    monkeypatch.setattr(logger_notice, "_configured", "")
+    for name in logger_notice._ALL_LISTS:
+        monkeypatch.setattr(litellm, name, [])
+    _apply_litellm_settings({"callbacks": ["langsmith"]})
+    _apply_litellm_settings({"callbacks": damaged})
+    _apply_litellm_settings({"callbacks": ["opik"]})
+    assert litellm.callbacks == ["opik"]
+    _apply_litellm_settings({})
+    assert litellm.callbacks == []
+
+
 def _write_kb_config(tmp_path, body: str):
     openkb_dir = tmp_path / ".openkb"
     openkb_dir.mkdir(parents=True)

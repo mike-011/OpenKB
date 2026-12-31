@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -24,7 +24,7 @@ from pageindex.utils import fallback_summary
 from openkb import library_lock
 from openkb.add_failure import note_warning
 from openkb.agent import retry_policy
-from openkb.block_address import process_address, process_extra
+from openkb.block_address import openai_var_is_unused, process_address, process_extra
 from openkb.config import resolve_concurrency, resolve_credential_bundle, resolve_effective_config
 from openkb.context_length import add_own_logger
 from openkb.llm_endpoint import PROCESS_FIRST, pinned_args, resolve_env_value, sent_model
@@ -372,6 +372,8 @@ def _index_locally(pdf_path: Path, kb_dir: Path) -> tuple[str, dict[str, Any]]:
     """
     config = resolve_effective_config(kb_dir)[0]
     bundle = resolve_credential_bundle(kb_dir)
+    if openai_var_is_unused():  # as for every other request of the command line (#1122)
+        bundle = replace(bundle, base_url=None)
     model = config.get("model", "gpt-5.4")
     _check_model(sent_model(model, bundle), _index_backend(bundle, model) or {})
     staging = kb_dir / ".openkb" / "staging"
@@ -438,14 +440,19 @@ _failed_deletes: ContextVar[list[str] | None] = ContextVar("failed_cloud_deletes
 def failed_cloud_deletes() -> Iterator[list[str]]:
     """Collect the ids :func:`release_cloud_documents` cannot delete inside the block.
 
-    For the web interface, where nobody reads the output of the server.
+    For the web interface, where nobody reads the output of the server. A block
+    around another one gets the ids of the inner block too: a source sync
+    collects those of its removes.
     """
     failed: list[str] = []
+    outer = _failed_deletes.get()
     token = _failed_deletes.set(failed)
     try:
         yield failed
     finally:
         _failed_deletes.reset(token)
+        if outer is not None:
+            outer.extend(failed)
 
 
 def release_cloud_documents(kb_dir: Path, doc_ids: set[str], *, api_key: str | None = None) -> None:
@@ -490,7 +497,7 @@ def _index_in_cloud(
     try:
         pages = _fetch_cloud_pages(client, doc_id, _get_pdf_page_count(pdf_path))
     except Exception as exc:
-        logger.warning("Cloud get_page_content failed for %s: %s", pdf_path.name, exc)
+        logger.warning("Cloud get_ocr failed for %s: %s", pdf_path.name, exc)
         pages = []
     if not pages:
         logger.warning(
@@ -547,12 +554,8 @@ def _store_index(
     return IndexResult(doc_id=doc_id, description=description, tree=tree)
 
 
-# The PageIndex client refuses a request for more pages than this. Every request
-# downloads the whole document and picks the pages on this machine, so a smaller
-# window would only download it more often (#945).
-_CLOUD_PAGE_WINDOW = 10_000
-# Safety bound on the windowed fetch (in pages) in case a backend never stops
-# giving pages — caps the loop at _CLOUD_PAGE_MAX / _CLOUD_PAGE_WINDOW calls.
+# Pages with a number outside 1.._CLOUD_PAGE_MAX are left out, so a wrong number in
+# the answer of the cloud cannot make the search for missing pages use all memory.
 _CLOUD_PAGE_MAX = 1_000_000
 
 
@@ -581,33 +584,29 @@ def _ranges(numbers: set[int]) -> str:
 
 
 def _fetch_cloud_pages(client, doc_id: str, page_count: int | None) -> list[dict[str, Any]]:
-    """Fetch all OCR pages of a cloud doc, in windows of ``_CLOUD_PAGE_WINDOW``.
+    """Fetch all OCR pages of a cloud doc with one download.
 
-    A page can be missing in the answer, so a window with fewer pages than it asked
-    for is not always the last one (#958). ``page_count`` is the length of the
-    document as the PDF or the cloud gives it. The loop goes on up to it, and past it
-    while the last page of a window is there: the count can be too low, as the tree
-    of a real paper was. Without a count only a window without new pages ends it.
+    Every request downloads the whole document, so one request reads them all (#965).
+    All pages of the answer are kept: page_count, the length of the document as
+    the PDF or the cloud gives it, can be too low or unknown.
 
     Missing pages do not stop the add. The text of the other pages is worth having,
     and a second try gives the same answer. A warning names them.
     """
-    expected = page_count if isinstance(page_count, int) else 0
-    pages: list[dict[str, Any]] = []
-    found: set[int] = set()
-    start = 1
-    while start <= _CLOUD_PAGE_MAX:
-        end = start + _CLOUD_PAGE_WINDOW - 1
-        window = client.get_page_content(doc_id, f"{start}-{end}")
-        numbers = _page_numbers(window)
-        if start == 1 or numbers - found:
-            pages.extend(_normalize_page_content(window))
-            found |= numbers
-        elif start > expected:
-            break
-        if 0 < expected <= end and end not in numbers:
-            break
-        start = end + 1
+    # A count above the limit is a wrong one, the same as no count (#1067).
+    expected = page_count if isinstance(page_count, int) and page_count <= _CLOUD_PAGE_MAX else 0
+    answer = client.get_ocr(doc_id, format="page")
+    result = answer["result"]
+    if result is None:
+        status = answer.get("status", "unknown")
+        raise PageIndexAPIError(f"Document '{doc_id}' is not ready (status: {status})")
+    raw = []
+    for item in result:
+        number = item["page"]
+        if isinstance(number, int) and 1 <= number <= _CLOUD_PAGE_MAX:
+            raw.append(item)
+    pages = _normalize_page_content(raw)
+    found = _page_numbers(raw)
     missing = set(range(1, max(found | {expected}) + 1)) - found if found else set()
     if missing:
         logger.warning(

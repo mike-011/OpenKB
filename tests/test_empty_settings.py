@@ -14,6 +14,7 @@ from openkb import config
 from openkb.api import create_app
 from openkb.cli import cli
 from openkb.config import load_config, resolve_effective_config, resolve_per_request_overrides
+from openkb.connectors import store
 from openkb.connectors.state import state_path
 from openkb.connectors.store import load_bindings, unusable_bindings
 from openkb.stored_settings import usable_settings
@@ -285,6 +286,15 @@ def test_every_entry_that_cannot_be_used_can_be_removed(client, item):
     assert _sources(client) == [good] and good["last_sync_at"]
     again = client.post("/api/v1/connectors/remove", json=body)
     assert (again.status_code, "Load the list again" in again.text) == (404, True)
+
+
+def test_the_id_of_an_entry_does_not_confirm_a_guess_of_its_content(monkeypatch):
+    """A key written into an entry by hand is part of the content (#977)."""
+    entry = {"provider": "s3", "secret_key": "made-up"}
+    first = store._entry_id(entry)
+    assert first == store._entry_id(dict(entry)) != store._entry_id({**entry, "secret_key": "x"})
+    monkeypatch.setattr(store, "_ENTRY_ID_KEY", b"another start of the server")
+    assert store._entry_id(entry) != first
 
 
 @pytest.mark.parametrize("stored", [5, 0, " 5 "])

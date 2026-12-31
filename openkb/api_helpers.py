@@ -40,6 +40,7 @@ from openkb.api_models import (
 from openkb.api_security import SpaStaticFiles, configured_cors_origins
 from openkb.api_uploads import (
     discard_upload,
+    not_tried,
     raw_candidates,
     refuse_if_nothing_supported,
     replace_document,
@@ -72,6 +73,7 @@ from openkb.llm_endpoint import GatewayConfigError
 from openkb.log import append_log
 from openkb.own_thread import in_own_thread
 from openkb.raw_guard import overwriting_raw
+from openkb.removed_text import RemovalFailedError
 from openkb.watch_service import WatchRegistry
 
 security = HTTPBearer(auto_error=False)
@@ -184,8 +186,9 @@ def _init_kb_for_api(
         model = _KbConfigWritable(model=model).model
     # Before any file is made: this also stops at a global.yaml that cannot be read (#877).
     owner = resolve_kb_alias(kb_name)
-    # A folder of this name in the root folder gets the name in any case.
-    elsewhere = kb_dir != resolve_init_kb_dir(kb_name)
+    # A folder of this name in the root folder gets the name, unless that hides the other
+    # one from the list: without an alias it is listed by the name of its folder (#1115).
+    elsewhere = kb_dir != resolve_init_kb_dir(kb_name) or owner.name == kb_name
     if elsewhere and owner != kb_dir and _is_kb_dir(owner):
         raise ValueError(f"Another knowledge base has the name {kb_name}. Choose another name.")
     result = initialize_kb(
@@ -364,12 +367,11 @@ async def _run_add_uploads(
     bundle=None,
     overwrite_raw: bool = False,
 ) -> AddResponse:
-    results = [
-        await kb_queue.run_for_kb(
-            _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
-        )
-        for saved_path, original_name in saved_uploads
-    ]
+    results: list[AddFileItem] = []
+    for saved_path, name in saved_uploads:
+        args = (kb_dir, saved_path, name, overwrite_raw)
+        item = await kb_queue.run_for_kb(_add_saved_file, *args, bundle=bundle, after=results)
+        results.append(item)
     return _summarize_add_results(kb, results)
 
 
@@ -398,9 +400,8 @@ async def _stream_add_uploads(
                 "file_start",
                 {"original_name": original_name, "saved_path": relative_path(saved_path, kb_dir)},
             )
-            item = await kb_queue.run_for_kb(
-                _add_saved_file, kb_dir, saved_path, original_name, overwrite_raw, bundle=bundle
-            )
+            args = (kb_dir, saved_path, original_name, overwrite_raw)
+            item = await kb_queue.run_for_kb(_add_saved_file, *args, bundle=bundle, after=results)
             results.append(item)
             yield _sse("file_done", _model_payload(item))
         final = _summarize_add_results(kb, results)
@@ -413,8 +414,10 @@ async def _stream_add_uploads(
 
 
 def _add_saved_file(
-    kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw: bool = False, *, bundle=None
+    kb_dir: Path, saved_path: Path, original_name: str, overwrite_raw=False, bundle=None, after=()
 ) -> AddFileItem:
+    if item := not_tried(after, saved_path, original_name, kb_dir):
+        return item
     with overwriting_raw(overwrite_raw), doc_names.given_name(original_name):
         result = replace_document(saved_path, kb_dir, bundle=bundle)
         if result is None:
@@ -581,7 +584,10 @@ async def _stream_remove(
                 yield _sse("progress", {"stage": "wiki_cleanup"})
                 yield _sse("final", {"status": status_value, **result})
     except Exception as exc:
-        yield _sse("error", {"message": error_text("Remove", exc)})
+        if isinstance(exc, RemovalFailedError) and exc.is_refusal:
+            yield _sse("error", {"code": 409, "message": str(exc)})
+        else:
+            yield _sse("error", {"message": error_text("Remove", exc)})
     yield _sse("done", {})
 
 
