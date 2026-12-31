@@ -50,7 +50,7 @@ with `dev`/`api`). The gdrive/onedrive halves need the connector extras: in the
 `contract-extras` CI job installs `--extra gdrive --extra onedrive` and sets
 `OPENKB_CONTRACT_EXTRAS_REQUIRED=1`, which turns a missing SDK into a RED test
 instead of a silent skip — so that boundary cannot quietly revert to
-mock-only coverage.
+mock-only coverage. The job runs them in four processes (`-n 4`), as `check` does (#982).
 
 `msal.ConfidentialClientApplication` construction performs authority instance
 discovery over the network, so it is deliberately NOT part of the offline

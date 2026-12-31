@@ -218,7 +218,82 @@ source fixture can never be retained (#217) — and `tests/test_canary.py`
 `…_sampling.py` (per-group sampling lines), `…_canary_runs.py` (canary ×
 repeat aggregation and the `main()` end-to-end run), `…_refusal.py` (shared
 fold, refusal wordings), `…_quads.py` (exact address tokens) and
-`…_scrub.py` (endpoint scrubber).
+`…_scrub.py` (endpoint scrubber). Slices: `tests/test_model_suite_slices.py`.
+
+## Running in slices
+
+A full run of the suite takes hours. It can be done in slices, each with a time
+budget, and an interruption costs at most the step that was running (#1042):
+
+```bash
+python benchmarks/model_suite.py \
+    --model mimo-v2.6:9b --provider ollama_chat \
+    --api-base http://192.168.0.203:11434 \
+    --label mimo-v2.6-9b-reqctx32768 --out docs/local-llm/ollama \
+    --work ~/bench-work/mimo --max-seconds 900
+```
+
+Give the same command again until the report no longer says "not complete".
+The slices add up to the `results.json` and `report.md` of one uninterrupted run.
+
+- **`--work DIR`** holds `state.json` with the result of every finished step, and
+  one knowledge base for each pass (`pass-1/kb`, `pass-2/kb` ...). It stays on disk
+  until you delete it. Keep it outside the repository and do not publish it.
+  Without `--work` a temporary folder is used. It is removed when the run is
+  complete; after an interruption it stays, and its name is printed.
+- **`--max-seconds N`** is the time budget of this start: 300 for 5 minutes, 900
+  for 15, 18000 for 300. The step that reaches the budget is finished, then the
+  state is saved and the exit code is 0. A question is a short step. `add` is one step
+  for all ten documents and can take longer than a small budget.
+- **`--only LIST`** does only these steps in this start: a group (`canary`), a pass
+  (`pipeline/2`) or a step (`pipeline/2/add`, `canary/3/c03-en-dambldor`).
+  What a step builds on is done too: a question needs `init` and `add` of its pass.
+- **`--list`** shows the names of all steps and which are done.
+- **`--drop LIST`** leaves a test out of the run from now on, in every pass:
+  `pipeline/en-disk-15`, `tools/t06-list`. All other results stay, and the report
+  names what was left out.
+- **`--redo-errors`** opens the steps again that ended with an error of the connection or
+  a timeout, and stops. The next start without it does them. With an `add` the questions
+  of that pass are opened too. Every earlier error stays in the report. It needs `--work`,
+  and `--only` limits it. A command that ran into the limit of an hour is not opened.
+
+The groups `pipeline`, `context-recall` and `canary` share the knowledge base of a
+pass. Its steps are `pipeline/N/init`, `pipeline/N/add` and `context-recall/N/facts`.
+
+**A partial run is never shown as complete.** `results.json` has the key `stopped`,
+and the report says "not complete", why, and how many steps are done. A group is
+published only when all its passes are finished.
+
+**Runs are never mixed.** The model, provider, address, `--ctx`, `--seed`, `--repeat`,
+`--groups`, the `openkb` command, and the code of the suite and of OpenKB CE with its
+pinned dependencies must be the same in every slice. If one differs, the start is
+refused and the difference is named. So do not update the checkout during a run, and
+use `--drop` instead of editing the list of questions. A second start in a folder that
+is in use is refused too. The run also stops when the wiki of a pass was
+changed after its `add`.
+
+**After an interruption** (Ctrl-C, `kill`, a crash) the same command does the
+interrupted step again and no finished one. An interrupted `add` goes on in the same
+knowledge base: `openkb` takes back the half-added document and skips the finished
+ones. The report then says that the time of `add` covers only the last part.
+
+**Errors of the connection are tried again:** connection refused or lost, HTTP 502, 503
+and 504, and timeouts, after 30 and after 120 seconds. Every such error is kept in the
+state, and the report names the steps that needed another attempt. If the last attempt
+fails too, the error is the result of the step, as before, and the next steps are
+tried only once until one gets an answer. If the server cannot be reached at all and
+`--work` is given, the run stops with exit code 1 and the step stays open; a step that
+meets no server in two starts gets the error as its result. Other errors and wrong
+answers are never tried again, nor is a command that ran into the limit of an hour.
+
+**An `add` that meets a server which is down stays open.** The run stops with exit code
+1, no question of the pass is asked, and the next start goes on with the `add`, however
+often this happens. A timeout or HTTP 504 is different: the model can be too slow for a
+document. After three attempts it is the result, and the questions follow. If it was the
+server after all, use `--redo-errors`.
+
+`add` is repeated as a whole: next to a document that met such an error, one that failed
+for another reason gets a second chance too.
 
 ## Comparing two runs
 
@@ -245,7 +320,9 @@ a verdict:
   a new series, not a delta.
 
 The metadata that must match is `model`, `ctx`, `provider`, `temperature`,
-`seed` and `repeat`. The last three arrived with the repeat protocol: absent on
+`seed` and `repeat`, and in each group `sampling_applied`: a pipeline run whose
+queries got the pins is another series than one where they did not. The settings
+`temperature`, `seed` and `repeat` arrived with the repeat protocol: absent on
 both sides is a match (the published runs predate them); recorded on one side
 only is a difference — so a single-pass run against a `--repeat N` run is read
 and diffed correctly but is `not-comparable`. `api_base` is not compared (it is

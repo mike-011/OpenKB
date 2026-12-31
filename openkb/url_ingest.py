@@ -21,6 +21,7 @@ chrome into the LLM and produce noisy summaries.
 from __future__ import annotations
 
 import http.client
+import os
 import re
 import unicodedata
 import urllib.error
@@ -219,14 +220,14 @@ def _unique_path(target: Path) -> Path:
     sanitize to the same filename (e.g. two blog posts both titled
     "Introduction" → both ``Introduction.md``).
     """
-    if not target.exists():
+    if not os.path.lexists(target):  # a link that leads nowhere has the name too
         return target
     stem = target.stem
     suffix = target.suffix
     parent = target.parent
     for i in range(2, 10_000):
         candidate = parent / f"{stem}_{i}{suffix}"
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
     raise RuntimeError(f"Could not find a free filename for {target} after 10k attempts")
 

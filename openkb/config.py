@@ -318,9 +318,9 @@ def get_request_extra_args() -> dict[str, Any] | None:
     """Timeout and address as Agents-SDK ``ModelSettings.extra_args`` (it has no field
     for them), or ``None``. The LiteLLM provider forwards them to the completion call.
     """
-    from openkb.block_address import process_address
+    from openkb.block_address import process_address, process_extra
 
-    values = {"timeout": _runtime_timeout, "api_base": process_address()}
+    values = {"timeout": _runtime_timeout, "api_base": process_address(), **process_extra()}
     return {key: value for key, value in values.items() if value is not None} or None
 
 
@@ -400,7 +400,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     # applies process-wide and bare LLM calls pass as ``api_base``. Per-KB
     # precedence and the #49 probe live in openkb.llm_endpoint only.
     from openkb.context_length import resolve_context_length
-    from openkb.error_logins import remember_address
+    from openkb.error_logins import remember_address, remember_key
     from openkb.host_notice import announce_request_host
     from openkb.llm_endpoint import (
         configured_gateway_api_base,
@@ -410,6 +410,7 @@ def resolve_credential_bundle(kb_dir: Path) -> LlmCredentialBundle:
     )
 
     key = resolve_env_value("LLM_API_KEY", kb_dir)
+    remember_key(key)  # some servers repeat a refused key (#1070)
     base_url = resolve_llm_endpoint(kb_dir)
     remember_address(base_url)  # an error of the request may repeat it (#950)
     gateway = configured_gateway_api_base(kb_dir) is not None
@@ -538,8 +539,12 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
+        own_language = kb_config.get("language")
         kb_config = usable_settings(kb_config, kb_path)
         _warn_ignored_keys(kb_path, kb_config)
+        if not own_language and kb_config.get("language") == effective["language"]:
+            # The first of `languages`, and no other than the inherited one.
+            del kb_config["language"]
         for key, value in kb_config.items():
             # An empty value means "inherit"; usable_settings has left it out.
             effective[key] = value

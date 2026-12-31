@@ -41,6 +41,7 @@ FORMS = {
     "escaped title": '![a](x.png "' + "\\a" * (SIZE // 2) + '")',
     "not closed": f"![a]({LONG}",
     "exclamation marks": f"![{'!' * SIZE}](x.png)",
+    "code block in a quote": "> ```\n" + ">\n" * (SIZE // 2),
 }
 
 

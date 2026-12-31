@@ -69,7 +69,9 @@ def _xls_rows(frame: Any, sheet: Any, duration_sheet: Any) -> Iterator[Iterable[
 
 def _xls_sheets(path: Path) -> Generator[tuple[str, Iterable[Iterable[object]]]]:
     # pandas 3.1 deprecates this engine. The console hides that warning (``cli.py``);
-    # ``tests/test_xls_reader.py`` fails when the engine is gone (#947, #948).
+    # ``tests/test_xls_reader.py`` fails when the engine is gone (#947). calamine, the
+    # replacement that pandas names, reads some files wrong without an error, so it is
+    # not used (#948, docs/dependency-pins.md).
     import pandas as pd
     from openpyxl.styles.numbers import is_date_format, is_timedelta_format
 

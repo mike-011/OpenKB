@@ -2,7 +2,7 @@
 
 Scope is declared, not incidental (Refs #214): the gate covers product and
 tooling code — openkb/ (the shipped package), benchmarks/ (benchmark
-harness driving the CLI) and scripts/ (repo tooling). tests/ and .github/
+harness driving the CLI), scripts/ and AGENTS/ (repo tooling). tests/ and .github/
 are excluded on purpose (test catalogs grow with coverage; CI workflow
 glue is sized by the workflows), and every top-level directory holding
 *.py must be declared in or out of scope — self-tests pin the
@@ -36,7 +36,7 @@ _REPO_ROOT = _PKG.parent
 # modules agents read and maintain. Every top-level directory holding *.py
 # must be declared either here or in _OUT_OF_SCOPE_DIRS;
 # test_every_directory_with_python_is_declared enforces that classification.
-_SCAN_DIRS = ("openkb", "benchmarks", "scripts", "frontend")
+_SCAN_DIRS = ("openkb", "benchmarks", "scripts", "AGENTS", "frontend")
 # Deliberately out of scope — excluded on purpose, not by omission:
 _OUT_OF_SCOPE_DIRS = {
     "tests": "test catalogs grow with coverage; length is not a focus defect",
@@ -46,7 +46,7 @@ _OUT_OF_SCOPE_DIRS = {
 # Scope policy pins (Refs #214). Deliberately literal — NOT derived from the
 # constants above — so silently re-classifying a directory flips these tests
 # instead of hiding behind them.
-_POLICY_SCANNED = ("openkb", "benchmarks", "scripts", "frontend")
+_POLICY_SCANNED = ("openkb", "benchmarks", "scripts", "AGENTS", "frontend")
 _POLICY_OUT = ("tests", ".github")
 
 # Directory names that hold vendored or build output rather than repo source;

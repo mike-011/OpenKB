@@ -101,9 +101,16 @@ class HashRegistry:
         return {}
 
     def is_old_original(self, path: str, file_hash: str) -> bool:
-        """True when ``path`` still has the older version noted by :meth:`kept_original`."""
+        """True when ``path`` still has the older version noted by :meth:`kept_original`.
+
+        Or by ``doc_names.release_exchanged``: that one means the copy in raw/ (#1108).
+        """
         return any(
-            metadata.get("path") == path and metadata.get("original_hash") == file_hash
+            metadata.get("original_hash") == file_hash
+            and (
+                metadata.get("path") == path
+                or (metadata.get("raw_path") == path and not self.original_in_raw(metadata))
+            )
             for metadata in self._data.values()
         )
 
@@ -149,6 +156,11 @@ class HashRegistry:
         """Register file_hash with metadata and persist to disk."""
         self._data[file_hash] = metadata
         self._persist()
+
+    def move(self, file_hash: str, new_hash: str, metadata: dict) -> None:
+        """Register the entry of ``file_hash`` under ``new_hash``, in one write."""
+        del self._data[file_hash]
+        self.add(new_hash, metadata)
 
     def remove_by_doc_name(self, doc_name: str) -> bool:
         """Remove the entry whose metadata['doc_name'] matches. Returns True if removed.
