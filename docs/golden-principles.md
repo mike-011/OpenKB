@@ -242,7 +242,10 @@ ticket is integrated. The integrator role (`devteam-integrator`) runs it:
   "Release and hotfix");
 - a branch behind its target gets an update to the target and a fresh green run
   before the merge; a conflicted branch is never merged — it waits for a person;
-- no verdict, no merge: the integrator neither reviews nor edits code.
+- no verdict, no merge: the integrator neither reviews nor edits code;
+- the merge closes the tickets that the commit or the description of the pull request
+  names with `Fixes #N` at the start of a line (`.github/workflows/close-fixed.yml`), and
+  the board moves their cards to Done.
 
 The same role prepares the release: a draft `CHANGELOG.md` section, the release
 notes, and the annotated tag of a release candidate on `dev`. The tag of a release
