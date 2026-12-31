@@ -67,6 +67,14 @@ def test_missing_pages_after_the_first_download_boundary_are_named(client, caplo
     assert "no text for 2 page(s) of document pi-x: 3, 10001." in caplog.text
 
 
+def test_a_page_count_above_the_limit_counts_as_unknown(client, caplog):
+    """A count of ``10**9`` made the search for missing pages use all memory (#1067)."""
+    client.answer = _answer(3, missing=(2,))
+    found = _fetch_cloud_pages(client, "pi-x", 1_000_001)
+    assert [page["page"] for page in found] == [1, 3]
+    assert "no text for 1 page(s) of document pi-x: 2." in caplog.text
+
+
 def test_page_numbers_outside_the_range_are_left_out(client):
     client.answer = {
         "status": "completed",
