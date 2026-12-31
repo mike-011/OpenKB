@@ -20,6 +20,7 @@ import sys
 _DOCUMENT = re.compile(
     r"[^/]+\.md"
     r"|LICENSE"
+    r"|AGENTS/.+\.md"
     r"|docs/.+\.(md|png|jpg|gif|svg)"
     r"|examples/.+\.md"
 )

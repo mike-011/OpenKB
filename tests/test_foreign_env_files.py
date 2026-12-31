@@ -10,7 +10,7 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import os
-import socket
+import re
 import subprocess
 import sys
 import threading
@@ -151,13 +151,10 @@ def test_own_files_are_read_although_the_libraries_may_not(tmp_path, monkeypatch
 
 def _start_server(tmp_path: Path, cwd: Path, **env: str) -> tuple[int, str]:
     """Start the real server; return the answer to a request without a token and its log."""
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
     log = tmp_path / "server.log"
     with log.open("w", encoding="utf-8") as out:
         server = subprocess.Popen(
-            [sys.executable, "-m", "openkb.api", "--port", str(port)],
+            [sys.executable, "-m", "openkb.api", "--port", "0"],
             cwd=cwd,
             env=_child_env(tmp_path, **env),
             stdout=out,
@@ -165,13 +162,14 @@ def _start_server(tmp_path: Path, cwd: Path, **env: str) -> tuple[int, str]:
         )
     try:
         for _ in range(600):
-            assert server.poll() is None, log.read_text(encoding="utf-8")
-            try:
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            text = log.read_text(encoding="utf-8")
+            assert server.poll() is None, text
+            # The server chooses the port. One chosen here could be taken by a parallel test.
+            if started := re.search(r"running on http://127\.0\.0\.1:(\d+)", text):
+                connection = http.client.HTTPConnection("127.0.0.1", int(started[1]), timeout=10)
                 connection.request("GET", "/api/v1/kbs")
                 return connection.getresponse().status, log.read_text(encoding="utf-8")
-            except ConnectionRefusedError:
-                time.sleep(0.1)
+            time.sleep(0.1)
         raise AssertionError("the server did not start: " + log.read_text(encoding="utf-8"))
     finally:
         server.terminate()

@@ -96,6 +96,14 @@ S3 bucket costs no model call: the new key becomes a name, then the old one goes
 file that moves to another folder and keeps its name keeps its document and its pages
 too; only the place in the registry changes.
 
+Objects can exchange their texts, for example `a.md` and `b.md`, or more of them in a
+circle. The sync then downloads them a second time and compiles each one again, so every
+document gets the text that its object has now. When the sync is stopped or the model
+does not answer, the old documents stay, and the next sync goes on. This does not work
+between two sources, nor when a further object has one of these texts: then both
+documents keep their old text. To solve that, remove both with `openkb remove`; the next
+sync adds them again.
+
 ### Two buckets of the same name
 
 Two S3 bindings of one knowledge base collide when they have the same bucket

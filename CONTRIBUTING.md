@@ -14,9 +14,13 @@ The direction is always the same: a task branches off `dev` and returns to `dev`
 
 Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request. The one exception is the release push to `main`, for which the owner opens the protection and closes it again.
 
-A pull request can be merged only when three conditions hold at once. The `check`, `web`, `container-smoke` and `web-e2e` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
+A pull request can be merged when the `check`, `web`, `container-smoke` and `web-e2e` checks are green and the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
 
-A pull request that changes only documentation gets a short run: the commit lint, `ruff` and the tests that read documents (`pytest -m docs`), less than a minute in all. The other jobs show "skipped", which counts as passed. Documentation here means Markdown files in the root, Markdown and pictures in `docs/`, Markdown in `examples/`, and `LICENSE`; the rule is in `scripts/ci_changes.py`. One other file in the same pull request brings the full run back, and so does a base other than `dev` or `main`. A new test that reads such a document goes on the list in `tests/document_tests.py`.
+On `main` the checks must be green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence — and the branch must not be behind its target: it contains all of the target's latest commits.
+
+`dev` does not require a branch to be up to date since 2026-12-31 (#1145): a green run against an older base is accepted there, so the integrator merges `dev` in batches — a dry run on the batch first, then the batch, then the green run on the `dev` push before the next batch — [golden principles](docs/golden-principles.md#integration-batches).
+
+A pull request that changes only documentation gets a short run: the commit lint, `ruff` and the tests that read documents (`pytest -m docs`), less than a minute in all. The other jobs show "skipped", which counts as passed. Documentation here means Markdown files in the root, Markdown in `AGENTS/`, Markdown and pictures in `docs/`, Markdown in `examples/`, and `LICENSE`; the rule is in `scripts/ci_changes.py`. One other file in the same pull request brings the full run back, and so does a base other than `dev` or `main`. A new test that reads such a document goes on the list in `tests/document_tests.py`.
 
 The merge result is checked once more after the merge: every push to `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
 
@@ -42,6 +46,28 @@ The pull request names its ticket as well: either as a `(#N)` suffix of the titl
 And last, about honesty. If a check was not run, we say so. Admitting a gap beats passing the desired for the verified.
 
 On sensitive data specifically: the value goes into neither the body nor a comment. Write the category and the place — "an internal address, found in issue such-and-such" — and keep the value to yourself. The #105 incident was exactly this.
+
+# Estimates
+
+A maintainer who takes a task, or gives it to somebody, estimates it first. Whoever only reports a problem does not need to. An estimate shows which tasks a cheap model can do, and what a release will cost. It is a guess: an error of 15 minutes or half a million tokens is fine, and nobody is measured by it.
+
+| Difficulty | Meaning | Who may take it |
+| --- | --- | --- |
+| Trivial | a mechanical change by a ready list of places | a cheap model, then a check |
+| Easy | one clear change in one or two files, with a test | a cheap model, then a check |
+| Medium | several files; the neighbouring code must be understood | a working model |
+| Hard | shared mechanisms or the data of users | a strong model and an independent review |
+| Extreme | migrations, locks, security, architecture: a mistake breaks the knowledge bases of users | a strong model, and not before the owner's decision |
+
+Difficulty says how hard it is to get right; it is a field of the issue. **Size** (XS to XL) says how much work it is, and **Estimate** is the time in minutes; both are fields of the board, as is **Cost** in USD. A rename in 400 files is XL and Trivial, three lines in the locks are XS and Extreme.
+
+Estimate the task as a whole, not file by file. Guess the difficulty (the hardest part decides), the minutes and the million tokens, and let the script count. A range counts as its average. Paste its table under **Estimate** in the ticket, set the fields to the same values, and write the actual numbers next to it when the ticket is closed, if your tool shows them.
+
+```bash
+python3 scripts/estimate.py Medium 60-120 7 anthropic
+```
+
+The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. The board adds up the field **Cost**, also over prices of different days. The tokens stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
 
 # If you found a problem
 
@@ -125,9 +151,13 @@ Review is not a syntax check — CI does that. Review answers the question CI ca
 
 Four things are worth looking at. Does the code solve the task stated in the ticket — not a neighbouring one, not a broader one. Is there evidence: tests failed before the fix and went green after. Is there leftover debris — debug output, commented-out code, temporary files. And are there secrets, internal addresses or other people's names in the changes.
 
+Then read the diff once more with the [security checklist](docs/golden-principles.md#security-checklist). It takes a minute for most changes. The files in `.github/CODEOWNERS` — workflows, dependencies, sign-in, the rules — also need the approval of the repository owner.
+
 Findings go into the pull request comments, one comment per finding: what is wrong, where exactly, what it risks and what is proposed. Not "bad", but "line such-and-such does not check an empty response; an empty value will crash".
 
 An approval means "I looked and I stand behind what I saw". If you did not check something, say so in a comment. That is normal and honest.
+
+The summary of the CI job `check` lists added lines that need a reason: code from text, a new process, a network call, a new host, unreadable data, a binary file. Understand each of them before you approve. Most are fine, and an empty list proves nothing. The same list for a branch: `python3 scripts/risky_lines.py origin/dev HEAD`.
 
 # Release and hotfix
 

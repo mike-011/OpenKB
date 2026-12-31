@@ -9,6 +9,7 @@ its own in ``raw/``, a real copy, so that an edit of one never changes another.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import unicodedata
@@ -24,7 +25,6 @@ import click
 from openkb import converter
 from openkb.add_failure import note_kept
 from openkb.log import append_log
-from openkb.schema import refuse_linked_raw
 from openkb.state import HashRegistry
 
 Record = dict[str, Any]  # name, path, raw_path
@@ -114,7 +114,6 @@ def add_name(src: Path, kb_dir: Path, file_hash: str, key: str, staging_dir: Pat
             record["raw_path"] = converter._registry_path(src, kb_dir)
         else:
             assert staging_dir is not None
-            refuse_linked_raw(kb_dir)
             stem = converter._sanitize_stem(src.stem)
             suffix = src.suffix.lower()
             name = converter._new_raw_name(stem, suffix, file_hash, key, kb_dir, registry)
@@ -184,10 +183,13 @@ def shared_name(
     return found if found and (registry.get(found[0]) or {}).get("names") else None
 
 
-def own_raw_file(record: Record, file_hash: str, suffix: str) -> tuple[str | None, tuple[str, ...]]:
+def own_raw_file(
+    record: Record, file_hash: str, suffix: str, kb_dir: Path
+) -> tuple[str | None, tuple[str, ...]]:
     """Like ``converter._own_raw_file``, for one name of several."""
-    raw_path = Path(record.get("raw_path") or "")
-    if raw_path.suffix == suffix and raw_path.parent == Path("raw"):
+    # With a linked raw/ the record has the place that the link leads to.
+    raw_path = kb_dir / (record.get("raw_path") or "")
+    if raw_path.suffix == suffix and raw_path.parent.resolve() == (kb_dir / "raw").resolve():
         return raw_path.name, (file_hash,)
     return None, ()
 
@@ -221,6 +223,50 @@ def move_name(registry: HashRegistry, file_hash: str, gone: set[str], key: str) 
     moved["path"] = key
     registry.add(file_hash, _with_names(meta, records))
     return True
+
+
+def release_exchanged(registry: HashRegistry, wanted: dict[str, str]) -> list[str]:
+    """Make an add possible for files that have exchanged their texts (#1108).
+
+    ``wanted`` has the checksum of the new text of each file by its path. Each text is
+    known under the name of another one, in a circle, so no add takes it. Returns the
+    paths of these files in the order in which they can be added: with one text free, the
+    first add works, that one frees the text for the next, and so on.
+    """
+    ready: list[str] = []
+    for start in wanted:
+        circle: list[str] = []
+        path: str | None = start
+        while path in wanted and path not in circle:
+            circle.append(path)
+            meta = registry.get(wanted[path]) or {}
+            path = None if meta.get("names") else meta.get("path")
+        if path == start and start not in ready:
+            _release_text(registry, wanted[start])
+            ready += [start, *reversed(circle[1:])]
+    return ready
+
+
+def _placeholder(file_hash: str) -> str:
+    return hashlib.sha256(f"released {file_hash}".encode()).hexdigest()
+
+
+def _release_text(registry: HashRegistry, file_hash: str) -> None:
+    """Free the text ``file_hash`` for another name. Its document stays.
+
+    The entry gets a checksum that no file has, until the document gets its own new text.
+    ``original_hash`` says what its copy in raw/ holds.
+    """
+    meta = registry.get(file_hash) or {}
+    registry.move(file_hash, _placeholder(file_hash), {**meta, "original_hash": file_hash})
+
+
+def restore_released(registry: HashRegistry) -> None:
+    """Undo :func:`release_exchanged` where the text was not taken after all."""
+    for key, meta in registry.all_entries().items():
+        text = meta.get("original_hash")
+        if text and key == _placeholder(text) and registry.get(text) is None:
+            registry.move(key, text, {k: v for k, v in meta.items() if k != "original_hash"})
 
 
 # --- remove -----------------------------------------------------------------

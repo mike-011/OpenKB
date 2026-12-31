@@ -22,6 +22,8 @@ import litellm.utils
 from litellm.litellm_core_utils.offline_mode import is_offline_mode
 from litellm.litellm_core_utils.prompt_templates import huggingface_template_handler
 
+OLLAMA_LOOKUP_SECONDS = 30.0
+
 # LiteLLM's own default (``default_pt``), and it also reads a text that comes in parts, as
 # the compiler sends a document. A part without text, such as a picture, is an error. It is
 # given as if it had been fetched: after a failed download LiteLLM sends a watsonx_text
@@ -39,6 +41,25 @@ _TEMPLATE_FETCHES = {
     "get_chat_template_file": {"status": "success", "chat_template": _PLAIN_TEMPLATE},
     "aget_chat_template_file": {"status": "success", "chat_template": _PLAIN_TEMPLATE},
 }
+
+
+def _limit_ollama_lookup() -> None:
+    """A silent Ollama server must not hold up the lookup (#1056).
+
+    LiteLLM asks it for the data of its model and waits 6000 seconds for the answer, whatever
+    ``timeout`` the knowledge base has. A lookup that fails only means that the size of the
+    context is not known, so it gets a short limit.
+    """
+    from litellm.llms.custom_httpx.http_handler import HTTPHandler
+
+    post = HTTPHandler.post
+
+    def post_with_limit(self: HTTPHandler, url: str, *args: Any, **options: Any) -> Any:
+        if url.endswith("/api/show"):
+            options.setdefault("timeout", OLLAMA_LOOKUP_SECONDS)
+        return post(self, url, *args, **options)
+
+    HTTPHandler.post = post_with_limit  # type: ignore[method-assign]
 
 
 def _unless_offline(fetch: Callable[..., Any], offline: dict[str, str]) -> Callable[..., Any]:
@@ -60,6 +81,7 @@ def stop_model_lookups() -> None:
     read at each lookup, so a user who set it to ``false`` keeps the downloads.
     A function that a new LiteLLM renamed raises here, so the protection is not lost silently.
     """
+    _limit_ollama_lookup()
     if getattr(litellm.utils.get_max_tokens, "stops_lookups", False):
         return
     fetch, max_tokens = litellm.utils._get_max_position_embeddings, litellm.utils.get_max_tokens
