@@ -10,6 +10,7 @@ to ``dev``, where the whole suite always runs.
 READS_DOCUMENTS = {
     "contract/test_pageindex_page_limit.py",
     "test_agents_md_module_map.py",
+    "test_agents_scripts.py",
     "test_ci_changes.py",
     "test_cloud_page_gaps.py",
     "test_dependency_policy.py",

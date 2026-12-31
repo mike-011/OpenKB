@@ -8,6 +8,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - `docs/golden-principles.md` — mechanical rules to follow (enforced where possible); includes the change discipline: ticket → tests → docs → commit → evidence.
 - `docs/internal/superpowers/{specs,plans}/` — design history & plans *(maintainer-local, not in git)*.
 - `README.md` — user-facing overview and commands.
+- `AGENTS/` — the rules and scripts that only agents need, see [Working on a ticket](#working-on-a-ticket).
 
 ## Branch & release flow
 - `main` is stable and moves only at a release; `dev` is the integration branch. Feature work branches off `dev` and returns to `dev`.
@@ -19,6 +20,20 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - **Integration** — the `devteam-integrator` role merges ready pull requests into `dev` (squash, one at a time, in queue order) and prepares releases: changelog draft, release notes, release candidate tag on `dev` — [integration](docs/golden-principles.md#integration).
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
+
+## Working on a ticket
+The rules for everybody are in `CONTRIBUTING.md` and `docs/golden-principles.md`. What only agents need is in `AGENTS/`, once for all of them. A folder for a single tool (`AGENTS/claude/`, `AGENTS/grok/` …) is made when that tool needs a file of its own.
+
+| When | Rule | Script |
+|---|---|---|
+| Find the next ticket | [tickets](AGENTS/rules/tickets.md#which-ticket-is-next) | `AGENTS/scripts/next_ticket.py` |
+| Take it, fill its card | [tickets](AGENTS/rules/tickets.md#take-it) | `AGENTS/scripts/card.py` |
+| Open a ticket for a finding | [tickets](AGENTS/rules/tickets.md#open-a-ticket) | `AGENTS/scripts/open_ticket.py` |
+| Hand in the pull request | [hand-in](AGENTS/rules/hand-in.md) | `AGENTS/scripts/hand_in.py` |
+| Review | [review](AGENTS/rules/review.md) | `AGENTS/scripts/merge_list.py` shows what still needs one |
+| Tidy the board | [tickets](AGENTS/rules/tickets.md#the-board) | `AGENTS/scripts/done_cards.py` |
+
+The scripts need Python and `gh` with a token in `GH_TOKEN` (scopes `repo` and `project`), nothing else. `scripts/` holds what CI and the release use, `skills/` is part of the product.
 
 ## Dev commands
 - Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api --python 3.12` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
