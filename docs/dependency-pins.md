@@ -237,6 +237,34 @@ manifest (`docs`, `benchmarks`, `tests/types`, `tests/browser-compat`). The
 next `npm install` that re-resolves this package replaces the entry anyway;
 until then it is a hand-made record and this paragraph is its provenance.
 
+## Python: `python-calamine`, checked and not taken (#948)
+
+`openkb/excel.py` reads `.xls` files with the `xlrd` engine of pandas. pandas 3.1
+deprecates that engine and names `calamine` as the replacement. The package
+`python-calamine` was checked on 2026-12-29. The package itself is in order, but it
+reads some `.xls` files wrong without an error. So `xlrd` stays the reader and
+`python-calamine` is not a dependency.
+
+| Case | `xlrd` 2.0.2 | `python-calamine` 0.11.0 and 0.12.0 |
+| --- | --- | --- |
+| Plain number in an Excel 95 file that names the format `General` | the number | **a date** (`45000` becomes `2023-03-15`) |
+| Formula stored with the record number `0x0406` | the result | **the cell is missing**; a text result can land in another cell and overwrite its value |
+| Excel 2 file, or an Excel 95 file without the OLE container | read | refused |
+| Some damaged files | an ordinary exception | also `PanicException`, which `except Exception` does not catch |
+| One used cell in the last corner of a sheet (#588) | 7 s, 424 MB | 8.5 s, 1.4 GB |
+
+- **Do not move to a pandas without the `xlrd` engine** while `.xls` files are read
+  through pandas. `tests/test_xls_reader.py` fails then. No real `.xls` file could be
+  added: MarkItDown uses the same engine.
+- **`xlrd` cannot leave the dependencies.** It comes with `markitdown[xls]`, whose
+  converter calls the same engine.
+- **When to look again:** both versions are built on the Rust crate `calamine` 0.40.0.
+  The date fault is fixed in crate 0.41.0. The formula fault is still open there
+  (tafia/calamine#901). A new reader has to pass `tests/test_xls_formats.py`, and the
+  code has to catch `BaseException` and compare the name of its type with
+  `PanicException`: the class cannot be imported.
+- The lowest version that pandas 3.1.2 accepts is 0.4.0.
+
 ## Python: lock entries raised by hand
 
 `pyproject.toml` pins only the direct dependencies. A transitive package with an

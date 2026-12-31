@@ -42,6 +42,8 @@ Local runs fall back to `origin/dev..HEAD`.
 Merge commits are exempt (`--no-merges`): a `Merge branch ...` subject is
 not a change description. Commits already on `origin/main` are exempt too, as
 in the CI step (`--ignore-reachable origin/main`, #815).
+A local run without `origin/main` (a single-branch clone) lints every commit;
+CI fails if that branch is missing (#1004).
 """
 
 from __future__ import annotations
@@ -523,19 +525,34 @@ def test_commits_in_the_range_follow_the_message_rules():
             "no commit range to lint here (CI feeds COMMIT_RANGE on pull_request "
             "only; local runs need origin/dev)"
         )
-    violations = _lint_git_range(
-        rng,
-        require_ticket=_require_ticket(),
-        ticketless_author=os.environ.get("TICKETLESS_AUTHOR") or None,
-        ignore_reachable=_IGNORE_REACHABLE,
-    )
+    require_ticket = _require_ticket()
+    ticketless_author = os.environ.get("TICKETLESS_AUTHOR") or None
+    hint = ""
+    try:
+        violations = _lint_git_range(
+            rng,
+            require_ticket=require_ticket,
+            ticketless_author=ticketless_author,
+            ignore_reachable=_IGNORE_REACHABLE,
+        )
+    except ValueError as exc:
+        # A local single-branch clone may have no origin/main (#1004). Lint
+        # every commit of its range there; CI itself must have the branch.
+        if "COMMIT_RANGE" in os.environ or os.environ.get("CI"):
+            raise
+        hint = f"\n\nIf some of these commits are already on main: {exc}"
+        violations = _lint_git_range(
+            rng,
+            require_ticket=require_ticket,
+            ticketless_author=ticketless_author,
+        )
     if violations:
         lines = "\n".join(
             f"  - {subject!r}:\n" + "\n".join(f"      * {p}" for p in problems)
             for subject, problems in violations
         )
         raise AssertionError(
-            f"These commits in {rng} break the message rules:\n{lines}\n\n{_HOW_TO_FIX}"
+            f"These commits in {rng} break the message rules:\n{lines}\n\n{_HOW_TO_FIX}{hint}"
         )
 
 

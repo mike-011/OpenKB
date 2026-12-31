@@ -46,7 +46,10 @@ def _without_the_engine(monkeypatch) -> None:
 
 
 def test_pandas_still_has_the_engine(tmp_path, caplog):
-    """When this fails after an update of pandas, first do #948 (another engine)."""
+    """When this fails after an update of pandas, no real ``.xls`` file can be added.
+
+    Do not update before another reader passes ``tests/test_xls_formats.py`` (#948).
+    """
     table = excel_to_markdown(_xls(tmp_path / "old.xls"))
     assert table is not None and table.endswith(TABLE), caplog.text
     assert WARNING not in caplog.text
