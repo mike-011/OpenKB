@@ -7,7 +7,7 @@ import itertools
 import logging
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -38,10 +38,13 @@ _TITLE = (
     r"""(?:"[^"\\\n]*(?:\\.[^"\\\n]*){0,1000}"|'[^'\\\n]*(?:\\.[^'\\\n]*){0,1000}'"""
     r"""|\([^()\\\n]*(?:\\.[^()\\\n]*){0,1000}\))"""
 )
-# Code blocks and code spans. Examples in them are not pictures.
+# Code blocks and code spans. Examples in them are not pictures. A code block in a quote
+# ends with the quote. A backtick after a single backslash starts no code.
 _CODE = (
     r"(?P<code>^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)(?:^[ \t]*(?P=fence)|\Z)"
-    r"|(?<!`)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
+    r"|^[ \t]*>[ \t>]*(?P<quoted>`{3,}(?=[^`\n]*$)|~{3,})(?s:.*?)"
+    r"(?:\n[ \t]*>[ \t>]*(?P=quoted)|(?=\n(?![ \t]*>)|\Z))"
+    r"|(?<!`)(?<!(?<!\\)\\)(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))"
 )
 # The alt text of ![alt]. It stops at the next "![", so that many links that are
 # not closed cannot make the search slow.
@@ -61,6 +64,12 @@ _IMG_TAG = (
     + re.sub(r"\?P<\w+>", "?:", _ATTR)
     + r"){0,100}[\s/]*>"
 )
+# The attributes of a picture that may stand without a value. Other words without one are
+# the text after a tag whose ">" is missing.
+_BARE_NAMES = frozenset(
+    "alt autofocus controls crossorigin height hidden inert ismap itemscope src title width".split()
+)
+_NAME_RE = re.compile(r"[a-z_:@][\w:.@-]*", re.IGNORECASE | re.ASCII)
 # The ``src`` of a tag that holds an embedded picture.
 _DATA_URI_RE = re.compile(_DATA_HEAD.format("type") + "(?P<data>.*)", re.IGNORECASE | re.DOTALL)
 # Matches code, ![alt](data:...), <img src="data:..."> and ``[label]: <data:...>``.
@@ -82,21 +91,24 @@ _REFERENCE_USE_RE = re.compile(
     _CODE + rf"|!\[(?P<alt>{_ALT})\](?:\[(?P<label>[^\[\]]*)\]|(?![\[(]))", re.MULTILINE
 )
 
-# Matches: ![alt](path), ![alt](<path>), both with an optional title. A bare path
-# may hold spaces and one pair of nested parentheses. A run of spaces is taken
+# Matches code, <img ...>, ![alt](path) and ![alt](<path>), the last two with an optional
+# title. A bare path may hold spaces and one pair of nested parentheses. A run of spaces is taken
 # whole, so that a broken link cannot make the search slow. Embedded pictures are
 # not scanned: a large one would take gigabytes of memory here.
 _RELATIVE_RE = re.compile(
-    rf"!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
+    _CODE + rf"|(?P<img>{_IMG_TAG})" + rf"|!\[(?P<alt>{_ALT})\]\(\s*(?!<?data:)"
     r"(?:<(?P<angle>[^<>\n]*)>|(?P<bare>(?=[^\s<])"
     r"(?:[^()\s]|\([^()\n]*(?:\([^()\n]*\)[^()\n]*){0,50}\)|(?<![^\S\n])[^\S\n]+(?![^\S\n]))"
     rf"{{1,{_MAX_TARGET}}}?))(?P<title>\s+{_TITLE})?"
-    r"\s*\)"
+    r"\s*\)",
+    re.MULTILINE | re.IGNORECASE,
 )
 
 # The kinds of pictures. Only linked files with these suffixes are copied, and
 # only embedded pictures of these types are saved.
-_PICTURE_KINDS = "png apng jpg jpeg jfif gif svg webp bmp tif tiff avif heic heif jp2 ico emf wmf"
+_PICTURE_KINDS = (
+    "png apng jpg jpeg jpe jfif gif svg webp bmp tif tiff avif heic heif jp2 ico emf wmf"
+)
 _PICTURE_SUFFIXES = frozenset("." + kind for kind in _PICTURE_KINDS.split())
 # The file suffix for the type of an embedded picture. The type comes from the
 # document, so it is never used as a suffix by itself.
@@ -232,9 +244,63 @@ def _tag_link_parts(tag: str) -> tuple[str, str, str]:
         value = match["double"] or match["single"] or match["plain"] or ""
         values.setdefault(match["name"].lower(), unescape(value))
     alt, title = (" ".join(values.get(name, "").split()) for name in ("alt", "title"))
-    alt = alt.replace("\\", "\\\\").replace("[", "(").replace("]", ")")
-    title = title.replace("\\", "\\\\").replace('"', '\\"')
+    alt = alt.replace("\\|", "|").replace("\\", "\\\\").replace("[", "(").replace("]", ")")
+    alt = alt.replace("|", "\\|")  # it would end the cell of a table
+    title = title.replace("\\|", "|").replace("\\", "\\\\").replace('"', '\\"').replace("|", "\\|")
     return values.get("src", "").strip(), alt, f' "{title}"' if title else ""
+
+
+def _is_whole_tag(tag: str) -> bool:
+    """False if ``tag`` was not closed and runs into the text after it (#1166)."""
+    if re.search(r"\n[ \t\r]*\n", tag):
+        return False
+    for match in _ATTR_RE.finditer(tag.rstrip("/>"), len("<img")):
+        name = match["name"].lower()
+        bare = match[0] == match["name"]
+        if not _NAME_RE.fullmatch(name):
+            return False
+        if bare and name not in _BARE_NAMES and not name.startswith("data-"):
+            return False
+    return True
+
+
+def _replace(
+    pattern: re.Pattern[str],
+    rewrite: Callable[[re.Match[str]], str],
+    new_src: Callable[[str], str | None],
+    text: str,
+) -> str:
+    """``pattern.sub`` with ``rewrite``, which leaves code as it is.
+
+    A tag that may hold text after it stays. Only its ``src`` is replaced by what
+    ``new_src`` gives for it, and the search goes on inside of the tag. So no text
+    is lost, and the picture is not lost either when the tag was a right one.
+    """
+    from html import escape, unescape
+
+    parts: list[str] = []
+    done = pos = 0
+    in_code = indented_code(text)
+    while match := pattern.search(text, pos):
+        pos = match.end()
+        if match["code"] is not None or in_code(match.start()):
+            if match["img"] is not None:  # it may reach beyond the code
+                pos = match.start() + len("<img")
+            continue
+        if match["img"] is None or _is_whole_tag(match["img"]):
+            parts += (text[done : match.start()], rewrite(match))
+            done = pos
+            continue
+        pos = match.start() + len("<img")
+        attributes = _ATTR_RE.finditer(text, pos, match.end())
+        src = next((a for a in attributes if a["name"].lower() == "src"), None)
+        if src is None:
+            continue
+        link = new_src(unescape(src["double"] or src["single"] or src["plain"] or "").strip())
+        if link is not None:
+            parts += (text[done : src.start()], f'src="{escape(link)}"')
+            done = pos = src.end()
+    return "".join((*parts, text[done:]))
 
 
 def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str:
@@ -251,16 +317,35 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
     """
     counter = 0
     removed: set[str] = set()
-    in_code = indented_code(markdown)
+
+    def save(mime: str, data: str, shown: str) -> str | None:
+        """Save a picture and return the link to it, or ``None`` with a warning."""
+        nonlocal counter
+        suffix = _TYPE_SUFFIXES.get(mime.lower())
+        image_bytes = None if suffix is None else _decode_picture(data)
+        if image_bytes is None:
+            logger.warning(
+                "%s (%r, type %r); removed from the text.",
+                "Unknown picture type" if suffix is None else "Failed to decode base64 image",
+                shown,
+                mime.lower(),
+            )
+            return None
+        counter += 1
+        filename = f"img_{counter:03d}.{suffix}"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        (images_dir / filename).write_bytes(image_bytes)
+        return f"images/{doc_name}/{filename}"
+
+    def new_src(src: str) -> str | None:
+        uri = _DATA_URI_RE.fullmatch(src)
+        return None if uri is None else save(uri["type"], uri["data"], "") or ""
 
     def rewrite(match: re.Match[str]) -> str:
-        nonlocal counter
-        if match["code"] is not None or in_code(match.start()):
-            return match[0]
         label = match["label"]
         if match["img"] is None:
             alt, title = match["alt"], match["title"] or ""
-            mime = (match["type"] or match["atype"] or match["btype"]).lower()
+            mime = match["type"] or match["atype"] or match["btype"]
             data = match["data"] or match["adata"] or match["bdata"] or ""
             if _BAD_WRAP_RE.search(data):
                 return match[0]
@@ -269,31 +354,18 @@ def extract_base64_images(markdown: str, doc_name: str, images_dir: Path) -> str
             uri = _DATA_URI_RE.fullmatch(src)
             if uri is None:
                 return match[0]
-            mime, data = uri["type"].lower(), uri["data"]
-        suffix = _TYPE_SUFFIXES.get(mime)
-        image_bytes = None if suffix is None else _decode_picture(data)
-        if image_bytes is None:
-            logger.warning(
-                "%s (%r, type %r); removed from the text.",
-                "Unknown picture type" if suffix is None else "Failed to decode base64 image",
-                alt if label is None else label,
-                mime,
-            )
+            mime, data = uri["type"], uri["data"]
+        link = save(mime, data, alt if label is None else label)
+        if link is None:
             if label is not None:
                 removed.add(_label_key(label))
             return ""
 
-        counter += 1
-        filename = f"img_{counter:03d}.{suffix}"
-        images_dir.mkdir(parents=True, exist_ok=True)
-        (images_dir / filename).write_bytes(image_bytes)
-
         if label is None:
-            return md_image_ref(alt, doc_name, filename)[:-1] + f"{title})"
-        link = f"images/{doc_name}/{filename}"
+            return f"![{alt}]({link}{title})"
         return f"{match['lead']}{link}{match['dtitle'] or ''}{match['eol']}"
 
-    result = _BASE64_RE.sub(rewrite, markdown)
+    result = _replace(_BASE64_RE, rewrite, new_src, markdown)
     if not removed:
         return result
 
@@ -338,13 +410,15 @@ def copy_relative_images(
 ) -> str:
     """Copy locally-referenced images into the KB images directory and rewrite links.
 
-    For each ``![alt](relative/path)`` match (skipping http/https and data URIs):
+    For each ``![alt](relative/path)`` match (skipping code, http/https and data URIs):
     - Resolve path relative to ``source_dir``
     - Copy to ``images_dir/{filename}``
     - Replace link with ``![alt](images/{doc_name}/{filename})``, keeping the title
     - Unusable link (missing, a folder, outside ``source_dir``): log a warning
       and leave the original text unchanged.
     - Files without a picture suffix are not copied, and their links are left.
+
+    ``<img src="relative/path">`` becomes such a link too (#1166).
     """
     # Track the destination chosen for each already-copied source so the same
     # image referenced twice isn't duplicated, plus the set of taken names so
@@ -353,26 +427,22 @@ def copy_relative_images(
     # single image.
     assigned: dict[Path, str] = {}
     taken: set[str] = set()
-    in_code = indented_code(markdown)
 
-    def rewrite(match: re.Match[str]) -> str:
-        if in_code(match.start()):
-            return match[0]
-        angle = match["angle"]
-        target = (match["bare"] if angle is None else angle).strip()
-        if target[:8].lower().startswith(("http://", "https://", "data:")):
-            return match[0]
+    def copy(target: str) -> str | None:
+        """Copy a picture and return the link to it, or ``None`` if the text stays."""
+        if not target or target[:8].lower().startswith(("http://", "https://", "data:", "//")):
+            return None
         if len(target) > _MAX_TARGET:
             logger.warning("Image path is too long: %s...; leaving original link.", target[:80])
-            return match[0]
+            return None
         src = _find_linked_file(target, source_dir)
         if src is None or src.suffix.lower() not in _PICTURE_SUFFIXES:
-            return match[0]
+            return None
 
         filename = assigned.get(src)
         if filename is None:
             # These characters would break the new link.
-            name = Path(re.sub(r"[\s()<>\[\]%#?\\]+", "_", src.name))
+            name = Path(re.sub(r"[\s()<>\[\]%#?\"\\]+", "_", src.name))
             # ``img_NNN`` belongs to the embedded images, see extract_base64_images.
             stem = re.sub(r"^(?=img_\d+$)", "file_", name.stem)
             filename = f"{stem}{name.suffix}"
@@ -385,10 +455,19 @@ def copy_relative_images(
                 shutil.copy2(src, images_dir / filename)
             except OSError as exc:
                 logger.warning("Failed to copy image %s: %s", target, exc)
-                return match[0]
+                return None
             assigned[src] = filename
             taken.add(filename)
 
-        return md_image_ref(match["alt"], doc_name, filename)[:-1] + f"{match['title'] or ''})"
+        return f"images/{doc_name}/{filename}"
 
-    return _RELATIVE_RE.sub(rewrite, markdown)
+    def rewrite(match: re.Match[str]) -> str:
+        if match["img"] is None:
+            alt, title = match["alt"], match["title"] or ""
+            target = (match["bare"] if match["angle"] is None else match["angle"]).strip()
+        else:
+            target, alt, title = _tag_link_parts(match["img"])
+        link = copy(target)
+        return match[0] if link is None else f"![{alt}]({link}{title})"
+
+    return _replace(_RELATIVE_RE, rewrite, copy, markdown)

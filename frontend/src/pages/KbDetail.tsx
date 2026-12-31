@@ -328,15 +328,19 @@ export default function KbDetail() {
           if (res.skipped_count) parts.push(t('kb:upload.skipped', { count: res.skipped_count }))
           if (res.failed_count) parts.push(t('kb:upload.failed', { count: res.failed_count }))
           const line = parts.join(' · ')
+          const refused = res.files.find((f) => f.reason_code === 'model_refused')
           if (res.added_count + incomplete === 0 && res.failed_count > 0) {
             // Every file failed — surface the first failure's message so the
-            // user learns WHY (e.g. compile error / missing LLM API key).
-            const failed = res.files.find((f) => f.status === 'failed')
+            // user learns WHY (e.g. compile error / missing LLM API key). A model
+            // server that is off comes first: it stopped the whole upload.
+            const failed = refused ?? res.files.find((f) => f.status === 'failed')
             const reason = failed && uploadReason(t, failed)
             toast.error(t('kb:upload.errorToast', { summary: line }) + (reason ? t('kb:upload.reasonSuffix', { reason }) : ''))
           } else if (res.failed_count > 0) {
             // Some added, some failed — not a clean success.
-            toast.warning(t('kb:upload.partialToast', { summary: line }))
+            toast.warning(t('kb:upload.partialToast', { summary: line }), {
+              description: refused && uploadReason(t, refused),
+            })
           } else if (incomplete > 0) {
             toast.warning(t('kb:upload.addedPartialToast', { summary: line }))
           } else if (res.added_count > 0) {

@@ -55,3 +55,19 @@ updates:
       actions:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+
+  # The base images of the Dockerfile, pinned by digest (#1005). Another Python or
+  # Node.js version is a decision (`requires-python`, `ci.yml`), so patches only.
+  - package-ecosystem: "docker"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      images:
+        patterns: ["*"]

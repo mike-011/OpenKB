@@ -51,6 +51,7 @@
   "lint": "Structure check",
   "recompileHeading": "Recompile",
   "recompileSummary": "· {{total}} total · {{recompiled}} compiled · {{partial}} incomplete · {{skipped}} skipped",
+  "recompileStopped": "Stopped: the model server refuses connections. Documents not tried: {{number}}. Start the server or correct its address in the settings, then recompile again.",
   "recompileStatus": {
     "ok": "Compiled",
     "partial": "Incomplete",

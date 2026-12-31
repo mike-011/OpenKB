@@ -332,7 +332,11 @@ you set it, LiteLLM uses it. Two keys are special:
 - `timeout` and `extra_headers` are applied **per request** (they're needed on
   every call).
 - Every other key (`drop_params`, `ssl_verify`, …) is set on the
-  `litellm` module as a process-wide global.
+  `litellm` module as a process-wide global. When you take a key out of the block
+  while `openkb watch` runs, the next batch of files uses LiteLLM's own value again.
+
+Over REST only `timeout`, `extra_headers` and `api_base` count, because the server works
+for many knowledge bases at once.
 
 `num_retries` is the exception to "you set it, LiteLLM uses it": OpenKB's
 compile calls retry under one fixed policy (3 provider calls per LLM call,
@@ -449,8 +453,13 @@ LLM_API_KEY=your-gateway-key
   password in it; anything else is an error.
   The host is logged once per run, with a warning if a base from the
   environment or the saved settings is being ignored.
-- `api_base` inside the `litellm:` block is another setting: LiteLLM's own default
-  address. `gateway_api_base` wins over it. An `api_base` at the top level of
+- `api_base` inside the `litellm:` block is another setting: the address of the model's
+  own provider, in the protocol of that provider. It counts on the command line and over
+  REST, before the addresses in `.env` and in the environment. A few providers do not use it
+  (`replicate/`, `bytez/`, `sagemaker/`, `microsoft_365_copilot/`, `github_copilot/`,
+  `chatgpt/`); the command line warns then and says where the requests go. For `bedrock/`
+  the variable `AWS_BEDROCK_RUNTIME_ENDPOINT` comes first.
+  `gateway_api_base` wins over it. An `api_base` at the top level of
   `config.yaml` is not a setting; it is ignored with a warning that names
   `gateway_api_base`.
 - Your key is sent to whatever `gateway_api_base` names. This is by design: open only
@@ -554,10 +563,17 @@ libraries it uses do not read one either: OpenKB CE sets
 
 The LLM endpoint (`OPENAI_API_BASE`) follows the same order, and every call
 of one `openkb` command uses the one endpoint it resolves to: exporting
-`OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run, for local
-and cloud models alike. For an `ollama/...` / `ollama_chat/...` model,
-`OLLAMA_API_BASE` — when set in any of the three places — wins over
-`OPENAI_API_BASE`; it is ignored for every other provider.
+`OPENAI_API_BASE` in the shell overrides `<kb>/.env` for that run. For an
+`ollama/...` / `ollama_chat/...` model, `OLLAMA_API_BASE` — when set in any of
+the three places — wins over `OPENAI_API_BASE`; it is ignored for every other
+provider.
+
+On the command line `OPENAI_API_BASE` counts for OpenAI and Ollama models and
+for a few other providers (`lm_studio/`, `litellm_proxy/`, `xinference/`,
+`ai21/`). For a model such as `groq/...` or `mistral/...` no request goes to that
+address, and a warning says so when the variable is in `<kb>/.env`. To send
+every model to one address, set `gateway_api_base` in `config.yaml`. The REST
+server uses `OPENAI_API_BASE` for every model.
 
 The REST server (`openkb-web`) is one process for many KBs, so there the
 first two swap: `<kb>/.env`, then the server's environment, then the global

@@ -144,7 +144,7 @@ def test_indexer_call_kwargs_match_the_real_pageindex_signatures():
         "wait_document": inspect.signature(PageIndexCloudClient.wait_document),
         "get_document": inspect.signature(PageIndexLocalClient.get_document),
         "get_tree": inspect.signature(PageIndexLocalClient.get_tree),
-        "get_page_content": inspect.signature(PageIndexLocalClient.get_page_content),
+        "get_ocr": inspect.signature(PageIndexCloudClient.get_ocr),
         "delete_document": inspect.signature(PageIndexLocalClient.delete_document),
     }
     assert_call_kwargs_match(Path(indexer_mod.__file__), targets)
