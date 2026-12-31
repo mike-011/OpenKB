@@ -57,13 +57,15 @@ pip install "openkb[web] @ https://github.com/mike-011/OpenKB/releases/download/
 openkb-web                       # http://127.0.0.1:7566/
 ```
 
-**2. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
+**2. In a container — with the web interface.** No Python and no Node.js needed, only Docker: see [Run OpenKB CE in a container](docs/container.md).
+
+**3. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
 
 ```bash
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
-**3. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
+**4. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
 
 <details>
 <summary><b><i>Other install options:</i></b></summary>
@@ -195,7 +197,7 @@ A read-only R2 key pair for one bucket ([R2 authentication](https://developers.c
 5. Create the token and copy **Access Key ID** and **Secret Access Key** at once — the secret is shown only this one time. They go into `OPENKB_S3_ACCESS_KEY_ID` / `OPENKB_S3_SECRET_ACCESS_KEY`; the API token value itself is not needed.
 6. Your account id is shown on the same **Overview** page (**Account Details**); the endpoint is `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
 
-The endpoint must be `http(s)://host[:port]` — no bucket path, query, embedded credentials or link-local address; anything else is refused when the binding is saved. Link-local means `169.254.0.0/16` and `fe80::/10`, where cloud metadata answers, in every spelling (`http://2852039166` is `169.254.169.254`). A host name is looked up at sync: its link-local addresses are never connected to, and the sync fails when it has no other. Behind an HTTP proxy from the environment the proxy looks the name up, so this check does not apply. Loopback and private addresses are allowed, for example for a local MinIO. `http://` to any other host is saved with a warning, on the command line and in the REST answer: the documents are then not encrypted on the way. It is stored in the binding (`.openkb/config.yaml`) together with the bucket and prefix, and is deliberately not read from an environment variable: it says *where* a binding points, so a global setting would silently re-point every S3 binding of the knowledge base. For the same reason `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and an `endpoint_url` in the AWS config file have no effect: a binding without an endpoint always reads Amazon S3. If you used one of them to reach another server, add the binding again with `--endpoint-url`. With an endpoint, OpenKB signs with SigV4, uses path-style addressing (`https://host/bucket/key`) and sends checksums only where an operation requires them, so self-hosted servers without per-bucket DNS names work too. Bindings saved before endpoints existed keep pointing at Amazon S3 unchanged.
+The endpoint must be `http(s)://host[:port]` — no bucket path, query, embedded credentials or link-local address; anything else is refused when the binding is saved. Link-local means `169.254.0.0/16` and `fe80::/10`, where cloud metadata answers, in every spelling (`http://2852039166` is `169.254.169.254`). The metadata addresses of AWS, Google Cloud and Alibaba Cloud outside these ranges (`fd00:ec2::254`, `fd20:ce::254`, `100.100.100.200`) are refused like them. A host name is looked up at sync: its link-local addresses are never connected to, and the sync fails when it has no other. Behind an HTTP proxy from the environment the proxy looks the name up, so this check does not apply. Loopback and private addresses are allowed, for example for a local MinIO. `http://` to any other host is saved with a warning, on the command line and in the REST answer: the documents are then not encrypted on the way. It is stored in the binding (`.openkb/config.yaml`) together with the bucket and prefix, and is deliberately not read from an environment variable: it says *where* a binding points, so a global setting would silently re-point every S3 binding of the knowledge base. For the same reason `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and an `endpoint_url` in the AWS config file have no effect: a binding without an endpoint always reads Amazon S3. If you used one of them to reach another server, add the binding again with `--endpoint-url`. With an endpoint, OpenKB signs with SigV4, uses path-style addressing (`https://host/bucket/key`) and sends checksums only where an operation requires them, so self-hosted servers without per-bucket DNS names work too. Bindings saved before endpoints existed keep pointing at Amazon S3 unchanged.
 
 An empty `--prefix` is the bucket root. `openkb source remove` deletes the binding and leaves compiled pages in place. Pages are identified as `s3://<bucket>/<key>` whatever the endpoint. A second binding with the same bucket name, another endpoint and an overlapping prefix is therefore refused, and two such bindings from an older version are not synced until one is removed ([details](docs/connectors-sync.md#two-buckets-of-the-same-name)).
 
@@ -260,11 +262,13 @@ What the cloud connectors read, where tokens and copies are kept, what is sent t
 |               | Short documents            | Long documents (PDF ≥ 20 pages)    |
 | ------------- | -------------------------- | ---------------------------------- |
 | **Convert**   | markitdown → Markdown      | PageIndex → tree index + summaries |
-| **Images**    | Extracted inline (pymupdf) | Extracted by PageIndex             |
+| **Images**    | Extracted inline (pymupdf) | Extracted by PageIndex; some on the summary page |
 | **LLM reads** | Full text                  | Document trees                     |
 | **Result**    | summary + concepts         | summary + concepts                 |
 
 Short documents are read in full by the LLM. Long PDFs are processed by [PageIndex](https://github.com/VectifyAI/PageIndex) into a hierarchical tree index. The LLM reads the tree instead of the full text, enabling accurate and scalable retrieval for long documents.
+
+The summary page of a long PDF that is indexed on this computer shows pictures of the document under the heading of their chapter: at most three for a chapter and 40 in all. Icons and pictures that repeat, such as a logo, are left out. When a document is added, the pictures are not sent to the model. A question can make the model open one, as with every other picture of the wiki. For a PDF that is in the knowledge base already, remove it and add it again.
 
 **Scripts.** `.sh`, `.bat`, `.cmd`, `.ps1` and `.py` files are documents too. OpenKB only reads them and never runs them. Whole-line comments, PowerShell help blocks and Python docstrings are listed first as text, with the function they belong to, so that the wiki can use what the author explained, and the code follows unchanged. A function written inside a comment, a string or a here-document is not counted as one. A `#` line inside a string or a here-document is not listed as a comment. If the quotes of a shell script cannot be read for certain, nothing in it is left out. Russian and Ukrainian comments are read in UTF-8, cp1251, cp866, KOI8-R and KOI8-U; the encoding is guessed from the text, so a file with only one or two such words can be read wrongly. Remove passwords from scripts before adding them: like any document, they are sent to the model you configured.
 
@@ -366,6 +370,8 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/lint`: run knowledge base lint
 - `/exit`: exit (Ctrl-D also works)
 
+Ctrl-C stops an answer. The chat keeps the question and the part of the answer you have seen, and marks it as stopped.
+
 </details>
 
 <a id="skill-factory"></a>
@@ -401,6 +407,8 @@ pageindex_threshold: 20          # PDF pages threshold for PageIndex
 auto_delete_added_files: false   # Raw/ inbox hygiene: delete consumed files under raw/ after a fully successful add (real YAML bool only)
 ```
 
+**Several languages:** `languages: [en, ru]` lets readers choose the language of each page. The wiki itself stays in one language; a page is translated when somebody opens it in another one. More in [Reading in several languages](examples/configuration/README.md#reading-in-several-languages).
+
 **Local models:** set `context_length` (for example `65536`) to the length your model server was started with. A document that does not fit is refused when you add it, with a message that says why, instead of being cut by the server. OpenKB CE does not pass the number to the server, so keep the two in step yourself: [how to set it on Ollama, llama.cpp and LM Studio](examples/configuration/README.md#context-length-of-a-local-model).
 
 The full settings reference — `entity_types`, OAuth providers (`chatgpt/*`, `github_copilot/*`), and LiteLLM tuning (timeouts for slow local runtimes like Ollama / LM Studio, `drop_params`, GitHub Copilot headers, install notes) — is in **[`examples/configuration/`](examples/configuration/)**.
@@ -419,11 +427,13 @@ For large or complex PDFs, [PageIndex Cloud](https://docs.pageindex.ai/) can be 
 - Faster structure generation
 - Scalable indexing for large documents
 
-Set `PAGEINDEX_API_KEY` in your `.env` to enable cloud features:
+Set `PAGEINDEX_API_KEY` to enable cloud features. For the command line, put it into the `.env` of the knowledge base, into `~/.config/openkb/.env` or into the environment:
 
 ```
 PAGEINDEX_API_KEY=your_pageindex_api_key
 ```
+
+`openkb-api` and the web interface do not index with a key from the `.env` of a knowledge base: long PDFs are then indexed locally. They use such a key only to delete copies in the cloud. Set it in the environment of the server, or in the `.env` of the folder the server starts in. It then holds for every knowledge base of that server.
 
 → **Example:** local vs. cloud indexing, and importing a cloud-indexed doc — [`examples/pageindex-cloud/`](examples/pageindex-cloud/).
 
@@ -443,6 +453,17 @@ The wiki is a directory of Markdown files with `[[wikilinks]]`. Obsidian renders
 2. Browse summaries, concepts, and explorations
 3. Use graph view to see knowledge connections
 4. Use Obsidian Web Clipper to add web articles to `raw/`
+
+### Read the wiki from Claude Desktop, Cursor and others (MCP)
+
+`openkb mcp` lets another AI program search and read a knowledge base while you talk to it. It only reads, opens no network port and calls no model itself.
+
+```bash
+openkb --kb-dir ~/my-kb mcp --show-config   # prints the entry for the settings of your program
+claude mcp add my-kb -- openkb --kb-dir ~/my-kb mcp   # Claude Code
+```
+
+The pages it reads go to the model of that program. More in [`examples/commands/`](examples/commands/README.md#mcp--let-another-ai-program-read-the-wiki).
 
 ### Using with Claude Code / Codex / Gemini CLI
 

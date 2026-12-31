@@ -7,7 +7,7 @@ import litellm
 import pytest
 
 from openkb.cli import _setup_llm_key
-from openkb.config import resolve_credential_bundle
+from openkb.config import resolve_credential_bundle, resolve_model_settings
 from openkb.llm_endpoint import use_gateway
 
 HOST = "models.example.com"
@@ -56,6 +56,14 @@ def _notices(caplog) -> list[str]:
         # LiteLLM has an address of its own for these, and the variable changes it.
         ("groq/x", "", f"GROQ_API_BASE={URL}", "GROQ_API_BASE in .env"),
         ("mistral/x", "", f"MISTRAL_AZURE_API_BASE={URL}", "MISTRAL_AZURE_API_BASE in .env"),
+        ("chatgpt/x", "", f"CHATGPT_API_BASE={URL}", "CHATGPT_API_BASE in .env"),
+        (
+            "github_copilot/x",
+            "",
+            f"GITHUB_COPILOT_API_BASE={URL}",
+            "GITHUB_COPILOT_API_BASE in .env, "
+            "used at the first sign-in, or if GitHub names no address",
+        ),
         # LiteLLM does not read litellm.api_base for these (#1075).
         ("groq/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
         ("mistral/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
@@ -108,14 +116,15 @@ def test_an_address_that_is_not_used_is_not_named(tmp_path, caplog, model, block
     "model,switch",
     [("gpt-5.4-pro", "USE_LITELLM_PROXY=true"), ("litellm_proxy/gpt-5.4-pro", "")],
 )
-def test_the_proxy_is_named_next_to_the_block(tmp_path, caplog, model, switch):
-    """LiteLLM sends models with the Responses API there, also with an address."""
+def test_the_proxy_gets_nothing_next_to_the_block(tmp_path, caplog, model, switch):
+    """LiteLLM would send models with the Responses API there; ``KEEP_ADDRESS`` prevents it."""
     env = ("LITELLM_PROXY_API_BASE=http://hidden.example.com", switch)
     kb = _kb(tmp_path, f"model: {model}\nlitellm: {{api_base: {URL}}}\n", *env)
     with caplog.at_level(logging.WARNING, logger="openkb"):
         _setup_llm_key(kb)
     (line,) = _notices(caplog)
-    assert HOST in line and "hidden.example.com (LITELLM_PROXY_API_BASE in .env)" in line
+    assert HOST in line and "hidden.example.com" not in line
+    assert resolve_model_settings()["extra_args"]["_skip_responses_api_bridge"] is True
 
 
 @pytest.mark.parametrize("own", ["", f"OPENAI_API_BASE={URL}"])

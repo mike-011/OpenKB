@@ -197,16 +197,15 @@ def _process_targets(kb_dir: Path, model: str, gateway: str | None) -> list[_Tar
     import litellm
 
     from openkb.agent.ollama_adapter import is_ollama_backend
-    from openkb.block_address import process_address, provider_of
+    from openkb.block_address import process_address
     from openkb.llm_endpoint import address_vars
 
     switch = litellm.LiteLLMProxyChatConfig.should_use_litellm_proxy_by_default()
     proxy = _env_target(kb_dir, ["LITELLM_PROXY_API_BASE"])
     if address := process_address():
+        # All of them, see ``KEEP_ADDRESS``.
         block = _Target(address, "litellm: api_base in config.yaml")
-        # LiteLLM forgets the address for models with the Responses API, such as gpt-5.4-pro.
-        to_proxy = proxy and (switch or provider_of(model) == "litellm_proxy")
-        return [block, proxy] if proxy and to_proxy else [block]
+        return [block]
     if not switch:
         return [_direct_target(kb_dir, model)]
     switched = (
@@ -276,7 +275,12 @@ def _direct_target(kb_dir: Path, model: str) -> _Target:
         # count for this model, see ``block_address``.
         if block := _block_target(f"{provider}_api_base"):
             return block
-    return _env_target(kb_dir, names) or _Target(default)
+    target = _env_target(kb_dir, names) or _Target(default)
+    if provider == "github_copilot" and target.source:
+        # LiteLLM asks GitHub for the address, but not before the first sign-in (#1156).
+        source = f"{target.source}, used at the first sign-in, or if GitHub names no address"
+        target = target._replace(source=source)
+    return target
 
 
 def _way(kb_dir: Path, address: str) -> _Way:
@@ -367,7 +371,7 @@ def announce_request_host(kb_dir: Path) -> None:
 
     The ``litellm:`` block of the knowledge base comes first there, then its ``.env``.
     """
-    from openkb.block_address import block_address
+    from openkb.block_address import block_address, openai_var_is_unused
     from openkb.config import resolve_effective_config
     from openkb.llm_endpoint import address_vars, env_layers, resolve_env_value
 
@@ -375,6 +379,8 @@ def announce_request_host(kb_dir: Path) -> None:
     config = resolve_effective_config(kb_dir)[0]
     if address := block_address(config):
         announce_host(kb_dir, address, "litellm: api_base in config.yaml")
+        return
+    if openai_var_is_unused():
         return
     for name in address_vars(str(config.get("model") or "")):
         value = own.get(name)

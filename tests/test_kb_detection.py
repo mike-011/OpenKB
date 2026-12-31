@@ -128,6 +128,26 @@ def test_init_does_not_wipe_a_kb_that_lost_its_settings(real_kb, monkeypatch):
     assert index.read_text() == "# My index\n"
 
 
+@pytest.mark.parametrize("how", ["below", "option", "default"])
+def test_a_kb_that_lost_its_settings_is_named(home, real_kb, monkeypatch, how):
+    """It is passed over, so an add there goes to the default one or nowhere (#877)."""
+    lost = home / "lost"
+    initialize_kb(lost, model="gpt-4o-mini")
+    (lost / ".openkb" / "config.yaml").unlink()
+    args = ["remove", "a.md"]
+    if how == "below":
+        monkeypatch.chdir(lost / "wiki")
+    elif how == "option":
+        args = ["--kb-dir", str(lost), *args]
+    else:
+        config.register_kb(lost)
+
+    result = _run(*args)
+
+    assert result.output.count(f"[WARN] {lost} is not used: ") == 1, result.output
+    assert ".openkb/config.yaml is missing" in result.output
+
+
 @pytest.mark.parametrize("name", ["index.md", "log.md", "AGENTS.md"])
 def test_init_does_not_replace_a_wiki_next_to_a_folder_without_settings(tmp_path, home, name):
     """No settings and no document list, but a wiki: init would write an empty one over it."""

@@ -141,7 +141,10 @@ without a backup; if it fails then, run it again to finish. A file in `raw/` tha
 is a link, or is in a linked folder, is deleted last, after everything else worked.
 
 `remove` stops, as `add` does, when `index.md` or a folder of `wiki/` is a link to
-a place outside of the knowledge base. `log.md` may be such a link.
+a place outside of the knowledge base. `log.md` may be such a link. When
+`raw/` is one, `add` takes only files that are in that folder already: it puts no
+copy there, and `remove` leaves these files where they are and names them in its plan.
+Move or delete them yourself, or the next `add raw/` or `openkb watch` adds them again.
 
 ---
 
@@ -225,6 +228,36 @@ then says so and looks through `raw/` again for files that were not added. A fil
 add failed before is tried again then, as at the next start.
 
 ---
+
+## `mcp` — let another AI program read the wiki
+
+```bash
+openkb --kb-dir ~/my-kb mcp --show-config
+```
+
+prints an entry like this one. Put it into the settings of your program, for example
+`claude_desktop_config.json` of Claude Desktop or `~/.cursor/mcp.json` of Cursor, and start the
+program again. If the file has a block `mcpServers` already, add only the inner entry to it.
+Claude Desktop opens the file with **Settings → Developer → Edit Config**.
+
+```json
+{
+  "mcpServers": {
+    "openkb-my-kb": {
+      "command": "/home/me/.local/bin/openkb",
+      "args": ["--kb-dir", "/home/me/my-kb", "mcp"]
+    }
+  }
+}
+```
+
+The program starts `openkb mcp` itself when it needs it; you do not run it by hand. It gets five
+tools: `search`, `list_pages`, `read_page`, `read_document_pages` (long PDFs) and `view_picture`.
+All of them only read the folder `wiki/`. Nothing listens on the network.
+
+**Where your data goes:** the pages that are read become a part of the talk with that program,
+so they go to its model provider, not to the one in `config.yaml`. Use one entry for each
+knowledge base you want to share, and leave out the others.
 
 ## `feedback` — report an issue
 

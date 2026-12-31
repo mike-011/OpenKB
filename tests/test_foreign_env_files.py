@@ -10,7 +10,7 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import os
-import socket
+import re
 import subprocess
 import sys
 import threading
@@ -151,13 +151,10 @@ def test_own_files_are_read_although_the_libraries_may_not(tmp_path, monkeypatch
 
 def _start_server(tmp_path: Path, cwd: Path, **env: str) -> tuple[int, str]:
     """Start the real server; return the answer to a request without a token and its log."""
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
     log = tmp_path / "server.log"
     with log.open("w", encoding="utf-8") as out:
         server = subprocess.Popen(
-            [sys.executable, "-m", "openkb.api", "--port", str(port)],
+            [sys.executable, "-m", "openkb.api", "--port", "0"],
             cwd=cwd,
             env=_child_env(tmp_path, **env),
             stdout=out,
@@ -165,13 +162,14 @@ def _start_server(tmp_path: Path, cwd: Path, **env: str) -> tuple[int, str]:
         )
     try:
         for _ in range(600):
-            assert server.poll() is None, log.read_text(encoding="utf-8")
-            try:
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            text = log.read_text(encoding="utf-8")
+            assert server.poll() is None, text
+            # The server chooses the port. One chosen here could be taken by a parallel test.
+            if started := re.search(r"running on http://127\.0\.0\.1:(\d+)", text):
+                connection = http.client.HTTPConnection("127.0.0.1", int(started[1]), timeout=10)
                 connection.request("GET", "/api/v1/kbs")
                 return connection.getresponse().status, log.read_text(encoding="utf-8")
-            except ConnectionRefusedError:
-                time.sleep(0.1)
+            time.sleep(0.1)
         raise AssertionError("the server did not start: " + log.read_text(encoding="utf-8"))
     finally:
         server.terminate()
@@ -201,6 +199,7 @@ def test_the_server_names_other_settings_that_it_does_not_read(tmp_path, monkeyp
     from openkb.api_security import warn_unread_settings
 
     text = "OPENKB_KB_ROOT=/made-up\nLLM_API_KEY=made-up-key\nOPENKB_API_TOKEN=t\nOTHER=x\n"
+    text += "OPENKB_S3_ACCESS_KEY_ID=made-up-id\n"
     (tmp_path / ".env").write_text(text, encoding="utf-8")
     config.GLOBAL_CONFIG_DIR.mkdir(parents=True)
     models = "LLM_API_KEY=k\nOPENKB_LOCAL_AUTODETECT=0\n"
@@ -213,13 +212,18 @@ def test_the_server_names_other_settings_that_it_does_not_read(tmp_path, monkeyp
     warn_unread_settings()
 
     (line,) = [r.getMessage() for r in caplog.records if str(tmp_path / ".env") in r.getMessage()]
-    assert line.startswith(f"{tmp_path / '.env'} has OPENKB_KB_ROOT, LLM_API_KEY, but")
+    assert line.startswith(f"{tmp_path / '.env'} has OPENKB_KB_ROOT, LLM_API_KEY, OPENKB_S3_")
     assert "made-up" not in line
     # The settings for the models in the global file are read, so that file is not named.
     assert str(config.GLOBAL_CONFIG_DIR / ".env") not in caplog.text
 
     caplog.clear()
-    (tmp_path / ".openkb").mkdir()  # a knowledge base: its own requests use the key
+    (tmp_path / ".openkb" / "skills").mkdir(parents=True)  # a home folder with skills only
+    warn_unread_settings()
+    assert "LLM_API_KEY" in caplog.text
+
+    caplog.clear()
+    (tmp_path / "wiki").mkdir()  # a knowledge base: its own requests and sources use the keys
     warn_unread_settings()
     (line,) = [r.getMessage() for r in caplog.records if str(tmp_path / ".env") in r.getMessage()]
     assert line.startswith(f"{tmp_path / '.env'} has OPENKB_KB_ROOT, but")

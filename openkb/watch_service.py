@@ -35,6 +35,7 @@ from openkb.add_failure import failure_message, note_failure
 from openkb.api_errors import relative_path
 from openkb.cli import SUPPORTED_EXTENSIONS, _add_for_api
 from openkb.config import resolve_credential_bundle
+from openkb.indexer import failed_cloud_deletes
 from openkb.watch_folder import WatchedFolder
 from openkb.watcher import start_watch
 
@@ -148,6 +149,19 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
             "original_name": path.name,
         },
     )
+    with failed_cloud_deletes() as cloud_failed:
+        event, data, counter = _add_outcome(state, path, shown)
+    # Ids of cloud documents that were not deleted, as in the result of an add.
+    if cloud_failed:
+        data["cloud_failed"] = cloud_failed
+    _record_event(state, event, data)
+    _inc(state, counter)
+
+
+def _add_outcome(
+    state: WatcherState, path: Path, shown: str | None
+) -> tuple[str, dict[str, Any], str]:
+    """Add one file; returns the event to record, its data and the counter."""
     try:
         # Read for every file: the key or the address may have changed.
         bundle = resolve_credential_bundle(state.kb_dir)
@@ -155,33 +169,20 @@ def _process_file(state: WatcherState, raw_path: str) -> None:
     except Exception as exc:  # worker must never die
         logging.getLogger(__name__).error("Adding %s failed", path, exc_info=exc)
         note_failure(exc)
-        _record_event(
-            state,
-            "error",
-            {
-                "path": shown,
-                "original_name": path.name,
-                "message": failure_message(path.name),
-            },
-        )
-        _inc(state, "failed")
-        return
+        data = {"path": shown, "original_name": path.name, "message": failure_message(path.name)}
+        return "error", data, "failed"
     status = (
         result.status
         if result.status in ("added", "added_partial", "skipped", "failed")
         else "failed"
     )
-    _record_event(
-        state,
-        "file_done",
-        {
-            "path": shown,
-            "original_name": path.name,
-            "status": status,
-            "message": result.message,
-        },
-    )
-    _inc(state, status)
+    data = {
+        "path": shown,
+        "original_name": path.name,
+        "status": status,
+        "message": result.message,
+    }
+    return "file_done", data, status
 
 
 def _still_watches(state: WatcherState, raw_dir: Path) -> bool:

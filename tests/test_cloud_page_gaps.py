@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 from pageindex import PageIndexCloudClient
 
-from openkb.indexer import _CLOUD_PAGE_WINDOW, import_cloud_document, index_long_document
+from openkb.indexer import import_cloud_document, index_long_document
 
 README = Path(__file__).parent.parent / "examples" / "pageindex-cloud" / "README.md"
 
@@ -138,4 +138,4 @@ def test_the_sample_for_finding_an_id_runs(monkeypatch, capsys):
     monkeypatch.setattr("pageindex.cloud_api.CloudAPI.list_documents", answer)
     exec(sample[1], {})  # noqa: S102 - our own page
     assert capsys.readouterr().out == "pi-cmn3k8 — attention.pdf\n"
-    assert 1 <= asked["limit"] <= 10_000 and _CLOUD_PAGE_WINDOW == 10_000
+    assert 1 <= asked["limit"] <= 10_000
