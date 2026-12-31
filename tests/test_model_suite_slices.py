@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import sys
 import tempfile
+import time
 from collections import Counter
 from functools import partial
 
@@ -16,6 +19,7 @@ import pytest
 
 from benchmarks import model_suite as ms
 from benchmarks import slices
+from openkb import locks
 
 BASE = "http://127.0.0.1:9"
 ADDED = f"Summary: Added: {len(ms.FIXTURES)}, Skipped: 0, Failed: 0, Deleted: 0"
@@ -42,11 +46,11 @@ class Backend:
             fault = self.faults[what].pop(0)
             if isinstance(fault, BaseException):
                 raise fault
+            if "Added:" in fault:
+                self.add_page(cwd)
             return 1, fault, ""
         if args[1] == "add":
-            page = cwd / "wiki" / "summaries" / "server-setup.md"
-            page.parent.mkdir(parents=True, exist_ok=True)
-            page.write_text(ms.FIXTURES["server-setup.md"], encoding="utf-8")
+            self.add_page(cwd)
             return 0, ADDED, ""
         if args[1] == "init":
             return 0, "", ""
@@ -57,6 +61,12 @@ class Backend:
         if what in {item["q"] for item in ms.CANARY_QUESTIONS}:
             return 0, "There is no information in the wiki.", ""
         return 0, "The threshold is 15 GiB. [[summaries/server-setup]]", ""
+
+    @staticmethod
+    def add_page(kb) -> None:
+        page = kb / "wiki" / "summaries" / "server-setup.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(ms.FIXTURES["server-setup.md"], encoding="utf-8")
 
     def post(self, url, payload, timeout=600.0, api_key=None):
         self.now += 1
@@ -263,11 +273,12 @@ def test_an_error_that_stays_is_stored_and_costs_the_pauses_once_in_a_pass(suite
 
 
 def test_a_dead_server_costs_the_pauses_once(suite, backend):
-    for what in ("add", *(item["q"] for item in ms.PIPELINE_QUESTIONS)):
-        backend.faults[what] = [REFUSED] * 99
+    for item in ms.PIPELINE_QUESTIONS:
+        backend.faults[item["q"]] = [REFUSED] * 99
     results = suite("--groups", "pipeline", work=None)
     assert results["groups"]["pipeline"]["runs_passed"] == 0
-    assert backend.waits == list(slices.RETRY_PAUSES)
+    # Again in the next pass only because its `add` got an answer in between.
+    assert backend.waits == list(slices.RETRY_PAUSES) * 3
 
 
 def test_an_add_that_failed_for_a_moment_is_done_again(suite, backend):
@@ -324,6 +335,204 @@ def test_attempts_are_counted_over_all_starts(suite, backend):
 )
 def test_which_errors_are_tried_again(text, again):
     assert bool(slices.TRANSIENT_RE.search(text)) is again
+
+
+HALF = f"[ERROR] Compilation failed: Bad Gateway\n{ADDED.replace('Failed: 0', 'Failed: 7')}"
+SLOW = f"[ERROR] Compilation failed: Request timed out\n{ADDED.replace('Failed: 0', 'Failed: 1')}"
+
+
+@pytest.mark.parametrize("fault", [HALF, REFUSED])
+def test_no_question_is_asked_after_an_add_without_a_server(suite, backend, fault):
+    """However many starts meet the outage, a healthy server gets the add done (#1044)."""
+    backend.faults["add"] = [fault] * 9
+    for _ in range(3):
+        with pytest.raises(SystemExit, match="the model server .*pipeline/1/add"):
+            suite("--groups", "pipeline")
+        results = suite.stored()
+        assert results["groups"] == {} and "not complete" in results["report"]
+    assert set(backend.commands) == {"pass-1 init", "pass-1 add"}
+    results = suite("--groups", "pipeline")
+    assert results["groups"]["pipeline"]["errors"] == 0
+    assert len(results["retries"]["pipeline/1/add"]["errors"]) == 9
+    assert results["interrupted_adds"] == ["pipeline/1/add"]  # the time is of the last part
+
+
+def test_without_a_work_folder_such_a_run_can_go_on_too(suite, backend, tmp_path, capsys):
+    backend.faults["add"] = [REFUSED] * 3
+    with pytest.raises(SystemExit, match="cannot be reached"):
+        suite("--groups", "pipeline", work=None)
+    folder = capsys.readouterr().out.split("--work ")[1].split()[0]
+    assert "stopped" not in suite("--groups", "pipeline", work=folder)
+
+
+def test_a_model_that_is_too_slow_for_a_document_still_gets_a_result(suite, backend):
+    backend.faults["add"] = [SLOW] * 3
+    results = suite("--groups", "pipeline")
+    assert results["groups"]["pipeline"]["add_ok_runs"] == 2
+    assert "stopped" not in results
+
+
+@pytest.mark.parametrize("faults", [[REFUSED] * 3 + [SLOW], [HALF, HALF, SLOW], [SLOW, HALF, HALF]])
+def test_an_outage_uses_up_no_attempt_of_an_add(suite, backend, faults):
+    backend.faults["add"] = list(faults)
+    with pytest.raises(SystemExit):
+        suite("--groups", "pipeline")
+    results = suite("--groups", "pipeline")
+    assert results["groups"]["pipeline"]["add_ok_runs"] == 3
+    assert results["retries"]["pipeline/1/add"].keys() == {"errors", "answered"}
+
+
+def test_an_outage_that_only_the_log_names_is_seen(tmp_path, monkeypatch):
+    """A document can be half written with a warning, next to one with another error."""
+    out = "[ERROR] onboarding.md: HTTP 400\n[WARN] 3 pages planned but only 0 written\n"
+    log = "x\nlitellm.APIError: Server disconnected\ny\n"
+    monkeypatch.setattr(ms, "_run_cli", lambda *_: (1, out + HALF.split("\n")[1], log))
+    error = ms._add_fixtures(tmp_path, {})[1]
+    assert "HTTP 400" in error and slices.OUTAGE_RE.search(error)
+
+
+def test_redo_errors_opens_the_steps_with_an_error_and_no_other(suite, backend, capsys):
+    question, step = ms.PIPELINE_QUESTIONS[0]["q"], "pipeline/1/en-disk-15"
+    backend.faults[question] = [GATEWAY] * 3
+    before = suite("--groups", "pipeline")
+    assert before["groups"]["pipeline"]["errors"] == 1
+    backend.commands.clear()
+    capsys.readouterr()
+    assert suite("--groups", "pipeline", "--redo-errors", "--only", "pipeline/2") == before
+    assert "open again: nothing" in capsys.readouterr().out
+    assert suite("--groups", "pipeline", "--redo-errors") == before  # no step, no report
+    assert f"open again: {step}\n" in capsys.readouterr().out
+    assert backend.commands == []
+    backend.faults[question] = [GATEWAY]  # the count of attempts begins anew
+    results = suite("--groups", "pipeline")
+    assert backend.commands == [f"pass-1 {question}"] * 2
+    assert results["groups"]["pipeline"]["errors"] == 0
+    assert len(results["retries"][step]["errors"]) == 4 and results["retries"][step]["answered"]
+
+
+def test_redo_errors_opens_the_questions_that_build_on_an_add(suite, backend):
+    """A question that fails now is no longer counted as answered."""
+    item = ms.PIPELINE_QUESTIONS[1]
+    question, step = item["q"], ms._question_name(1, item)
+    backend.faults["add"] = [SLOW] * 3
+    backend.faults[question] = [GATEWAY]
+    whole = suite()
+    assert whole["groups"]["pipeline"]["add_ok_runs"] == 2 and whole["retries"][step]["answered"]
+    suite("--redo-errors")
+    backend.commands.clear()
+    backend.faults[question] = [GATEWAY] * 3
+    results = suite()
+    assert results["groups"]["pipeline"]["add_ok_runs"] == 3
+    assert backend.commands[0] == "pass-1 add"
+    assert len(backend.commands) == 3 + len(ms.PIPELINE_QUESTIONS) + len(ms.CANARY_QUESTIONS)
+    assert all(command.startswith("pass-1 ") for command in backend.commands)
+    assert results["retries"][step]["answered"] is False
+    suite("--redo-errors")
+    assert suite()["groups"]["pipeline"]["errors"] == 0
+
+
+def test_redo_errors_does_not_hide_a_changed_or_missing_knowledge_base(suite, backend, tmp_path):
+    backend.faults["add"] = [SLOW] * 3
+    suite("--groups", "pipeline")
+    kb, state = tmp_path / "work" / "pass-1" / "kb", tmp_path / "work" / "state.json"
+    before = json.loads(state.read_text(encoding="utf-8"))["rows"]
+    kb.rename(tmp_path / "moved")
+    with pytest.raises(SystemExit, match="pass 1 is gone: nothing is changed"):
+        suite("--groups", "pipeline", "--redo-errors")
+    assert json.loads(state.read_text(encoding="utf-8"))["rows"] == before
+    (tmp_path / "moved").rename(kb)
+    suite("--groups", "pipeline", "--redo-errors")
+    (kb / "wiki" / "summaries" / "server-setup.md").unlink()
+    with pytest.raises(SystemExit, match="pass 1 was changed"):
+        suite("--groups", "pipeline")
+
+
+def test_redo_errors_needs_the_folder_of_the_run(suite, backend, capsys):
+    with pytest.raises(SystemExit):
+        suite("--redo-errors", work=None)
+    assert "--redo-errors needs the --work folder" in capsys.readouterr().err
+    assert backend.commands == []
+
+
+# --- the folder of the run
+
+
+@pytest.mark.parametrize("change", ["edited", "emptied"])
+def test_a_knowledge_base_changed_between_two_slices_stops_the_run(
+    suite, backend, tmp_path, change
+):
+    suite("--only", "pipeline/1/add")
+    wiki = tmp_path / "work" / "pass-1" / "kb" / "wiki"
+    (wiki / "log.md").write_text("a question", encoding="utf-8")  # `openkb query` does it
+    suite("--only", "pipeline/1/en-disk-15")
+    page = wiki / "summaries" / "server-setup.md"
+    page.write_text("other", encoding="utf-8") if change == "edited" else page.unlink()
+    backend.commands.clear()
+    with pytest.raises(SystemExit, match="pass 1 was changed after `add`"):
+        suite()
+    assert not any(command.startswith("pass-") for command in backend.commands)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"rows": None},
+        {"rows": []},
+        {"retries": 3},
+        {"bases": ""},
+        {"rows": {"a/1/b": 3}},
+        {"retries": {"a/1/b": {}}},
+    ],
+)
+def test_a_damaged_state_gives_a_message(suite, backend, tmp_path, damage):
+    suite("--only", "tools")
+    path = tmp_path / "work" / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8")) | damage
+    path.write_text(json.dumps({k: v for k, v in state.items() if v is not None}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="cannot be read"):
+        suite()
+
+
+def test_the_stored_state_holds_no_address(suite, backend, tmp_path):
+    question = ms.PIPELINE_QUESTIONS[0]["q"]
+    address = "http://192.168.0.58:11434"
+    backend.faults[question] = [f"[ERROR] {address} Bad Gateway"] * 3
+    suite("--groups", "pipeline", base=address)
+    text = (tmp_path / "work" / "state.json").read_text(encoding="utf-8")
+    assert "Bad Gateway" in text and "192.168.0.58" not in text
+
+
+def test_a_failed_write_keeps_the_last_state(suite, backend, tmp_path, monkeypatch):
+    suite("--only", "tools")
+    path = tmp_path / "work" / "state.json"
+    before = path.read_bytes()
+
+    real = locks._replace_with_retry
+
+    def full(source, target):
+        if target.name == "state.json":
+            raise OSError("No space left on device")
+        real(source, target)
+
+    monkeypatch.setattr(locks, "_replace_with_retry", full)
+    with pytest.raises(OSError, match="No space"):
+        suite()
+    assert path.read_bytes() == before
+
+
+def test_sigterm_ends_a_slice_as_ctrl_c_does(suite, backend, monkeypatch):
+    before = signal.getsignal(signal.SIGTERM)
+
+    def killed(*_args, **_kwargs):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ms, "_run_cli", killed)
+        with pytest.raises(SystemExit, match="it was interrupted"):
+            suite("--groups", "tools,pipeline")
+    assert set(suite.stored()["groups"]) == {"tools"}
+    assert signal.getsignal(signal.SIGTERM) is before
 
 
 # --- parts of a run

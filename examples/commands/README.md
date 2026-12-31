@@ -143,7 +143,8 @@ is a link, or is in a linked folder, is deleted last, after everything else work
 `remove` stops, as `add` does, when `index.md` or a folder of `wiki/` is a link to
 a place outside of the knowledge base. `log.md` may be such a link. When
 `raw/` is one, `add` takes only files that are in that folder already: it puts no
-copy there.
+copy there, and `remove` leaves these files where they are and names them in its plan.
+Move or delete them yourself, or the next `add raw/` or `openkb watch` adds them again.
 
 ---
 

@@ -490,13 +490,13 @@ def _save_transcript(kb_dir: Path, session: ChatSession, name: str | None) -> Pa
 async def _add_in_thread(
     path: Path, kb_dir: Path, style: Style
 ) -> tuple[Any, str | None, str | None]:
-    """Add one file; return the outcome, ``too_long_text()`` and ``refused_address()``."""
-    from openkb.add_failure import refused_address, too_long_text
+    """Add one file; return the outcome, ``too_long_text()`` and ``refused_server()``."""
+    from openkb.add_failure import refused_server, too_long_text
     from openkb.cli import add_single_file
 
     try:
         return await asyncio.to_thread(
-            lambda: (add_single_file(path, kb_dir), too_long_text(), refused_address())
+            lambda: (add_single_file(path, kb_dir), too_long_text(), refused_server())
         )
     except asyncio.CancelledError:
         # A thread cannot be stopped: the document is finished behind the prompt.

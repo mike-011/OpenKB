@@ -53,10 +53,12 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     note_failure,
-    refused_address,
     reason_details,
+    refused_by,
+    refused_server,
     skip_code,
     skip_message,
+    stop_text,
     too_long_text,
     with_kept,
 )
@@ -1029,14 +1031,9 @@ class _FolderAdd:
     def stops(self, refused: str | None, rest: int) -> bool:
         """Whether to leave out the ``rest`` files, because nothing answers there (#1045).
 
-        ``refused`` is ``refused_address()`` of the thread that ran the add.
+        ``refused`` is ``refused_server()`` of the thread that ran the add.
         """
-        if refused and rest:
-            self.stop = (
-                f"Stopped: the model server at {refused} refuses connections, "
-                f"so {rest} more file(s) were not tried.\n"
-                "Start the server or correct its address, then run the same command again."
-            )
+        self.stop = stop_text(refused, rest)
         return bool(self.stop)
 
     def finish(self) -> str:
@@ -2168,7 +2165,7 @@ def add(ctx, path, from_pageindex_cloud, overwrite_raw):
             click.echo(f"\n[{i}/{total}] ", nl=False)
             outcome = add_single_file(f, kb_dir)
             folder_add.record(f, outcome, too_long_text())
-            if folder_add.stops(refused_address(), total - i):
+            if folder_add.stops(refused_server(), total - i):
                 break
 
         click.echo(f"\n\n{folder_add.finish()}")
@@ -2467,7 +2464,8 @@ class RemoveResult:
 def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> list[str]:
     """Files in raw/ with the content ``file_hash``, without ``known`` ones.
 
-    A file of another document is not one, also when it now has this content.
+    A file of another document is not one, also when it now has this content. Nor is a
+    file behind a link such as raw/ itself: nobody added it, so it is the user's own.
     """
     from openkb.state import HashRegistry
     from openkb.watcher import _files_in
@@ -2477,6 +2475,8 @@ def _duplicates_in_raw(kb_dir: Path, file_hash: str, known: set[str | None]) -> 
     for path in sorted(_files_in(kb_dir / "raw")):
         key = _registry_path(Path(path), kb_dir)
         if key in known or registry.get_by_path(key) is not None:
+            continue
+        if doc_names.is_elsewhere(kb_dir, Path(path)):
             continue
         try:
             if HashRegistry.hash_file(Path(path)) == file_hash:
@@ -2599,11 +2599,12 @@ def _build_remove_plan(
     # delete a same-named raw file belonging to another document.
     raw_path = None
     others_files = doc_names.files_of_others(kb_dir, file_hash, doc_name)
-    # An old entry can have an absolute path; outside of the KB it is not ours.
-    foreign = not (kb_dir / (meta.get("raw_path") or "")).is_relative_to(kb_dir)
-    if foreign and Path(meta["raw_path"]).exists():
-        note = f"{meta['raw_path']}  (outside of the knowledge base)"
-        actions.append(RemoveAction("KEEP", note))
+    # Behind a linked raw/ it can be the user's own file.
+    outside = "(outside of the knowledge base)"
+    recorded = meta.get("raw_path") or f"raw/{name}"
+    foreign = doc_names.is_outside(kb_dir, recorded)
+    if foreign and (kb_dir / recorded).exists():
+        actions.append(RemoveAction("KEEP", f"{recorded}  {outside}"))
     if not keep_raw and not foreign:
         raw_dir = kb_dir / "raw"
         if meta.get("raw_path"):
@@ -2627,7 +2628,9 @@ def _build_remove_plan(
     original = None if keep_raw else HashRegistry.original_in_raw(meta)
     if original and (kb_dir / original).is_file():
         known_hashes = (file_hash, meta.get("original_hash"))
-        if doc_names.is_in(others_files, kb_dir / original):
+        if doc_names.is_outside(kb_dir, original):
+            actions.append(RemoveAction("KEEP", f"{original}  {outside}"))
+        elif doc_names.is_in(others_files, kb_dir / original):
             actions.append(RemoveAction("KEEP", f"{original}  (belongs to another document)"))
         elif HashRegistry.hash_file(kb_dir / original) in known_hashes:
             other_raw_files.append(kb_dir / original)
@@ -2641,7 +2644,9 @@ def _build_remove_plan(
             ):
                 if not (kb_dir / other).is_file():
                     continue
-                if doc_names.is_in(others_files, kb_dir / other):
+                if doc_names.is_outside(kb_dir, other):
+                    actions.append(RemoveAction("KEEP", f"{other}  {outside}"))
+                elif doc_names.is_in(others_files, kb_dir / other):
                     actions.append(RemoveAction("KEEP", f"{other}  (belongs to another document)"))
                 elif HashRegistry.hash_file(kb_dir / other) == file_hash:
                     other_raw_files.append(kb_dir / other)
@@ -3214,6 +3219,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
 
     Side effect: this regenerates summaries (short docs) and rewrites concept
     pages with the current logic — manual edits to those pages are overwritten.
+
+    ``--all`` stops when the model server refuses connections.
     """
     from openkb.state import HashRegistry
 
@@ -3301,6 +3308,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     partial = 0
     skipped = 0
     total = len(targets)
+    stop = ""  # why the rest was not tried (#1091)
     for i, (file_hash, meta) in enumerate(targets, 1):
         name = meta.get("doc_name") or Path(meta.get("name", "")).stem
         if not name:
@@ -3342,6 +3350,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
+                if stop := stop_text(refused_by(exc), total - i, "document(s)"):
+                    break
                 continue
             outcome = _normalize_compile_outcome(compile_result)
             _record_compile_outcome(registry, file_hash, meta, outcome)
@@ -3380,6 +3390,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 click.echo(f"  [ERROR] Compilation failed: {shown_error(exc)}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
                 skipped += 1
+                if stop := stop_text(refused_by(exc), total - i, "document(s)"):
+                    break
                 continue
             outcome = _normalize_compile_outcome(compile_result)
             _record_compile_outcome(registry, file_hash, meta, outcome)
@@ -3395,6 +3407,8 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
                 partial += 1
 
     click.echo(f"\nDone: recompiled {recompiled}, partial {partial}, skipped {skipped}.")
+    if stop:
+        click.echo(stop)
     append_log(
         wiki_dir,
         "recompile",
@@ -3531,6 +3545,7 @@ async def iter_recompile(
         partial = 0
         skipped = 0
         docs: list[dict] = []
+        refused = None
         for file_hash, meta in targets:
             name = meta.get("doc_name") or Path(meta.get("name", "")).stem
             doc_type = _classify(meta)
@@ -3579,6 +3594,7 @@ async def iter_recompile(
                             max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
+                        refused = refused_by(exc)
                         doc = {
                             "name": name,
                             "doc_name": name,
@@ -3625,6 +3641,7 @@ async def iter_recompile(
                             max_concurrency=max_concurrency,
                         )
                     except Exception as exc:
+                        refused = refused_by(exc)
                         doc = {
                             "name": name,
                             "doc_name": name,
@@ -3657,6 +3674,8 @@ async def iter_recompile(
                 partial += 1
             else:
                 skipped += 1
+            if refused:  # the next document would fail the same way (#1091)
+                break
 
         append_log(
             wiki_dir,
@@ -3670,6 +3689,7 @@ async def iter_recompile(
             "recompiled": recompiled,
             "partial": partial,
             "skipped": skipped,
+            "not_tried": total - len(docs),
             "docs": docs,
         }
 

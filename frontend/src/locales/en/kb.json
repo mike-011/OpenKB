@@ -37,6 +37,8 @@
       "model_not_found": "The model was not found. Check the model name in the settings.",
       "model_rate_limit": "The model provider is over its request limit. Try again later.",
       "model_unreachable": "The model provider did not answer. Try again later.",
+      "model_refused": "The model server, or the proxy in front of it, refuses connections. Start it or correct its address in the settings, then add the file again.",
+      "not_tried": "Not tried, because the model server refuses connections. Add the file again when it runs.",
       "document_too_long": "The text is too long for the model. Choose a model with a larger context.",
       "answer_cut_off": "The model's answer was cut off at its length limit.",
       "no_summaries": "The model gave no summary for most sections of the document. Choose another model in the settings and add the file again.",
