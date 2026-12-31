@@ -104,7 +104,13 @@ def test_the_report(monkeypatch):
             return json.dumps(notes[int(parts[-2])])
         return json.dumps({"jobs": jobs[int(parts[-4]), int(parts[-2])]})
 
+    class Clock(datetime):  # the suite can reach this test minutes after NOW was taken
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
     monkeypatch.setattr(sdlc_metrics, "gh", gh)
+    monkeypatch.setattr(sdlc_metrics, "datetime", Clock)
     rows = dict(
         line.strip("| ").split(" | ")
         for line in sdlc_metrics.report("o/r", 1).splitlines()
