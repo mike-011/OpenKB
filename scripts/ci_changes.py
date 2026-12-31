@@ -1,10 +1,12 @@
-"""Say whether a pull request changes documentation only (#1018).
+"""Say what a pull request changes: documentation only, or the build (#1018).
 
 usage: ci_changes.py <base> <head>
 
-Prints ``docs_only=true`` or ``docs_only=false`` for ``$GITHUB_OUTPUT``. With
-``true`` CI runs only the quick checks, so the list below is short on purpose:
-a file that is not on it counts as code. Standard library only, because the job
+Prints two lines for ``$GITHUB_OUTPUT``, each with ``true`` or ``false``.
+``docs_only=true``: CI runs only the quick checks, so the list of documents is
+short on purpose: a file that is not on it counts as code.
+``build_changed=false``: no file of the build changed, so the jobs for Python
+3.11 and 3.13 do not run the tests. Standard library only, because the job
 installs nothing.
 """
 
@@ -28,10 +30,27 @@ _DOCUMENT = re.compile(
     r"|examples/.+\.md"
 )
 
+# Files that decide what is installed or how the tests run. Some do not exist
+# today; a new one would change the build, so it is on the list already.
+_BUILD = re.compile(
+    r"\.github/.+"
+    r"|scripts/.+"
+    r"|tests/network_guard/.+"
+    r"|(.+/)?conftest\.py"
+    r"|pyproject\.toml|uv\.lock|uv\.toml|\.python-version"
+    r"|setup\.py|setup\.cfg|hatch\.toml|hatch_build\.py"
+    r"|\.?pytest\.ini|\.?pytest\.toml|tox\.ini"
+)
+
 
 def docs_only(paths: list[str]) -> bool:
     """True when there is a change and every changed file is a document."""
     return bool(paths) and all(_DOCUMENT.fullmatch(path) for path in paths)
+
+
+def build_changed(paths: list[str]) -> bool:
+    """True when a file of the build changed, and when the list of changes is empty."""
+    return not paths or any(_BUILD.fullmatch(path) for path in paths)
 
 
 def changed_files(base: str, head: str) -> list[str]:
@@ -47,3 +66,4 @@ if __name__ == "__main__":
     # runner would read it as a command.
     print(f"{len(paths)} changed files", *map(repr, paths[:200]), sep="\n  ", file=sys.stderr)
     print(f"docs_only={str(docs_only(paths)).lower()}")
+    print(f"build_changed={str(build_changed(paths)).lower()}")

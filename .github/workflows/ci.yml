@@ -27,6 +27,8 @@ jobs:
   # What a pull request can break (#1018). `docs_only` is `true` only when every
   # changed file is documentation; the rules are in scripts/ci_changes.py. Then
   # `check` runs the tests that read documents, and the other jobs are skipped.
+  # `build_changed` is `false` only when no changed file decides what is
+  # installed or how the tests run; then `python-versions` runs no tests.
   # A job skipped by its `if:` counts as passed for a required check. A filter
   # on the trigger (`paths-ignore`) must not be used: the workflow would not
   # start, and the pull request would wait for its required checks forever.
@@ -41,6 +43,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.files.outputs.docs_only }}
+      build_changed: ${{ steps.files.outputs.build_changed }}
     steps:
       # The merge commit of the pull request and its two parents: the difference
       # to the first parent is what the merge would change on the target.
@@ -185,7 +188,11 @@ jobs:
   # Supported-Python matrix (#397): the declared range must actually work at
   # both ends. `check` runs 3.12 only, so a break on the lowest (3.11) or
   # highest (3.13) supported version went unnoticed. This job installs the
-  # locked dev+api set on each end, imports the package and runs the suite.
+  # locked dev+api set on each end and imports every module of the package.
+  # It also runs the full suite, except on a pull request where `changes` says
+  # that the build did not change (#1018). Only the exact answer 'false' skips
+  # the suite: with no answer (a push, a manual run, another base, a failed
+  # `changes` job) the suite runs.
   python-versions:
     name: python ${{ matrix.python-version }}
     needs: changes
@@ -209,10 +216,12 @@ jobs:
       - name: Install (locked)
         run: uv sync --locked --extra dev --extra api --python ${{ matrix.python-version }}
 
+      # Every module of the package, and a byte-compile of the tests and scripts.
       - name: Import check
-        run: uv run --no-sync python -c "import sys, openkb, litellm; print(sys.version)"
+        run: uv run --no-sync python scripts/import_check.py
 
       - name: Pytest
+        if: needs.changes.outputs.build_changed != 'false'
         run: uv run --no-sync pytest -n 4 --dist worksteal
 
   # Contract tests against the REAL pinned dependency surface (tests/contract,
