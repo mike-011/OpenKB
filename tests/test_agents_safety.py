@@ -54,16 +54,16 @@ _FORBIDDEN_GIT = {"push", "reset", "checkout", "clean", "apply", "commit", "reba
 # is no longer needed fails, so the list cannot grow old.
 _ALLOWED = {
     ("merges.py", "write_text()"): "a settings file for git, in a temporary folder",
-    ("merges.py", "git *args"): "the helper that passes its words on; each caller is checked",
-    ("merges.py", "git *command"): "merge-tree with its options, which writes no file",
+    ("merges.py", "git *args in git()"): "the helper that passes on; each caller is checked",
+    ("merges.py", "git *command in merge()"): "merge-tree with its options, which writes no file",
     ("merges.py", "git commit-tree"): "makes a commit that is on no branch",
-    ("integrate.py", "program SUITE"): "the test suite of the project, only with --test",
+    ("integrate.py", "program SUITE in main()"): "the test suite of the project, only with --test",
     ("integrate.py", "git worktree"): "the trial batch gets a folder of its own",
     ("integrate.py", "git checkout"): "only in that folder, after a check that nothing gets lost",
     ("integrate.py", "git branch"): "only lists branches",
     ("integrate.py", "os.environ"): "read to take the keys out, before the tests start",
     ("update_branches.py", "git push"): "own pull requests, only with --push",
-    ("work.py", "git *args"): "the helper that starts git; each caller is checked",
+    ("work.py", "git *args in git()"): "the helper that starts git; each caller is checked",
 }
 _RUNNERS = {"run", "Popen", "call", "check_call", "check_output"}
 
@@ -121,7 +121,7 @@ def _subprocess_calls(tree: ast.Module) -> list[ast.Call]:
 def _words(node: ast.Call) -> list[ast.expr]:
     """The command of a ``subprocess.run([...])`` call: its words, or the one variable."""
     first = node.args[0] if node.args else ast.Constant(None)
-    return first.elts if isinstance(first, ast.List) else [first]
+    return first.elts if isinstance(first, ast.List) and first.elts else [first]
 
 
 def _text(word: ast.expr) -> str:
@@ -130,17 +130,29 @@ def _text(word: ast.expr) -> str:
     return word.value if fixed else ast.unparse(word)
 
 
-def _git_calls(tree: ast.Module) -> list[list[ast.expr]]:
-    """The words after `git`, of ``git("fetch", ...)`` and ``subprocess.run(["git", ...])``."""
-    named = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _called_name(n) == "git"]
-    started = [
-        words for node in _subprocess_calls(tree) if _text((words := _words(node))[0]) == "git"
+def _places(tree: ast.Module) -> dict[ast.AST, str]:
+    """The function that each node stands in, the innermost one."""
+    functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+    return {node: f" in {f.name}()" for f in functions for node in ast.walk(f)}
+
+
+def _git_calls(tree: ast.Module) -> list[tuple[str, list[ast.expr]]]:
+    """Subcommand and words, of ``git("fetch", ...)`` and ``subprocess.run(["git", ...])``."""
+    calls = [
+        (node, node.args)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and _called_name(node) == "git"
     ]
-    return [node.args for node in named] + [words[1:] for words in started]
+    for node in _subprocess_calls(tree):
+        program, *words = _words(node)
+        if _text(program) == "git":
+            calls.append((node, words))
+    places = _places(tree)
+    return [(_subcommand(words, places.get(node, "")), words) for node, words in calls]
 
 
-def _subcommand(words: list[ast.expr]) -> str:
-    """The first fixed word that is no option; without one, the list that is passed on."""
+def _subcommand(words: list[ast.expr], place: str) -> str:
+    """The first fixed word that is no option; without one, the list passed on, and where."""
     skip = False
     for word in words:
         if skip or not isinstance(word, ast.Constant):
@@ -150,7 +162,7 @@ def _subcommand(words: list[ast.expr]) -> str:
         elif not _text(word).startswith("-"):
             return _text(word)
     passed_on = [word for word in words if isinstance(word, ast.Starred)]
-    return _text((passed_on or words)[0]) if words else ""
+    return _text((passed_on or words)[0]) + place if words else ""
 
 
 def _written(tree: ast.Module) -> list[tuple[int, str]]:
@@ -162,9 +174,14 @@ def _written(tree: ast.Module) -> list[tuple[int, str]]:
 
 
 def _programs(tree: ast.Module) -> list[tuple[int, str]]:
-    """Every started program but `gh` and `git`."""
-    words = [(node.lineno, _text(_words(node)[0])) for node in _subprocess_calls(tree)]
-    return [(line, f"program {word}") for line, word in words if word not in {"gh", "git"}]
+    """Every started program but `gh` and `git`, and where."""
+    places = _places(tree)
+    started = [(node, _text(_words(node)[0])) for node in _subprocess_calls(tree)]
+    return [
+        (node.lineno, f"program {word}{places.get(node, '')}")
+        for node, word in started
+        if word not in {"gh", "git"}
+    ]
 
 
 def _not_allowed(path: Path, found: list[tuple[int, str]]) -> list[str]:
@@ -209,12 +226,11 @@ def test_a_script_starts_only_gh_or_git(path):
 @pytest.mark.parametrize("path", _SCRIPTS, ids=lambda p: str(p.relative_to(_ROOT)))
 def test_a_script_runs_no_git_that_changes_the_tree(path):
     """git is there to read, and never forces; the exceptions are in `_ALLOWED`."""
-    for words in _git_calls(_tree(path)):
+    for sub, words in _git_calls(_tree(path)):
         forced = [
             text for word in words if (text := _text(word)).startswith(("--force", "-f", "+"))
         ]
         assert not forced, f"no forced git: {forced}"
-        sub = _subcommand(words)
         if (path.name, f"git {sub}") in _ALLOWED:
             continue
         assert sub not in _FORBIDDEN_GIT, f"{sub} changes the tree"
@@ -247,7 +263,7 @@ def test_every_exception_is_still_needed():
     for path in _SCRIPTS:
         tree = _tree(path)
         found |= {(path.name, what) for _, what in _written(tree) + _programs(tree)}
-        found |= {(path.name, f"git {_subcommand(words)}") for words in _git_calls(tree)}
+        found |= {(path.name, f"git {sub}") for sub, _ in _git_calls(tree)}
         if "os.environ" in path.read_text(encoding="utf-8"):
             found.add((path.name, "os.environ"))
     old = set(_ALLOWED) - found
