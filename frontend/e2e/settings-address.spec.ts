@@ -66,3 +66,40 @@ for (const typed of [false, true]) {
     }
   });
 }
+
+for (const typed of [false, true]) {
+  test(typed
+    ? "changing the entity types keeps an address typed into the settings"
+    : "changing the entity types takes an address that config.yaml got in the meantime", async ({ page }) => {
+    await mockApi(page);
+    await forceEnglish(page);
+    const before = { ...FIXTURE_KB_CONFIG, openai_api_base: "http://old.example.com/v1" };
+    const patches: Record<string, unknown>[] = [];
+    await page.route("**/api/v1/kb/config*", async (route) => {
+      if (route.request().method() !== "PATCH") return route.fulfill({ json: before });
+      patches.push(route.request().postDataJSON());
+      const after = {
+        ...before,
+        openai_api_base: "http://new.example.com/v1",
+        sources: { ...before.sources, entity_types: "kb" },
+      };
+      return route.fulfill({ json: after });
+    });
+
+    await page.goto(`/#/kb/${KB_ALPHA}`);
+    await page.getByRole("button", { name: "Knowledge base settings" }).click();
+    const sheet = page.getByRole("dialog");
+    const address = sheet.getByRole("textbox", { name: "API Base URL (optional)" });
+    await expect(address).toHaveValue("http://old.example.com/v1");
+    if (typed) await address.fill("http://typed.example.com/v1");
+    await sheet.getByRole("switch", { name: /entity types/i }).click();
+    await expect(sheet.getByRole("textbox", { name: /type/i }).first()).toBeEnabled();
+    await expect(address).toHaveValue(`http://${typed ? "typed" : "new"}.example.com/v1`);
+
+    await sheet.locator('input[type="password"]').fill("fake-key");
+    await sheet.getByRole("button", { name: "Save credentials" }).click();
+    await expect.poll(() => patches.length).toBe(2);
+    if (typed) expect(patches[1]).toMatchObject({ openai_api_base: "http://typed.example.com/v1" });
+    else expect(patches[1]).not.toHaveProperty("openai_api_base");
+  });
+}
