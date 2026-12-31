@@ -121,6 +121,9 @@ def _warn(name: str) -> None:
 
 def purge_search_index(kb_dir: Path) -> None:
     """Take removed pages out of the search index, also out of its bytes."""
+    from openkb.page_languages import drop_stale_translations
+
+    drop_stale_translations(kb_dir)
     db_path = fts.fts_db_path(kb_dir)
     if not db_path.exists():
         return
@@ -351,6 +354,9 @@ def sync_search_index(kb_dir: Path) -> None:
     Call it after a change of the wiki, with the KB lock held. It never raises:
     the change is done, and the next search syncs the index again.
     """
+    from openkb.page_languages import drop_stale_translations
+
+    drop_stale_translations(kb_dir)
     if not fts.fts_db_path(kb_dir).exists():
         return
     try:

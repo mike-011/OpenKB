@@ -61,6 +61,8 @@ export type ConfigSource = "kb" | "global" | "default"
 export interface KbConfig {
   model: string
   language: string
+  /** What a page can be read in; the first is `language`. An older server does not send it. */
+  languages?: string[]
   pageindex_threshold: number
   /** CLEANED effective entity-extraction vocabulary (always includes "other"). */
   entity_types: string[]
@@ -96,6 +98,8 @@ export interface KbConfigPatch {
     /** A list sets/overrides for this KB; `null` reverts to inherited. Values
      *  are cleaned server-side (lowercase, no punctuation, dedupe, + "other"). */
     entity_types?: string[] | null
+    /** The languages for reading, with the wiki's own first; `null` is only that one. */
+    languages?: string[] | null
   }
   api_key?: string | null
   openai_api_base?: string | null

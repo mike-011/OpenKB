@@ -539,8 +539,12 @@ def resolve_effective_config(kb_dir: Path) -> tuple[dict[str, Any], dict[str, st
         # .items() below would otherwise raise and break this single KB.
         if not isinstance(kb_config, dict):
             kb_config = {}
+        own_language = kb_config.get("language")
         kb_config = usable_settings(kb_config, kb_path)
         _warn_ignored_keys(kb_path, kb_config)
+        if not own_language and kb_config.get("language") == effective["language"]:
+            # The first of `languages`, and no other than the inherited one.
+            del kb_config["language"]
         for key, value in kb_config.items():
             # An empty value means "inherit"; usable_settings has left it out.
             effective[key] = value
