@@ -148,14 +148,15 @@ def refuse_if_nothing_supported(reserved: list[tuple[Path, str]], kb_dir: Path) 
 
 
 def discard_upload(saved_path: Path, kb_dir: Path) -> None:
-    """Delete an upload that will not be added."""
+    """Delete an upload that will not be added, unless somebody has edited it."""
     if _is_replacement(saved_path) or _is_unsupported(saved_path):
         shutil.rmtree(saved_path.parent, ignore_errors=True)
         release_upload_folder(saved_path.parent)
-    elif not _is_registered_raw_artifact(saved_path, kb_dir):
+    elif not was_edited(saved_path) and not _is_registered_raw_artifact(saved_path, kb_dir):
         # Registered: the same file was uploaded twice at the same time, and the
         # other upload has already added it under this name.
         saved_path.unlink(missing_ok=True)
+    _received.pop(saved_path, None)
 
 
 def not_tried(
@@ -166,8 +167,7 @@ def not_tried(
         return None  # needs no model, and says why it cannot be added
     if not any(item.reason_code == "model_refused" for item in earlier):
         return None
-    if not was_edited(saved_path):
-        discard_upload(saved_path, kb_dir)
+    discard_upload(saved_path, kb_dir)
     text = f"{name}: {REASONS['not_tried']}"
     return AddFileItem(original_name=name, status="failed", message=text, reason_code="not_tried")
 
