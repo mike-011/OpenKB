@@ -109,7 +109,7 @@ Some packages cannot move one at a time, because an exact pin on a neighbour for
 
 Three kinds of pull request arrive, and they are handled differently.
 
-**A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, and the GitHub Actions the workflows use. It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
+**A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, the GitHub Actions the workflows use, and the base images of the `Dockerfile` (after these, the `Container` workflow must be green). It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
 
 **A major version** — deliberately not grouped, because this is where breaking changes live. Read the changelog for the parts we actually use, decide, and it is entirely acceptable to close it with a comment explaining why it waits.
 

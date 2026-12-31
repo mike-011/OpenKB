@@ -223,6 +223,12 @@ the work of every DevTeam role, so every change has a reviewer who did not
 write it. An `APPROVED` review from the repository owner counts as well. A
 review without one of these lines is a comment, not a verdict.
 
+Post the verdict as a review (`gh pr review <n> --comment --body-file …`), not as a plain
+comment. The label `verdict: ready to merge` or `verdict: needs changes` then follows the
+latest verdict by itself (`.github/workflows/verdict-label.yml`). It says nothing about the
+checks or about commits after the review. `python3 scripts/verdict_label.py --all` brings
+the labels of all open pull requests up to date.
+
 <a id="integration"></a>
 **Integration** is the merge of a ready pull request into `dev`; a merged
 ticket is integrated. The integrator role (`devteam-integrator`) runs it:
@@ -236,7 +242,10 @@ ticket is integrated. The integrator role (`devteam-integrator`) runs it:
   "Release and hotfix");
 - a branch behind its target gets an update to the target and a fresh green run
   before the merge; a conflicted branch is never merged — it waits for a person;
-- no verdict, no merge: the integrator neither reviews nor edits code.
+- no verdict, no merge: the integrator neither reviews nor edits code;
+- the merge closes the tickets that the commit or the description of the pull request
+  names with `Fixes #N` at the start of a line (`.github/workflows/close-fixed.yml`), and
+  the board moves their cards to Done.
 
 The same role prepares the release: a draft `CHANGELOG.md` section, the release
 notes, and the annotated tag of a release candidate on `dev`. The tag of a release
