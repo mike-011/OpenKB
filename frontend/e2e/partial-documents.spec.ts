@@ -96,6 +96,25 @@ test("an incomplete document is marked in the list", async ({ page }) => {
   await expect(marked).toContainText(documents[1].name);
 });
 
+test("a recompile that stopped says how many documents were not tried", async ({ page }) => {
+  await mockApi(page);
+  await forceEnglish(page);
+  await page.route("**/api/v1/recompile", (route) =>
+    route.fulfill(
+      sse([
+        ["start", {}],
+        ["doc", { doc_name: "one", type: "short", status: "error" }],
+        ["final", { total: 3, recompiled: 0, partial: 0, skipped: 1, not_tried: 2 }],
+      ]),
+    ),
+  );
+  await page.goto(`/#/kb/${KB_ALPHA}`);
+  await page.getByRole("button", { name: "Knowledge base settings" }).click();
+  await page.getByRole("button", { name: "Recompile all" }).click();
+  await page.getByRole("button", { name: "Recompile", exact: true }).click();
+  await expect(page.getByText("refuses connections. Documents not tried: 2.")).toBeVisible();
+});
+
 test("a recompile names incomplete documents", async ({ page }) => {
   await mockApi(page);
   await forceEnglish(page);

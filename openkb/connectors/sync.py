@@ -26,8 +26,10 @@ from openkb.add_failure import (
     failure_message,
     forget_failure,
     reason_details,
+    refused_server,
     skip_code,
     skip_message,
+    stop_text,
 )
 from openkb.config import LlmCredentialBundle
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
@@ -337,6 +339,7 @@ def _sync_one(
     reasons: dict[str, str] = {}
     not_processed: list[NotProcessed] = []
     warnings: list[FileWarning] = []
+    refused, not_tried = None, 0
     try:
         objects = _retry(backend.list_objects, patience)
     except (TransientError, ProviderError) as exc:
@@ -389,6 +392,9 @@ def _sync_one(
         # Known, but without a version until it succeeds: the next sync tries it
         # again, and a remote deletion before that still removes its document.
         versions[obj.identity] = ""
+        if refused:  # the next object would fail the same way (#1091)
+            not_tried += 1
+            continue
         try:
             with tempfile.TemporaryDirectory(prefix="openkb-src-") as tmp:
                 dest = Path(tmp) / _local_name(obj.name)
@@ -425,6 +431,7 @@ def _sync_one(
             error = f"Failed to compile {obj.name}."
             if failure_code() == "raw_edited":
                 error = failure_message(obj.name)
+            refused = refused_server()
             continue
         elif prior is not None:
             updated += 1
@@ -446,6 +453,9 @@ def _sync_one(
     for identity in previous:
         if identity in remote_ids:
             continue
+        if not_tried:  # one of those can be this object under a new name
+            versions[identity] = previous[identity]
+            continue
         # Read again: a renamed object has just given its document a further name.
         registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
         if not _is_added(registry, identity):
@@ -466,6 +476,7 @@ def _sync_one(
             error = f"Failed to remove {identity}."
             versions[identity] = previous[identity]
     ok = failed == 0
+    error = stop_text(refused, not_tried) or error
     note = _record(
         kb_dir,
         binding,
