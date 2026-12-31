@@ -34,7 +34,18 @@ class Workflow(NamedTuple):
 
     @property
     def triggers(self) -> dict[str, Any]:
-        return self.doc[True]  # YAML 1.1 reads a bare `on` as true
+        """``on: push``, ``on: [push]`` and ``on: {push: ...}`` in one form."""
+        value = self.doc[True]  # YAML 1.1 reads a bare `on` as true
+        if isinstance(value, str):
+            value = [value]
+        return value if isinstance(value, dict) else dict.fromkeys(value)
+
+    @property
+    def secrets(self) -> list[str]:
+        """Every use of a secret as it is written, in capitals or as a whole too."""
+        # Written anew, so that a comment does not count.
+        text = yaml.safe_dump(self.doc, width=10**6)
+        return re.findall(r"(?i)\bsecrets\s*(?:\.\s*[\w*]+|\[[^\]]*\]|\)|: inherit)", text)
 
     @property
     def jobs(self) -> dict[str, dict]:
@@ -116,7 +127,8 @@ def pins_every_action(workflow: Workflow) -> list[str]:
 
 def uses_only_declared_secrets(workflow: Workflow) -> list[str]:
     """Add the name to _DECLARED_SECRETS here, or correct its spelling."""
-    return sorted(set(re.findall(r"secrets\.(\w+)", workflow.text)) - _DECLARED_SECRETS)
+    declared = {f"secrets.{name}" for name in _DECLARED_SECRETS}
+    return sorted(set(workflow.secrets) - declared)
 
 
 def has_no_literal_credentials(workflow: Workflow) -> list[str]:
@@ -174,7 +186,7 @@ def gives_pull_requests_no_secret(workflow: Workflow) -> list[str]:
     """Move the step to a run after the merge: the code of a pull request reads its secrets."""
     if "pull_request" not in workflow.triggers or workflow.name in _SECRETS_IN_PULL_REQUESTS:
         return []
-    return sorted(set(re.findall(r"secrets(?:\.\w+|\[.*?\])|secrets: inherit", workflow.text)))
+    return sorted(set(workflow.secrets))
 
 
 def keeps_foreign_code_from_the_token(workflow: Workflow) -> list[str]:
@@ -212,6 +224,9 @@ _BROKEN = [
     (has_a_trigger_and_runners, "runs-on: ubuntu-latest", "name: x"),
     (pins_every_action, "@692973e3d937129bcbf40652eb9f2f61becf3332", "@v4"),
     (uses_only_declared_secrets, "TELEGRAM_CHAT_ID", "TELEGRAM_CHAT_IDD"),
+    (uses_only_declared_secrets, "secrets.TELEGRAM_CHAT_ID", "toJSON(secrets)"),
+    (uses_only_declared_secrets, "secrets.TELEGRAM_CHAT_ID", "SECRETS.OTHER"),
+    (uses_only_declared_secrets, "secrets.TELEGRAM_CHAT_ID", "secrets['OTHER']"),
     (has_no_literal_credentials, "${{ secrets.TELEGRAM_CHAT_ID }}", "42424242"),
     (limits_the_time_of_every_job, "timeout-minutes: 30", "timeout-minutes: 31"),
     (limits_the_time_of_every_job, "timeout-minutes: 30", "name: x"),
@@ -238,8 +253,9 @@ def test_every_workflow(rule):
     assert not problems, f"{problems}. How to fix: {rule.__doc__}"
 
 
-def test_the_head_of_a_pull_request_is_foreign_code():
-    trigger = _GOOD.replace("on: push", "on: [workflow_run]")
+@pytest.mark.parametrize("on", ["workflow_run", "[push, issue_comment]", "{workflow_run: {}}"])
+def test_the_head_of_a_pull_request_is_foreign_code(on):
+    trigger = _GOOD.replace("on: push", f"on: {on}")
     assert keeps_foreign_code_from_the_token(Workflow("example.yml", trigger)) == []
     ref = "ref: '${{ github.event.workflow_run.head_sha }}', persist-credentials: false"
     text = trigger.replace("persist-credentials: false", ref)
@@ -363,3 +379,10 @@ def test_release_runs_only_on_a_version_tag(ref, allowed):
         capture_output=True,
     )
     assert (result.returncode == 0) is allowed
+
+
+@pytest.mark.parametrize("use", ["secrets.A", "SECRETS.A", "secrets['A']", "toJSON( secrets )"])
+@pytest.mark.parametrize("on", ["pull_request", "[pull_request]", "{pull_request: {}}"])
+def test_no_way_to_write_a_secret_gets_into_a_pull_request(on, use):
+    text = _GOOD.replace("on: push", f"on: {on}").replace("secrets.TELEGRAM_CHAT_ID", use)
+    assert gives_pull_requests_no_secret(Workflow("example.yml", text))

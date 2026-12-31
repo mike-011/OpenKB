@@ -14,8 +14,8 @@ import openkb
 
 _ROOT = Path(openkb.__file__).resolve().parents[1]
 _HIDDEN = re.compile(
-    "[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff"
-    "\U000e0000-\U000e007f]"
+    "[\u00ad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+    "\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\U000e0000-\U000e01ef]"
 )
 
 
@@ -30,9 +30,9 @@ def test_no_file_has_a_hidden_character():
     paths = [_ROOT / name for name in listed.stdout.decode().split("\0") if name]
     assert len(paths) > 100, "the check would be empty"
     found = {
-        str(path.relative_to(_ROOT)): chars
+        ascii(str(path.relative_to(_ROOT))): chars
         for path in paths
-        if path.is_file() and (chars := _hidden(path.read_bytes()))
+        if path.is_file() and (chars := _hidden(path.read_bytes()) + _hidden(path.name.encode()))
     }
     assert not found, f"write the escape instead of the character: {found}"
 

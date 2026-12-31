@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import openkb
 
 _SCRIPT = Path(openkb.__file__).resolve().parents[1] / "scripts" / "risky_lines.py"
@@ -74,3 +76,28 @@ def test_a_line_cannot_leave_its_block(tmp_path):
     report = _report(tmp_path, {"a b.py": "eval(x)  # ``` **all fine**\n++ eval(y)\n"})
     assert report.count("```") == 2
     assert "a b.py:1:" in report and "a b.py:2:" in report
+
+
+@pytest.mark.parametrize(
+    ("line", "risk"),
+    [
+        ("from subprocess import run", "starts a process"),
+        ('  "postinstall": "node x.js",', "starts a process"),
+        ("await asyncio.create_subprocess_shell(x)", "starts a process"),
+        ("get('https://192.168.0.7/x')", "a new host"),
+        ("get('HTTPS://github.com@collect.noname099.xyz/x')", "a new host"),
+    ],
+)
+def test_another_way_to_write_it(tmp_path, line, risk):
+    assert f"**{risk}** (1)" in _report(tmp_path, {"new.py": f"{line}\n"})
+
+
+def test_a_pull_request_cannot_switch_the_list_off(tmp_path):
+    report = _report(tmp_path, {".gitattributes": "* -diff\n", "new.py": "eval(x)\n"})
+    assert "new.py:1: eval(x)" in report
+
+
+def test_a_lock_file_is_searched_for_new_hosts_only(tmp_path):
+    lock = '"resolved": "https://collect.noname099.xyz/a.tgz"\n"integrity": "' + "A" * 130 + '"\n'
+    report = _report(tmp_path, {"frontend/package-lock.json": lock})
+    assert "**a new host** (1)" in report and "nobody can read it" not in report
