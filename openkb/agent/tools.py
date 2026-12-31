@@ -201,7 +201,8 @@ def read_wiki_image(path: str, wiki_root: str) -> dict:
         path: Image path relative to *wiki_root*
             (e.g. ``"sources/images/doc/p1_img1.png"``), or note-relative
             as embedded in sources/ .md pages
-            (``"images/doc/p1_img1.png"`` — retried under ``sources/``).
+            (``"images/doc/p1_img1.png"`` — retried under ``sources/``), or as
+            a summary page has it (``"../sources/images/doc/p1_img1.png"``).
         wiki_root: Absolute path to the wiki root directory.
 
     Returns:
@@ -211,6 +212,8 @@ def read_wiki_image(path: str, wiki_root: str) -> dict:
     import base64
 
     root = Path(wiki_root).resolve()
+    if path.startswith("../sources/images/"):  # as it stands on a summary page
+        path = path.removeprefix("../")
     full_path = (root / path).resolve()
     if not full_path.is_relative_to(root):
         return {"type": "text", "text": "Access denied: path escapes wiki root."}
