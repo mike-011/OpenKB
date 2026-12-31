@@ -14,8 +14,14 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 - OpenKB CE reads all pages of a PageIndex Cloud document with one download, also for a
   document of 10,000 pages or more and for an import without a page count.
 
+### Documentation
+
+- `PRIVACY.md` and the configuration guide name the LiteLLM providers that send the text
+  or the sign-in to a fixed host although `api_base` names another address (#1034).
+
 ### Fixed
 
+- A model behind `watsonx_text/` gets the text of the messages. For most models LiteLLM sent `"input": null`, so the answer had nothing to do with the document or the question. OpenKB CE now sends the texts of the messages joined with spaces when LiteLLM builds no prompt (#1035).
 - Questions, chat, the semantic lint and skills now stop with a clear message when the model would not receive the tools that read the wiki, such as a `replicate/` model. Before, with `drop_params` on, such a model could answer without reading the wiki, and without it the error spoke only of unsupported parameters. Adding documents with these models is unchanged (#1036).
 - The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked

@@ -17,6 +17,8 @@ from pathlib import Path
 
 # Packages of the extras that the job does not install (s3, gdrive, onedrive).
 # Only "this exact module is not there" is allowed. Any other import error fails.
+# The rest of a module after such an import is not checked here; the job
+# `contract-extras` installs the packages of two of them, gdrive and onedrive.
 _OPTIONAL = {
     "boto3",
     "botocore",
