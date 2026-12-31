@@ -66,14 +66,29 @@ def test_the_check_sees_a_new_parameter_of_a_router(router):
 
 def test_no_route_is_hidden_from_the_document():
     """Such a route would not be checked, here and in the other sweeps over all routes."""
-    hidden = [
-        route
-        for router in [create_app().router, *_routers()]
-        for route in router.routes
-        if not getattr(route, "include_in_schema", True)
-    ]
     documents = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
-    assert {getattr(route, "path", "?") for route in hidden} <= documents
+    assert _hidden(create_app().router, *_routers()) <= documents
+
+
+def _hidden(*routers: APIRouter) -> set[str]:
+    """Paths of hidden routes; "?" is a whole router, hidden where it is included."""
+    routes = [route for router in routers for route in router.routes]
+    return {
+        getattr(route, "path", "?")
+        for route in routes
+        if not getattr(getattr(route, "include_context", route), "include_in_schema", True)
+    }
+
+
+def test_the_check_sees_a_hidden_route_and_a_hidden_router():
+    inner, outer = APIRouter(), APIRouter()
+    inner.get("/open")(lambda: None)
+    outer.include_router(inner)
+    assert _hidden(inner, outer) == set()
+    inner.get("/hidden", include_in_schema=False)(lambda: None)
+    assert _hidden(inner) == {"/hidden"}
+    outer.include_router(inner, include_in_schema=False)
+    assert _hidden(outer) == {"?"}
 
 
 def _routers():

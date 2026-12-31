@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BookOpen, ExternalLink, Github, Globe, Rocket } from 'lucide-react'
+import { ExternalLink, Github, Rocket } from 'lucide-react'
 import { getMeta } from '@/api/meta'
 import { REPO_URL } from '@/lib/repo'
 
 // Labels resolve at render time via `t(\`about.links.${id}\`)`; href/icon are code.
-const LINKS: { id: string; href: string; icon: typeof Globe }[] = [
+const LINKS: { id: string; href: string; icon: typeof Github }[] = [
   { id: 'repo', href: REPO_URL, icon: Github },
   { id: 'pageindex', href: 'https://github.com/VectifyAI/PageIndex', icon: Github },
-  { id: 'docs', href: 'https://docs.pageindex.ai', icon: BookOpen },
-  { id: 'company', href: 'https://vectify.ai', icon: Globe },
 ]
 
 // Ported-code credits — kept in sync with the release Acknowledgements (#86).
@@ -45,9 +43,9 @@ export default function AboutTab() {
       <div className="flex items-center gap-3">
         <span className="grid h-11 w-11 place-items-center rounded-2xl bg-accent-brand text-[18px] font-black text-white shrink-0">K</span>
         <div className="min-w-0">
-          <div className="text-[16px] font-bold text-foreground">OpenKB</div>
+          <div className="text-[16px] font-bold text-foreground">OpenKB CE</div>
           <div className="text-[12.5px] text-muted-foreground">
-            Open LLM Knowledge Base · <span className="tabular-nums">v{version ?? '—'}</span> · Apache-2.0
+            by sysadmins · <span className="tabular-nums">v{version ?? '—'}</span> · Apache-2.0
           </div>
           {build && (
             <div className="text-[12.5px] text-muted-foreground tabular-nums">
@@ -60,10 +58,6 @@ export default function AboutTab() {
 
       <p className="text-[13.5px] leading-relaxed text-muted-foreground">
         {t('about.blurb')}
-      </p>
-      <p className="text-[12.5px] text-muted-foreground">{t('about.byline')}</p>
-      <p className="text-[12.5px] text-muted-foreground">
-        fork: OpenKB Community Edition by sysadmins
       </p>
       <p className="text-[12.5px] text-muted-foreground">
         {t('about.origin')}{' '}

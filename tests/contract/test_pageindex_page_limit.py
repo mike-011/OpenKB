@@ -1,53 +1,81 @@
-"""How many pages the real ``pageindex`` client allows in one request (#945).
+"""How OpenKB CE reads the pages of a PageIndex Cloud document with the real client (#945, #965).
 
-Comments and documentation said 1000; the pinned client allows 10,000. Every
-request downloads the whole document, so a window below the limit only costs
-more downloads. No network: the download is a stand-in.
+No network: the HTTP requests are a stand-in.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pageindex import PageIndexAPIError, PageIndexCloudClient
 
-from openkb.indexer import _CLOUD_PAGE_WINDOW, _fetch_cloud_pages
+from openkb.indexer import _fetch_cloud_pages
 
 pytestmark = pytest.mark.contract
 
 
 @pytest.fixture
 def client(monkeypatch) -> PageIndexCloudClient:
-    """The real cloud client; ``client.pages`` is the length of its only document."""
     client = PageIndexCloudClient("pi-dummy")
-    client.pages = 0
-    client.downloads = 0
+    client.downloads = []
+    client.answer = {"status": "completed", "result": []}
 
-    def get_ocr(doc_id, format="page"):
-        client.downloads += 1
-        pages = [{"page": n, "text": f"p{n}"} for n in range(1, client.pages + 1)]
-        return {"doc_id": doc_id, "status": "completed", "result": pages}
+    def get(url, **kwargs):
+        client.downloads.append(url)
+        return SimpleNamespace(status_code=200, json=lambda: client.answer)
 
-    monkeypatch.setattr(client, "get_ocr", get_ocr)
+    monkeypatch.setattr(client._api._http, "get", get)
     return client
 
 
-def test_the_window_is_the_most_the_client_allows(client):
-    client.pages = 1
-    assert len(client.get_page_content("pi-x", f"1-{_CLOUD_PAGE_WINDOW}")) == 1
-    with pytest.raises(PageIndexAPIError, match=f"more than {_CLOUD_PAGE_WINDOW} pages"):
-        client.get_page_content("pi-x", f"1-{_CLOUD_PAGE_WINDOW + 1}")
+def _answer(count: int, missing: tuple[int, ...] = ()) -> dict:
+    return {
+        "status": "completed",
+        "result": [{"page": n, "text": f"p{n}"} for n in range(1, count + 1) if n not in missing],
+    }
 
 
-@pytest.mark.parametrize(("pages", "downloads"), [(26, 1), (2_500, 1), (10_000, 2), (10_050, 2)])
-def test_every_page_comes_with_as_few_downloads_as_possible(client, pages, downloads):
-    client.pages = pages
-    found = _fetch_cloud_pages(client, "pi-x", pages)
+@pytest.mark.parametrize(
+    ("pages", "page_count"),
+    [(26, 26), (10_000, 10_000), (10_050, 10_050), (10_050, None)],
+)
+def test_every_page_comes_with_one_download(client, pages, page_count):
+    client.answer = _answer(pages)
+    found = _fetch_cloud_pages(client, "pi-x", page_count)
     assert [page["page"] for page in found] == list(range(1, pages + 1))
-    assert client.downloads == downloads
+    assert len(client.downloads) == 1
+    assert "type=ocr" in client.downloads[0] and "format=page" in client.downloads[0]
 
 
-def test_the_page_for_users_names_the_limit():
-    guide = Path(__file__).parents[2] / "examples" / "pageindex-cloud" / "README.md"
-    assert f"more than {_CLOUD_PAGE_WINDOW:,}" in guide.read_text(encoding="utf-8")
+@pytest.mark.parametrize(
+    "answer",
+    [{"status": "processing", "result": None}, {"result": None}],
+)
+def test_a_document_that_is_not_ready_raises(client, answer):
+    client.answer = answer
+    with pytest.raises(
+        PageIndexAPIError, match="not ready.*status: " + answer.get("status", "unknown")
+    ):
+        _fetch_cloud_pages(client, "pi-x", None)
+
+
+def test_missing_pages_after_the_first_download_boundary_are_named(client, caplog):
+    client.answer = _answer(10_050, missing=(3, 10_001))
+    found = _fetch_cloud_pages(client, "pi-x", 10_050)
+    assert len(found) == 10_048
+    assert "no text for 2 page(s) of document pi-x: 3, 10001." in caplog.text
+
+
+def test_page_numbers_outside_the_range_are_left_out(client):
+    client.answer = {
+        "status": "completed",
+        "result": [
+            {"page": 0, "text": "zero"},
+            {"page": 1, "text": "Привет"},
+            {"page": 10**9, "text": "far"},
+            {"page": "2", "text": "text number"},
+        ],
+    }
+    found = _fetch_cloud_pages(client, "pi-x", 1)
+    assert [(page["page"], page["content"]) for page in found] == [(1, "Привет")]

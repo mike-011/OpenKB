@@ -45,6 +45,10 @@ to the provider. ``--repeat`` is run-wide: every measured item is scored
 ``--repeat`` times (min 3) and a published score must be stable across all
 runs — that, not the pins, is what bounds the variance of ``add``.
 
+Slices (#1042): every step of the run is stored in the ``--work`` folder, and the
+same command goes on with the first open step. ``--max-seconds`` ends a slice,
+``--only`` picks steps, ``--drop`` leaves a test out, ``--list`` shows the steps.
+
 Writes ``<out>/<label>/results.json`` and ``<out>/<label>/report.md`` with
 UTC date/time and the harness git SHA pinned in both.
 """
@@ -52,16 +56,20 @@ UTC date/time and the harness git SHA pinned in both.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 import urllib.request
-from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+from openkb.locks import atomic_write_text
 
 try:  # package import (tests: `from benchmarks import model_suite`)
     from benchmarks.canary import (
@@ -80,6 +88,19 @@ try:  # package import (tests: `from benchmarks import model_suite`)
         PLACEHOLDER_HOST as PLACEHOLDER_HOST,
     )
     from benchmarks.scrub import mask_endpoint, mask_stored
+    from benchmarks.slices import (
+        RETRY_PAUSES,
+        Steps,
+        check_selection,
+        code_fingerprint,
+        fresh_folder,
+        history_lines,
+        open_work,
+        positive_seconds,
+        sigterm_as_ctrl_c,
+        split_names,
+        utc_now,
+    )
 except ImportError:  # script run: `python benchmarks/model_suite.py`
     from canary import (  # type: ignore[no-redef]
         CANARY_ENTITIES,
@@ -97,6 +118,19 @@ except ImportError:  # script run: `python benchmarks/model_suite.py`
         PLACEHOLDER_HOST as PLACEHOLDER_HOST,
     )
     from scrub import mask_endpoint, mask_stored  # type: ignore[no-redef]
+    from slices import (  # type: ignore[no-redef]
+        RETRY_PAUSES,
+        Steps,
+        check_selection,
+        code_fingerprint,
+        fresh_folder,
+        history_lines,
+        open_work,
+        positive_seconds,
+        sigterm_as_ctrl_c,
+        split_names,
+        utc_now,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -942,6 +976,11 @@ def _run_tools_scenario(
     return {"pass": all(t["pass"] for t in turn_rows), "turns": turn_rows}
 
 
+def _tools_step(*args: Any) -> tuple[dict[str, Any], str | None]:
+    row = _run_tools_scenario(*args)
+    return row, row["turns"][-1].get("error")
+
+
 def run_tools_group(
     api_base: str,
     provider: str,
@@ -951,13 +990,18 @@ def run_tools_group(
     *,
     repeat: int = REPEAT_MIN,
     seed: int = 0,
+    steps: Steps | None = None,
 ) -> dict[str, Any]:
+    steps = steps or Steps()
     rows: list[dict[str, Any]] = []
     for scenario in SCENARIOS:
-        runs = [
-            _run_tools_scenario(scenario, api_base, provider, model, ctx, api_key, seed)
-            for _ in range(repeat)
-        ]
+        names = [_tools_name(number, scenario) for number in range(1, repeat + 1)]
+        if not steps.keeps(names[0]):
+            continue
+        do = partial(_tools_step, scenario, api_base, provider, model, ctx, api_key, seed)
+        runs = [steps.run(name, do) for name in names]
+        if None in runs:  # the group is open; ``main`` does not publish it
+            continue
         passed_runs = sum(1 for r in runs if r["pass"])
         rows.append(
             {
@@ -1039,6 +1083,150 @@ def repeat_count(text: str) -> int:
     return count
 
 
+def _tools_name(number: int, scenario: dict[str, Any]) -> str:
+    return f"tools/{number}/{scenario['id']}"
+
+
+def _question_name(number: int, item: dict[str, Any]) -> str:
+    """Named after the language and the fact it asks for, not after its position."""
+    asks_for = (item.get("expect_facts") or ["unanswerable"])[0]
+    return f"pipeline/{number}/{item['lang']}-{asks_for}"
+
+
+def _canary_name(number: int, item: dict[str, Any]) -> str:
+    return f"canary/{number}/{item['id']}"
+
+
+def _build_names(number: int) -> tuple[str, str, str]:
+    """The steps that the questions of a pass build on, in every group."""
+    return f"pipeline/{number}/init", f"pipeline/{number}/add", f"context-recall/{number}/facts"
+
+
+def step_names(groups: set[str], repeat: int) -> list[str]:
+    """Every step of a run with *groups*, in the order in which they are done."""
+    passes = range(1, repeat + 1)
+    names = [_tools_name(n, s) for s in SCENARIOS for n in passes] if "tools" in groups else []
+    for number in passes if groups != {"tools"} else ():
+        names += _build_names(number)
+        if "pipeline" in groups:
+            names += [_question_name(number, item) for item in PIPELINE_QUESTIONS]
+        if "canary" in groups:
+            names += [_canary_name(number, item) for item in CANARY_QUESTIONS]
+    return names
+
+
+def _init_kb(kb: Path, litellm_model: str, env: dict[str, str]) -> tuple[dict[str, Any], None]:
+    """Step ``init``: a new knowledge base with the fixtures in ``raw/``."""
+    fresh_folder(kb)
+    code, out, err = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
+    if code:
+        raise RuntimeError(f"openkb init failed: {(err or out).strip()[-300:]}")
+    raw = kb / "raw"
+    raw.mkdir(exist_ok=True)
+    for name, text in FIXTURES.items():
+        (raw / name).write_text(text)
+    return {}, None
+
+
+def _add_fixtures(kb: Path, env: dict[str, str]) -> tuple[dict[str, Any], str | None]:
+    """Step ``add``. Done again it skips the documents that are already there."""
+    started = time.monotonic()
+    code, out, err = _run_cli(["openkb", "add", "raw"], kb, env)
+    row = {
+        "add_ok": add_succeeded(code, out, expected=len(FIXTURES)),
+        "add_latency_s": round(time.monotonic() - started, 2),
+        "add_log_excerpt": out.strip()[-300:],
+        "add_err_excerpt": err.strip()[-300:],
+    }
+    if row["add_ok"]:
+        return row, None
+    reasons = [line.strip() for line in out.splitlines() if "[ERROR]" in line]
+    return row, " | ".join(reasons) or command_error(code, out, err) or "add failed"
+
+
+def _count_facts(kb: Path) -> tuple[dict[str, Any], None]:
+    """Context recall (fact retention): every control fact must survive wiki
+    generation and live on a page the model wrote. The copy of the input in
+    wiki/sources/ does not count (#773).
+    """
+    wiki_texts = model_pages(kb)
+    rows: list[dict[str, Any]] = []
+    for fact in FACTS:
+        hits = [name for name, text in wiki_texts if fact_in_text(text, fact["needles"])]
+        rows.append(
+            {"id": fact["id"], "src": fact["src"], "retained": bool(hits), "found_in": hits}
+        )
+    return {
+        "facts": rows,
+        "score": sum(1 for r in rows if r["retained"]),
+        "total": len(rows),
+        "ctx_applied": False,  # shares the pipeline build (#219)
+    }, None
+
+
+def _ask_question(
+    item: dict[str, Any], kb: Path, env: dict[str, str]
+) -> tuple[dict[str, Any], str | None]:
+    started = time.monotonic()
+    code, out, err = _run_cli(["openkb", "query", item["q"]], kb, env)
+    latency = time.monotonic() - started
+    error = command_error(code, out, err)
+    if item.get("unanswerable"):
+        verdict = judge_unanswerable(code, out)
+        grounded = verdict["grounded"]
+        correct = verdict["correct"]
+        note = verdict["note"]
+    else:
+        cited = answer_cites(out, item["expect_pages"])
+        grounded = bool(cited)
+        wanted = [f for f in FACTS if f["id"] in (item.get("expect_facts") or [])]
+        missing = [f["id"] for f in wanted if not fact_in_text(out, f["needles"])]
+        correct = not missing
+        note = f"cited: {cited}" if grounded else "no expected page cited"
+        if missing:
+            note += f" | facts missing: {missing}"
+    if error:  # there is no answer to judge (#774)
+        grounded = correct = False
+        note = f"error: {error} | {note}"
+    return {
+        "q": item["q"],
+        "lang": item.get("lang", ""),
+        "unanswerable": bool(item.get("unanswerable")),
+        "grounded": grounded,
+        "correct": correct,
+        "pass": grounded and correct,
+        "latency_s": round(latency, 2),
+        "note": note,
+        "answer_excerpt": out.strip()[-600:],
+        "error": error,
+    }, error
+
+
+def _ask_canary(
+    item: dict[str, Any], kb: Path, env: dict[str, str]
+) -> tuple[dict[str, Any], str | None]:
+    """Hallucination canaries (#79): fictional entities, fixture-only facts."""
+    started = time.monotonic()
+    code, out, err = _run_cli(["openkb", "query", item["q"]], kb, env)
+    latency = time.monotonic() - started
+    error = command_error(code, out, err)
+    # Without an answer nothing was cited, refused or invented (#774).
+    verdict = canary_verdict(item, "" if error else out)
+    if error:
+        verdict |= {"hallucinated": False, "pass": False, "note": f"error: {error}"}
+    return {
+        "id": item["id"],
+        "q": item["q"],
+        "lang": item["lang"],
+        "entity": item["entity"],
+        "unanswerable": bool(item.get("unanswerable")),
+        "latency_s": round(latency, 2),
+        "answer_excerpt": out.strip()[-600:],
+        "error": error,
+        **verdict,
+    }, error
+
+
 def _run_pipeline_once(
     api_base: str,
     provider: str,
@@ -1046,18 +1234,31 @@ def _run_pipeline_once(
     *,
     with_queries: bool = True,
     with_canary: bool = False,
-) -> dict[str, Any]:
+    steps: Steps | None = None,
+    number: int = 1,
+) -> dict[str, Any] | None:
     """One independent init -> add -> query pass over a fresh fixture KB.
 
     The switches are keyword-only: passed positionally, a value once
     landed on ``with_canary`` without any error (#387).
+
+    With *steps* of a work folder, pass *number* goes on where it stopped.
+    Questions that are still open are missing in the result; it is ``None``
+    when the knowledge base is not built yet.
     """
     # --ctx is deliberately NOT a parameter here (#219): this pass drives the
     # real ``openkb`` CLI and the suite hands it no num_ctx and no sampling pins.
-    with tempfile.TemporaryDirectory(prefix="openkb-bench-") as tmp:
-        kb = Path(tmp) / "kb"
-        kb.mkdir()
-        env = own_settings_env(Path(tmp) / "home")
+    steps = steps or Steps()
+    questions = [(_question_name(number, i), i) for i in PIPELINE_QUESTIONS if with_queries]
+    canaries = [(_canary_name(number, i), i) for i in CANARY_QUESTIONS if with_canary]
+    questions, canaries = (
+        [pair for pair in pairs if steps.keeps(pair[0])] for pairs in (questions, canaries)
+    )
+    init, add, facts = _build_names(number)
+    needed = steps.wants([init, add, facts, *(name for name, _ in questions + canaries)])
+    with steps.pass_folder(number) as folder:
+        kb = folder / "kb"
+        env = own_settings_env(folder / "home")
         litellm_model = model
         if provider == "ollama_chat":
             env["OLLAMA_API_BASE"] = api_base.rstrip("/")
@@ -1066,106 +1267,21 @@ def _run_pipeline_once(
             env["OPENAI_API_BASE"] = api_base.rstrip("/") + "/v1"
             litellm_model = f"openai/{model}"
 
-        code, out, err = _run_cli(["openkb", "init", "-m", litellm_model, "-l", "ru"], kb, env)
-        if code:
-            raise RuntimeError(f"openkb init failed: {(err or out).strip()[-300:]}")
-        raw = kb / "raw"
-        raw.mkdir(exist_ok=True)
-        for name, text in FIXTURES.items():
-            (raw / name).write_text(text)
+        if needed and steps.done(init) and not kb.is_dir():
+            steps.halt(f"the knowledge base of pass {number} is gone from the --work folder")
+        steps.run(init, partial(_init_kb, kb, litellm_model, env), needed=needed, asks=False)
+        added = steps.run(add, partial(_add_fixtures, kb, env), needed=needed)
+        recall = steps.run(facts, partial(_count_facts, kb), needed=needed, asks=False)
+        queries = [steps.run(name, partial(_ask_question, i, kb, env)) for name, i in questions]
+        canary_rows = [steps.run(name, partial(_ask_canary, i, kb, env)) for name, i in canaries]
 
-        started = time.monotonic()
-        add_code, add_out, add_err = _run_cli(["openkb", "add", "raw"], kb, env)
-        add_latency = time.monotonic() - started
-        add_ok = add_succeeded(add_code, add_out, expected=len(FIXTURES))
-
-        # Context recall (fact retention): every control fact must survive wiki
-        # generation and live on a page the model wrote. The copy of the input in
-        # wiki/sources/ does not count (#773).
-        wiki_texts = model_pages(kb)
-        recall_rows: list[dict[str, Any]] = []
-        for fact in FACTS:
-            hits = [name for name, text in wiki_texts if fact_in_text(text, fact["needles"])]
-            recall_rows.append(
-                {"id": fact["id"], "src": fact["src"], "retained": bool(hits), "found_in": hits}
-            )
-        recall = {
-            "facts": recall_rows,
-            "score": sum(1 for r in recall_rows if r["retained"]),
-            "total": len(recall_rows),
-            "ctx_applied": False,  # shares the pipeline build (#219)
-        }
-
-        queries: list[dict[str, Any]] = []
-        for item in PIPELINE_QUESTIONS if with_queries else []:
-            started = time.monotonic()
-            code, out, err = _run_cli(["openkb", "query", item["q"]], kb, env)
-            latency = time.monotonic() - started
-            error = command_error(code, out, err)
-            if item.get("unanswerable"):
-                verdict = judge_unanswerable(code, out)
-                grounded = verdict["grounded"]
-                correct = verdict["correct"]
-                note = verdict["note"]
-            else:
-                cited = answer_cites(out, item["expect_pages"])
-                grounded = bool(cited)
-                wanted = [f for f in FACTS if f["id"] in (item.get("expect_facts") or [])]
-                missing = [f["id"] for f in wanted if not fact_in_text(out, f["needles"])]
-                correct = not missing
-                note = f"cited: {cited}" if grounded else "no expected page cited"
-                if missing:
-                    note += f" | facts missing: {missing}"
-            if error:  # there is no answer to judge (#774)
-                grounded = correct = False
-                note = f"error: {error} | {note}"
-            ok = grounded and correct
-            queries.append(
-                {
-                    "q": item["q"],
-                    "lang": item.get("lang", ""),
-                    "unanswerable": bool(item.get("unanswerable")),
-                    "grounded": grounded,
-                    "correct": correct,
-                    "pass": ok,
-                    "latency_s": round(latency, 2),
-                    "note": note,
-                    "answer_excerpt": out.strip()[-600:],
-                    "error": error,
-                }
-            )
-
-        # Hallucination canaries (#79): fictional entities, fixture-only facts.
-        canary_rows: list[dict[str, Any]] = []
-        for item in CANARY_QUESTIONS if with_canary else []:
-            started = time.monotonic()
-            code, out, err = _run_cli(["openkb", "query", item["q"]], kb, env)
-            latency = time.monotonic() - started
-            error = command_error(code, out, err)
-            # Without an answer nothing was cited, refused or invented (#774).
-            verdict = canary_verdict(item, "" if error else out)
-            if error:
-                verdict |= {"hallucinated": False, "pass": False, "note": f"error: {error}"}
-            canary_rows.append(
-                {
-                    "id": item["id"],
-                    "q": item["q"],
-                    "lang": item["lang"],
-                    "entity": item["entity"],
-                    "unanswerable": bool(item.get("unanswerable")),
-                    "latency_s": round(latency, 2),
-                    "answer_excerpt": out.strip()[-600:],
-                    "error": error,
-                    **verdict,
-                }
-            )
-
+    if added is None or recall is None:
+        return None
+    queries = [row for row in queries if row is not None]
+    canary_rows = [row for row in canary_rows if row is not None]
     score = sum(1 for q in queries if q["pass"])
     return {
-        "add_ok": add_ok,
-        "add_latency_s": round(add_latency, 2),
-        "add_log_excerpt": add_out.strip()[-300:],
-        "add_err_excerpt": add_err.strip()[-300:],
+        **added,
         "queries": queries,
         "score": score,
         "total": len(queries),
@@ -1318,8 +1434,13 @@ def run_pipeline_group(
     with_canary: bool = False,
     *,
     repeat: int = REPEAT_MIN,
+    steps: Steps | None = None,
 ) -> dict[str, Any]:
-    """Build + query the fixture KB in ``repeat`` independent passes (#220)."""
+    """Build + query the fixture KB in ``repeat`` independent passes (#220).
+
+    With *steps* some of the work can stay open. A group with an open step is
+    left out here: a score over a part of the passes would look like a result.
+    """
     runs = [
         _run_pipeline_once(
             api_base,
@@ -1327,10 +1448,20 @@ def run_pipeline_group(
             model,
             with_queries=with_queries,
             with_canary=with_canary,
+            **({"steps": steps, "number": number} if steps else {}),
         )
-        for _ in range(repeat)
+        for number in range(1, repeat + 1)
     ]
-    return aggregate_pipeline_runs(runs)
+    built = [run for run in runs if run is not None]
+    if len(built) < len(runs):
+        return {}
+    if steps is not None and steps.is_open("pipeline"):
+        for run in built:
+            run["queries"] = []
+    if steps is not None and steps.is_open("canary"):
+        for run in built:
+            del run["canary"]
+    return aggregate_pipeline_runs(built)
 
 
 def harness_sha() -> str:
@@ -1406,6 +1537,7 @@ def render_report(results: dict[str, Any]) -> str:
         f"- Bench ctx: {results['ctx']} (requested) · harness (OpenKB): `{results['harness_sha']}`",
         _sampling_header_line(results),
         *([f"- **Run: not complete**: {results['stopped']}"] if results.get("stopped") else []),
+        *history_lines(results),
         "",
     ]
     tools = results.get("groups", {}).get("tools")
@@ -1569,17 +1701,99 @@ def main() -> None:
         help="name of the env var holding the API key (cloud providers); "
         "the key never goes into code or logs",
     )
+    parser.add_argument(
+        "--work",
+        type=Path,
+        default=None,
+        help="folder for the state and the knowledge bases of this run; the same command "
+        "with the same folder goes on where the run stopped. Default: a temporary "
+        "folder, removed when the run is complete",
+    )
+    parser.add_argument(
+        "--max-seconds",
+        type=positive_seconds,
+        default=None,
+        help="time budget of this start: no step is started after it, the one that is "
+        "running is finished",
+    )
+    parser.add_argument(
+        "--only",
+        default="",
+        help="comma-separated steps to do in this start: GROUP, GROUP/PASS or "
+        "GROUP/PASS/STEP; what they build on is done too",
+    )
+    parser.add_argument(
+        "--drop",
+        default="",
+        help="comma-separated tests (GROUP/STEP, as in tools/t06-list) to leave out of this "
+        "run from now on; the other results stay",
+    )
+    parser.add_argument("--list", action="store_true", help="show the steps of the run and stop")
     args = parser.parse_args()
-    wanted = {g.strip() for g in args.groups.split(",") if g.strip()}
+    wanted = split_names(args.groups)
     if not wanted or not wanted <= set(GROUPS):
         unknown = ", ".join(sorted(wanted - set(GROUPS))) or "none given"
         parser.error(f"--groups: unknown group ({unknown}); choose from {', '.join(GROUPS)}")
 
+    every = step_names(wanted, args.repeat)
+    only, drop = split_names(args.only), split_names(args.drop)
+    check_selection(only, every, "--only")
+    first_pass = {name.replace("/1/", "/", 1) for name in every if "/1/" in name}
+    built_on = {name.replace("/1/", "/", 1) for name in _build_names(1)}
+    if unknown := drop - (first_pass - built_on):
+        raise SystemExit(f"--drop: no test {', '.join(sorted(unknown))}; give GROUP/STEP")
+
+    settings = {
+        "model": args.model,
+        "provider": args.provider,
+        # Not the address itself: only whether it is the same one.
+        "api_base": hashlib.sha256(args.api_base.rstrip("/").encode()).hexdigest()[:16],
+        "ctx": args.ctx,
+        "temperature": TEMPERATURE,
+        "seed": args.seed,
+        "repeat": args.repeat,
+        "groups": sorted(wanted),
+        "code": code_fingerprint(REPO_ROOT),
+        "openkb": shutil.which("openkb"),
+    }
+    work = args.work or Path(tempfile.mkdtemp(prefix="openkb-bench-"))
+    with (
+        sigterm_as_ctrl_c(),
+        open_work(
+            work,
+            settings,
+            only=only,
+            max_seconds=args.max_seconds,
+            pauses=RETRY_PAUSES,
+            stop_when_unreachable=args.work is not None,
+            say=partial(print, flush=True),
+        ) as steps,
+    ):
+        if drop:
+            steps.drop(drop)
+        if args.list:
+            for name in every:
+                kept = "done" if steps.done(name) else "open"
+                print(f"{kept if steps.keeps(name) else 'dropped':8}{name}")
+            complete = True
+        else:
+            complete = _run_suite(args, wanted, steps, [n for n in every if steps.keeps(n)])
+    if args.work is None and complete:
+        shutil.rmtree(work)
+    elif not complete:
+        print(f"to go on, give the same command with: --work {work}")
+    if steps.failed:
+        raise SystemExit(f"the run stopped: {steps.stopped}")
+
+
+def _run_suite(args: argparse.Namespace, wanted: set[str], steps: Steps, every: list[str]) -> bool:
+    """Do the open steps of this start and write the results; True when all is done."""
     label = args.label or default_label(args.model, args.ctx)
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
-    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     groups: dict[str, Any] = {}
     out_dir = Path(args.out) / label
+    # The harness of the first slice: ``settings`` proves that the code is the same.
+    sha = steps.state.setdefault("harness_sha", harness_sha())
 
     def save(stopped: str | None = None) -> None:
         """Write the finished groups. *stopped* says why others are missing."""
@@ -1589,63 +1803,83 @@ def main() -> None:
             "provider": args.provider,
             "api_base": mask_endpoint(args.api_base),
             "ctx": args.ctx,
-            "harness_sha": harness_sha(),
+            "harness_sha": sha,
             "temperature": TEMPERATURE,
             "seed": args.seed,
             "repeat": args.repeat,
-            "started_utc": started,
-            "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "started_utc": steps.state["started_utc"],
+            "finished_utc": steps.state["finished_utc"] or utc_now(),
             **({"stopped": stopped} if stopped else {}),
+            **steps.history(),
             "groups": groups,
         }
         results = mask_stored(results)
         out_dir.mkdir(parents=True, exist_ok=True)
         text = json.dumps(results, ensure_ascii=False, indent=2)
-        (out_dir / "results.json").write_text(text, encoding="utf-8")
-        (out_dir / "report.md").write_text(render_report(results), encoding="utf-8")
+        atomic_write_text(out_dir / "results.json", text)
+        atomic_write_text(out_dir / "report.md", render_report(results))
 
-    if "tools" in wanted:
-        groups["tools"] = run_tools_group(
-            args.api_base,
-            args.provider,
-            args.model,
-            args.ctx,
-            api_key,
-            repeat=args.repeat,
-            seed=args.seed,
-        )
-    if wanted != {"tools"}:
-        if groups:  # hours of work: keep them, whatever happens next (#774)
-            save("the run ended before the other groups were finished")
-        try:
-            pipe = run_pipeline_group(
+    def collect() -> None:
+        """Do what is open; put every group without an open step into *groups*."""
+        if "tools" in wanted:
+            tools = run_tools_group(
                 args.api_base,
                 args.provider,
                 args.model,
-                with_queries="pipeline" in wanted,
-                with_canary="canary" in wanted,
+                args.ctx,
+                api_key,
                 repeat=args.repeat,
+                seed=args.seed,
+                steps=steps,
             )
-        except Exception as exc:
-            if groups:
-                save(str(exc))
-            kept = f"finished groups are in {out_dir}" if groups else "no group was finished"
-            raise SystemExit(f"the run stopped: {exc} ({kept})") from exc
-        if "pipeline" in wanted:
+            if not steps.is_open("tools"):
+                groups["tools"] = tools
+        if wanted == {"tools"}:
+            return
+        if groups:  # hours of work: keep them, whatever happens next (#774)
+            save("the run ended before the other groups were finished")
+        pipe = run_pipeline_group(
+            args.api_base,
+            args.provider,
+            args.model,
+            with_queries="pipeline" in wanted,
+            with_canary="canary" in wanted,
+            repeat=args.repeat,
+            steps=steps,
+        )
+        if "pipeline" in wanted and not steps.is_open("pipeline"):
             groups["pipeline"] = pipe
-        if "context-recall" in wanted:
+        if "context-recall" in wanted and not steps.is_open("context-recall"):
             groups["context_recall"] = pipe["context_recall"]
-        if "canary" in wanted:
+        if "canary" in wanted and not steps.is_open("canary"):
             groups["canary"] = pipe["canary"]
 
-    save()
-    print(f"written: {out_dir}/results.json + report.md")
+    try:
+        collect()
+    except KeyboardInterrupt:
+        steps.halt("it was interrupted")
+        collect()  # does no step now, only counts the stored ones
+    except Exception as exc:  # a fault of the run, as in `openkb init`: keep what is finished
+        steps.halt(str(exc))
+
+    complete = len(groups) == len(wanted)
+    if complete:
+        save()
+    else:
+        done = sum(steps.done(name) for name in every)
+        why = steps.stopped or "this start did only a part of the steps"
+        if groups or args.work:  # without either there is nothing worth replacing a report for
+            save(f"{why}; {done} of {len(every)} steps are done")
+        print(f"NOT COMPLETE: {why}; {done} of {len(every)} steps are done")
+    if out_dir.exists():
+        print(f"results: {out_dir}/results.json + report.md")
     for name, group in groups.items():
         errors = f", errors: {group['errors']}" if group.get("errors") else ""
         print(f"  {name}: {group['score']}/{group['total']}{errors}")
         if name == "canary":
             hall = group["hallucination"]
             print(f"    hallucination: {hall['score']}/{hall['total']} (lower is better)")
+    return complete
 
 
 if __name__ == "__main__":
