@@ -14,7 +14,7 @@ import yaml
 from click.testing import CliRunner
 from prompt_toolkit.styles import Style
 
-from openkb.add_failure import note_failure, refused_server
+from openkb.add_failure import forget_failure, note_failure, refused_server, skip_code
 from openkb.agent import retry_policy
 from openkb.agent.chat import _run_add
 from openkb.cli import cli
@@ -129,3 +129,15 @@ def test_only_a_refused_connection_to_the_model_counts(error, address):
     assert refused_server() == address
     note_failure("partial")
     assert refused_server() is None
+
+
+@pytest.fixture(scope="module")
+def outcome_of_an_earlier_add():
+    """A module fixture runs before the autouse fixtures of the test."""
+    note_failure("empty")
+    yield
+    forget_failure()
+
+
+def test_a_test_starts_without_the_outcome_of_the_last_add(outcome_of_an_earlier_add):
+    assert skip_code() is None
