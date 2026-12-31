@@ -10,6 +10,7 @@ to ``dev``, where the whole suite always runs.
 READS_DOCUMENTS = {
     "contract/test_pageindex_page_limit.py",
     "test_agents_md_module_map.py",
+    "test_bench_report_add_status.py",
     "test_ci_changes.py",
     "test_cloud_page_gaps.py",
     "test_dependency_policy.py",
@@ -28,8 +29,10 @@ READS_DOCUMENTS = {
     "test_leaderboard.py",
     "test_message_lint.py",  # the title and the commits of the pull request
     "test_onedrive.py",
+    "test_privacy_policy.py",
     "test_python_support.py",
     "test_recount_tables.py",
     "test_repo_docs.py",
+    "test_sdist_contents.py",  # a new document has to be in the archive
     "test_security_policy.py",
 }
