@@ -12,8 +12,8 @@ example "a key in the log of run 123", never the value. The steps below are the 
 1. **Is it your own account?** Then first change its password, end all other sessions
    (Settings → Sessions) and remove the SSH keys and authorized apps that you do not know.
    A new key is useless while a stranger still reads along.
-2. **Stop what could run.** In the repository: Settings → Actions → General → *Disable
-   actions*. Then open the *Actions* tab and cancel each run that is still in progress.
+2. **Stop what could run.** Open the *Actions* tab and cancel each run that is still in
+   progress. Then Settings → Actions → General → *Disable actions*.
 3. **Make the keys worthless.** Deleting a key from the repository does not help. Revoke it
    where it was issued, then make a new one:
    - GitHub tokens: Settings → Developer settings → Personal access tokens;
@@ -24,8 +24,9 @@ example "a key in the log of run 123", never the value. The steps below are the 
    invite it again later. Look at Settings → Deploy keys and Webhooks too.
 5. **A bad release:** first download its files, you need them as evidence. Then delete the
    whole release: its files cannot be deleted one by one, because a published release is
-   locked. After that the install commands of the README fail and nobody gets the bad
-   version. The number cannot be used again, so the repaired version gets the next one.
+   locked. Write down the commit of the tag and delete the tag too: the README also installs
+   from the tag and from `main`. So `main` gives out the bad code until step 7 is done, and
+   that comes next. The number cannot be used again; the repaired version gets the next one.
 
 ## Then
 
