@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import io
 import re
@@ -48,7 +49,9 @@ def test_a_range_counts_as_its_average(text, value):
     assert estimate.average(text, "minutes") == value
 
 
-@pytest.mark.parametrize("text", ["", "soon", "0", "-5", "1-2-3", "0-5", "nan", "inf"])
+@pytest.mark.parametrize(
+    "text", ["", "soon", "0", "-5", "1-2-3", "0-5", "nan", "inf", "1e308", "1e-9"]
+)
 def test_a_wrong_number_is_named(text):
     with pytest.raises(estimate.EstimateError, match="minutes: expected"):
         estimate.average(text, "minutes")
@@ -80,11 +83,22 @@ def test_the_shares_are_the_whole():
     assert estimate.CACHE_READ + estimate.NEW + estimate.OUTPUT == pytest.approx(1)
 
 
-@pytest.mark.parametrize("answer", [b"<html>", b"[]", b'{"error": "busy"}'])
+@pytest.mark.parametrize(
+    "answer", [b"<html>", b"[]", b'{"error": "busy"}', b'{"data": null}', b'{"data": [{}]}']
+)
 def test_a_bad_answer_of_the_list_is_one_line(monkeypatch, capsys, answer):
     monkeypatch.setattr("urllib.request.urlopen", lambda *_, **__: io.BytesIO(answer))
     assert estimate.main(["Easy", "15", "1", "anthropic"]) == 1
     assert capsys.readouterr().err.startswith("error: no prices from https://openrouter.ai")
+
+
+def test_an_answer_that_breaks_off_is_one_line(monkeypatch, capsys):
+    def broken(*_, **__):
+        raise http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr("urllib.request.urlopen", broken)
+    assert estimate.main(["Easy", "15", "1", "anthropic"]) == 1
+    assert capsys.readouterr().err.startswith("error: no prices from")
 
 
 def test_the_command(monkeypatch, capsys):

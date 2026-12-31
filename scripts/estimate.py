@@ -12,6 +12,7 @@ Prices are read from there at each run; no key is needed.
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import sys
@@ -40,8 +41,8 @@ def average(text: str, what: str) -> float:
         values = [float(part) for part in text.split("-")]
     except ValueError:
         values = []
-    if len(values) not in (1, 2) or not all(0 < value < math.inf for value in values):
-        raise EstimateError(f"{what}: expected a number above 0 or a range like 60-120")
+    if len(values) not in (1, 2) or not all(0.01 <= v <= 1e6 for v in values):
+        raise EstimateError(f"{what}: expected a number from 0.01 or a range like 60-120")
     return sum(values) / len(values)
 
 
@@ -53,8 +54,9 @@ def read_prices() -> list[dict]:
     """The public list of models with their prices."""
     try:
         with urllib.request.urlopen(PRICE_LIST, timeout=30) as answer:
-            return json.load(answer)["data"]
-    except (OSError, ValueError, KeyError, TypeError) as error:
+            listed = json.load(answer)["data"]
+        return [{"id": entry["id"], "pricing": entry["pricing"]} for entry in listed]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
         raise EstimateError(f"no prices from {PRICE_LIST}: {error}") from None
 
 
