@@ -414,7 +414,8 @@ LLM_API_KEY=your-gateway-key
   the address in force and cannot be edited; the same holds for an address of the
   `litellm:` block that counts for the model. Remove that setting from
   `.openkb/config.yaml` to edit the field again. A login in such an address, and all
-  values after a `?`, are shown as `***`; the requests use the full address.
+  values after a `?`, are shown as `***`; with an `@` after the host only the scheme
+  is shown. The requests use the full address.
   `GET /api/v1/kb/config` names the setting in `api_base_setting`. If the model does
   not use the address of the `litellm:` block, the field stays editable and the
   settings say so (`api_base_block_ignored`).

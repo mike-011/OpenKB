@@ -121,7 +121,27 @@ def test_the_settings_name_the_address_in_force(
     ("address", "shown"),
     [
         ("http://me:s3cret@llm.example.com/v1", "http://***@llm.example.com/v1"),
-        ("http://me:s3/c?r#et@llm.example.com/v1", "http://***@llm.example.com/v1"),
+        ("http://me:s3/c?r#et@llm.example.com/v1", "http://***"),
+        ("http://me:p@s3cret@llm.example.com/v1", "http://***@llm.example.com/v1"),
+        (
+            "http://llm.example.com/v1?user=ron&key=s3cret",
+            "http://llm.example.com/v1?user=***&key=***",
+        ),
+        (
+            "http://llm.example.com/v1?user=ron@noname099.xyz&key=s3cret",
+            "http://***",
+        ),
+        ("http://llm.example.com/v1?key=s3@cret", "http://***"),
+        (
+            "http://me:s3cret@llm.example.com/v1?key=s3@cret",
+            "http://***",
+        ),
+        ("http://llm.example.com/v1/@s3cret/x", "http://***"),
+        ("http://llm.example.com/v1?s3NyZXQ==", "http://llm.example.com/v1?***"),
+        ("me:s3cret@llm.example.com/v1", "***"),
+        ("s3cret\uff20llm.example.com/v1", "***"),
+        ("http://me:s3cret\uff20llm.example.com/v1", "http://***@llm.example.com/v1"),
+        ("http://llm.example.com:8080/v1", "http://llm.example.com:8080/v1"),
         ("http://[::1]:8080/v1?key=s3cret&s3cret", "http://[::1]:8080/v1?key=***&***"),
         ("http://llm.example.com/v1#s3cret", "http://llm.example.com/v1?***"),
         ("http://користувач:s3cret@llm.example.com/v1", "http://***@llm.example.com/v1"),

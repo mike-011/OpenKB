@@ -117,7 +117,9 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
         entity_types=resolve_entity_types(effective, warn=False),
         # An address of config.yaml cannot be edited on the page, so its login is hidden
         # (#1133). One from .env is shown as it is: the page would save the stars.
-        openai_api_base=shown_address(bundle.base_url) if setting else bundle.base_url,
+        openai_api_base=(
+            shown_address(bundle.base_url) if setting and bundle.base_url else bundle.base_url
+        ),
         api_base_setting=setting,
         api_base_block_ignored=bool(
             not bundle.gateway and isinstance(written, str) and written.strip() and not used

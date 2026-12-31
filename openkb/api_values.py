@@ -17,7 +17,6 @@ from pydantic import AfterValidator, ValidationError
 from openkb.config import resolve_init_kb_dir
 from openkb.envfile import _has_expansion, _has_line_separator
 from openkb.stored_settings import check_text
-from openkb.url_ingest import hide_login
 
 # One limit for the names in every refusal of the REST API. It makes an accident harmless:
 # a key of a provider, pasted into a field for a name, does not come back. It is no
@@ -34,15 +33,37 @@ def shown(value: str) -> str:
     return f"{value[:_START]}… ({len(value)} characters)"
 
 
-def shown_address(address: str | None) -> str | None:
-    """An address to look at only, with ``***`` for a login and for all values after "?" (#1133)."""
-    if address is None:
-        return None
-    start, *query = re.split(r"[?#]", hide_login(address), maxsplit=1)
+# The host, up to the first "/", "?" or "#". Full-width signs are read as a plain "@".
+_AT_RE = re.compile("[@\uff20\ufe6b]")
+_ADDRESS_RE = re.compile(
+    r"(\s*(?:[a-z][a-z0-9+.-]*:/+)?)([^/?#]*)([^?#]*)(.*)", re.IGNORECASE | re.DOTALL
+)
+_HOST_RE = re.compile(r"(\[[^\]]*\]|[^:\\\s]*)(:\d*)?")
+
+
+def shown_address(address: str) -> str:
+    """An address to look at only: ``***`` for a login and for all values after "?" (#1133).
+
+    All but the scheme is hidden when an "@" follows further on: a password may hold
+    "/" or "?", and then nobody can say where it ends.
+    """
+    match = _ADDRESS_RE.fullmatch(address)
+    assert match is not None  # every part may be empty
+    scheme, host, path, query = match.groups()
+    *login, host = _AT_RE.split(host)
+    if (
+        _AT_RE.search(path + query)
+        or not _HOST_RE.fullmatch(host)
+        or (login and not scheme.strip())
+    ):
+        return f"{scheme}***"
+    shown = f"{scheme}{'***@' if login else ''}{host}{path}"
     if not query:
-        return start
-    parts = (part.partition("=") for part in re.split("[&#;]", query[0]))
-    return f"{start}?{'&'.join(f'{name}=***' if sign else '***' for name, sign, _ in parts)}"
+        return shown
+    values = (part.partition("=") for part in re.split("[&#;]", query[1:]))
+    # "c2VjcmV0==" is a value without a name.
+    hidden = (f"{name}=***" if value.strip("=") else "***" for name, _, value in values)
+    return f"{shown}?{'&'.join(hidden)}"
 
 
 def invalid_setting(exc: ValidationError) -> str:
