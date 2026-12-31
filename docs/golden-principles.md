@@ -218,10 +218,14 @@ one of these lines:
 - `## Review: needs changes` — the findings in the body must be fixed first.
 
 Only a verdict from a reviewer of record counts: the accounts
-`paskoaleks1986-prog` and `paleroyal33-cmd`. They review each other's work and
-the work of every DevTeam role, so every change has a reviewer who did not
-write it. An `APPROVED` review from the repository owner counts as well. A
-review without one of these lines is a comment, not a verdict.
+`paskoaleks1986-prog` and `paleroyal33-cmd`, or an `APPROVED` review from the
+repository owner. A review without one of these lines is a comment, not a verdict.
+
+**The default reviewer is `paskoaleks1986-prog`** (#1146), also for the work of
+`paleroyal33-cmd` and of every DevTeam role. A review by `paleroyal33-cmd` is welcome,
+and nobody waits for it. `paskoaleks1986-prog` reviews its own pull requests in a separate
+session that did not see the work on the change, and says so in the verdict. The owner
+allowed that until 3 January 2027 and decides then how it goes on.
 
 Post the verdict as a review (`gh pr review <n> --comment --body-file …`), not as a plain
 comment. The label `verdict: ready to merge` or `verdict: needs changes` then follows the
