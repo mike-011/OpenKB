@@ -47,6 +47,8 @@ _METADATA = frozenset(
             "fd00:ec2::254",  # AWS
             "fd20:ce::254",  # Google Cloud
             "100.100.100.200",  # Alibaba Cloud
+            "fd00:c1::a9fe:a9fe",  # Oracle Cloud
+            "fd00:42::42",  # Scaleway
         ),
     )
 )

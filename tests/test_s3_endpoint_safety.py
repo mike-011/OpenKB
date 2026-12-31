@@ -258,14 +258,22 @@ LINK_LOCAL = [
     "http://[FD00:0EC2:0:0::0254%25eth0]:80",
     "http://[fd20:ce::254]",
     "http://100.100.100.200",
+    "http://[fd00:c1::a9fe:a9fe]",  # Oracle Cloud metadata (#1082)
+    "http://[fd00:42::42]",  # Scaleway metadata (#1082)
     "http://1684301000.",
-    "http://[::ffff:100.100.100.200]",
+    "http://[::ffff:100.100.100.200]",  # Alibaba Cloud via IPv4-mapped IPv6
 ]
 
 
 @pytest.mark.parametrize(
     "endpoint",
-    ["http://100.100.100.201:9000", "http://[fd00:ec2::253]:9000", "http://[fd20:ce::255]:9000"],
+    [
+        "http://100.100.100.201:9000",
+        "http://[fd00:ec2::253]:9000",
+        "http://[fd20:ce::255]:9000",
+        "http://[fd00:c1::a9fe:a9ff]:9000",  # neighbour of Oracle Cloud metadata (#1082)
+        "http://[fd00:42::43]:9000",  # neighbour of Scaleway metadata (#1082)
+    ],
 )
 def test_a_neighbour_of_a_metadata_address_is_accepted(tmp_path, endpoint):
     kb = make_kb(tmp_path)
@@ -320,7 +328,13 @@ METADATA = "169.254.169.254"  # lan-pool-exempt: cloud metadata address, refused
 
 @pytest.mark.parametrize(
     "addresses",
-    [[METADATA, "fe80::1"], ["fd00:ec2::254", "fd20:ce::254"], ["100.100.100.200"]],
+    [
+        [METADATA, "fe80::1"],
+        ["fd00:ec2::254", "fd20:ce::254"],
+        ["100.100.100.200"],
+        ["fd00:c1::a9fe:a9fe"],  # Oracle Cloud metadata (#1082)
+        ["fd00:42::42"],  # Scaleway metadata (#1082)
+    ],
 )
 def test_a_name_that_resolves_to_a_metadata_address_is_never_connected(
     tmp_path, names, monkeypatch, addresses
