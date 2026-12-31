@@ -312,10 +312,14 @@ def _remove_unfinished_writes(kb_dir: Path) -> None:
     """Delete the files of atomic writes that a killed process left (#1085).
 
     A file that was written to in the last minute stays: a writer without the lock could
-    still need it. A folder behind a link is not searched.
+    still need it. A folder behind a link is not searched. The folder of the settings for all
+    knowledge bases is searched too: its ``.env`` holds keys.
     """
+    from openkb.config import GLOBAL_CONFIG_DIR
+
     folders = [kb_dir, kb_dir / ".openkb", kb_dir / ".openkb" / "journal"]  # .env is in the first
-    for top in (kb_dir / "wiki", kb_dir / "raw"):
+    folders.append(GLOBAL_CONFIG_DIR)
+    for top in (kb_dir / "wiki", kb_dir / "raw", kb_dir / "output"):
         if not top.is_symlink():
             folders += [Path(folder) for folder, _, _ in os.walk(top)]
     for folder in folders:

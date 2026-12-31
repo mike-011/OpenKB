@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from openkb import locks, mutation, removed_text
+from openkb import config, locks, mutation, removed_text
 from openkb.add_coordinator import AddMutationPlan, DirtyRollbackError, run_add_mutation
 from openkb.cli import cli
 from openkb.locks import atomic_write_text, kb_ingest_lock
@@ -315,11 +315,12 @@ def test_a_long_page_name_on_a_mount_is_restored(kb_dir, mounted):
 
 
 @pytest.mark.parametrize(
-    "place", ["wiki/concepts", "wiki", "raw", ".openkb", ".openkb/journal", "."]
+    "place",
+    ["wiki/concepts", "wiki", "raw", "output/skills/a", ".openkb", ".openkb/journal", ".", "HOME"],
 )
 def test_next_command_removes_the_file_of_a_killed_write(kb_dir, monkeypatch, place):
     """Not one of the last minute, not a file of the user, and nothing behind a link."""
-    folder = kb_dir / place
+    folder = config.GLOBAL_CONFIG_DIR if place == "HOME" else kb_dir / place
     folder.mkdir(parents=True, exist_ok=True)
     with monkeypatch.context() as patch, pytest.raises(Killed):
         patch.setattr(locks, "_replace_with_retry", lambda *_: (_ for _ in ()).throw(Killed))
