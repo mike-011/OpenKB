@@ -47,6 +47,7 @@ dependencies = [
     "python-dotenv==1.2.4",
     "json-repair==0.64.10",
     "prompt_toolkit==3.0.53",
+    "mcp==2.4.1",  # openkb mcp; openai-agents needs it as well
     "rich==15.0.0",
     "portalocker[win32]==4.5.0",
     # Imported directly (#191); versions are the ones uv.lock already resolved.
