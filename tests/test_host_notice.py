@@ -56,6 +56,14 @@ def _notices(caplog) -> list[str]:
         # LiteLLM has an address of its own for these, and the variable changes it.
         ("groq/x", "", f"GROQ_API_BASE={URL}", "GROQ_API_BASE in .env"),
         ("mistral/x", "", f"MISTRAL_AZURE_API_BASE={URL}", "MISTRAL_AZURE_API_BASE in .env"),
+        ("chatgpt/x", "", f"CHATGPT_API_BASE={URL}", "CHATGPT_API_BASE in .env"),
+        (
+            "github_copilot/x",
+            "",
+            f"GITHUB_COPILOT_API_BASE={URL}",
+            "GITHUB_COPILOT_API_BASE in .env, "
+            "used at the first sign-in, or if GitHub names no address",
+        ),
         # LiteLLM does not read litellm.api_base for these (#1075).
         ("groq/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
         ("mistral/x", f"api_base: {URL}", "", "litellm: api_base in config.yaml"),
