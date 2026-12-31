@@ -6,6 +6,7 @@
         --priority Normal --cost 7                               fill the fields
 
 A field that has a value is kept, except the status; ``--replace`` overwrites the others too.
+A ticket that is In progress already cannot be taken again without it.
 """
 
 from __future__ import annotations
@@ -76,6 +77,8 @@ def fill(number: int, wanted: dict[str, str | float], replace: bool = False) -> 
     for field in ("Cost", "Difficulty"):
         if field in wanted and not ticket["is_ticket"]:
             raise SystemExit(f"{field} belongs to the ticket, #{number} is a pull request")
+    if wanted.get("Status") == ticket["values"].get("Status") == "In progress" and not replace:
+        raise SystemExit(f"#{number} is In progress already: somebody works on it")
     project, known = board.fields()
     item = ticket["item"] or board.card(ticket["url"])
     report = []

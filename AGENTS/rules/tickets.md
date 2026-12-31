@@ -30,7 +30,7 @@ Exit code 3 means that there is nothing to do. Reasons to leave a ticket out for
 
 ## Take it
 
-Set the card to In progress **before** you start: all agents use the same order, so two of them would take the same ticket.
+Set the card to In progress **before** you start: all agents use the same order, so two of them would take the same ticket. The script refuses when somebody was faster; then ask for the next one.
 
 ```bash
 python3 AGENTS/scripts/card.py 1177 --status "In progress"

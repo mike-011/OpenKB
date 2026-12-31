@@ -13,6 +13,7 @@ import board
 
 sys.path.insert(0, str(board.ROOT / "scripts"))
 
+import close_fixed  # noqa: E402
 import verdict_label  # noqa: E402
 
 READY, CHANGES = verdict_label.READY, verdict_label.CHANGES
@@ -30,7 +31,9 @@ pullRequests(states:OPEN,first:100,after:$pulls)@include(if:%s){pageInfo{hasNext
  commits(last:1){nodes{commit{statusCheckRollup{state}}}}
  comments(last:30){nodes{author{login} body createdAt}}
  reviews(last:20){nodes{author{login} body createdAt state commit{oid}}}}}}}"""
-_HASH = re.compile(r"\b(?=\d*[a-f])[0-9a-f]{9,40}\b")
+# A word of digits only is the number of a CI run, one of letters only is a word.
+_HASH = re.compile(r"\b(?=\d*[a-f])(?=[a-f]*\d)[0-9a-f]{7,40}\b")
+_REVIEWED_AT = re.compile(r"\breviewed at\W*([0-9a-f]{7,40})\b", re.IGNORECASE)
 
 
 def git(*args: str) -> subprocess.CompletedProcess[str]:
@@ -55,12 +58,16 @@ def fetch(issues: bool = True) -> tuple[list[dict], list[dict]]:
 
 
 def tickets_of(pull: dict) -> set[int]:
-    """What a pull request closes and the number in its branch name, else its first ``Refs``."""
+    """What a pull request closes and the ticket of its branch name, else its first ``Refs``.
+
+    The words that close a ticket are those of ``scripts/close_fixed.py``. The number in the
+    name of a branch counts only when the text names it too: ``docs/404-page`` is no ticket.
+    """
     body = pull["body"] or ""
-    closing = re.findall(r"(?:fix(?:es)?|close[sd]?|resolve[sd]?) #(\d+)", body, re.I)
-    branch = re.findall(r"/(\d{2,5})\b", pull["headRefName"])
-    named = re.findall(r"^\W*(?:refs|part of)\b\D*#(\d+)", body, re.I | re.M)
-    return {int(number) for number in closing + branch or named[:1]}
+    branch = re.findall(r"/(\d+)\b", pull["headRefName"])
+    named = [int(number) for number in branch if re.search(rf"#{number}\b", body)]
+    refs = re.findall(r"^\W*(?:refs|part of)\b\D*#(\d+)", body, re.I | re.M)
+    return {*close_fixed.fixed(body), *named} or {int(number) for number in refs[:1]}
 
 
 def only_dev_added(head: str, reviewed: set[str]) -> bool:
@@ -84,8 +91,9 @@ def verdict(pull: dict) -> tuple[str | None, bool]:
     """The latest verdict of a reviewer of record, and whether it is about the present head.
 
     What is a verdict is decided by ``scripts/verdict_label.py``. The reviewed commit is the
-    one that the text names, else the one GitHub noted. A comment that names none is about
-    no head: the date of a commit is set by its author and proves nothing.
+    one after "Reviewed at", else one that the text names, else the one GitHub noted. A
+    comment that names none is about no head: the date of a commit is set by its author and
+    proves nothing.
     """
     found = None
     for note in pull["comments"]["nodes"] + pull["reviews"]["nodes"]:
@@ -96,7 +104,7 @@ def verdict(pull: dict) -> tuple[str | None, bool]:
     if found is None:
         return None, False
     _, label, note = found
-    reviewed = set(_HASH.findall(note["body"]))
+    reviewed = set(_REVIEWED_AT.findall(note["body"]) or _HASH.findall(note["body"]))
     if not reviewed and note.get("commit"):
         reviewed = {note["commit"]["oid"]}
     return label, bool(reviewed) and only_dev_added(pull["headRefOid"], reviewed)

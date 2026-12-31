@@ -185,6 +185,10 @@ def test_material_waits_until_somebody_answers():
     assert (waiting[0]["action"], answered[0]["action"]) == ("", "work")
 
 
+def test_a_ticket_whose_pull_request_is_gone_waits():
+    assert _queue([_ticket(1, status="In review")])[0]["action"] == ""
+
+
 # --- pull requests and verdicts
 
 
@@ -212,6 +216,11 @@ def test_what_a_pull_request_needs(pull, action):
         # The text names the commit that was read; a push came before the verdict.
         ({"reviews": [_review("ready to merge", text=f"at {OLD}")]}, (work.READY, False)),
         ({"reviews": [_review("ready to merge", OLD, f"at {HEAD[:9]}")]}, (work.READY, True)),
+        ({"reviews": [_review("ready to merge", text=f"at {OLD[:7]}")]}, (work.READY, False)),
+        (
+            {"reviews": [_review("ready to merge", text=f"Reviewed at `{OLD}`, now {HEAD}")]},
+            (work.READY, False),
+        ),
         # The number of a CI run is no commit.
         ({"reviews": [_review("ready to merge", text="run 12345678901")]}, (work.READY, True)),
         ({"comments": [_note(f"## Review: ready to merge\nat {HEAD}")]}, (work.READY, True)),
@@ -269,8 +278,12 @@ def test_only_clean_merges_of_dev_keep_a_verdict(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("body", "branch", "tickets"),
     [
-        ("Fixes #12 and closes #13", "fix/x", {12, 13}),
-        ("Refs #20, #21", "fix/12-x", {12}),
+        ("Fixes #12\nCloses #13", "fix/x", {12, 13}),
+        ("Refs #20 and #12", "fix/12-x", {12}),
+        ("Refs #12", "docs/404-page", {12}),
+        ("This does not fix #99.\nRefs #12", "fix/x", {12}),
+        ("Fixed #12", "fix/x", {12}),
+        ("Fixes: #12, #13", "fix/x", {12, 13}),
         ("Refs #20, #21", "fix/x", {20}),
         (None, "fix/x", set()),
     ],
@@ -337,6 +350,13 @@ def test_a_wrong_value_changes_nothing(wanted, monkeypatch):
     sent = _known_card(monkeypatch)
     with pytest.raises(SystemExit):
         card.fill(1, {"Priority": "High", **wanted})
+    assert sent == []
+
+
+def test_a_ticket_is_taken_only_once(monkeypatch):
+    sent = _known_card(monkeypatch, Status="In progress")
+    with pytest.raises(SystemExit, match="somebody works on it"):
+        card.fill(1, {"Status": "In progress"})
     assert sent == []
 
 

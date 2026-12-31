@@ -3,7 +3,7 @@
     python3 AGENTS/scripts/open_ticket.py "fix(images): lost picture" body.md mike-011 \\
         --difficulty Easy --size S --minutes 30 --priority Normal --cost 4
 
-``scripts/estimate.py`` counts the cost. The status is Backlog when no other is given.
+The cost is in USD. The status is Backlog when no other is given.
 """
 
 from __future__ import annotations

@@ -21,6 +21,12 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
 
+## Dev commands
+- Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api --python 3.12` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
+- Run CLI: `openkb <command>`  (entry point: `openkb.cli:cli`)
+- Test: `pytest`
+- Lint/format/types: `ruff check .` · `ruff format .` · `mypy openkb`
+
 ## Working on a ticket
 The rules for everybody are in `CONTRIBUTING.md` and `docs/golden-principles.md`. What only agents need is in `AGENTS/`, once for all of them. A folder for a single tool (`AGENTS/claude/`, `AGENTS/grok/` …) is made when that tool needs a file of its own.
 
@@ -34,12 +40,6 @@ The rules for everybody are in `CONTRIBUTING.md` and `docs/golden-principles.md`
 | Tidy the board | [tickets](AGENTS/rules/tickets.md#the-board) | `AGENTS/scripts/done_cards.py` |
 
 The scripts need Python and `gh` with a token in `GH_TOKEN` (scopes `repo` and `project`), nothing else. `scripts/` holds what CI and the release use, `skills/` is part of the product.
-
-## Dev commands
-- Install: `pip install -e ".[dev,api]"`  (or `uv sync --extra dev --extra api --python 3.12` — plain `uv sync` skips the dev tools, and without the `api` extra pytest fails at collection)
-- Run CLI: `openkb <command>`  (entry point: `openkb.cli:cli`)
-- Test: `pytest`
-- Lint/format/types: `ruff check .` · `ruff format .` · `mypy openkb`
 
 ## Module map (openkb/)
 Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).

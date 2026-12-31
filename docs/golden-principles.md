@@ -84,7 +84,7 @@ handling and tests stay.
 ## Size and shape
 <a id="file-size"></a>
 - **Keep modules focused and under 800 lines** (enforced by
-  `tests/test_file_size.py` over `openkb/`, `benchmarks/` and `scripts/`).
+  `tests/test_file_size.py` over `openkb/`, `benchmarks/`, `scripts/` and `AGENTS/`).
   Split large modules into focused units by responsibility. `tests/` and
   `.github/` are excluded on purpose (#214): test catalogs grow with
   coverage, and workflow glue is sized by the workflows it serves. The

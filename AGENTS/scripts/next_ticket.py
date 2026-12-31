@@ -104,6 +104,8 @@ def queue(
             todo, detail = "", reason
         elif DIFFICULTY.index(highest) > _place(DIFFICULTY, difficulty):
             todo, detail = "", f"{difficulty} is above the limit {highest}"
+        elif todo == "work" and status == "In review":
+            todo, detail = "", "In review without an open pull request: is it merged?"
         elif not (status and priority and difficulty):
             detail += "; fields of the card are missing, fill them first"
         rows.append(
