@@ -349,6 +349,23 @@ install and would turn a transient 5xx into a hard failure.
 Local inference can be slow — on a Mac running **LM Studio**, a single compile
 call can take minutes, and the **default request timeout will abort it** (this is
 the usual cause of failures with local runtimes). Raise `timeout` (in seconds).
+
+`timeout` is the longest silence, for each attempt. Compiling reads the answer
+while it is written, so there an answer that keeps coming is not cut off, however
+long it takes. Measured with LiteLLM 1.115.1:
+
+| Request | Without `timeout` |
+|---|---|
+| Compiling a document, indexing a long PDF | 600 s |
+| Question (`openkb query`) with an Ollama model | 300 s (`ollama: timeout`) |
+| Question with another provider | 600 s |
+
+A request is tried three times, and a document that failed once more from the
+start. So a model server that takes requests and never answers can hold one
+document for up to an hour. If your model is fast, a lower value, for example
+`timeout: 120`, shows a dead server sooner. A server that is not running at all
+is noticed at once.
+
 Add `drop_params` for backends that reject OpenAI-only params (e.g. Ollama):
 
 ```yaml
@@ -441,6 +458,13 @@ LLM_API_KEY=your-gateway-key
 - `gateway_api_base` applies to this knowledge base only and wins over
   `OPENAI_API_BASE` and `OLLAMA_API_BASE` from any `.env` file or the shell.
   This includes a base saved through the REST or Workbench settings.
+  In the settings of the knowledge base in Workbench, the address field then shows
+  the address in force and cannot be edited; the same holds for an address of the
+  `litellm:` block that counts for the model. Remove that setting from
+  `.openkb/config.yaml` to edit the field again. `GET /api/v1/kb/config` names
+  the setting in `api_base_setting`. If the model does not use the address of the
+  `litellm:` block, the field stays editable and the settings say so
+  (`api_base_block_ignored`).
 - `gateway_api_base` also wins over the settings of LiteLLM that send requests elsewhere:
   the proxy switch (`USE_LITELLM_PROXY=true` with `LITELLM_PROXY_API_BASE`, or
   `use_litellm_proxy` in the `litellm:` block) and, in the `litellm:` block,

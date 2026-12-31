@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 PROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 WEB = tomllib.loads(PROJECT)["project"]["optional-dependencies"]["web"]
+WEB_NAMES = {pin.split("==")[0] for pin in WEB}
 
 
 def _read(name: str) -> str:
@@ -72,11 +73,11 @@ def test_counts_of_passed_tests_carry_a_date():
     assert "10 passed, 2 skipped" not in page
 
 
-def test_the_pins_page_names_the_pins_and_the_python_versions_of_ci():
+def test_the_pins_page_names_the_packages_and_the_python_versions_of_ci():
     page = _read("dependency-pins.md")
     section = page.split("## What is pinned now, and why")[1].split("\n## ")[0]
-    for pin in WEB:
-        assert f"`{pin}`" in section, pin
+    reasons = " ".join(re.findall(r"^- (.*?) —", section, flags=re.M))
+    assert set(re.findall(r"`(.+?)`", reasons)) == WEB_NAMES
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     versions = re.search(r"on the Python versions CI uses \((.*?)\)", " ".join(page.split()))
     assert versions
@@ -84,11 +85,11 @@ def test_the_pins_page_names_the_pins_and_the_python_versions_of_ci():
         assert version in ci, version
 
 
-def test_the_comment_above_the_web_extra_names_its_pins():
+def test_the_comment_above_the_web_extra_names_its_packages_without_a_version():
     comment = PROJECT.split("# The Knowledge Workbench Web UI")[1].split("\nweb = [")[0]
-    for pin in WEB:
-        assert pin in comment, pin
-    assert set(re.findall(r"[\w-]+==[\d.]+\d", comment)) == set(WEB)
+    for name in WEB_NAMES:
+        assert re.search(rf"^#   {name}\b", comment, flags=re.M), name
+    assert "==" not in comment  # an update by Dependabot changes only the pin (#1072)
 
 
 def test_no_table_row_starts_with_an_empty_cell_by_mistake():

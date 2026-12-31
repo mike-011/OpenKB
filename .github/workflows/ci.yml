@@ -67,6 +67,13 @@ jobs:
           # default shallow clone would make the commit lint vacuous.
           fetch-depth: 0
 
+      # For the reviewer (#1173): the summary of this job lists the added lines
+      # that need a reason. It refuses nothing, also when the script itself fails.
+      - name: Lines to understand before the merge
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python3 scripts/risky_lines.py HEAD^1 HEAD >> "$GITHUB_STEP_SUMMARY"
+
       # Commit discipline gate (#164): conventional subjects and a ticket
       # reference on every commit of the PR, and a conventional PR title.
       # Stdlib-only, so it runs before the dependency install and fails
@@ -108,6 +115,20 @@ jobs:
           python3 scripts/commit_lint.py \
             --ticketless-author 'dependabot[bot]' \
             --range "$BEFORE..$AFTER"
+
+      # A wrong key, expression or `needs` in a workflow is found here, not in a
+      # run on dev or on a release day (#186). Without shellcheck: its version
+      # comes with the runner and changes by itself.
+      - name: Lint the workflows (actionlint)
+        env:
+          VERSION: "1.7.12"
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color -shellcheck=
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
@@ -340,7 +361,7 @@ jobs:
           (cd frontend && npm ci && npm run build)
           uv build --wheel
           WHL=$(ls "$PWD"/dist/*.whl)
-          python3 -m pip install -q uvicorn==0.58.0 httpx==0.29.0 "${WHL}[web,api]"
+          python3 -m pip install -q httpx==0.29.0 "${WHL}[web,api]"
 
       - name: Install Playwright chromium
         working-directory: frontend

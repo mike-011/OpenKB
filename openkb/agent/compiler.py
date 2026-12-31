@@ -62,6 +62,7 @@ from openkb.locks import atomic_write_text
 from openkb.log_redaction import redact_mapping
 from openkb.safe_names import blank_unsafe
 from openkb.schema import INDEX_SEED, get_agents_md
+from openkb.summary_pictures import without_pictures
 
 logger = logging.getLogger(__name__)
 
@@ -2973,7 +2974,7 @@ def refuse_too_long(
     if context_length is None:
         return
     prompt = _SYSTEM_TEMPLATE + get_agents_md(kb_dir / "wiki") + _SUMMARY_USER
-    text = prompt + page.read_text(encoding="utf-8")
+    text = prompt + without_pictures(page.read_text(encoding="utf-8"))
     refuse_long_document(doc_name, text, context_length, model)
 
 
@@ -3166,7 +3167,7 @@ async def compile_long_doc(
             _LONG_DOC_SUMMARY_USER.format(
                 doc_name=doc_name,
                 doc_id=doc_id,
-                content=summary_content,
+                content=without_pictures(summary_content),
             )
         ),
     }

@@ -125,9 +125,13 @@ Review is not a syntax check — CI does that. Review answers the question CI ca
 
 Four things are worth looking at. Does the code solve the task stated in the ticket — not a neighbouring one, not a broader one. Is there evidence: tests failed before the fix and went green after. Is there leftover debris — debug output, commented-out code, temporary files. And are there secrets, internal addresses or other people's names in the changes.
 
+Then read the diff once more with the [security checklist](docs/golden-principles.md#security-checklist). It takes a minute for most changes. The files in `.github/CODEOWNERS` — workflows, dependencies, sign-in, the rules — also need the approval of the repository owner.
+
 Findings go into the pull request comments, one comment per finding: what is wrong, where exactly, what it risks and what is proposed. Not "bad", but "line such-and-such does not check an empty response; an empty value will crash".
 
 An approval means "I looked and I stand behind what I saw". If you did not check something, say so in a comment. That is normal and honest.
+
+The summary of the CI job `check` lists added lines that need a reason: code from text, a new process, a network call, a new host, unreadable data, a binary file. Understand each of them before you approve. Most are fine, and an empty list proves nothing. The same list for a branch: `python3 scripts/risky_lines.py origin/dev HEAD`.
 
 # Release and hotfix
 

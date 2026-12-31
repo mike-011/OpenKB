@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -26,6 +27,7 @@ from openkb.api_models import (
     _KbConfigWritable,
 )
 from openkb.api_values import check_credential, check_kb_root, invalid_setting, shown
+from openkb.block_address import block_address
 from openkb.config import (
     DEFAULT_CONFIG,
     _atomic_yaml_dump,
@@ -103,6 +105,14 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
     bundle = resolve_credential_bundle(kb_dir)
     global_config = load_global_config()
     global_model = global_config.get("model")
+    block = effective.get("litellm")
+    written = block.get("api_base") if isinstance(block, dict) else None
+    used = block_address(effective)
+    setting: Literal["gateway_api_base", "litellm: api_base"] | None = None
+    if bundle.gateway:
+        setting = "gateway_api_base"
+    elif used:
+        setting = "litellm: api_base"
     return KbConfigResponse(
         model=effective["model"],
         language=effective["language"],
@@ -112,6 +122,10 @@ def read_kb_config(kb_dir: Path) -> KbConfigResponse:
         # value — resolve_entity_types defaults + dedupes + ensures "other".
         entity_types=resolve_entity_types(effective, warn=False),
         openai_api_base=bundle.base_url,
+        api_base_setting=setting,
+        api_base_block_ignored=bool(
+            not bundle.gateway and isinstance(written, str) and written.strip() and not used
+        ),
         has_api_key=bundle.api_key is not None,
         sources=sources,
         global_values=GlobalConfigValues(
