@@ -34,6 +34,7 @@ from openkb.add_failure import (
 from openkb.config import LlmCredentialBundle
 from openkb.connectors.backend import ObjectBackend, ProviderError, RemoteObject, TransientError
 from openkb.connectors.credentials import resolved_secrets, s3_credentials
+from openkb.connectors.known_documents import exchanged, is_added, is_elsewhere, take_over
 from openkb.connectors.model import S3Binding, colliding_binding, collision_message
 from openkb.connectors.s3 import S3Backend
 from openkb.connectors.state import (
@@ -47,7 +48,7 @@ from openkb.connectors.state import (
     update_state,
 )
 from openkb.connectors.store import Binding, load_bindings, unusable_bindings
-from openkb.doc_names import all_names, move_name, release_exchanged, restore_released
+from openkb.doc_names import restore_released
 from openkb.locks import kb_ingest_lock
 from openkb.state import HashRegistry
 
@@ -237,41 +238,6 @@ def _previous_reasons(kb_dir: Path, binding: Binding) -> dict[str, str]:
     return {str(key): str(value) for key, value in reasons.items() if value in REASONS}
 
 
-def _is_added(registry: HashRegistry, identity: str) -> bool:
-    """Whether a document came from the object ``identity``."""
-    entries = registry.all_entries().values()
-    return any(identity == record.get("path") for meta in entries for record in all_names(meta))
-
-
-def _is_elsewhere(kb_dir: Path, identity: str, path: Path) -> bool:
-    """Whether the content of ``path`` is the one of another object or file."""
-    registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-    meta = registry.get(HashRegistry.hash_file(path))
-    if meta is None:
-        return False
-    return all(record.get("path") != identity for record in (meta, *meta.get("names", ())))
-
-
-def _take_over(kb_dir: Path, identity: str, path: Path, gone: set[str]) -> bool:
-    """Give the document of an object that is gone to ``identity``, which has its content.
-
-    That is a file that moved to another folder and kept its name (#1086).
-    """
-    if not gone:
-        return False
-    with kb_ingest_lock(kb_dir / ".openkb"):
-        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-        return move_name(registry, HashRegistry.hash_file(path), gone, identity)
-
-
-def _exchanged(kb_dir: Path, waiting: dict[str, tuple[RemoteObject, str]]) -> list[RemoteObject]:
-    """The objects of ``waiting`` that can be added now: they have exchanged their texts (#1108)."""
-    with kb_ingest_lock(kb_dir / ".openkb"):
-        registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-        wanted = {identity: text for identity, (_, text) in waiting.items()}
-        return [waiting[identity][0] for identity in release_exchanged(registry, wanted)]
-
-
 def _record(
     kb_dir: Path,
     binding: Binding,
@@ -380,7 +346,7 @@ def _sync_one(
     def in_order() -> Iterator[object]:
         yield from objects
         if waiting:
-            yield from _exchanged(kb_dir, waiting)
+            yield from exchanged(kb_dir, waiting)
             with kb_ingest_lock(kb_dir / ".openkb"):
                 restore_released(HashRegistry(kb_dir / ".openkb" / "hashes.json"))
 
@@ -428,9 +394,9 @@ def _sync_one(
                 # The add leaves out content that another document has at the moment, also when
                 # it finishes that one ("added"). The other can lose it later, so the object
                 # is tried again (#1095).
-                elsewhere = _is_elsewhere(kb_dir, obj.identity, dest)
+                elsewhere = is_elsewhere(kb_dir, obj.identity, dest)
                 if elsewhere and prior is None:
-                    elsewhere = not _take_over(kb_dir, obj.identity, dest, gone)
+                    elsewhere = not take_over(kb_dir, obj.identity, dest, gone)
                 elif elsewhere and status == "skipped" and skip_code() is None:
                     waiting[obj.identity] = (obj, HashRegistry.hash_file(dest))
         except TransientError as exc:
@@ -479,7 +445,7 @@ def _sync_one(
             continue
         # Read again: a renamed object has just given its document a further name.
         registry = HashRegistry(kb_dir / ".openkb" / "hashes.json")
-        if not _is_added(registry, identity):
+        if not is_added(registry, identity):
             continue
         try:
             # By the object and not by the document: a file of the user with the same
