@@ -9,6 +9,7 @@ leave them out. Every other commit of the range is still checked.
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 from pathlib import Path
 
@@ -126,6 +127,65 @@ def test_a_tag_or_local_branch_of_that_name_does_not_widen_the_exemption(repo, k
     with pytest.raises(SystemExit) as failure:
         _script(*_IGNORE)
     assert failure.value.code == 2
+
+
+def test_a_tag_with_the_full_remote_ref_name_is_not_the_remote_branch(repo):
+    # git rev-parse also looks under refs/tags/ for a name like refs/remotes/...
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "refs/tags/refs/remotes/origin/main", "HEAD")
+    with pytest.raises(SystemExit) as failure:
+        _script(*_IGNORE)
+    assert failure.value.code == 2
+    with pytest.raises(ValueError, match="origin/main"):
+        _flagged(repo)
+
+
+def test_the_error_names_a_fetch_that_works_in_a_single_branch_clone(repo, tmp_path):
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--single-branch", "-b", "dev", repo.as_uri(), str(clone))
+    with pytest.raises(ValueError) as failure:
+        cl.remote_branch_sha("origin/main", clone)
+    commands = re.findall(r"\`(git fetch [^\`]+)\`", str(failure.value))
+    assert commands
+    _git(clone, *commands[0].split()[1:])
+    assert cl.remote_branch_sha("origin/main", clone) == _git(repo, "rev-parse", "main")
+
+
+@pytest.mark.parametrize(
+    ("commit", "in_ci", "outcome"),
+    [
+        (None, False, "passed"),
+        (_BAD, False, "failed"),
+        (None, True, "failed"),
+    ],
+    ids=["local-correct", "local-incorrect", "ci"],
+)
+def test_the_pytest_gate_without_main(repo, monkeypatch, commit, in_ci, outcome):
+    # The repo fixture aligns on a commit of main that carries no ticket; use
+    # the plain history of dev as a single-branch clone would.
+    _git(repo, "checkout", "-q", "-b", "topic", "dev")
+    _commit(repo, commit or "fix(x): a correct commit\n\nRefs #1")
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "dev")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+    real_git = gate._git
+    monkeypatch.setattr(gate, "_git", lambda *args, repo=repo: real_git(*args, repo=repo))
+    lint = gate._lint_git_range
+    monkeypatch.setattr(gate, "_lint_git_range", lambda rng, **kw: lint(rng, repo=repo, **kw))
+    monkeypatch.delenv("COMMIT_RANGE", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("TICKETS", raising=False)
+    monkeypatch.delenv("TICKETLESS_AUTHOR", raising=False)
+    if in_ci:
+        monkeypatch.setenv("CI", "true")
+        monkeypatch.setenv("COMMIT_RANGE", "origin/dev..HEAD")
+
+    if outcome == "passed":
+        gate.test_commits_in_the_range_follow_the_message_rules()
+    else:
+        expected = ValueError if in_ci else AssertionError
+        with pytest.raises(expected, match="git fetch origin main:refs/remotes/origin/main"):
+            gate.test_commits_in_the_range_follow_the_message_rules()
 
 
 def test_ci_passes_the_option_for_pull_requests_only():
