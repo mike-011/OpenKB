@@ -121,6 +121,9 @@ def _warn(name: str) -> None:
 
 def purge_search_index(kb_dir: Path) -> None:
     """Take removed pages out of the search index, also out of its bytes."""
+    from openkb.page_languages import drop_stale_translations
+
+    drop_stale_translations(kb_dir)
     db_path = fts.fts_db_path(kb_dir)
     if not db_path.exists():
         return
@@ -234,6 +237,12 @@ def note_finish(snapshot: MutationSnapshot, kb_dir: Path, late: list[Path]) -> N
             path.relative_to(kb_dir).as_posix(): os.readlink(path) if path.is_symlink() else None
             for path in late
         },
+        # Tells the same file or link from a new one with its name.
+        "changed": {
+            path.relative_to(kb_dir).as_posix(): path.lstat().st_mtime_ns
+            for path in late
+            if os.path.lexists(path)
+        },
         "log_size": log.stat().st_size if log.exists() else 0,
     }
 
@@ -241,8 +250,9 @@ def note_finish(snapshot: MutationSnapshot, kb_dir: Path, late: list[Path]) -> N
 def finish_after_crash(snapshot: MutationSnapshot) -> list[str]:
     """Finish a removal that was stopped after its commit; it never raises.
 
-    Only a link that is still the same is deleted. What lies in a linked folder
-    may be outside of the KB, and no journal may delete there (#613): it is named.
+    Only a link that is still the same is deleted, not one that the user made again.
+    What lies in a linked folder may be outside of the KB, and no journal may delete
+    there (#613): it is named.
     """
     finish, name = snapshot.details.get("finish"), str(snapshot.details.get("name"))
     if not finish:
@@ -251,11 +261,19 @@ def finish_after_crash(snapshot: MutationSnapshot) -> list[str]:
     try:
         for rel, link in finish["late"].items():
             path = snapshot.kb_dir / rel
+            if not os.path.lexists(path):
+                continue
+            same = path.lstat().st_mtime_ns == finish.get("changed", {}).get(rel)
             inside = path.parent.resolve().is_relative_to(snapshot.kb_dir)
-            if inside and path.is_symlink() and os.readlink(path) == link:
+            if same and inside and path.is_symlink() and os.readlink(path) == link:
                 path.unlink()
-            elif os.path.lexists(path):
+            elif same:
                 messages.append(f"{name} is removed, but {rel} is still there: delete it.")
+            else:
+                messages.append(
+                    f"{name} is removed, but there is a file {rel}. Look at it first: "
+                    "it can be a new one. Delete it if it is the removed one."
+                )
         log = snapshot.kb_dir / "wiki" / "log.md"
         written = log.read_bytes()[finish["log_size"] :] if log.exists() else b""
         if b"] remove | " not in written:
@@ -336,6 +354,9 @@ def sync_search_index(kb_dir: Path) -> None:
     Call it after a change of the wiki, with the KB lock held. It never raises:
     the change is done, and the next search syncs the index again.
     """
+    from openkb.page_languages import drop_stale_translations
+
+    drop_stale_translations(kb_dir)
     if not fts.fts_db_path(kb_dir).exists():
         return
     try:

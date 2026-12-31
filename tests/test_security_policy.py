@@ -1,9 +1,9 @@
 """Accuracy checks for SECURITY.md (issue #177).
 
 The security policy is prose, and prose drifts from reality: it once
-promised dedicated issue templates that never existed (only `task.md`
-is there) and said nothing about supported versions. These checks pin
-the two claims to what the repository actually has.
+promised dedicated issue templates that never existed and said nothing
+about supported versions. These checks pin the two claims to what the
+repository actually has.
 
 Convention they rely on: when SECURITY.md names an issue template, the
 name is written in bold — "the **Task** template".
@@ -22,9 +22,9 @@ _NAMED_TEMPLATE_RE = re.compile(r"\*\*(?P<name>[A-Z][\w -]{0,40})\*\*\s+(?:issue
 
 
 def _issue_template_names() -> set[str]:
-    """Frontmatter `name:` values of every issue template in the repo."""
+    """`name:` of every issue template and form in the repo."""
     names = set()
-    for path in sorted(ISSUE_TEMPLATE_DIR.glob("*.md")):
+    for path in sorted(ISSUE_TEMPLATE_DIR.iterdir()):
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.startswith("name:"):
                 names.add(line.removeprefix("name:").strip())

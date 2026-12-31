@@ -44,6 +44,10 @@ removed` counters.
    - a failed or *partial* compile is counted `failed` and is retried on the
      next sync — it is recorded without a version, so a remote deletion before
      that still removes its document;
+   - when the model server refuses the connection, the sync of this source stops: the
+     row says how many objects were not tried and names the server. They are fetched again
+     with the next sync, and deletions wait for it too, because an object that was not tried can
+     be a deleted one under a new name (#1091);
    - objects with unsupported extensions are counted `skipped`. A file that
      exists only in Google Drive (a Google Doc, Sheet or Form) is also listed as
      not processed, with the reason `online_only`;
@@ -91,6 +95,14 @@ not compiled. When one of them is deleted, only its name goes. So a rename in an
 S3 bucket costs no model call: the new key becomes a name, then the old one goes. A
 file that moves to another folder and keeps its name keeps its document and its pages
 too; only the place in the registry changes.
+
+Objects can exchange their texts, for example `a.md` and `b.md`, or more of them in a
+circle. The sync then downloads them a second time and compiles each one again, so every
+document gets the text that its object has now. When the sync is stopped or the model
+does not answer, the old documents stay, and the next sync goes on. This does not work
+between two sources, nor when a further object has one of these texts: then both
+documents keep their old text. To solve that, remove both with `openkb remove`; the next
+sync adds them again.
 
 ### Two buckets of the same name
 

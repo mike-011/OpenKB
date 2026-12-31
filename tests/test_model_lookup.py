@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import httpx
 import litellm
 import pytest
+from litellm.llms.custom_httpx.http_handler import HTTPHandler
 from pageindex.utils import _effort_flags
 
+from openkb import model_lookup
 from openkb.agent.compiler import _max_input_tokens
 
 
@@ -140,3 +144,38 @@ model = "huggingface/some/model"  # not in the table, so PageIndex would look fo
 print(json.dumps(pageindex.utils.start_learning_if_effort_dropped(model)))
 """
     assert _run(code) is False
+
+
+def test_a_silent_ollama_server_does_not_hold_up_the_lookup(monkeypatch):
+    """LiteLLM waits 6000 seconds there, and ``timeout:`` does not reach it (#1056)."""
+    monkeypatch.setattr(model_lookup, "OLLAMA_LOOKUP_SECONDS", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # takes the request, says nothing
+        monkeypatch.setenv("OLLAMA_API_BASE", f"http://127.0.0.1:{silent.getsockname()[1]}")
+        found = []
+        lookup = threading.Thread(
+            target=lambda: found.append(_max_input_tokens("ollama_chat/silent-model")), daemon=True
+        )
+        lookup.start()
+        lookup.join(20)
+        assert found == [None], "the lookup still waits"
+
+
+@pytest.mark.parametrize(
+    ("path", "given", "limit"),
+    [
+        ("/api/show", {}, model_lookup.OLLAMA_LOOKUP_SECONDS),
+        ("/api/show", {"timeout": 5.0}, 5.0),
+        ("/api/chat", {}, 77.0),
+        ("/api/chat", {"timeout": 1200.0}, 1200.0),
+    ],
+)
+def test_only_the_lookup_gets_the_short_limit(path, given, limit):
+    limits = []
+
+    def answer(request):
+        limits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(answer), timeout=77.0)
+    HTTPHandler(client=client).post(url=f"http://127.0.0.1:1{path}", json={}, **given)
+    assert limits == [limit]

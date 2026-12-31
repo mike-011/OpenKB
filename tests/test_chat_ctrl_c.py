@@ -95,7 +95,7 @@ def test_ctrl_c_aborts_the_answer_and_the_chat_goes_on(terminal):
     assert terminal.count("[aborted]") == 2
     assert len(prompt.handlers) == 3  # the prompt came back after both answers
     assert len(set(prompt.handlers)) == 1  # and Ctrl-C works there as before
-    assert terminal.session.turn_count == 0
+    assert terminal.session.turn_count == 2  # both stopped questions are kept (#865)
 
 
 def test_ctrl_c_aborts_a_command_and_the_chat_goes_on(terminal):

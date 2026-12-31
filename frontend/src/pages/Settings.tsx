@@ -327,6 +327,7 @@ export default function Settings() {
                     placeholder={t('kbSettings:basePlaceholder')}
                     className={inputCls}
                   />
+                  <p className="mt-1.5 text-[11.5px] text-muted-foreground break-words">{t('kbSettings:baseGlobalHint')}</p>
                 </div>
               </div>
             </div>

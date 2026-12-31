@@ -67,6 +67,15 @@ def is_text(value: Any) -> bool:
         return False
 
 
+# A language goes into prompts; the same limit as for `--language`.
+_LANGUAGE_MAX_LEN = 50
+
+
+def _is_language(value: str) -> bool:
+    name = value.strip()
+    return 0 < len(name) <= _LANGUAGE_MAX_LEN and name.splitlines() == [name] and "\t" not in name
+
+
 def _is_folder(value: Any) -> bool:
     try:
         return is_text(value) and Path(value).expanduser().resolve() is not None
@@ -99,8 +108,9 @@ def usable_settings(data: dict[str, Any], path: Path) -> dict[str, Any]:
 
     - ``pageindex_threshold``: ``NEVER``, not the default. With a key of PageIndex, a
       document of that many pages is uploaded as a whole.
-    - ``language`` and ``entity_types``: the layer below, and the other items of the list.
-      Both are only words in a prompt; who gets which document does not depend on them.
+    - ``language``, ``languages`` and ``entity_types``: the layer below, and the other
+      items of the list.
+      They are only words in a prompt; who gets which document does not depend on them.
     - ``kb_root``: the default folder, for new knowledge bases. It is on this machine, in
       the folder of the settings, and nothing is sent.
     - ``model`` decides which provider gets the documents, so nothing stands in for it:
@@ -128,6 +138,14 @@ def usable_settings(data: dict[str, Any], path: Path) -> dict[str, Any]:
             if kept:
                 result["entity_types"] = kept
             damaged["entity_types"] = "ignoring what is no text"
+    if "languages" in data:
+        listed = data["languages"] if isinstance(data["languages"], list) else []
+        names = [name.strip() for name in listed if is_text(name) and _is_language(name)]
+        if len(names) != len(listed) or not isinstance(data["languages"], list):
+            damaged["languages"] = "ignoring what is no language"
+        result["languages"] = list(dict.fromkeys(names))
+        if names:  # the wiki is written in the first one, unless `language` says otherwise
+            result.setdefault("language", names[0])
     for key, instead in damaged.items():
         _warn_damaged(path, path.stat().st_mtime_ns, key, instead)
     return result

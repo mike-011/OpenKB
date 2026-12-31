@@ -14,7 +14,15 @@ The direction is always the same: a task branches off `dev` and returns to `dev`
 
 Both long-lived branches are protected identically, and the protection is set up so that nobody bypasses it — the repository owner included. A direct push to `main` or `dev` is rejected by the server: every change goes through a pull request. The one exception is the release push to `main`, for which the owner opens the protection and closes it again.
 
-A pull request can be merged only when three conditions hold at once. The `check`, `web`, `container-smoke` and `web-e2e` checks are green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence. The branch is not behind its target — it contains all of the target's latest commits. And the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
+A pull request can be merged when the `check`, `web`, `container-smoke` and `web-e2e` checks are green and the history stays linear. Ordinary work keeps it that way. The only merge commits are those that bring `main` into `dev`, made by the owner: the one alignment for 0.7.0 (#999) and the merge back after a hotfix.
+
+On `main` the checks must be green on the merge result — the merge of the branch with the target as the target stands at that moment; a green run against an older base is not evidence — and the branch must not be behind its target: it contains all of the target's latest commits.
+
+`dev` does not require a branch to be up to date since 2026-12-31 (#1145): a green run against an older base is accepted there, so the integrator merges `dev` in batches — a dry run on the batch first, then the batch, then the green run on the `dev` push before the next batch — [golden principles](docs/golden-principles.md#integration-batches).
+
+A pull request that changes only documentation gets a short run: the commit lint, `ruff` and the tests that read documents (`pytest -m docs`), less than a minute in all. The other jobs show "skipped", which counts as passed. Documentation here means Markdown files in the root, the rules and helper scripts of the agents in `AGENTS/` (`.md` and `.py` — they are not product code), Markdown and pictures in `docs/`, Markdown in `examples/`, and `LICENSE`; the rule is in `scripts/ci_changes.py`. One other file in the same pull request brings the full run back, and so does a base other than `dev` or `main`. A new test that reads such a document goes on the list in `tests/document_tests.py`.
+
+The jobs `python 3.11` and `python 3.13` import every module on each pull request with code. They run the full test suite only when the pull request changes the build (for example `pyproject.toml`, `uv.lock`, `.github/`, `scripts/` or a `conftest.py`; the list is in `scripts/ci_changes.py`), and every push to `dev` and `main` always runs it.
 
 The merge result is checked once more after the merge: every push to `dev` and `main` runs the checks on the branch it landed on, and that run is the evidence that the merge held. If it comes back red, the branch is repaired forward at once — before anything else merges into it, and before it is released.
 
@@ -41,9 +49,46 @@ And last, about honesty. If a check was not run, we say so. Admitting a gap beat
 
 On sensitive data specifically: the value goes into neither the body nor a comment. Write the category and the place — "an internal address, found in issue such-and-such" — and keep the value to yourself. The #105 incident was exactly this.
 
+# Estimates
+
+A maintainer who takes a task, or gives it to somebody, estimates it first. Whoever only reports a problem does not need to. An estimate shows which tasks a cheap model can do, and what a release will cost. It is a guess: an error of 15 minutes or half a million tokens is fine, and nobody is measured by it.
+
+| Difficulty | Meaning | Who may take it |
+| --- | --- | --- |
+| Trivial | a mechanical change by a ready list of places | a cheap model, then a check |
+| Easy | one clear change in one or two files, with a test | a cheap model, then a check |
+| Medium | several files; the neighbouring code must be understood | a working model |
+| Hard | shared mechanisms or the data of users | a strong model and an independent review |
+| Extreme | migrations, locks, security, architecture: a mistake breaks the knowledge bases of users | a strong model, and not before the owner's decision |
+
+Difficulty says how hard it is to get right; it is a field of the issue. **Size** (XS to XL) says how much work it is, and **Estimate** is the time in minutes; both are fields of the board, as is **Cost** in USD. A rename in 400 files is XL and Trivial, three lines in the locks are XS and Extreme.
+
+Estimate the task as a whole, not file by file. Guess the difficulty (the hardest part decides), the minutes and the million tokens, and let the script count. A range counts as its average. Paste its table under **Estimate** in the ticket, set the fields to the same values, and write the actual numbers next to it when the ticket is closed, if your tool shows them.
+
+```bash
+python3 scripts/estimate.py Medium 60-120 7 anthropic
+```
+
+The last word is a service (`anthropic`, `grok`, `ollama`) or a model as [OpenRouter](https://openrouter.ai/models) names it. The cost is always the public price there on the day of the estimate, also when the work runs on a subscription, so that tasks can be compared. The board adds up the field **Cost**, also over prices of different days. The tokens stand only in the text of the ticket. The start and target dates of the board are not used. A question or a request without code needs no estimate, only a priority.
+
+# Definition of Ready and Done
+
+A ticket is **ready** to be taken when:
+
+- it says what the goal is, when it is done, and how to verify that — the fields of the **Task** template;
+- nothing in **Blockers** is still open, and no decision is missing;
+- it has an estimate, and all fields of the board are filled: Status, Priority, Difficulty, Size, Estimate and Cost. A question or a request without code needs only a status and a priority.
+
+A ticket is **done** when:
+
+- every line of "Done when" is met, or the ticket says why one was dropped and who decided it;
+- the pull request is merged, with its tests, documentation and evidence, after the review below;
+- what was found on the way has a ticket of its own;
+- the card is in **Done**, and the actual numbers stand next to the estimate if the tool shows them.
+
 # If you found a problem
 
-Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
+Found a bug, a hole or something sloppy — open a ticket. Do not fix it silently: the ticket is the only place where a finding is neither lost nor forgotten a month later. Blank issues are disabled: every ticket starts from the **Task** template; free text, as from `openkb feedback`, comes in through **Feedback**. The one exception is a vulnerability or a leaked secret — that is never a public ticket, it goes to the private form described in [SECURITY.md](SECURITY.md).
 
 Describe what is wrong, where exactly, and what it risks. If you know how to fix it, propose the fix — but do not mix the finding with the repair. Fix it separately: cut a branch, follow the usual flow, and reference the finding's ticket in the pull request description. That way it is visible who found the issue and who fixed it, and both credits stay intact.
 
@@ -53,7 +98,7 @@ Describe what is wrong, where exactly, and what it risks. If you know how to fix
 
 Everything installs with one command: `uv sync --extra dev --extra api --python 3.12`. A plain `uv sync` will not do — it skips the development tools, and the linter and test runner then cannot be found. The `api` extra is no decoration either: the REST tests import `fastapi`, which lives there, and without it `pytest` stops at collection before it has run anything.
 
-Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD --ignore-reachable origin/main` for your commit messages (the same gate CI runs). If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite. The whole suite is much faster in four processes, as CI runs it: `pytest -n 4`.
+Before every push, four things: `ruff check .` and `ruff format --check .` for style, `mypy openkb` for types, `pytest` for tests, and `python scripts/commit_lint.py --range origin/dev..HEAD --ignore-reachable origin/main` for your commit messages (the same gate CI runs). In a single-branch clone, first get that branch with `git fetch origin main:refs/remotes/origin/main`. If you touch one area, run it narrowly — `pytest tests/test_notify.py` instead of the whole suite. The whole suite is much faster in four processes, as CI runs it: `pytest -n 4 --dist worksteal`.
 
 Mutation testing runs weekly on `dev` (`.github/workflows/mutation.yml`) and only reports: a surviving mutant is a line that no test would miss. Locally: `uv sync --extra dev --extra api --extra mutation`, then `mutmut run "openkb.locks*"` for one module and `mutmut browse` for the results. A full run takes over an hour.
 
@@ -61,7 +106,19 @@ The browser end-to-end tests live in `frontend` and run through Playwright. They
 
 ## Runs with a real model
 
-The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests (`-m live`) are left alone. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+The unit tests need no model and no key, and it stays that way: they use fakes. `tests/conftest.py` takes care of it: a test does not see the keys and provider addresses of your environment, and one that tries to reach another machine fails and names the host. Only the live tests are left alone: `-m live`, also joined to other marks with `and`, as in `-m "live and not contract"`. Some checks do need a real model: trying a fix by hand, comparing two versions of a dependency, a live test. For these, take a **cheap and fast model**, not the one you use for your own work. The subscriptions of the team are small, and a compile of one long document can be several hundred calls.
+
+The guard works inside Python, so it has blind spots. Do not rely on it in these cases:
+
+- A child process that is not Python (`curl`), and a Python child that does not load the guard from the `PYTHONPATH` of the test: `python -I`, `python -E`, `python -S`, `env={}`, a `PYTHONPATH` of its own that leaves out the old value, or another `sitecustomize.py` in front of it. Such a child is not stopped. Pass `{**os.environ, ...}` and add to `PYTHONPATH` instead of replacing it.
+- A Python child that gets the `PYTHONPATH` of the test but not its `NETWORK_GUARD_LOG` is stopped, but nobody notices if it hides the error.
+- A checkout in a path with a colon: the children do not find the guard.
+- A library that opens connections in compiled code, and code that uses `_socket` directly.
+- The host name of your own machine. It may be looked up, so it can reach a DNS server if your hosts file lacks it.
+- A thread that outlives its test. It is refused, but the next test gets the blame, and after the last test nobody does. Join your threads.
+- A key that a module or session fixture puts into the environment is removed before the first test. Set it in a fixture of the test.
+
+`localhost` must stand in your hosts file; the guard refuses it otherwise, because the lookup would go to a DNS server.
 
 The default is the Gemma 4 family on Ollama ([model page](https://ollama.com/library/gemma4)):
 
@@ -95,7 +152,7 @@ Some packages cannot move one at a time, because an exact pin on a neighbour for
 
 Three kinds of pull request arrive, and they are handled differently.
 
-**A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, and the GitHub Actions the workflows use. It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
+**A grouped update** — weekly, one per ecosystem: Python dependencies, frontend runtime libraries, frontend tooling, the GitHub Actions the workflows use, and the base images of the `Dockerfile` (after these, the `Container` workflow must be green). It carries minor and patch versions only. Read the list in the body, merge it on its own — never mixed with a feature, never two groups in one sitting — then start the application and use it: open the workbench, add a document, ask a question. Green checks prove that nothing we test broke. They do not prove that nothing changed.
 
 **A major version** — deliberately not grouped, because this is where breaking changes live. Read the changelog for the parts we actually use, decide, and it is entirely acceptable to close it with a comment explaining why it waits.
 
@@ -111,9 +168,13 @@ Review is not a syntax check — CI does that. Review answers the question CI ca
 
 Four things are worth looking at. Does the code solve the task stated in the ticket — not a neighbouring one, not a broader one. Is there evidence: tests failed before the fix and went green after. Is there leftover debris — debug output, commented-out code, temporary files. And are there secrets, internal addresses or other people's names in the changes.
 
+Then read the diff once more with the [security checklist](docs/golden-principles.md#security-checklist). It takes a minute for most changes. The files in `.github/CODEOWNERS` — workflows, dependencies, sign-in, the rules — also need the approval of the repository owner.
+
 Findings go into the pull request comments, one comment per finding: what is wrong, where exactly, what it risks and what is proposed. Not "bad", but "line such-and-such does not check an empty response; an empty value will crash".
 
 An approval means "I looked and I stand behind what I saw". If you did not check something, say so in a comment. That is normal and honest.
+
+The summary of the CI job `check` lists added lines that need a reason: code from text, a new process, a network call, a new host, unreadable data, a binary file. Understand each of them before you approve. Most are fine, and an empty list proves nothing. The same list for a branch: `python3 scripts/risky_lines.py origin/dev HEAD`.
 
 # Release and hotfix
 

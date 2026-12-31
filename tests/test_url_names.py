@@ -62,7 +62,7 @@ def test_pdf_name_from_latin1_header_stays():
 @pytest.mark.parametrize("char", ["я", "机", "𠜎"])
 def test_long_name_fits_the_file_system(tmp_path, char):
     name = _sanitize_filename(char * 300, ".pdf")
-    # Room for "_9999", ".part" and the ".<name>.XXXXXXXX.tmp" of atomic writes.
+    # Room for "_9999" and ".part".
     assert len(name.encode()) <= 255 - 24
     (tmp_path / name).write_bytes(b"x")
     assert name.startswith(char * 50)

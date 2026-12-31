@@ -9,6 +9,11 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ## [Unreleased]
 
+### Changed
+
+- OpenKB CE reads all pages of a PageIndex Cloud document with one download, also for a
+  document of 10,000 pages or more and for an import without a page count.
+
 ### Documentation
 
 - `PRIVACY.md` and the configuration guide name the LiteLLM providers that send the text
@@ -16,6 +21,7 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
 
 ### Fixed
 
+- The commit lint accepts only an actual remote-tracking branch for `--ignore-reachable`, and a single-branch clone gets a fetch command that works; the local pytest run still lints its commits there (#1004).
 - Reading the data of a `huggingface/` model makes no connection any more. LiteLLM asked
   huggingface.co for the file `config.json` of the model before a document was compiled and
   after every answer, also when the model ran at another address; only the name of the model
@@ -31,6 +37,12 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   name of the model was sent. Now the texts of the messages are joined with spaces, unless
   LiteLLM has a template for the model in its package. An answer can be worse where the
   template was found before; `LITELLM_OFFLINE_MODE=false` brings the download back (#1030).
+- An interruption of `benchmarks/model_suite.py` no longer costs hours of finished work.
+  `--work` keeps the finished steps and the knowledge bases on disk, the same command goes
+  on with the first open step, and `--max-seconds` ends a slice after the running step.
+  `--only` does single groups, passes or steps, `--drop` leaves a test out, `--list` shows
+  the steps. A partial run says "not complete". A refused or lost connection, HTTP 502 to
+  504 and a timeout are tried again up to twice; the report names these steps (#1042).
 - Counting tokens makes no connection any more. For a model with `llama-3`, `llama-2` or
   `replicate` in its name, LiteLLM asked huggingface.co for a tokenizer file, also when the
   model ran on the same machine; now it uses an estimate. OpenKB CE sets
@@ -46,6 +58,16 @@ project uses [Semantic Versioning](https://semver.org/) with PEP 440 pre-release
   answer failed while it was read (a server that speaks only the chat API, or a
   `response.failed` event). The failed answer stayed open and could block the next attempt
   with no time limit; now every answer is closed as soon as it is read or has failed (#985).
+- An S3 endpoint on the metadata address of AWS over IPv6, of Google Cloud over IPv6 or of
+  Alibaba Cloud (`fd00:ec2::254`, `fd20:ce::254`, `100.100.100.200`) is refused on the command
+  line and over REST, like a link-local address (#1052).
+
+### Dependencies
+
+- `.xls` files are still read with `xlrd`. `calamine`, which pandas names as the
+  replacement, was compared and not taken: it turns plain numbers of Excel 95 files into
+  dates and leaves out some results of formulas, both without an error.
+  `docs/dependency-pins.md` has the comparison (#948).
 
 ## [0.7.0] — 2026-12-29
 
