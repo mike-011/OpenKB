@@ -87,7 +87,13 @@ jobs:
       # repository -- the restore/save steps) authenticates GitHub
       # GraphQL/REST in THIS job only -- never printed, never used elsewhere
       # (owner rule). Rotation/expiry notes: docs/task-events-notify.md.
+      #
+      # The limit is shorter than that of the job (#1000): a step that hits its
+      # own limit only fails, and the step below still saves the progress. A job
+      # that hits its limit counts as cancelled: the save step is skipped, and the
+      # next tick sends the same messages again.
       - name: Snapshot, diff and notify
+        timeout-minutes: 8
         env:
           OPENKB_COMMON_PAT: ${{ secrets.OPENKB_COMMON_PAT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

@@ -5,6 +5,7 @@
 # commit by `git add -A`. To publish a new doc, add a `!its-name.md` line.
 *
 !.gitignore
+!container.md
 !golden-principles.md
 !ollama_tool_call_adapter.md
 !ollama_no_tools_retry.md

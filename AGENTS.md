@@ -15,7 +15,7 @@ humans steer, agents execute. Optimize changes for agent legibility.
 - Both branches are protected: no direct pushes (except the release push), a pull request is mandatory, the `check`, `web`, `container-smoke` and `web-e2e` checks must be green on the same revision, the branch must not be behind its target, and history stays linear (only exception: the owner's merge commits that bring `main` into `dev`).
 - Pull requests are merged by **squash** only; the one exception is `main` merged into `dev` (the #999 alignment, a merge-back after a hotfix) with a merge commit. Rebase on GitHub is banned — it rewrites commit hashes and splits history into parallel lines. Rebasing locally is fine.
 - Who merges depends on the change class (`docs/golden-principles.md`, "Who merges"); when in doubt, only the owner. Auto-merge is disabled.
-- A review ends with a verdict line at the top of its body: `## Review: ready to merge` or `## Review: needs changes`. Only a verdict from a reviewer of record (`paskoaleks1986-prog`, `paleroyal33-cmd`) or an `APPROVED` review from the owner counts — [review verdict](docs/golden-principles.md#review-verdict).
+- A review ends with a verdict line at the top of its body: `## Review: ready to merge` or `## Review: needs changes`. Only a verdict from a reviewer of record (`paskoaleks1986-prog`, `paleroyal33-cmd`) or an `APPROVED` review from the owner counts; the default reviewer is `paskoaleks1986-prog` — [review verdict](docs/golden-principles.md#review-verdict).
 - **Integration** — the `devteam-integrator` role merges ready pull requests into `dev` (squash, one at a time, in queue order) and prepares releases: changelog draft, release notes, release candidate tag on `dev` — [integration](docs/golden-principles.md#integration).
 - Every change needs a ticket (`Refs #N` / `Fixes #N` in the commit body; [commit types and placement](docs/golden-principles.md#commit-types)). The full rules, including release and hotfix, live in `CONTRIBUTING.md`.
 - Work is tracked in GitHub issues, not in chat. The project board — https://github.com/users/mike-011/projects/6/views/1 — adds the ready / in progress / in review / on hold state, but it is private: without access, the issues and pull requests are the public view.
@@ -35,7 +35,7 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - **Ingest & conversion:** `converter.py` — document → markdown conversion (markitdown); `excel.py` — Excel sheets as tables without empty rows; `script_pages.py` — long scripts split at their functions; `script_text.py` — scripts → markdown, Cyrillic encodings; `url_ingest.py` — fetch & ingest URLs into `raw/` (trafilatura); `login_links.py` — cut logins out of links before they are written to disk; `images.py` — figure/image extraction & handling; `indexer.py` — PageIndex tree indexing for long docs; `library_lock.py` — one thread at a time in the PDF libraries, take it last.
 - `model_lookup.py` — keeps LiteLLM from asking huggingface.co for the data or the chat template of a model.
 - `debug_log.py` — per-file DEBUG capture for `add`, isolated between parallel adds.
-- **KB core:** `mutation.py` — crash-safe, serial KB mutations; `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers; `watch_folder.py` — notices that a watched folder was deleted.
+- **KB core:** `mutation.py` — crash-safe, serial KB mutations (`restore_names.py` — names of the folders a rollback builds); `add_coordinator.py` — `openkb add` mutation plan (staging + snapshot rollback); `locks.py` — atomic writes / file locking (`atomic_write_text`, portalocker); `frontmatter.py` — YAML frontmatter round-trip (OKF); `schema.py` — page/content schema constants & helpers; `watch_folder.py` — notices that a watched folder was deleted.
 - **Wiki tree & retrieval:** `page_ops.py` — Workbench wiki-page mutations (delete rules); `lint.py` — structural wiki lint (broken links, orphans, index sync); `tree_renderer.py` — PageIndex tree → markdown; `visualize.py` — wikilink graph → interactive HTML; `fts.py` — FTS5 hybrid retrieval (BM25 pre-filter).
 - `removed_text.py` — overwrites what `openkb remove` leaves in the SQLite files.
 - **Watch & upload:** `watcher.py` — file-system watcher for `raw/`; `watch_service.py` — server-managed file watchers for the REST API; `api_uploads.py` — repeated uploads & new versions of a document.
@@ -60,8 +60,12 @@ Every `.py` module is named here (gate: `tests/test_agents_md_module_map.py`).
 - `kb_queue.py` — threads for work that takes the lock of a knowledge base, one per knowledge base. In the API never use `run_in_threadpool` for such work: the waiting requests would use up the pool that every request needs. A sync of cloud sources has a second thread per knowledge base.
 - **deck/, templates/, prompts/:** `deck/creator.py` — CLI/Generator wrapper around deck skills; `deck/validator.py` — deck structural validation; `templates/`, `prompts/` — template and prompt assets.
 - `deck/external_refs.py` — what a deck loads from the network.
+- `safe_names.py` — which characters stay in the name of a page.
 - `agent/page_names.py` — keeps two concepts or entities of one plan out of one page file.
+- `block_address.py` — `api_base` of the `litellm:` block, for every request.
 - `add_failure.py` — why an add failed, as a text that is safe to show to a web user; `api_errors.py` — no raw errors or full server paths in API answers.
+- `doc_names.py` — several names for one document (exact copies).
+- `raw_guard.py` — an update stops when the copy in `raw/` was edited by hand.
 - **Package markers:** `__init__.py`, `agent/__init__.py`, `connectors/__init__.py`, `deck/__init__.py`, `skill/__init__.py`, `prompts/__init__.py`.
 
 ## Hard invariants

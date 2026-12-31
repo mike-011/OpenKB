@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from functools import wraps
 from itertools import count
 from pathlib import Path
@@ -14,7 +14,15 @@ from typing import ParamSpec, TypeVar, cast
 
 from fastapi import HTTPException
 
-from openkb.add_failure import skip_message
+from openkb.add_failure import (
+    REASONS,
+    failure_code,
+    failure_message,
+    forget_failure,
+    note_failure,
+    skip_message,
+)
+from openkb.api_models import AddFileItem
 from openkb.cli import (
     SUPPORTED_EXTENSIONS,
     AddFileResult,
@@ -22,7 +30,9 @@ from openkb.cli import (
     _is_registered_raw_artifact,
 )
 from openkb.converter import _registry_path
+from openkb.doc_names import all_names
 from openkb.locks import kb_ingest_lock
+from openkb.raw_guard import RawEditedError, is_edited, refuse_if_edited
 from openkb.removed_text import own_upload_folder, release_upload_folder
 from openkb.state import HashRegistry
 
@@ -55,7 +65,7 @@ def reserve_replacement(kb_dir: Path, filename: str) -> Path | None:
     not add the new one as a document of its own.
     """
     entries = _registry(kb_dir).all_entries().values()
-    if not any(meta.get("name") == filename for meta in entries):
+    if not any(record.get("name") == filename for meta in entries for record in all_names(meta)):
         return None
     folder = kb_dir / ".openkb" / "staging" / f"{_REPLACEMENT_PREFIX}{uuid.uuid4().hex}"
     own_upload_folder(folder)  # first: a folder without an owner is removed
@@ -119,6 +129,19 @@ def discard_upload(saved_path: Path, kb_dir: Path) -> None:
         # Registered: the same file was uploaded twice at the same time, and the
         # other upload has already added it under this name.
         saved_path.unlink(missing_ok=True)
+
+
+def not_tried(
+    earlier: Sequence[AddFileItem], saved_path: Path, name: str, kb_dir: Path
+) -> AddFileItem | None:
+    """The result of an upload after one that met no model server, else ``None`` (#1083)."""
+    if _is_unsupported(saved_path):
+        return None  # needs no model, and says why it cannot be added
+    if not any(item.reason_code == "model_refused" for item in earlier):
+        return None
+    discard_upload(saved_path, kb_dir)
+    text = f"{name}: {REASONS['not_tried']}"
+    return AddFileItem(original_name=name, status="failed", message=text, reason_code="not_tried")
 
 
 def _release_uploads(saved_uploads: list[tuple[Path, str]]) -> None:
@@ -210,7 +233,12 @@ def replace_document(saved_path: Path, kb_dir: Path, *, bundle=None) -> AddFileR
 def _replace_locked(saved_path: Path, kb_dir: Path, bundle) -> AddFileResult:
     name = saved_path.name
     registry = _registry(kb_dir)
-    matches = [(h, m) for h, m in registry.all_entries().items() if m.get("name") == name]
+    matches = [
+        (file_hash, record)
+        for file_hash, meta in registry.all_entries().items()
+        for record in all_names(meta)
+        if record.get("name") == name
+    ]
     local = [(h, m) for h, m in matches if not _REMOTE_IDENTITY_RE.match(m.get("path") or "")]
     if len(local) != 1:
         if local:
@@ -227,16 +255,27 @@ def _replace_locked(saved_path: Path, kb_dir: Path, bundle) -> AddFileResult:
         # An entry from before documents were known by path: give it one, or the
         # new version would not be recognised as the same document.
         identity = meta.get("raw_path") or f"raw/{name}"
-        doc_name = meta.get("doc_name") or Path(name).stem
-        registry.add(old_hash, {**meta, "doc_name": doc_name, "path": identity})
+        doc_name = (registry.get(old_hash) or {}).get("doc_name") or Path(name).stem
+        entry = registry.get(old_hash) or meta
+        registry.add(old_hash, {**entry, "doc_name": doc_name, "path": identity})
+
+    # "My paper.md" is kept as uploaded and as raw/My-paper.md; the add checks and
+    # writes only the second one.
+    uploaded = kb_dir / identity
+    known = (old_hash, meta.get("original_hash"), HashRegistry.hash_file(saved_path))
+    if identity.startswith("raw/"):
+        forget_failure()
+        try:
+            refuse_if_edited(uploaded, kb_dir, *known)
+        except RawEditedError as exc:
+            note_failure(exc)
+            return AddFileResult(name, None, "failed", failure_message(name), failure_code())
 
     result = _add_for_api(saved_path, kb_dir, bundle=bundle, identity=identity)
     if result.status in ("added", "added_partial"):
         raw_path = (_registry(kb_dir).get_by_path(identity) or {}).get("raw_path")
         result.saved_path = str(kb_dir / raw_path) if raw_path else None
-        # "My paper.md" is kept as uploaded and as raw/My-paper.md. The add has
-        # written only the second one.
-        uploaded = kb_dir / identity
         if identity.startswith("raw/") and identity != raw_path and uploaded.is_file():
-            os.replace(saved_path, uploaded)
+            if not is_edited(uploaded, *known):
+                os.replace(saved_path, uploaded)
     return result

@@ -218,10 +218,24 @@ one of these lines:
 - `## Review: needs changes` — the findings in the body must be fixed first.
 
 Only a verdict from a reviewer of record counts: the accounts
-`paskoaleks1986-prog` and `paleroyal33-cmd`. They review each other's work and
-the work of every DevTeam role, so every change has a reviewer who did not
-write it. An `APPROVED` review from the repository owner counts as well. A
-review without one of these lines is a comment, not a verdict.
+`paskoaleks1986-prog` and `paleroyal33-cmd`, or an `APPROVED` review from the
+repository owner. A review without one of these lines is a comment, not a verdict.
+
+**The default reviewer is `paskoaleks1986-prog`** (#1146), also for the work of
+`paleroyal33-cmd` and of every DevTeam role. A review by `paleroyal33-cmd` is welcome,
+and nobody waits for it. `paskoaleks1986-prog` reviews its own pull requests in a separate
+session that did not see the work on the change, and says so in the verdict. The owner
+allowed that until 3 January 2027; after that day it needs a new word from the owner.
+
+Neither holds for files that can run code in CI, change what is installed, or change
+the sign-in or these rules (#1173): there `paleroyal33-cmd` or the owner reviews the
+pull requests of `paskoaleks1986-prog`, and the merge waits for it.
+
+Post the verdict as a review (`gh pr review <n> --comment --body-file …`), not as a plain
+comment. The label `verdict: ready to merge` or `verdict: needs changes` then follows the
+latest verdict by itself (`.github/workflows/verdict-label.yml`). It says nothing about the
+checks or about commits after the review. `python3 scripts/verdict_label.py --all` brings
+the labels of all open pull requests up to date.
 
 <a id="integration"></a>
 **Integration** is the merge of a ready pull request into `dev`; a merged
@@ -236,7 +250,13 @@ ticket is integrated. The integrator role (`devteam-integrator`) runs it:
   "Release and hotfix");
 - a branch behind its target gets an update to the target and a fresh green run
   before the merge; a conflicted branch is never merged — it waits for a person;
-- no verdict, no merge: the integrator neither reviews nor edits code.
+- no verdict, no merge: the integrator neither reviews nor edits code;
+- the merge closes the tickets that the commit or the description of the pull request
+  names with `Fixes #N` at the start of a line (`.github/workflows/close-fixed.yml`), and
+  the board moves their cards to Done.
+
+`python3 scripts/sdlc_metrics.py --days 7` prints how long ready pull requests wait and how
+many CI runs are cut off or have to be repeated.
 
 The same role prepares the release: a draft `CHANGELOG.md` section, the release
 notes, and the annotated tag of a release candidate on `dev`. The tag of a release

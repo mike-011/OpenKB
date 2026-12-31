@@ -57,13 +57,15 @@ pip install "openkb[web] @ https://github.com/mike-011/OpenKB/releases/download/
 openkb-web                       # http://127.0.0.1:7566/
 ```
 
-**2. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
+**2. In a container — with the web interface.** No Python and no Node.js needed, only Docker: see [Run OpenKB CE in a container](docs/container.md).
+
+**3. By the repository address — NO web interface.** You get the command line (and the REST API with `openkb[web]`), but no Workbench:
 
 ```bash
 pip install "openkb @ git+https://github.com/mike-011/OpenKB.git"
 ```
 
-**3. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
+**4. From a checkout — with the web interface, built by you.** Follow [the build steps](#knowledge-workbench-web-ui).
 
 <details>
 <summary><b><i>Other install options:</i></b></summary>
@@ -368,6 +370,8 @@ Inside a chat, type `/` to access slash commands (Tab to complete).
 - `/lint`: run knowledge base lint
 - `/exit`: exit (Ctrl-D also works)
 
+Ctrl-C stops an answer. The chat keeps the question and the part of the answer you have seen, and marks it as stopped.
+
 </details>
 
 <a id="skill-factory"></a>
@@ -421,11 +425,13 @@ For large or complex PDFs, [PageIndex Cloud](https://docs.pageindex.ai/) can be 
 - Faster structure generation
 - Scalable indexing for large documents
 
-Set `PAGEINDEX_API_KEY` in your `.env` to enable cloud features:
+Set `PAGEINDEX_API_KEY` to enable cloud features. For the command line, put it into the `.env` of the knowledge base, into `~/.config/openkb/.env` or into the environment:
 
 ```
 PAGEINDEX_API_KEY=your_pageindex_api_key
 ```
+
+`openkb-api` and the web interface do not index with a key from the `.env` of a knowledge base: long PDFs are then indexed locally. They use such a key only to delete copies in the cloud. Set it in the environment of the server, or in the `.env` of the folder the server starts in. It then holds for every knowledge base of that server.
 
 → **Example:** local vs. cloud indexing, and importing a cloud-indexed doc — [`examples/pageindex-cloud/`](examples/pageindex-cloud/).
 

@@ -1053,7 +1053,7 @@ def test_google_stub_sdk_translates_errors(monkeypatch):
         (_FakeHttpError(429), TransientError, "HTTP 429"),
         (_FakeHttpError(503), TransientError, "HTTP 503"),
         (_ReadTimeout(), TransientError, "transient error"),
-        (_FakeHttpError(403), ProviderError, "Drive error"),
+        (_FakeHttpError(403), ProviderError, "Drive refused access"),
         (_SSLFailure(), ProviderError, "Drive error"),
     ]
     for boom, expected, match in cases:
