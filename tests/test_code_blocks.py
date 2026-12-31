@@ -72,6 +72,14 @@ def test_the_picture_after_the_code_is_copied(tmp_path, before):
     assert done == before + "![a](images/doc/pic.png)"
 
 
+@pytest.mark.parametrize("before", ['<p\n  align="center"\n>\n    ', "- ```\n  x\n  ```\n- "])
+def test_a_linked_file_in_an_html_tag_is_copied(tmp_path, before):
+    (tmp_path / "pic.png").write_bytes(b"png")
+    text = before + '<img src="pic.png" alt="a">\n'
+    done = copy_relative_images(text, tmp_path, "doc", tmp_path / "out")
+    assert done == before + "![a](images/doc/pic.png)\n"
+
+
 def test_only_the_text_between_the_blocks_is_changed():
     assert change_outside_code("a\n```\na\n```\na\n\n    a\na", str.upper) == (
         "A\n```\na\n```\nA\n\n    a\nA"

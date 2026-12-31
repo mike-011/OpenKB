@@ -19,7 +19,7 @@ _UNDERLINE = re.compile(r"-+[ \t\r]*$")  # makes the paragraph above a heading
 _RAW = r"(?:pre|script|style|textarea)"
 _HTML: tuple[tuple[re.Pattern[str], re.Pattern[str] | None], ...] = (
     (re.compile(rf"<{_RAW}(?=[\s>]|$)", re.IGNORECASE), re.compile(rf"</{_RAW}>", re.IGNORECASE)),
-    (re.compile(r"<!--"), re.compile(r"-->")),
+    (re.compile(r"<!--"), re.compile(r"--!?>")),
     (
         re.compile(
             r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col"
