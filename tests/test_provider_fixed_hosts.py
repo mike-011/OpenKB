@@ -25,6 +25,10 @@ FIXED_TEXT = [
     ("sagemaker_chat/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("sagemaker_nova/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("microsoft_365_copilot/test-model", "graph.microsoft.com"),
+    (
+        "bedrock/agentcore/arn:aws:bedrock-agentcore:us-west-2:000000000000:runtime",
+        "bedrock-agentcore.us-west-2.amazonaws.com",
+    ),
 ]
 
 # name, model, kind of credentials, fixed hosts
