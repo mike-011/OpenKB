@@ -232,6 +232,7 @@ def test_the_answer_comes_from_the_script_alone():
 
 # What answers in seconds; `mypy` is not one of these and stays in `check`.
 _QUICK = ("commit_lint.py", '/actionlint" ', "ruff check", "ruff format")
+# GitHub's `contains()` is case-insensitive: upper and lower are treated the same.
 
 
 @pytest.mark.parametrize("command", _QUICK)
@@ -299,6 +300,12 @@ def test_the_reviewer_gets_the_risky_lines_after_a_failed_quick_check():
     assert checkout["with"]["fetch-depth"] == 0
     lines = _step("check", "Lines to understand before the merge")
     assert lines["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
+
+
+def test_mypy_skips_on_documentation_only():
+    """The Mypy step, like the others, skips on documentation only."""
+    [step] = [step for step in _CI["jobs"]["check"]["steps"] if step.get("name") == "Mypy"]
+    assert step["if"] == "needs.changes.outputs.docs_only != 'true'"
 
 
 def test_the_supported_versions_skip_the_suite_only_on_a_clear_answer():

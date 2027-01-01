@@ -42,6 +42,7 @@ def refuse_without_tools(model: str, model_settings: Any) -> None:
             model=model,
             custom_llm_provider=extra.get("custom_llm_provider"),
             api_base=extra.get("api_base", extra.get("base_url")),
+            address=getattr(model_settings, "model_address", None),
         )
         if provider in _TOOLS_IN_PROMPT:
             return
