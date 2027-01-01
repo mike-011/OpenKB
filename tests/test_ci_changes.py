@@ -213,6 +213,8 @@ def test_only_a_pull_request_into_dev_or_main_can_take_the_short_way():
         "github.event_name == 'pull_request' "
         '&& contains(fromJSON(\'["dev", "main"]\'), github.base_ref)'
     )
+    # `contains()` ignores upper and lower case as GitHub does.
+    assert "contains(" in files["if"]
 
 
 def test_the_answer_comes_from_the_script_alone():
@@ -252,6 +254,17 @@ def test_a_quick_check_that_fails_makes_its_job_fail():
     conditions = [step["if"] for step in job["steps"] if "if" in step]
     # A status function would start a step after a failed one.
     assert [c for c in conditions if re.search(r"(always|cancelled|failure|success)\(", c)] == []
+
+
+def test_mypy_skips_when_docs_only():
+    """The Mypy step in `check` is conditional on the filter output."""
+    steps = _CI["jobs"]["check"]["steps"]
+    [mypy] = [step for step in steps if step.get("name") == "Mypy"]
+    assert mypy == {
+        "name": "Mypy",
+        "if": "needs.changes.outputs.docs_only != 'true'",
+        "run": "uv run --no-sync mypy openkb",
+    }
 
 
 def test_no_failure_of_the_first_job_skips_a_required_check_unnoticed():

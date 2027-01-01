@@ -32,7 +32,7 @@ class ToolsNotSupported(ValueError):
         super().__init__(self.public_text)
 
 
-def refuse_without_tools(model: str, model_settings: Any) -> None:
+def refuse_without_tools(model: str, model_settings: Any, api_base: str | None = None) -> None:
     extra = getattr(model_settings, "extra_args", None) or {}
     try:
         aliases = litellm.model_alias_map or {}
@@ -41,7 +41,7 @@ def refuse_without_tools(model: str, model_settings: Any) -> None:
         name, provider, _, _ = litellm.get_llm_provider(
             model=model,
             custom_llm_provider=extra.get("custom_llm_provider"),
-            api_base=extra.get("api_base", extra.get("base_url")),
+            api_base=api_base or extra.get("api_base", extra.get("base_url")),
         )
         if provider in _TOOLS_IN_PROMPT:
             return
@@ -81,7 +81,7 @@ def install_tool_guard() -> None:
         **kwargs: Any,
     ) -> Any:
         if tools or handoffs:
-            refuse_without_tools(self.model, model_settings)
+            refuse_without_tools(self.model, model_settings, self.base_url)
         return await original(
             self,
             system_instructions,
