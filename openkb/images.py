@@ -240,8 +240,9 @@ def _tag_link_parts(tag: str) -> tuple[str, str, str]:
         values.setdefault(match["name"].lower(), unescape(value))
     alt, title = (" ".join(values.get(name, "").split()) for name in ("alt", "title"))
     alt = alt.replace("\\|", "|").replace("\\", "\\\\").replace("[", "(").replace("]", ")")
-    alt = alt.replace("|", "\\|")  # it would end the cell of a table
+    alt = alt.replace("|", "\\|").replace("`", "&#96;")  # it would end a code span
     title = title.replace("\\|", "|").replace("\\", "\\\\").replace('"', '\\"').replace("|", "\\|")
+    title = title.replace("`", "&#96;")  # same for title
     return values.get("src", "").strip(), alt, f' "{title}"' if title else ""
 
 
@@ -284,14 +285,15 @@ def _replace(
             done = pos
             continue
         pos = match.start() + len("<img")
-        attributes = _ATTR_RE.finditer(text, pos, match.end())
-        src = next((a for a in attributes if a["name"].lower() == "src"), None)
-        if src is None:
+        srcs = [a for a in _ATTR_RE.finditer(text, pos, match.end()) if a["name"].lower() == "src"]
+        if not srcs:
             continue
-        link = new_src(unescape(src["double"] or src["single"] or src["plain"] or "").strip())
+        raw = unescape(srcs[0]["double"] or srcs[0]["single"] or srcs[0]["plain"] or "").strip()
+        link = new_src(raw)
         if link is not None:
-            parts += (text[done : src.start()], f'src="{escape(link)}"')
-            done = pos = src.end()
+            for src in srcs:
+                parts += (text[done : src.start()], f'src="{escape(link)}"')
+                done = pos = src.end()
     return "".join((*parts, text[done:]))
 
 

@@ -113,6 +113,37 @@ def test_long_broken_tags_are_read_quickly(tmp_path, piece):
     assert time.perf_counter() - start < 10
 
 
+def test_backtick_in_alt_leaves_base64(tmp_path):
+    """A backtick in alt text can pair with the next one, forming a code span."""
+    b64 = base64.b64encode(PNG).decode()
+    # The backtick in alt pairs with the next one, forming a code span.
+    md = 'x <img src="x.png" alt="key `"> ![e](data:image/png;base64,' + b64 + ") and `code` "
+    result, files = _extract(tmp_path, md)
+    # The img tag must be handled (base64 extracted), not mistaken for code.
+    assert "data:image/png;base64," not in result
+    assert files
+
+
+def test_doubly_src_replaces_all(tmp_path):
+    """A tag with two src: the second base64 must not stay."""
+    b64 = base64.b64encode(PNG).decode()
+    uri = f"data:image/png;base64,{b64}"
+    md = f'<img width="10" src="{uri}" src="{uri}">'
+    result, files = _extract(tmp_path, md)
+    # No raw base64 should remain; all src attributes are replaced.
+    assert "data:image/png;base64," not in result
+
+
+def test_tag_split_across_quote_lines(tmp_path):
+    """A tag over several lines inside a > quote loses alt text."""
+    b64 = base64.b64encode(PNG).decode()
+    uri = f"data:image/png;base64,{b64}"
+    md = '> <img alt="p1"\n> src="' + uri + '" >'
+    result, files = _extract(tmp_path, md)
+    # The alt should not be lost.
+    assert "p1" in result
+
+
 def test_tag_with_many_slashes_is_read_quickly(tmp_path):
     text = "<img a=" + "/a=" * 40_000
     start = time.perf_counter()
