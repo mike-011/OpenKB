@@ -3,7 +3,7 @@ version: 2
 # Weekly, grouped: one pull request per ecosystem instead of one per package.
 #
 # target-branch is `dev`, not the default branch: work lands on `dev` and only a
-# release pull request promotes it to `main`.
+# dependency pull request promotes it to `main`, via the fast-forward release.
 #
 # Groups carry minor and patch updates only. Major versions are deliberately left
 # outside the groups — those are the ones that break behaviour, and each deserves

@@ -494,16 +494,17 @@ def test_a_release_range_exempts_dependency_commits_by_author(tmp_path):
     assert len(_lint_git_range("HEAD~3..HEAD", repo=repo)) == 3
 
 
-def test_ci_exempts_dependency_authors_only_on_pull_requests_into_main():
+def test_ci_removes_the_release_pull_request_exemption():
+    # #1007: after the move to fast-forward releases there is no release pull
+    # request anymore; the base_ref == 'main' exemption and its test are gone.
     workflow = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())
     lint_steps = workflow["jobs"]["changes"]["steps"]
     steps = workflow["jobs"]["check"]["steps"]
     lint_step = next(s for s in lint_steps if s.get("name") == "Commit lint (PR title + commits)")
     pytest_step = next(s for s in steps if "pytest" in str(s.get("run", "")))
-    value = lint_step["env"]["TICKETLESS_AUTHOR"]
-    assert "github.base_ref == 'main'" in value and "'dependabot[bot]'" in value
-    assert pytest_step["env"]["TICKETLESS_AUTHOR"] == value
-    assert "--ticketless-author" in lint_step["run"]
+    assert "TICKETLESS_AUTHOR" not in lint_step["env"]
+    assert "TICKETLESS_AUTHOR" not in pytest_step["env"]
+    assert "--ticketless-author" not in lint_step["run"]
 
 
 def test_pr_title_from_the_environment(monkeypatch):
