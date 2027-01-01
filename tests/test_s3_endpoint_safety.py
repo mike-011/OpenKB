@@ -258,6 +258,9 @@ LINK_LOCAL = [
     "http://[FD00:0EC2:0:0::0254%25eth0]:80",
     "http://[fd20:ce::254]",
     "http://100.100.100.200",
+    # Metadata services outside the link-local ranges (#1082).
+    "http://[fd00:c1::a9fe:a9fe]",
+    "http://[fd00:42::42]",  # scaleway, refused on purpose
     "http://1684301000.",
     "http://[::ffff:100.100.100.200]",
 ]
@@ -320,7 +323,13 @@ METADATA = "169.254.169.254"  # lan-pool-exempt: cloud metadata address, refused
 
 @pytest.mark.parametrize(
     "addresses",
-    [[METADATA, "fe80::1"], ["fd00:ec2::254", "fd20:ce::254"], ["100.100.100.200"]],
+    [
+        [METADATA, "fe80::1"],
+        ["fd00:ec2::254", "fd20:ce::254"],
+        ["100.100.100.200"],
+        ["fd00:c1::a9fe:a9fe"],  # oracle cloud
+        ["fd00:42::42"],  # scaleway
+    ],
 )
 def test_a_name_that_resolves_to_a_metadata_address_is_never_connected(
     tmp_path, names, monkeypatch, addresses
