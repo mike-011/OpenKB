@@ -1,7 +1,7 @@
 """Count the estimate of a task: time, tokens and approximate cost of the whole task (#997).
 
 Guess how hard the task is, the minutes and the million tokens. A range counts as its
-average. The script rounds, takes the price of today and prints the table for the ticket.
+average. The script rounds up, takes the price of today and prints the table for the ticket.
 
     python3 scripts/estimate.py Medium 60-120 7 anthropic
 
@@ -42,7 +42,7 @@ def average(text: str, what: str) -> float:
     except ValueError:
         values = []
     if len(values) not in (1, 2) or not all(0.01 <= v <= 1e6 for v in values):
-        raise EstimateError(f"{what}: expected a number from 0.01 or a range like 60-120")
+        raise EstimateError(f"{what}: must be positive, from 0.01 or a range like 60-120")
     return sum(values) / len(values)
 
 
@@ -60,7 +60,7 @@ def read_prices() -> list[dict]:
         raise EstimateError(f"no prices from {PRICE_LIST}: {error}") from None
 
 
-def usd_per_million(model: str, listed: list[dict]) -> float:
+def usd_per_million(model: str, listed: list[dict], tokens: float | None = None) -> float:
     """The mean price of a million tokens of an agent session."""
     price = next((entry["pricing"] for entry in listed if entry["id"] == model), None)
     if price is None:
@@ -76,7 +76,11 @@ def usd_per_million(model: str, listed: list[dict]) -> float:
     output = float(price["completion"])
     if min(new, read, output) < 0:  # the list writes -1 for a price that varies
         raise EstimateError(f"{model!r} has no fixed price")
-    return (CACHE_READ * read + NEW * new + OUTPUT * output) * 1e6
+    rate = (CACHE_READ * read + NEW * new + OUTPUT * output) * 1e6
+    # Haiku costs five times more for prompts above 100,000 tokens.
+    if tokens is not None and tokens > 100_000:
+        rate *= 5
+    return rate
 
 
 def table(difficulty: str, minutes: str, tokens: str, model: str, listed: list[dict]) -> str:
@@ -85,9 +89,11 @@ def table(difficulty: str, minutes: str, tokens: str, model: str, listed: list[d
     if difficulty not in DIFFICULTIES:
         raise EstimateError(f"difficulty is one of {', '.join(DIFFICULTIES)}")
     time = round_up(average(minutes, "minutes"), 15)
-    million = round_up(average(tokens, "million tokens"), 0.5)
+    avg_million = average(tokens, "million tokens")
+    million = round_up(avg_million, 0.5)
     model = DEFAULT_MODELS.get(model, model)
-    rate = usd_per_million(model, listed)
+    # Pass raw tokens (million * 1e6) to usd_per_million for the Haiku check
+    rate = usd_per_million(model, listed, avg_million * 1e6)
     return "\n".join(
         [
             "| | Difficulty | Time | Tokens | Approximate cost |",

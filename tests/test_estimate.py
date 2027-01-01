@@ -35,7 +35,7 @@ def test_the_table_is_a_header_and_the_total():
     assert lines[:4] == [
         "| | Difficulty | Time | Tokens | Approximate cost |",
         "|---|---|---|---|---|",
-        "| **Total** | Medium | 90 min | 5 M | 3.5 USD |",  # 5 * 0.686
+        "| **Total** | Medium | 90 min | 5 M | 17.5 USD |",  # 5 * 0.686 * 5 (long prompt)
         "",
     ]
     assert re.fullmatch(
@@ -53,7 +53,7 @@ def test_a_range_counts_as_its_average(text, value):
     "text", ["", "soon", "0", "-5", "1-2-3", "0-5", "nan", "inf", "1e308", "1e-9"]
 )
 def test_a_wrong_number_is_named(text):
-    with pytest.raises(estimate.EstimateError, match="minutes: expected"):
+    with pytest.raises(estimate.EstimateError, match="minutes: must be positive"):
         estimate.average(text, "minutes")
 
 
@@ -113,3 +113,11 @@ def test_the_guide_has_the_same_difficulties():
     guide = (_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     rows = guide.split("| Difficulty | Meaning |")[1].split("\n\n")[0].splitlines()[2:]
     assert tuple(row.split("|")[1].strip() for row in rows) == estimate.DIFFICULTIES
+
+
+def test_long_prompts_cost_five_times_more():
+    # Below threshold: 50k tokens should use normal rate
+    rate_short = estimate.usd_per_million("anthropic/claude-opus-5.6", LISTED, 50_000)
+    # Above threshold: 150k tokens should use 5x rate
+    rate_long = estimate.usd_per_million("anthropic/claude-opus-5.6", LISTED, 150_000)
+    assert rate_long == pytest.approx(rate_short * 5)
