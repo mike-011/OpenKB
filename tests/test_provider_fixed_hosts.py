@@ -25,6 +25,7 @@ FIXED_TEXT = [
     ("sagemaker_chat/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("sagemaker_nova/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("microsoft_365_copilot/test-model", "graph.microsoft.com"),
+    ("bedrock/agentcore/test-model", "bedrock-agentcore.us-east-1.amazonaws.com"),
 ]
 
 # name, model, kind of credentials, fixed hosts
@@ -69,6 +70,8 @@ BLOCK = [
     ("chatgpt", "chatgpt/gpt-4o", "chatgpt-saved", "chatgpt.com"),
     ("chatgpt-key", "chatgpt/gpt-4o", "key", "chatgpt.com"),
     ("bedrock", "bedrock/anthropic.claude-3-haiku-20240307-v1:0", "key", GATEWAY),
+    ("bedrock-agentcore", "bedrock/agentcore/test-model", "none", 
+        "bedrock-agentcore.us-east-1.amazonaws.com"),
     ("watsonx", "watsonx/ibm/granite-3-8b-instruct", "key", GATEWAY),
     ("replicate", "replicate/some/model", "key", "api.replicate.com"),
 ]
