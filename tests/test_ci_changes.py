@@ -215,6 +215,26 @@ def test_only_a_pull_request_into_dev_or_main_can_take_the_short_way():
     )
 
 
+def test_the_short_way_condition_is_case_insensitive():
+    """GitHub's `contains()` ignores case, so `DEV` also matches.
+
+    A reviewer could replace `contains()` with a case-sensitive check and
+    not notice until a fork named `Dev` ran the short pipeline.
+    """
+    [files] = [step for step in _CI["jobs"]["changes"]["steps"] if step.get("id") == "files"]
+    assert "contains(" in files["if"]
+
+
+def test_the_mypy_step_is_pinned():
+    """The Mypy condition must live in a test so nobody loses it."""
+    [step] = [step for step in _CI["jobs"]["check"]["steps"] if step.get("name") == "Mypy"]
+    assert step == {
+        "name": "Mypy",
+        "if": "needs.changes.outputs.docs_only != 'true'",
+        "run": "uv run --no-sync mypy openkb",
+    }
+
+
 def test_the_answer_comes_from_the_script_alone():
     """An error must leave the answer empty, so the line has no fallback."""
     job = _CI["jobs"]["changes"]
@@ -269,6 +289,12 @@ def test_no_failure_of_the_first_job_skips_a_required_check_unnoticed():
     for name, job in jobs.items():
         assert job["needs"] == of_web.get(name, "changes"), name
         assert job["if"] == ("${{ !cancelled() }}" if name == "check" else full), name
+
+
+def test_the_mypy_step_is_in_check_not_in_changes():
+    """Mypy is expensive and runs only in `check`, not in the quick `changes`."""
+    assert not any("mypy" in step.get("run", "") for step in _CI["jobs"]["changes"]["steps"])
+    assert any(step.get("name") == "Mypy" for step in _CI["jobs"]["check"]["steps"])
 
 
 def test_check_is_red_at_once_on_a_pull_request_without_passed_quick_checks():
