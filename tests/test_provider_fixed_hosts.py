@@ -24,6 +24,7 @@ FIXED_TEXT = [
     ("sagemaker/test-endpoint", "runtime.sagemaker.us-west-2.amazonaws.com"),
     ("sagemaker_chat/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("sagemaker_nova/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
+    ("bedrock/agentcore/x", "bedrock-agentcore.us-west-2.amazonaws.com"),
     ("microsoft_365_copilot/test-model", "graph.microsoft.com"),
 ]
 
