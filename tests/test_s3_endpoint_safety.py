@@ -260,12 +260,21 @@ LINK_LOCAL = [
     "http://100.100.100.200",
     "http://1684301000.",
     "http://[::ffff:100.100.100.200]",
+    # Oracle Cloud and Scaleway metadata addresses (#1082).
+    "http://[fd00:c1::a9fe:a9fe]",
+    "http://[fd00:42::42]",
 ]
 
 
 @pytest.mark.parametrize(
     "endpoint",
-    ["http://100.100.100.201:9000", "http://[fd00:ec2::253]:9000", "http://[fd20:ce::255]:9000"],
+    [
+        "http://100.100.100.201:9000",
+        "http://[fd00:ec2::253]:9000",
+        "http://[fd20:ce::255]:9000",
+        "http://[fd00:c1::a9fe:a9ff]:9000",  # Oracle Cloud neighbour (#1082)
+        "http://[fd00:42::43]:9000",  # Scaleway neighbour (#1082)
+    ],
 )
 def test_a_neighbour_of_a_metadata_address_is_accepted(tmp_path, endpoint):
     kb = make_kb(tmp_path)
