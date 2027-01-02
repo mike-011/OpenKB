@@ -39,7 +39,7 @@ def literal_address(host: str) -> Address | None:
         return None
 
 
-# Metadata services outside the link-local ranges (#1052).
+# Metadata services outside the link-local ranges (#1052, #1082).
 _METADATA = frozenset(
     map(
         ipaddress.ip_address,
@@ -47,6 +47,8 @@ _METADATA = frozenset(
             "fd00:ec2::254",  # AWS
             "fd20:ce::254",  # Google Cloud
             "100.100.100.200",  # Alibaba Cloud
+            "fd00:c1::a9fe:a9fe",  # Oracle Cloud
+            "fd00:42::42",  # Scaleway
         ),
     )
 )
