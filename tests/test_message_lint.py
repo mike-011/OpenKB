@@ -465,45 +465,17 @@ def test_tickets_optional_still_flags_a_bad_subject_in_the_range(tmp_path):
     assert [subject for subject, _ in flagged] == ["Bump vite"]
 
 
-def test_a_release_range_exempts_dependency_commits_by_author(tmp_path):
-    # #395: squashed dependency commits keep dependabot as their author, and
-    # inside a dev -> main range the pull request author is somebody else.
-    repo = _throwaway_repo(tmp_path, "chore: baseline\n\nRefs #1")
-    for author, subject in (
-        ("dependabot[bot]", "chore(deps): bump vite from 1.0.0 to 2.0.0"),
-        ("Harry Potter", "fix(x): no ticket"),
-        ("dependabot[bot]", "Bump vite"),
-    ):
-        subprocess.run(
-            [
-                "git",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                subject,
-                f"--author={author} <lint@noname099.xyz>",
-            ],
-            cwd=repo,
-            check=True,
-            capture_output=True,
-        )
-    flagged = _lint_git_range("HEAD~3..HEAD", ticketless_author="dependabot[bot]", repo=repo)
-    # The human commit still needs a ticket; the subject rule still binds all.
-    assert sorted(subject for subject, _ in flagged) == ["Bump vite", "fix(x): no ticket"]
-    assert len(_lint_git_range("HEAD~3..HEAD", repo=repo)) == 3
-
-
-def test_ci_exempts_dependency_authors_only_on_pull_requests_into_main():
+def test_ci_no_ticketless_author_exemption():
+    # After #815 there is no release pull request (#1003): the exemption of
+    # squashed dependency commits in a release PR is gone.
     workflow = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())
     lint_steps = workflow["jobs"]["changes"]["steps"]
     steps = workflow["jobs"]["check"]["steps"]
     lint_step = next(s for s in lint_steps if s.get("name") == "Commit lint (PR title + commits)")
     pytest_step = next(s for s in steps if "pytest" in str(s.get("run", "")))
     value = lint_step["env"]["TICKETLESS_AUTHOR"]
-    assert "github.base_ref == 'main'" in value and "'dependabot[bot]'" in value
+    assert value == ""
     assert pytest_step["env"]["TICKETLESS_AUTHOR"] == value
-    assert "--ticketless-author" in lint_step["run"]
 
 
 def test_pr_title_from_the_environment(monkeypatch):
