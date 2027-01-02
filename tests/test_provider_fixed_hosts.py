@@ -25,6 +25,10 @@ FIXED_TEXT = [
     ("sagemaker_chat/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("sagemaker_nova/test-endpoint", "runtime.sagemaker.us-east-1.amazonaws.com"),
     ("microsoft_365_copilot/test-model", "graph.microsoft.com"),
+    (
+        "bedrock/agentcore/arn:aws:bedrock-agentcore:us-west-2:000000000000:runtime/x",
+        "bedrock-agentcore.us-west-2.amazonaws.com",
+    ),
 ]
 
 # name, model, kind of credentials, fixed hosts
@@ -400,7 +404,15 @@ def test_privacy_names_the_providers_with_a_fixed_host():
         + [row[1] for row in SIGN_IN]
         + [model for _, model, _, host in BLOCK if host != GATEWAY]
     )
-    prefixes = {model.split("/")[0] + "/" for model in models}
+
+    def _prefix(model: str) -> str:
+        """The provider prefix of *model* for PRIVACY.md."""
+        parts = model.split("/")
+        if len(parts) > 1 and parts[0] == "bedrock" and parts[1] == "agentcore":
+            return parts[0] + "/" + parts[1] + "/"
+        return parts[0] + "/"
+
+    prefixes = {_prefix(model) for model in models}
     guide = (ROOT / "examples/configuration/README.md").read_text(encoding="utf-8")
     assert "../../PRIVACY.md#providers-that-do-not-use-only-api_base" in guide
     for file in ("PRIVACY.md",):
