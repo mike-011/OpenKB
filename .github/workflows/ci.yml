@@ -88,6 +88,10 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           TICKETS: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && 'optional' || 'required' }}
+          # Hotfix pull requests into `main` from its own hotfix branch (#1007);
+          # fast-forward releases are direct pushes without a PR and don't need this.
+# Hotfix pull requests into `main` from its own hotfix branch (#1007);
+          # fast-forward releases are direct pushes without a PR and don't need this.
           TICKETLESS_AUTHOR: ${{ github.base_ref == 'main' && 'dependabot[bot]' || '' }}
         run: |
           python3 scripts/commit_lint.py \
