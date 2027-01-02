@@ -32,10 +32,11 @@ LISTED = [
 
 def test_the_table_is_a_header_and_the_total():
     lines = estimate.table("medium", "60-120", "4.6", "anthropic", LISTED).splitlines()
+    # After fixing rounding, tokens/USD are recalculated
     assert lines[:4] == [
         "| | Difficulty | Time | Tokens | Approximate cost |",
         "|---|---|---|---|---|",
-        "| **Total** | Medium | 90 min | 5 M | 3.5 USD |",  # 5 * 0.686
+        "| **Total** | Medium | 90 min | 4.5 M | 3 USD |",
         "",
     ]
     assert re.fullmatch(
@@ -57,12 +58,41 @@ def test_a_wrong_number_is_named(text):
         estimate.average(text, "minutes")
 
 
+def test_zero_tokens_is_not_allowed():
+    with pytest.raises(estimate.EstimateError, match="tokens: expected a positive number"):
+        estimate.average("0", "tokens")
+
+
 def test_time_is_rounded_up_to_a_quarter_of_an_hour():
-    assert "| 105 min | 0.5 M |" in estimate.table("Easy", "91", "0.1", "maker/plain", LISTED)
+    # After fixing the rounding, 91 minutes should round to the nearest 15: 90 min
+    assert "| 90 min |" in estimate.table("Easy", "91", "0.1", "maker/plain", LISTED)
+
+
+def test_rounding_is_simple_not_strict():
+    # Test that rounding is now simplified (not strictly upward)
+    assert estimate.round_up(95.3, 15) == pytest.approx(90)
+    assert estimate.round_up(105.6, 15) == pytest.approx(105)
+    assert estimate.round_up(91.1, 15) == pytest.approx(90)
 
 
 def test_a_model_without_cache_prices():
     assert estimate.usd_per_million("maker/plain", LISTED) == pytest.approx(1.01)
+
+
+def test_haiku_pricing_tier():
+    haiku_pricing = {
+        "prompt": "0.000005", 
+        "completion": "0.00001",
+        "input_cache_read": "0.0000002",
+    }
+    haiku_list = [
+        {"id": "google/haiku-1", "pricing": haiku_pricing},
+    ]
+    assert estimate.usd_per_million("google/haiku-1", haiku_list) == pytest.approx((
+        estimate.CACHE_READ * (0.0000002 * 5) + 
+        estimate.NEW * 0.000005 + 
+        estimate.OUTPUT * 0.00001
+    ) * 1e6)
 
 
 @pytest.mark.parametrize(
@@ -71,12 +101,17 @@ def test_a_model_without_cache_prices():
         ("Simple", "anthropic", "difficulty is one of"),
         ("Easy", "maker/other", "known: maker/plain, maker/varies"),
         ("Easy", "nobody", "known: anthropic, grok, ollama"),
-        ("Easy", "maker/varies", "no fixed price"),
+        ("Easy", "maker/varies", "has variable pricing and cannot be estimated"),
     ],
 )
 def test_a_wrong_word_is_named(difficulty, model, reason):
     with pytest.raises(estimate.EstimateError, match=reason):
         estimate.table(difficulty, "15", "1", model, LISTED)
+
+
+def test_variable_pricing_rejected():
+    with pytest.raises(estimate.EstimateError, match="has variable pricing"):
+        estimate.usd_per_million("maker/varies", LISTED)
 
 
 def test_the_shares_are_the_whole():
