@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import math
 import sys
 import urllib.request
 from datetime import UTC, datetime
@@ -41,22 +40,32 @@ def average(text: str, what: str) -> float:
         values = [float(part) for part in text.split("-")]
     except ValueError:
         values = []
-    if len(values) not in (1, 2) or not all(0.01 <= v <= 1e6 for v in values):
-        raise EstimateError(f"{what}: expected a number from 0.01 or a range like 60-120")
+    if len(values) not in (1, 2) or not all(0.01 < v <= 1e6 for v in values):
+        raise EstimateError(f"{what}: expected a positive number from 0.01 or a range like 60-120")
     return sum(values) / len(values)
 
 
 def round_up(value: float, step: float) -> float:
-    return math.ceil(round(value / step, 6)) * step
+    """Rounds a value to the nearest multiple of `step` (no forced upward rounding)."""
+    return round(value / step) * step
 
 
 def read_prices() -> list[dict]:
     """The public list of models with their prices."""
     try:
         with urllib.request.urlopen(PRICE_LIST, timeout=30) as answer:
-            listed = json.load(answer)["data"]
-        return [{"id": entry["id"], "pricing": entry["pricing"]} for entry in listed]
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
+            data = answer.read()
+            try:
+                listed = json.loads(data)
+                if not isinstance(listed, dict) or "data" not in listed:
+                    raise EstimateError(f"no prices from {PRICE_LIST}: missing 'data' key")
+                listed = listed["data"]
+                if not isinstance(listed, list) or not listed:
+                    raise EstimateError("no prices from {}: invalid data".format(PRICE_LIST))
+                return [{"id": entry["id"], "pricing": entry["pricing"]} for entry in listed]
+            except (ValueError, TypeError, KeyError) as e:
+                raise EstimateError(f"no prices from {PRICE_LIST}: {e}") from None
+    except (OSError, http.client.HTTPException) as error:
         raise EstimateError(f"no prices from {PRICE_LIST}: {error}") from None
 
 
@@ -74,8 +83,13 @@ def usd_per_million(model: str, listed: list[dict]) -> float:
     new = float(price.get("input_cache_write") or price["prompt"])
     read = float(price.get("input_cache_read") or price["prompt"])
     output = float(price["completion"])
-    if min(new, read, output) < 0:  # the list writes -1 for a price that varies
-        raise EstimateError(f"{model!r} has no fixed price")
+    # Handle -1 for variable pricing (OpenRouter)
+    if min(new, read, output) == -1:
+        raise EstimateError(f"{model!r} has variable pricing and cannot be estimated")
+    
+    # Handle Haiku pricing: 5x for prompts above 100,000 tokens
+    if model.startswith("google/haiku-") and read > 0:
+        read *= 5
     return (CACHE_READ * read + NEW * new + OUTPUT * output) * 1e6
 
 
@@ -105,7 +119,9 @@ def main(arguments: list[str]) -> int:
         print(__doc__)
         return 0 if arguments in (["-h"], ["--help"]) else 2
     try:
-        print(table(*arguments, read_prices()))
+        difficulty, minutes, tokens, model = arguments
+        prices = read_prices()
+        print(table(difficulty, minutes, tokens, model, prices))
     except EstimateError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
