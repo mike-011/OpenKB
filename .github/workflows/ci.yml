@@ -77,7 +77,7 @@ jobs:
       # pull requests — the one documented exception (CONTRIBUTING.md
       # "Dependency updates": the pull request itself is the record); the
       # subject rule applies to them like to everyone else. Only the
-      # computed enum reaches the shell, never the actor login. A release
+      # computed enum reaches the shell, never the actor login. A hotfix
       # pull request (into main) carries squashed dependency commits that
       # have no ticket and another pull-request author, so there they are
       # exempted per commit, as on push (#395). Commits that are already on
